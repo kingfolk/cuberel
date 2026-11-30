@@ -354,3 +354,6 @@ The [detailed SQL profiler](docs/sql-detailed-profiling.md) separates host encod
 See the [profiling attribution and overhead report](docs/benchmarks/sql-profile-attribution.md) for measured host components, device spans and limitations.
 The [pinned runtime baseline](docs/benchmarks/sql-runtime-attribution.md) records repeated stock CPU/Metal comparisons, input-copy and completion attribution, and raw per-query evidence.
 [Future workload candidates](docs/sql-workload-validation.md) record real GPU analytics cases, CPU-favorable controls, and validation requirements for joins and strings.
+
+The [owned-input evaluation](docs/benchmarks/sql-owned-input.md) measures the
+first input-copy optimization against immutable baseline binaries.

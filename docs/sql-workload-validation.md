@@ -130,7 +130,9 @@ controls, and the CPU may win the proposed GPU opportunities.
    boundary. Record CPU wins, unsupported cases, failures and limits alongside it.
 
 The [current M1 runtime baseline](benchmarks/sql-runtime-attribution.md) still
-shows CPU winning its simple aggregate fixtures. Its next bounded experiment is
-owned input transport, followed independently by dense-U32 NULL expansion.
+shows CPU winning its simple aggregate fixtures. The subsequent
+[owned-input experiment](benchmarks/sql-owned-input.md) reduces input-copy cost
+and complete-query latency but still loses to CPU. Dense-U32 NULL expansion is
+the next independent performance experiment.
 String and relational capability work can proceed under their own contracts;
 this list does not expand the current SQL allow-list.

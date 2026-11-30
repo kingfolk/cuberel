@@ -76,3 +76,6 @@ readback unchanged regardless of the study result.
 After this experiment, evaluate NULL expansion independently. The broader
 [workload candidates](sql-workload-validation.md) are saved for later capability
 and crossover studies and are not added to this experiment's SQL scope.
+
+The [measured results and raw evidence](benchmarks/sql-owned-input.md) retain all
+five cases, process variation and the remaining CPU gap.
