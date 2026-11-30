@@ -95,11 +95,15 @@ cargo build --locked --release --all-features --example sql_acceptance \
 python3 scripts/runtime_attribution/prepare.py \
   --runtime-repo /path/to/exact/pinned/cubecl/git/checkout \
   --out /private/tmp/cuberel-runtime-probe
-# Keep the stock binary separately before reusing its target cache if desired.
 cd /private/tmp/cuberel-runtime-probe/cuberel
 cargo build --offline --release --all-features --example sql_acceptance \
   --target-dir /private/tmp/cuberel-runtime-probe-target
-# Back in Cuberel:
+# Back in the stock Cuberel repository, before sampling:
+python3 scripts/runtime_attribution/verify_build.py \
+  --prepared /private/tmp/cuberel-runtime-probe \
+  --stock-repo /path/to/cuberel \
+  --stock-binary /private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance \
+  --probe-binary /private/tmp/cuberel-runtime-probe-target/release/examples/sql_acceptance
 python3 scripts/runtime_attribution/study.py \
   --stock /private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance \
   --probe /private/tmp/cuberel-runtime-probe-target/release/examples/sql_acceptance \
@@ -108,22 +112,13 @@ python3 scripts/runtime_attribution/study.py \
   --out /private/tmp/cuberel-runtime-attribution --repeats 5 --warm 30
 ```
 
-Before sampling, bind the built binaries to verified source and lock identities:
-
-```sh
-python3 scripts/runtime_attribution/verify_build.py \
-  --prepared /private/tmp/cuberel-runtime-probe \
-  --stock-repo /path/to/cuberel \
-  --stock-binary /private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance \
-  --probe-binary /private/tmp/cuberel-runtime-probe-target/release/examples/sql_acceptance
-```
-
-Pass `--build-identity /private/tmp/cuberel-runtime-probe/verified-build.json`
-to `study.py`. `verify_build.py` checks source digests, the stock baseline diff,
-and the exact 21 git-to-path package substitutions. Archived evidence can be
-revalidated after relocation with `study.py --out ARCHIVE_DIR --analyze-only`;
-this checks recorded identity consistency and samples without requiring the
-original binaries to remain installed. Live collection verifies their hashes.
+If reusing a target directory, copy the stock binary elsewhere **before** building
+the patched runtime and pass that immutable copy to verification and the study.
+`verify_build.py` checks source digests, the stock baseline diff, and the exact
+21 git-to-path package substitutions. Archived evidence can be revalidated after
+relocation with `study.py --out ARCHIVE_DIR --analyze-only`; this checks recorded
+identity consistency and samples without requiring the original binaries to
+remain installed. Live collection verifies their hashes.
 
 The isolated patched harness may update the lockfile only to replace the same
 CubeCL packages with paths. Compare all registry package name/version/source/

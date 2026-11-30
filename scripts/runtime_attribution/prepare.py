@@ -53,7 +53,6 @@ def prepare(repo, runtime_repo, out):
     module = "crates/cubecl-common/src/diagnostic_trace.rs"
     (runtime / module).write_bytes((HERE / "collector.rs").read_bytes())
     edit("crates/cubecl-common/src/lib.rs", "mod obfuscation;", '#[cfg(feature = "std")]\npub mod diagnostic_trace;\n\nmod obfuscation;')
-    edit("crates/cubecl/src/lib.rs", "pub use cubecl_core::*;", "pub use cubecl_core::*;\npub use cubecl_common::diagnostic_trace;")
     client = "crates/cubecl-runtime/src/client.rs"
     # do_create_from_slices only, preserving the separate owned-Bytes path.
     text = (runtime / client).read_text()

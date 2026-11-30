@@ -329,6 +329,7 @@ def analyze(out_dir, require_binaries=True):
         raise ValueError("build identity does not match the measured binaries")
 
     all_rows, summaries, trace_summaries = [], [], []
+    raw_event_count = 0
     expected_specs = _job_specs(manifest, repeats)
     for job in expected_specs:
         name = job_name(job)
@@ -373,6 +374,7 @@ def analyze(out_dir, require_binaries=True):
         summaries.append(summary)
         if enabled:
             trace_data = _trace_records(folder / "trace.jsonl", warm, rows)
+            raw_event_count += sum(len(events) for _, events in trace_data)
             trace_summaries.extend(_event_summary(trace_data, job["case_id"], job["repeat"], job["variant"]))
         elif any((folder / file).exists() for file in ("trace.jsonl",)):
             raise ValueError(f"non-enabled run unexpectedly has a trace: {name}")
@@ -388,7 +390,8 @@ def analyze(out_dir, require_binaries=True):
     _write_csv(out / "trace-summary.csv", trace_summaries,
                ["case_id", "repeat", "variant", "sample", "phase", "event", "count",
                 "total_ns", "bytes", "note"])
-    return {"processes": len(expected_specs), "samples": len(all_rows), "trace_events": len(trace_summaries)}
+    return {"processes": len(expected_specs), "samples": len(all_rows),
+            "trace_events": raw_event_count, "trace_summary_rows": len(trace_summaries)}
 
 
 def verify_matched_work(rows):
@@ -505,6 +508,7 @@ def main(argv=None):
     try:
         if args.analyze_only:
             result = analyze(args.out, require_binaries=False)
+            (args.out / "COMPLETE").write_text(f"{result['processes']} processes, {result['samples']} verified samples\n")
         else:
             if args.stock is None or args.probe is None or args.manifest is None or args.build_identity is None:
                 parser.error("--stock, --probe, --manifest, and --build-identity are required unless --analyze-only is set")
