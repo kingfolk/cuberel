@@ -1,0 +1,32 @@
+{
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "harness_revision": "9fb65ef34e51ff46a917e49fb46c690a2bd769dc",
+  "prepare_sha256": "0029f5b904900b75b22649e20e330a13a962ec5443bac0c35732a045e018a550",
+  "collector_sha256": "d62dda27ccbbc4b44e3263ec02bd293eebb7596f9542f9e85f05f1c36ddc7dfc",
+  "runtime_patch_sha256": "2c9d310931ad11749f5d75b0a46ad25fe890d877d7646b717d8d561ce96a4806",
+  "runtime_source_sha256": "10f48f584cd97c9f132f58c1250868f2a54aecba0da865413aa5c3f6af3b7d91",
+  "harness_source_sha256": "3e209afb4dcdaf9c90e28dccac3b7f9bcd781836d8f31709aef923213c65c8d9",
+  "lock_verification": {
+    "same_package_names_versions": true,
+    "registry_versions_and_checksums_unchanged": true,
+    "cubecl_git_packages_replaced_with_paths": 21,
+    "stock_lock_sha256": "ec320e17d2d7fd62b2532fbc005f5d5fa80bd4e6d42329e72f748949011f0b49",
+    "probe_lock_sha256": "8ae16c9238a1134248e64eebfaa230f80b6918a8737a82001510c4de7f1842ac"
+  },
+  "binaries": {
+    "stock": {
+      "path": "/private/tmp/cuberel-runtime-stock-binary",
+      "sha256": "f4e8b8ae654a3c505fac074619a4adf6903fc559c9e5e04e5dab8a43594b1c92"
+    },
+    "probe": {
+      "path": "/private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance",
+      "sha256": "c58b37332cf9ffdc1fe9c81cf7ef397b9979a699dbf0678d2adedd9b0928b04f"
+    }
+  },
+  "environment": {
+    "rustc --version --verbose": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1",
+    "cargo --version": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "sw_vers": "ProductName:\t\tmacOS\nProductVersion:\t\t15.5\nBuildVersion:\t\t24F74",
+    "sysctl -n hw.model hw.memsize hw.ncpu machdep.cpu.brand_string": "MacBookPro17,1\n17179869184\n8\nApple M1"
+  }
+}
