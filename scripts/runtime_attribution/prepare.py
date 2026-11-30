@@ -32,6 +32,15 @@ def replace(root, path, old, new):
     target.write_text(text.replace(old, new))
 
 
+def source_digest(root):
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and (path.suffix == ".rs" or path.name == "Cargo.toml"):
+            digest.update(str(path.relative_to(root)).encode() + b"\0")
+            digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
 def prepare(repo, runtime_repo, out):
     out.mkdir(parents=True, exist_ok=False)
     runtime, harness = out / "cubecl", out / "cuberel"
@@ -142,7 +151,9 @@ def prepare(repo, runtime_repo, out):
     identity = {"runtime_revision": PIN, "harness_revision": BASE,
                 "prepare_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "collector_sha256": hashlib.sha256((HERE / "collector.rs").read_bytes()).hexdigest(),
-                "runtime_patch_sha256": hashlib.sha256(patch.encode()).hexdigest()}
+                "runtime_patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+                "runtime_source_sha256": source_digest(runtime),
+                "harness_source_sha256": source_digest(harness)}
     (out / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     print(json.dumps({"harness": str(harness), "runtime": str(runtime), **identity}, indent=2))
 

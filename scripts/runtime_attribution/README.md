@@ -77,6 +77,10 @@ All intervals share one process monotonic clock. Retain timestamps to compute
 union/intersection, especially the overlap between the client sync queue and
 server write waits. This identifies work observed while the caller waits;
 it is not a pure scheduler-latency counter. Nested totals cannot be added.
+DataFusion may complete an extra empty request: it opens no device sync.
+Aggregate sync counts must equal nonempty requests, independently derived from
+rows and the fixed batch size, rather than all completed requests.
+
 Per-event timelines, exact operation counts and byte reconciliation provide
 attribution; separate summarized medians cannot establish causality.
 
@@ -97,8 +101,26 @@ python3 scripts/runtime_attribution/study.py \
   --stock /private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance \
   --probe /private/tmp/cuberel-runtime-probe-target/release/examples/sql_acceptance \
   --manifest benchmarks/sql-runtime-attribution.json \
+  --build-identity /private/tmp/cuberel-runtime-probe/verified-build.json \
   --out /private/tmp/cuberel-runtime-attribution --repeats 5 --warm 30
 ```
+
+Before sampling, bind the built binaries to verified source and lock identities:
+
+```sh
+python3 scripts/runtime_attribution/verify_build.py \
+  --prepared /private/tmp/cuberel-runtime-probe \
+  --stock-repo /path/to/cuberel \
+  --stock-binary /private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance \
+  --probe-binary /private/tmp/cuberel-runtime-probe-target/release/examples/sql_acceptance
+```
+
+Pass `--build-identity /private/tmp/cuberel-runtime-probe/verified-build.json`
+to `study.py`. `verify_build.py` checks source digests, the stock baseline diff,
+and the exact 21 git-to-path package substitutions. Archived evidence can be
+revalidated after relocation with `study.py --out ARCHIVE_DIR --analyze-only`;
+this checks recorded identity consistency and samples without requiring the
+original binaries to remain installed. Live collection verifies their hashes.
 
 The isolated patched harness may update the lockfile only to replace the same
 CubeCL packages with paths. Compare all registry package name/version/source/
