@@ -155,3 +155,8 @@ alone or require a speculative new kernel/backend dependency.
 
 The [first attribution/overhead report](benchmarks/sql-profile-attribution.md)
 archives the three-mode results, projection follow-up and remaining unknowns.
+
+For the next bounded experiment inside the pinned runtime, use the
+[isolated runtime attribution protocol](../scripts/runtime_attribution/README.md).
+It keeps production dependencies unchanged and compares stock, dormant diagnostic
+hooks, and enabled per-query host timelines before interpreting component costs.

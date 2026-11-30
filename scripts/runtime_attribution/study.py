@@ -448,6 +448,10 @@ def run(args):
     metadata = {
         "output_path": str(out),
         "build_identity_sha256": hashlib.sha256(identity_raw).hexdigest(),
+        "study_sha256": sha256(Path(__file__)),
+        "acceptance_runner_sha256": sha256(ACCEPTANCE_PATH),
+        "protocol_git_revision": sql_acceptance.command_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
+        "protocol_git_status": sql_acceptance.command_output(["git", "-C", str(ROOT), "status", "--porcelain"]),
         "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "command": sys.argv, "platform": platform.platform(), "python": sys.version,
         "warm_samples": args.warm, "repeats": args.repeats,
