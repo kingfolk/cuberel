@@ -331,19 +331,23 @@ impl Executor {
         let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeAllocateNs);
         self.client.empty(bytes)
     }
-    pub(crate) fn upload_bytes(&self, bytes: &[u8]) -> Handle {
+    // Own the encoded payload through the runtime's queued write. The pinned
+    // Bytes constructor still enforces alignment; this avoids the two Vec
+    // clones in create_from_slice without importing borrowed host memory.
+    pub(crate) fn upload_owned_bytes(&self, bytes: Vec<u8>) -> Handle {
+        let length = bytes.len();
         self.counters.allocations.fetch_add(1, Ordering::Relaxed);
         self.counters
             .allocation_bytes
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            .fetch_add(length as u64, Ordering::Relaxed);
         let handle = {
             let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
-            self.client.create_from_slice(bytes)
+            self.client.create(Bytes::from_bytes_vec(bytes))
         };
         self.counters.uploads.fetch_add(1, Ordering::Relaxed);
         self.counters
             .upload_bytes
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            .fetch_add(length as u64, Ordering::Relaxed);
         handle
     }
     /// Upload exactly the supplied columns once. To upload a subset, construct a
@@ -386,8 +390,7 @@ impl Executor {
                     );
                     bytes
                 };
-                let values = self.upload_bytes(&bytes);
-                drop(bytes);
+                let values = self.upload_owned_bytes(bytes);
                 let flags: Vec<u8> = {
                     let _profile =
                         crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
@@ -400,7 +403,7 @@ impl Executor {
                     );
                     flags
                 };
-                (Some(values), Some(self.upload_bytes(&flags)))
+                (Some(values), Some(self.upload_owned_bytes(flags)))
             };
             columns.insert(
                 name.into(),
@@ -565,3 +568,10 @@ mod tests {
         completion(Device::metal(Default::default()).expect("native Metal required"));
     }
 }
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "resident_upload_tests.rs"]
+mod upload_tests;
