@@ -36,6 +36,7 @@ TRACE_NAMES = (
     "client_sync_queue", "client_sync_await", "metal_sync", "client_read_dispatch",
     "client_read_queue", "server_read", "metal_event_wait", "metal_flush",
     "metal_flush_work", "metal_flush_signal", "metal_storage_alloc",
+    "metal_launch", "metal_kernel_load",
 )
 UPLOAD_COPY_NAMES = ("client_clone1", "client_clone2", "metal_write_copy")
 UPLOAD_CALL_NAMES = ("client_create_queue", "metal_write", "metal_write_wait", "metal_write_flush")
@@ -193,6 +194,10 @@ def validate_event_contract(events, row, sample):
         for name in SYNC_NAMES:
             if totals.get(name, [0, 0])[0] != nonempty:
                 raise ValueError(f"sample {sample} {name} count does not match nonempty requests")
+    launches = _csv_counter(row, "launches")
+    for name in ("metal_launch", "metal_kernel_load"):
+        if totals.get(name, [0, 0])[0] != launches:
+            raise ValueError(f"sample {sample} {name} count does not match launches")
     readbacks = _csv_counter(row, "readback_calls")
     for name in READ_NAMES:
         if totals.get(name, [0, 0])[0] != readbacks:
@@ -202,7 +207,7 @@ def validate_event_contract(events, row, sample):
 def _event_summary(trace_data, case_id, repeat, variant):
     rows = []
     for obj, events in trace_data:
-        totals = {}
+        totals = {name: {"count": 0, "total_ns": 0, "bytes": 0} for name in TRACE_NAMES}
         for event in events:
             value = totals.setdefault(event["name"], {"count": 0, "total_ns": 0, "bytes": 0})
             value["count"] += 1
@@ -218,6 +223,11 @@ def _event_summary(trace_data, case_id, repeat, variant):
             "count": min(len(sync), len(write_wait)),
             "total_ns": interval_intersection_duration(sync, write_wait), "bytes": 0,
         }
+        for name in ("metal_launch", "metal_initialize", "metal_write_copy"):
+            intervals = [(event["start_ns"], event["end_ns"]) for event in events if event["name"] == name]
+            totals["sync_queue_overlap_" + name] = {
+                "count": 1, "total_ns": interval_intersection_duration(sync, intervals), "bytes": 0,
+            }
         phase = "first" if obj["sample"] == 0 else "warm"
         rows.extend(dict(case_id=case_id, repeat=repeat, variant=variant, sample=obj["sample"],
                          phase=phase, event=name, count=values["count"], total_ns=values["total_ns"],
@@ -271,9 +281,12 @@ def _job_specs(manifest, repeats):
 def _read_csv(path):
     with Path(path).open(newline="") as handle:
         reader = csv.DictReader(handle)
-        if not reader.fieldnames:
-            raise ValueError(f"missing CSV header: {path}")
-        return list(reader)
+        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError(f"missing or duplicate CSV header: {path}")
+        rows = list(reader)
+        if any(None in row or any(value is None for value in row.values()) for row in rows):
+            raise ValueError(f"CSV row width differs from header: {path}")
+        return rows
 
 
 def _expected_job(job, warm):
@@ -386,7 +399,13 @@ def verify_matched_work(rows):
     grouped = {}
     for row in rows:
         key = (row["case_id"], row["repeat"], row["sample"])
-        grouped.setdefault(key, {})[row["variant"]] = row
+        for column in columns:
+            _csv_counter(row, column)
+        _csv_counter(row, "output_rows")
+        group = grouped.setdefault(key, {})
+        if row["variant"] in group:
+            raise ValueError(f"duplicate variant for {key}")
+        group[row["variant"]] = row
     for key, variants in grouped.items():
         if set(variants) != set(VARIANTS):
             raise ValueError(f"matched variants incomplete for {key}")

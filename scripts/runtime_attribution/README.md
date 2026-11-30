@@ -66,6 +66,9 @@ counts and bytes must match actual input upload counts and payloads.
   the sync future. `client_sync_queue` ends when its server closure starts;
   `metal_sync` is claim check/stream resolve/flush. `client_sync_await` measures
   polling that returned future, including the existing Metal event wait.
+- `metal_launch` measures the server launch body; nested `metal_kernel_load`
+  measures the existing compiled-kernel cache/load call. Counts must reconcile
+  with actual launches, so queued kernel work is not mislabeled as pure waiting.
 - `client_read_dispatch`, `client_read_queue`, `server_read` similarly locate
   read-side queue/server work. `metal_event_wait` covers every existing
   `MetalEvent::wait_sync`; it is nested in write/read/await scopes.

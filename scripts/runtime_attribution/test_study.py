@@ -10,7 +10,7 @@ def row():
     return {
         "workload": "aggregate", "upload_calls": "1", "upload_bytes": "64",
         "completed_requests": "2", "readback_calls": "1",
-        "rows": "64", "session_batch_size": "64", "actual_fused_requests": "1",
+        "rows": "64", "session_batch_size": "64", "actual_fused_requests": "1", "launches": "1",
     }
 
 
@@ -21,7 +21,8 @@ def events():
                        ("metal_write", 0), ("metal_write_wait", 0),
                        ("metal_write_flush", 0), ("client_sync_queue", 0),
                        ("client_sync_dispatch", 0), ("client_sync_await", 0),
-                       ("metal_sync", 0), ("client_read_queue", 0), ("server_read", 0)):
+                       ("metal_sync", 0), ("client_read_queue", 0), ("server_read", 0),
+                       ("metal_launch", 0), ("metal_kernel_load", 0)):
         result.append({"name": name, "start_ns": 10, "end_ns": 20, "bytes": size,
                        "thread": "ThreadId(7)"})
     return result

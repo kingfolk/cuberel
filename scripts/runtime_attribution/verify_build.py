@@ -14,11 +14,16 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
 def verify(prepared, stock_repo, stock_binary, probe_binary):
     identity = json.loads((prepared / "identity.json").read_text())
-    assert identity["runtime_revision"] == PIN and identity["harness_revision"] == BASE
-    assert source_digest(prepared / "cubecl") == identity["runtime_source_sha256"], "diagnostic runtime source changed"
-    assert source_digest(prepared / "cuberel") == identity["harness_source_sha256"], "diagnostic harness source changed"
+    require(identity["runtime_revision"] == PIN and identity["harness_revision"] == BASE, "unexpected source revisions")
+    require(source_digest(prepared / "cubecl") == identity["runtime_source_sha256"], "diagnostic runtime source changed")
+    require(source_digest(prepared / "cuberel") == identity["harness_source_sha256"], "diagnostic harness source changed")
     # The stock sources that execute the query must still be the fixed baseline.
     subprocess.run(["git", "-C", str(stock_repo), "diff", "--exit-code", BASE, "--",
                     "src", "examples", "Cargo.toml", "Cargo.lock"], check=True, stdout=subprocess.PIPE)
@@ -28,10 +33,10 @@ def verify(prepared, stock_repo, stock_binary, probe_binary):
         return {(p["name"], p["version"], p.get("source"), p.get("checksum")) for p in doc["package"]}
     original, diagnostic = packages(a), packages(b)
     changed_original, changed_diagnostic = original - diagnostic, diagnostic - original
-    assert len(changed_original) == len(changed_diagnostic) == 21, "unexpected package graph difference"
-    assert {(n,v,c) for n,v,s,c in changed_original} == {(n,v,c) for n,v,s,c in changed_diagnostic}
-    assert all(s == f"git+https://github.com/kingfolk/cubecl.git?rev={PIN}#{PIN}" for n,v,s,c in changed_original)
-    assert all(s is None and c is None for n,v,s,c in changed_diagnostic)
+    require(len(changed_original) == len(changed_diagnostic) == 21, "unexpected package graph difference")
+    require({(n,v,c) for n,v,s,c in changed_original} == {(n,v,c) for n,v,s,c in changed_diagnostic}, "package versions changed")
+    require(all(s == f"git+https://github.com/kingfolk/cubecl.git?rev={PIN}#{PIN}" for n,v,s,c in changed_original), "unexpected original sources")
+    require(all(s is None and c is None for n,v,s,c in changed_diagnostic), "unexpected replacement sources")
     identity["lock_verification"] = {
         "same_package_names_versions": True,
         "registry_versions_and_checksums_unchanged": True,

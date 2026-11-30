@@ -122,6 +122,8 @@ def prepare(repo, runtime_repo, out):
                     dst_ptr,''')
     edit(server, '''        // The claim check a read would have made, without the read; claims''', '''        let _sync = cubecl_common::diagnostic_trace::span("metal_sync", 0);
         // The claim check a read would have made, without the read; claims''')
+    edit(server, "        use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLResourceOptions};", '        let _launch = cubecl_common::diagnostic_trace::span("metal_launch", 0);\n        use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLResourceOptions};')
+    edit(server, "        let compiled = self.context.load(&*kernel, &id, &self.utilities.logger);", '        let load = cubecl_common::diagnostic_trace::span("metal_kernel_load", 0);\n        let compiled = self.context.load(&*kernel, &id, &self.utilities.logger);\n        drop(load);')
     stream = "crates/cubecl-metal/src/compute/stream.rs"
     edit(stream, '''    pub fn wait_sync(self) -> Result<(), ServerError> {
         let timeout_ms''', '''    pub fn wait_sync(self) -> Result<(), ServerError> {
