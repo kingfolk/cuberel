@@ -130,7 +130,7 @@ class OrderingAndSummaryTests(unittest.TestCase):
                       "allocation_calls": "4", "allocation_bytes": "80",
                       "completed_requests": "1", "output_rows": "10"}
             if variant == "cpu":
-                sample.update(upload_calls="0", upload_bytes="0", launches="0")
+                sample.update(upload_calls="0", upload_bytes="0", launches="0", completed_requests="")
             rows.append(sample)
         study.verify_matched_work(rows)
         rows[0]["output_rows"] = "11"

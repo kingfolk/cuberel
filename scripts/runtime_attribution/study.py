@@ -402,8 +402,9 @@ def verify_matched_work(rows):
     grouped = {}
     for row in rows:
         key = (row["case_id"], row["repeat"], row["sample"])
-        for column in columns:
-            _csv_counter(row, column)
+        if row["variant"] != "cpu":
+            for column in columns:
+                _csv_counter(row, column)
         _csv_counter(row, "output_rows")
         group = grouped.setdefault(key, {})
         if row["variant"] in group:
