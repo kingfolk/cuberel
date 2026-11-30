@@ -16,9 +16,16 @@ class CandidateComparisonTests(unittest.TestCase):
         first = comparison.order_for(1, False)
         second = comparison.order_for(2, False)
         self.assertEqual(first, expected)
-        self.assertEqual(second, expected[1:] + expected[:1])
+        self.assertEqual(second, ["baseline-off", "cpu", "candidate-off"])
         self.assertEqual(comparison.order_for(3, True),
                          ["candidate-off", "baseline-host", "candidate-host", "cpu", "baseline-off"])
+
+    def test_five_repeats_counterbalance_baseline_and_candidate_order(self):
+        orders = [comparison.order_for(repeat, True) for repeat in range(1, 6)]
+        for suffix in ("off", "host"):
+            baseline_first = sum(order.index("baseline-" + suffix) < order.index("candidate-" + suffix)
+                                 for order in orders)
+            self.assertEqual(baseline_first, 3)
 
     def test_workload_mismatch_is_rejected(self):
         rows = {"cpu": acceptance_tests.OutputValidationTests()._rows(backend="datafusion", mode=None),

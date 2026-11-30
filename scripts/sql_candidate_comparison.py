@@ -42,6 +42,8 @@ def order_for(repeat, include_host):
     labels = ["cpu", "baseline-off", "candidate-off"]
     if include_host:
         labels += ["baseline-host", "candidate-host"]
+    if repeat % 2 == 0:
+        labels.reverse()
     offset = (repeat - 1) % len(labels)
     return labels[offset:] + labels[:offset]
 

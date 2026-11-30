@@ -42,7 +42,9 @@ Do not alter fixtures or discard unfavorable cases after seeing results.
 
 Five fresh-process repeats and thirty warm queries plus first per process.
 Rotate five variants: DataFusion CPU reference, baseline Metal Off, candidate
-Metal Off, baseline Metal Host and candidate Metal Host. All runs are sequential
+Metal Off, baseline Metal Host and candidate Metal Host. Reverse the order on even
+repeats before rotating, so baseline comes first in three repeats and candidate
+comes first in two for both modes. All runs are sequential
 and follow completion of every build/test; no competing agent device work.
 OS/driver caches are not cleared. This is 125 processes / 3,875 samples.
 
