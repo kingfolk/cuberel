@@ -51,8 +51,14 @@ Matched variants must retain upload/read calls and bytes, allocations, launch
 counts, completed requests, and result counts. Trace clone1/clone2/write-copy
 counts and bytes must match actual input upload counts and payloads.
 
-- `client_clone1`, `client_clone2`: the two existing client host copies, with
-  input byte counts. `client_layout` is layout policy/handle creation.
+- `client_clone1`: the first explicit `slice.to_vec`. `client_clone2`: the
+  second explicit `data.to_vec` plus `Bytes::from_bytes_vec`, including its
+  aligned allocation/copy. Their byte counters are payload per call, not a
+  physical memory-traffic measurement. `Vec<u8>` has reported alignment 1;
+  this pinned `Bytes` constructor enforces `align_of::<u128>()` by allocating
+  and copying when the reported alignment is smaller. Thus the second scope
+  contains another source-level payload copy; it is not pure memcpy timing.
+  `client_layout` is layout policy/handle creation.
 - `client_create_enqueue`: submission call; `client_create_queue`: elapsed
   from just before submission to entry on the server thread. These overlap.
 - `server_create_task`: initialization plus write on the server thread.
@@ -126,3 +132,6 @@ checksum tuples before trusting the build; do not accept a resolver upgrade.
 `prepare.py` emits the exact runtime/harness patches and recipe identity for
 review and archiving. The normal product sources and pinned Cargo dependency
 are untouched. No performance improvement is asserted by adding these tools.
+
+The [2026-11-29 measured baseline](../../docs/benchmarks/sql-runtime-attribution.md)
+records all variants, perturbation, exact work and the remaining mixed intervals.

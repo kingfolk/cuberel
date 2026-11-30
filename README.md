@@ -352,3 +352,4 @@ and [the reproducible M2 acceptance report](docs/benchmarks/milestone-03-accepta
 The [detailed SQL profiler](docs/sql-detailed-profiling.md) separates host encoding, runtime calls and explicit device-window diagnostics.
 
 See the [profiling attribution and overhead report](docs/benchmarks/sql-profile-attribution.md) for measured host components, device spans and limitations.
+The [pinned runtime baseline](docs/benchmarks/sql-runtime-attribution.md) records repeated stock CPU/Metal comparisons, input-copy and completion attribution, and raw per-query evidence.

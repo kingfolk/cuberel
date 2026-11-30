@@ -1,0 +1,45 @@
+{
+  "output_path": "/private/tmp/cuberel-runtime-attribution-2026-11-29",
+  "build_identity_sha256": "8754426654a22e7a7451e7027813479b6c82098dc8389c19e318886233fb9158",
+  "study_sha256": "ff5edcb59af776279206033e73b811a5eaf7856ceaa5779896afe421a241c6a3",
+  "acceptance_runner_sha256": "94bb898d557279d5cefd90b5a28c11e28208dd2da0b537b5d7662edc9065fe29",
+  "protocol_git_revision": "b9f59860035edd56be030ea68f7c19efbd27e82c",
+  "protocol_git_status": "",
+  "created_utc": "2026-11-30T02:00:46.924853+00:00",
+  "command": [
+    "scripts/runtime_attribution/study.py",
+    "--stock",
+    "/private/tmp/cuberel-runtime-stock-binary",
+    "--probe",
+    "/private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance",
+    "--build-identity",
+    "/private/tmp/cuberel-runtime-probe-final2/verified-build.json",
+    "--manifest",
+    "benchmarks/sql-runtime-attribution.json",
+    "--out",
+    "/private/tmp/cuberel-runtime-attribution-2026-11-29",
+    "--repeats",
+    "5",
+    "--warm",
+    "30"
+  ],
+  "platform": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "python": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 17.0.0 (clang-1700.6.4.2)]",
+  "warm_samples": 30,
+  "repeats": 5,
+  "manifest_sha256": "d000598ef1068c3a9a65082c1daf23cc8a6b817de3580d41080ca4dab599d2ba",
+  "manifest_description": "Predeclared pinned Metal runtime attribution: 5 fresh-process repeats, 30 warm samples, sequential rotated stock CPU/Metal Off/Host and diagnostic Host disabled/enabled. Fixed batch-count and NULL controls; no optimization or dependency upgrade.",
+  "binaries": {
+    "stock": {
+      "path": "/private/tmp/cuberel-runtime-stock-binary",
+      "sha256": "f4e8b8ae654a3c505fac074619a4adf6903fc559c9e5e04e5dab8a43594b1c92"
+    },
+    "probe": {
+      "path": "/private/tmp/cuberel-runtime-stock/release/examples/sql_acceptance",
+      "sha256": "c58b37332cf9ffdc1fe9c81cf7ef397b9979a699dbf0678d2adedd9b0928b04f"
+    }
+  },
+  "environment_inherited": {},
+  "environment_capture": "safe runtime settings only; credentials and unrelated environment values are omitted",
+  "note": "Sequential fresh processes; latency is diagnostic; OS and driver caches are not cleared."
+}
