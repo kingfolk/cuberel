@@ -562,7 +562,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, profiling={:?}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, profiling={:?}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -571,6 +571,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.resources.limits(),
             self.engine.batch_policy,
             self.engine.executor.aggregate_readback_mode(),
+            self.engine.executor.input_upload_mode(),
             self.engine.profiling_mode
         )
     }
@@ -781,6 +782,15 @@ mod tests {
 
     #[cfg(any(feature = "cpu", feature = "metal"))]
     async fn waiting_cancel(executor: crate::Executor) {
+        for mode in [
+            crate::InputUploadMode::Separate,
+            crate::InputUploadMode::Batched,
+        ] {
+            waiting_cancel_mode(executor.clone().with_input_upload_mode(mode)).await;
+        }
+    }
+    #[cfg(any(feature = "cpu", feature = "metal"))]
+    async fn waiting_cancel_mode(executor: crate::Executor) {
         use arrow_array::{Int32Array, RecordBatch};
         use arrow_schema::{DataType, Field, Schema};
         use datafusion::{

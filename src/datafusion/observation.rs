@@ -73,6 +73,7 @@ impl Observation {
             "request_errors",
             "observed_upload_calls",
             "observed_upload_bytes",
+            "observed_upload_buffers",
             "observed_readback_calls",
             "observed_readback_buffers",
             "observed_readback_bytes",
@@ -191,6 +192,7 @@ impl Observation {
             profile: crate::profiling::Scope::new(self.profiling_mode),
             stats: executor.stats(),
             read_buffers: executor.readback_buffers(),
+            upload_buffers: executor.upload_buffers(),
             defines: executor.define_count(),
             start: Instant::now(),
         }
@@ -213,6 +215,7 @@ pub(crate) struct WorkerObservation {
     profile: crate::profiling::Scope,
     stats: ExecutionStats,
     read_buffers: u64,
+    upload_buffers: u64,
     defines: usize,
     start: Instant,
 }
@@ -261,6 +264,12 @@ impl Drop for WorkerObservation {
         ] {
             self.observer.add(name, new.saturating_sub(old));
         }
+        self.observer.add(
+            "observed_upload_buffers",
+            self.executor
+                .upload_buffers()
+                .saturating_sub(self.upload_buffers),
+        );
         self.observer.add(
             "observed_readback_buffers",
             self.executor

@@ -243,3 +243,29 @@ fn measurement_profiling_flags_are_explicit_and_checked() {
         assert!(limits::shared_limits(&flags(&invalid)).is_err());
     }
 }
+
+#[test]
+fn input_upload_cli_modes_are_explicit_and_checked() {
+    use cuberel::InputUploadMode;
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        limits::input_upload_mode(&[]).unwrap(),
+        InputUploadMode::Separate
+    );
+    for (value, expected) in [
+        ("separate", InputUploadMode::Separate),
+        ("batched", InputUploadMode::Batched),
+    ] {
+        assert_eq!(
+            limits::input_upload_mode(&args(&["--input-upload", value])).unwrap(),
+            expected
+        );
+    }
+    for values in [
+        vec!["--input-upload"],
+        vec!["--input-upload", "auto"],
+        vec!["--input-upload", "batched", "--input-upload", "separate"],
+    ] {
+        assert!(limits::input_upload_mode(&args(&values)).is_err());
+    }
+}

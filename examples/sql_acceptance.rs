@@ -4,7 +4,7 @@ mod limits;
 #[path = "support/sql_acceptance.rs"]
 mod support;
 use cuberel::{
-    AggregateReadbackMode, ExecutionStats, Executor,
+    AggregateReadbackMode, ExecutionStats, Executor, InputUploadMode,
     datafusion::{
         AdapterOptions, CubeAggregateExec, CubeExec, ProfilingMode, SharedResources, register,
     },
@@ -269,10 +269,12 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
+    let input_upload_mode = limits::input_upload_mode(flags)?;
+    let input_upload_requested = flags.iter().any(|flag| flag == "--input-upload");
     let backend = &args[0];
     let path = &args[1];
     let workload = Workload::parse(&args[2])?;
@@ -281,6 +283,9 @@ async fn main() -> Result<()> {
     }
     if path == "dsl" && !flags.is_empty() {
         return Err("measurement flags apply only to SQL; DSL has no shared controller".into());
+    }
+    if input_upload_requested && (path != "sql" || backend == "datafusion") {
+        return Err("input-upload requires a SQL device backend".into());
     }
     if profiling_mode != ProfilingMode::Off && (path != "sql" || backend == "datafusion") {
         return Err("profiling requires a SQL device backend".into());
@@ -326,18 +331,22 @@ async fn main() -> Result<()> {
     let f = Fixture::new(case)?;
     let expected = f.expected(workload)?;
     let start = Instant::now();
-    let e = executor(backend)?.map(|executor| match requested_readback_mode {
-        Some(mode) => executor.with_aggregate_readback_mode(mode),
-        None => executor,
+    let e = executor(backend)?.map(|executor| {
+        let executor = executor.with_input_upload_mode(input_upload_mode);
+        match requested_readback_mode {
+            Some(mode) => executor.with_aggregate_readback_mode(mode),
+            None => executor,
+        }
     });
     let init_ms = ms(start);
     let sql = workload.sql(case.pass);
     eprintln!("sql={sql}\ncase={case:?}\nbackend={backend} path={path} init_ms={init_ms:.6}");
     println!(
-        "backend,path,workload,rows,pass_percent,null_percent,batches,partitions,session_batch_size,phase,sample,init_ms,prepare_ms,execute_ms,total_ms,output_rows,upload_calls,upload_bytes,readback_calls,readback_bytes,launches,count_reads,allocation_calls,allocation_bytes,define_calls,queue_wait_ns,adapter_prepare_ns,execute_export_ns,worker_ns,peak_device_bytes,peak_host_bytes,max_request_device_bytes,input_batches,completed_requests,actual_fused_requests,actual_unfused_requests,arrow_adapt_ns,resource_preflight_ns,upload_submit_ns,complete_export_ns,aggregate_readback_mode,readback_buffers,shared_host_limit_bytes,shared_device_limit_bytes,peak_requests,profiling_mode,profile_validity_expand_ns,profile_validity_expand_bytes,profile_value_encode_ns,profile_value_encode_bytes,profile_validity_encode_ns,profile_validity_encode_bytes,profile_runtime_upload_ns,profile_runtime_allocate_ns,profile_pipeline_prepare_ns,profile_pipeline_submit_ns,profile_completion_sync_ns,profile_readback_api_ns,profile_scalar_decode_ns,profile_arrow_export_ns,profile_device_window_ns,profile_device_windows,profile_device_unavailable,profile_device_failed,profile_device_boundary_ns,profile_graph_aggregate_partial,profile_graph_aggregate_merge,profile_graph_other_kernels,profile_global_merge_ns,profile_global_output_ns"
+        "backend,path,workload,rows,pass_percent,null_percent,batches,partitions,session_batch_size,phase,sample,init_ms,prepare_ms,execute_ms,total_ms,output_rows,upload_calls,upload_bytes,readback_calls,readback_bytes,launches,count_reads,allocation_calls,allocation_bytes,define_calls,queue_wait_ns,adapter_prepare_ns,execute_export_ns,worker_ns,peak_device_bytes,peak_host_bytes,max_request_device_bytes,input_batches,completed_requests,actual_fused_requests,actual_unfused_requests,arrow_adapt_ns,resource_preflight_ns,upload_submit_ns,complete_export_ns,aggregate_readback_mode,readback_buffers,shared_host_limit_bytes,shared_device_limit_bytes,peak_requests,profiling_mode,profile_validity_expand_ns,profile_validity_expand_bytes,profile_value_encode_ns,profile_value_encode_bytes,profile_validity_encode_ns,profile_validity_encode_bytes,profile_runtime_upload_ns,profile_runtime_allocate_ns,profile_pipeline_prepare_ns,profile_pipeline_submit_ns,profile_completion_sync_ns,profile_readback_api_ns,profile_scalar_decode_ns,profile_arrow_export_ns,profile_device_window_ns,profile_device_windows,profile_device_unavailable,profile_device_failed,profile_device_boundary_ns,profile_graph_aggregate_partial,profile_graph_aggregate_merge,profile_graph_other_kernels,profile_global_merge_ns,profile_global_output_ns,input_upload_mode,upload_buffers"
     );
     for sample in 0..=samples {
         let before = e.as_ref().map(Executor::stats).unwrap_or_default();
+        let upload_buffers_before = e.as_ref().map(Executor::upload_buffers).unwrap_or_default();
         let readback_buffers_before = e
             .as_ref()
             .map(Executor::readback_buffers)
@@ -388,6 +397,9 @@ async fn main() -> Result<()> {
             (out, plan.schema(), p, x, Some(resources), Some(plan), peak)
         };
         let stats = delta(before, e.as_ref().map(Executor::stats).unwrap_or_default());
+        let upload_buffers = e
+            .as_ref()
+            .map(|executor| executor.upload_buffers() - upload_buffers_before);
         let readback_buffers = e
             .as_ref()
             .map(|executor| executor.readback_buffers() - readback_buffers_before);
@@ -398,6 +410,10 @@ async fn main() -> Result<()> {
             for (name, value) in [
                 ("observed_upload_calls", stats.upload_calls),
                 ("observed_upload_bytes", stats.upload_bytes),
+                (
+                    "observed_upload_buffers",
+                    upload_buffers.unwrap_or_default(),
+                ),
                 ("observed_readback_calls", stats.readback_calls),
                 ("observed_count_reads", stats.count_readbacks),
                 ("observed_alloc_calls", stats.allocation_calls),
@@ -410,6 +426,11 @@ async fn main() -> Result<()> {
                 }
             }
             if cube_nodes(plan) > 0 {
+                let observed = optional_metric(plan, "observed_upload_buffers")
+                    .ok_or("missing metric: observed_upload_buffers")?;
+                if observed as u64 != upload_buffers.unwrap_or_default() {
+                    return Err("metric mismatch: observed_upload_buffers".into());
+                }
                 let observed = optional_metric(plan, "observed_readback_buffers")
                     .ok_or("missing metric: observed_readback_buffers")?;
                 if observed as u64 != readback_buffers.unwrap_or_default() {
@@ -608,6 +629,17 @@ async fn main() -> Result<()> {
             if let Some(value) = value {
                 csv_row.push_str(&value);
             }
+        }
+        csv_row.push(',');
+        if let Some(executor) = &e {
+            csv_row.push_str(match executor.input_upload_mode() {
+                InputUploadMode::Separate => "separate",
+                InputUploadMode::Batched => "batched",
+            });
+        }
+        csv_row.push(',');
+        if let Some(value) = upload_buffers {
+            csv_row.push_str(&value.to_string());
         }
         println!("{csv_row}");
     }
