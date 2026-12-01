@@ -49,3 +49,19 @@ cannot be summed or subtracted into a predicted complete-query saving. The
 hypothesis is reduced expansion cost with a query benefit for nullable inputs;
 no fixed speedup or CPU win is assumed. The no-NULL case is a noise/control
 observation, not a mechanism speedup. Report remaining CPU gaps honestly.
+
+
+## Single no-NULL follow-up, declared after the formal matrix
+
+The formal matrix observed a +3.1% median paired Off increase in the no-NULL
+control (four of five pairs slower; range -2.8% to +6.5%), although expansion is
+skipped in both binaries. Keep that result unchanged. Run exactly one separate
+five-repeat, thirty-warm comparison of the same control and immutable binaries,
+with all five variants and the same order, caps and validation. The follow-up
+manifest is `benchmarks/sql-bitmap-validity-no-null-followup.json`. Record it
+separately (25 processes / 775 samples), regardless of its outcome. This probes
+repeatability; it does not prove a cause or replace the formal control. No
+further rerun will be used to seek a favorable control result.
+
+The [measured report and raw evidence](benchmarks/sql-bitmap-validity.md) retain
+the formal matrix and the single follow-up independently.
