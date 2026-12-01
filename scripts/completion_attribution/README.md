@@ -104,3 +104,6 @@ After relocation use the frozen archive's scripts:
 No original binaries are required for offline validation. An invalid native
 record prevents COMPLETE, even if host traces and SQL results pass. Script
 hashes bind the reused host validator, native parser and work-counter contract.
+
+The [measured report and raw evidence](../../docs/benchmarks/sql-completion-attribution.md)
+record all four cases and matched perturbation controls.
