@@ -8,7 +8,7 @@ use crate::{
     completion::{ExitContext, check_all, synchronize},
 };
 use cubecl::prelude::Client;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Auto falls back to the device reference plan when fusion cannot preserve
 /// semantics or fit the device. Required reports that condition before launch.
@@ -111,6 +111,7 @@ impl StageGraph {
 #[derive(Clone)]
 pub struct DevicePipeline {
     client: Client,
+    source: Arc<crate::backing::BatchSource>,
     rows: u32,
     selection: Option<DeviceSelection>,
     dense: Option<DeviceResult>,
@@ -154,13 +155,7 @@ impl DevicePipeline {
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.
     pub fn residency_bytes(&self) -> u64 {
-        let mut unique = std::collections::HashMap::new();
-        for h in self.handles() {
-            unique
-                .entry(h.memory.clone().binding().id())
-                .or_insert(h.size_in_used());
-        }
-        unique.values().sum()
+        self.source.allocations(self.handles()).values().sum()
     }
     fn finish(&self) -> Result<(u32, u32), ExecutionError> {
         let handles = self.handles();
@@ -548,6 +543,7 @@ impl Executor {
         debug_assert_eq!(estimate.stages, graph.stages.len() as u64);
         Ok(DevicePipeline {
             client: self.client.clone(),
+            source: batch.source.clone(),
             rows: batch.row_count(),
             selection,
             dense,

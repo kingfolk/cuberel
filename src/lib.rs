@@ -47,6 +47,7 @@ pub mod abi;
 pub mod cubecl_abi;
 
 mod aggregate;
+mod backing;
 mod budget;
 mod completion;
 mod emitter;

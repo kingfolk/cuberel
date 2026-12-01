@@ -1,6 +1,6 @@
 //! Stable row selection with an explicit device-to-host completion boundary.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::completion::{ExitContext, synchronize};
 use cubecl::{prelude::Client, server::Handle};
@@ -61,7 +61,7 @@ pub struct DeviceSelection {
     client: Client,
     counters: Arc<ExecutionCounters>,
     capacity: u32,
-    source: Arc<()>,
+    source: Arc<crate::backing::BatchSource>,
     indices: Option<Handle>,
     // Current outputs and independent completion witnesses. Queued bindings and
     // ordered backend resources protect temporary use after our references drop.
@@ -121,11 +121,8 @@ impl DeviceSelection {
     }
     /// Inspect Cuberel-owned residency without synchronizing or reading device data.
     pub fn residency(&self) -> SelectionResidency {
-        let id = |h: &Handle| h.memory.clone().binding().id();
-        let mut unique = HashMap::new();
-        for h in self.handles() {
-            unique.entry(id(&h)).or_insert(h.size_in_used());
-        }
+        let id = |h: &Handle| h.memory.clone().binding().id().value;
+        let mut unique = self.source.allocations(self.handles());
         let mut take = |h: &Handle| unique.remove(&id(h)).unwrap_or(0);
         let indices_bytes = self.indices.as_ref().map_or(0, &mut take);
         let count_bytes = self
@@ -221,21 +218,16 @@ fn completion_predicate(
         .values
         .iter()
         .chain(&predicate.validity)
-        .map(|h| h.memory.clone().binding().id())
+        .map(crate::backing::view_key)
         .collect();
     if let Some(selected) = selected {
-        retired.extend(
-            selected
-                .indices
-                .iter()
-                .map(|h| h.memory.clone().binding().id()),
-        );
+        retired.extend(selected.indices.iter().map(crate::backing::view_key));
         retired.extend(
             selected
                 .checks
                 .last()
                 .and_then(|c| c.count.as_ref())
-                .map(|h| h.memory.clone().binding().id()),
+                .map(crate::backing::view_key),
         );
     }
     #[cfg(all(
@@ -245,7 +237,7 @@ fn completion_predicate(
     retirement_tests::validity(predicate.validity.as_ref());
     predicate
         .retained
-        .retain(|h| !retired.contains(&h.memory.clone().binding().id()));
+        .retain(|h| !retired.contains(&crate::backing::view_key(h)));
     predicate.values = None;
     predicate.validity = None;
     predicate
@@ -280,7 +272,7 @@ impl Executor {
         let predicate = self
             .without_budget()
             .submit_expression(program, batch, parameters)?;
-        self.selection_from_predicate(plan, predicate, Arc::new(()))
+        self.selection_from_predicate(plan, predicate, Arc::default())
     }
 
     /// Select from an existing immutable snapshot without uploading columns or
@@ -308,7 +300,7 @@ impl Executor {
         &self,
         plan: SelectionPlan,
         predicate: SubmittedExpression,
-        source: Arc<()>,
+        source: Arc<crate::backing::BatchSource>,
     ) -> Result<DeviceSelection, ExecutionError> {
         // The expression emitter canonicalizes invalid Bool payload to false,
         // so its value plane is already exactly the WHERE mask.
@@ -394,11 +386,11 @@ impl Executor {
                 s.retained
                     .iter()
                     .filter(|h| {
-                        let id = h.memory.clone().binding().id();
+                        let key = crate::backing::view_key(h);
                         !s.indices
                             .iter()
                             .chain(s.checks.last().and_then(|c| c.count.as_ref()))
-                            .any(|output| output.memory.clone().binding().id() == id)
+                            .any(|output| crate::backing::view_key(output) == key)
                     })
                     .cloned()
                     .collect()
@@ -415,7 +407,7 @@ impl Executor {
             client: self.client.clone(),
             counters: self.counters.clone(),
             capacity: plan.rows,
-            source: Arc::new(()),
+            source: Arc::default(),
             indices: None,
             retained: Vec::new(),
             checks: Arc::new(Vec::new()),
