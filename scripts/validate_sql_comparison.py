@@ -32,7 +32,8 @@ def verify(out):
     raw, manifest = acceptance.load_manifest(out / "workload-manifest.json")
     if hashlib.sha256(raw).hexdigest() != meta["manifest_sha256"]:
         raise ValueError("manifest hash mismatch")
-    if meta["baseline"]["sha256"] != meta["baseline_build_identity"]["binaries"]["stock"]["sha256"]:
+    key = meta.get("baseline_identity_key", "stock")
+    if meta["baseline"]["sha256"] != meta["baseline_build_identity"]["binaries"][key]["sha256"]:
         raise ValueError("baseline identity mismatch")
     for name in ("baseline", "candidate"):
         digest = meta[name]["sha256"]
