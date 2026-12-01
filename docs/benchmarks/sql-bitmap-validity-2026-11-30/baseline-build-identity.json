@@ -1,0 +1,16 @@
+{
+  "candidate_revision": "fe02db3a6ff21a2792adbdfd91f20229f7a22f4b",
+  "binaries": {
+    "baseline": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-runtime-2026-11-29/stock-sql-acceptance",
+      "sha256": "f4e8b8ae654a3c505fac074619a4adf6903fc559c9e5e04e5dab8a43594b1c92"
+    },
+    "candidate": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-owned-input-2026-11-29/candidate-sql-acceptance",
+      "sha256": "112bc034e793de8bed85550fa19d20544bb9519a402533fca736306ae0a87dd3"
+    }
+  },
+  "build_command": "cargo build --locked --release --all-features --example sql_acceptance --target-dir /private/tmp/cuberel-runtime-stock",
+  "cargo_lock_sha256": "ec320e17d2d7fd62b2532fbc005f5d5fa80bd4e6d42329e72f748949011f0b49",
+  "full_release_tests_passed": 185
+}

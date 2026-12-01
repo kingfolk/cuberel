@@ -1,0 +1,24 @@
+{
+  "relocated_archive_files_verified": 647,
+  "after_regeneration_hashes_unchanged": true,
+  "formal_samples": 3875,
+  "followup_samples": 775,
+  "negative_checks": {
+    "baseline-key": {
+      "rejected": true,
+      "diagnostic": "KeyError: 'stock'"
+    },
+    "exit-status": {
+      "rejected": true,
+      "diagnostic": "ValueError: failed process: batch64k-baseline-off-repeat4"
+    },
+    "command": {
+      "rejected": true,
+      "diagnostic": "ValueError: command mismatch: no-null-baseline-off-repeat3"
+    },
+    "table": {
+      "rejected": true,
+      "diagnostic": "ValueError: table statistics differ from regenerated values"
+    }
+  }
+}

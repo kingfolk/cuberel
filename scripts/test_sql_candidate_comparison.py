@@ -92,5 +92,27 @@ class CandidateComparisonTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
+    def test_explicit_baseline_key_cannot_fall_back_to_stock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline, candidate = root / "baseline", root / "candidate"
+            baseline.write_bytes(b"owned-input")
+            candidate.write_bytes(b"bitmap")
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({"binaries": {
+                "stock": {"sha256": comparison.sha256(baseline)},
+                "candidate": {"sha256": "0" * 64}}}))
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"version": 1, "description": "test", "cases": [
+                acceptance_tests.valid_case(batch_sizes=[8192], readback_modes=["batched"])]}))
+            for key in ("candidate", "missing"):
+                output = root / ("output-" + key)
+                with self.subTest(key=key), self.assertRaises(SystemExit):
+                    comparison.main(["--baseline", str(baseline), "--candidate", str(candidate),
+                                     "--baseline-identity", str(identity), "--baseline-key", key,
+                                     "--manifest", str(manifest), "--out", str(output)])
+                self.assertFalse(output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

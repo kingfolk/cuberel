@@ -135,7 +135,7 @@ impl<'a> ArrowBatch<'a> {
                     .into());
                 }
                 // values() already incorporates the ScalarBuffer's slice offset.
-                // is_valid(i) independently honors the NullBuffer's bit offset.
+                // BitChunks independently honors the NullBuffer's bit offset.
                 // Never apply Array::offset() a second time to either view.
                 let validity = (array.null_count() != 0).then(|| {
                     let _profile =
@@ -144,9 +144,7 @@ impl<'a> ArrowBatch<'a> {
                         crate::profiling::Metric::ValidityExpandBytes,
                         row_count as u64 * 4,
                     );
-                    (0..row_count)
-                        .map(|i| u32::from(array.is_valid(i)))
-                        .collect()
+                    expand_validity(array.nulls().expect("nonzero null count"))
                 });
                 selected.push(ArrowColumn {
                     name: slot.name().into(),
@@ -184,6 +182,20 @@ impl<'a> ArrowBatch<'a> {
         }
         Ok(batch)
     }
+}
+
+// Read each logical 64-bit bitmap block once. Arrow handles arbitrary bit
+// offsets and masks the tail; values and validity never share an offset. Keep
+// the dense U32 device ABI and allocate only the final validity plane.
+fn expand_validity(nulls: &NullBuffer) -> Vec<u32> {
+    let chunks = nulls.inner().bit_chunks();
+    let mut validity = Vec::with_capacity(nulls.len());
+    for bits in chunks.iter() {
+        validity.extend((0..64).map(|bit| ((bits >> bit) & 1) as u32));
+    }
+    let tail = chunks.remainder_bits();
+    validity.extend((0..chunks.remainder_len()).map(|bit| ((tail >> bit) & 1) as u32));
+    validity
 }
 
 impl Executor {

@@ -357,3 +357,7 @@ The [pinned runtime baseline](docs/benchmarks/sql-runtime-attribution.md) record
 
 The [owned-input evaluation](docs/benchmarks/sql-owned-input.md) measures the
 first input-copy optimization against immutable baseline binaries.
+
+The [bitmap expansion evaluation](docs/benchmarks/sql-bitmap-validity.md) measures
+the next nullable-input improvement against the owned-input baseline, preserving
+the no-NULL control, its independent follow-up and the remaining CPU gap.

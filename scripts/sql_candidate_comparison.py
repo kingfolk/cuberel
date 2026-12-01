@@ -153,6 +153,7 @@ def _metadata(args, manifest_bytes, identity, baseline, candidate):
         "baseline": {"path": str(baseline), "sha256": sha256(baseline)},
         "candidate": {"path": str(candidate), "sha256": sha256(candidate)},
         "baseline_build_identity": identity,
+        "baseline_identity_key": args.baseline_key,
         "safe_environment": {key: os.environ[key] for key in SAFE_ENV if key in os.environ},
         "repeats": args.repeats, "warm_samples": args.warm,
         "include_host": args.include_host,
@@ -165,6 +166,8 @@ def main(argv=None):
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--baseline-identity", required=True, type=Path)
+    parser.add_argument("--baseline-key", default="stock",
+                        help="named binary in baseline identity (default: stock)")
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--repeats", type=acceptance.positive_int, default=5)
@@ -181,11 +184,11 @@ def main(argv=None):
             parser.error("each comparison case must have one batch size and batched readback")
     identity = json.loads(args.baseline_identity.read_text())
     try:
-        expected = identity["binaries"]["stock"]["sha256"]
+        expected = identity["binaries"][args.baseline_key]["sha256"]
     except (KeyError, TypeError) as error:
-        parser.error(f"baseline identity lacks binaries.stock.sha256: {error}")
+        parser.error(f"baseline identity lacks binaries.{args.baseline_key}.sha256: {error}")
     if binary_hashes["baseline"] != expected:
-        parser.error("baseline SHA-256 does not match baseline identity binaries.stock.sha256")
+        parser.error(f"baseline SHA-256 does not match baseline identity binaries.{args.baseline_key}.sha256")
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "baseline-build-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     metadata = _metadata(args, raw_manifest, identity, baseline, candidate)
