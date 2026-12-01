@@ -1,0 +1,74 @@
+[
+  {
+    "repeat": 0,
+    "workload": "project",
+    "mode": "datafusion",
+    "p50_ms": 0.54275
+  },
+  {
+    "repeat": 0,
+    "workload": "project",
+    "mode": "metal",
+    "p50_ms": 1.850584
+  },
+  {
+    "repeat": 0,
+    "workload": "mixed",
+    "mode": "datafusion",
+    "p50_ms": 0.890541
+  },
+  {
+    "repeat": 0,
+    "workload": "mixed",
+    "mode": "metal",
+    "p50_ms": 2.369166
+  },
+  {
+    "repeat": 1,
+    "workload": "project",
+    "mode": "metal",
+    "p50_ms": 1.796791
+  },
+  {
+    "repeat": 1,
+    "workload": "project",
+    "mode": "datafusion",
+    "p50_ms": 0.538458
+  },
+  {
+    "repeat": 1,
+    "workload": "mixed",
+    "mode": "metal",
+    "p50_ms": 2.686625
+  },
+  {
+    "repeat": 1,
+    "workload": "mixed",
+    "mode": "datafusion",
+    "p50_ms": 0.980709
+  },
+  {
+    "repeat": 2,
+    "workload": "project",
+    "mode": "datafusion",
+    "p50_ms": 0.621792
+  },
+  {
+    "repeat": 2,
+    "workload": "project",
+    "mode": "metal",
+    "p50_ms": 1.782125
+  },
+  {
+    "repeat": 2,
+    "workload": "mixed",
+    "mode": "datafusion",
+    "p50_ms": 0.904251
+  },
+  {
+    "repeat": 2,
+    "workload": "mixed",
+    "mode": "metal",
+    "p50_ms": 2.346416
+  }
+]

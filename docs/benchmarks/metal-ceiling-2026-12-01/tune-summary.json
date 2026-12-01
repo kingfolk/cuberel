@@ -1,0 +1,282 @@
+[
+  {
+    "rows": 1048576,
+    "groups": 128,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.642375,
+    "gpu_ms": 0.155250076
+  },
+  {
+    "rows": 1048576,
+    "groups": 128,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.770084,
+    "gpu_ms": 0.179583672
+  },
+  {
+    "rows": 1048576,
+    "groups": 128,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.472875,
+    "gpu_ms": 0.20004157
+  },
+  {
+    "rows": 1048576,
+    "groups": 128,
+    "mode": "dense_resident",
+    "wall_ms": 0.681,
+    "gpu_ms": 0.39479183
+  },
+  {
+    "rows": 1048576,
+    "groups": 256,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.678333,
+    "gpu_ms": 0.160708558
+  },
+  {
+    "rows": 1048576,
+    "groups": 256,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.7575,
+    "gpu_ms": 0.19045826
+  },
+  {
+    "rows": 1048576,
+    "groups": 256,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.485417,
+    "gpu_ms": 0.209625345
+  },
+  {
+    "rows": 1048576,
+    "groups": 256,
+    "mode": "dense_resident",
+    "wall_ms": 0.735584,
+    "gpu_ms": 0.44254167
+  },
+  {
+    "rows": 1048576,
+    "groups": 32,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.719417,
+    "gpu_ms": 0.214541797
+  },
+  {
+    "rows": 1048576,
+    "groups": 32,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.800375,
+    "gpu_ms": 0.226958189
+  },
+  {
+    "rows": 1048576,
+    "groups": 32,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.501208,
+    "gpu_ms": 0.218041707
+  },
+  {
+    "rows": 1048576,
+    "groups": 32,
+    "mode": "dense_resident",
+    "wall_ms": 0.719875,
+    "gpu_ms": 0.424999744
+  },
+  {
+    "rows": 1048576,
+    "groups": 512,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.559208,
+    "gpu_ms": 0.152833294
+  },
+  {
+    "rows": 1048576,
+    "groups": 512,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.642875,
+    "gpu_ms": 0.169416424
+  },
+  {
+    "rows": 1048576,
+    "groups": 512,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.464083,
+    "gpu_ms": 0.242625363
+  },
+  {
+    "rows": 1048576,
+    "groups": 512,
+    "mode": "dense_resident",
+    "wall_ms": 0.622709,
+    "gpu_ms": 0.391125213
+  },
+  {
+    "rows": 1048576,
+    "groups": 64,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.66325,
+    "gpu_ms": 0.140124932
+  },
+  {
+    "rows": 1048576,
+    "groups": 64,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.767459,
+    "gpu_ms": 0.182125252
+  },
+  {
+    "rows": 1048576,
+    "groups": 64,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.46075,
+    "gpu_ms": 0.178124756
+  },
+  {
+    "rows": 1048576,
+    "groups": 64,
+    "mode": "dense_resident",
+    "wall_ms": 0.707,
+    "gpu_ms": 0.427958556
+  },
+  {
+    "rows": 8388608,
+    "groups": 128,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.395333,
+    "gpu_ms": 1.653208397
+  },
+  {
+    "rows": 8388608,
+    "groups": 128,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.284084,
+    "gpu_ms": 1.627750229
+  },
+  {
+    "rows": 8388608,
+    "groups": 128,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.443625,
+    "gpu_ms": 1.929999795
+  },
+  {
+    "rows": 8388608,
+    "groups": 128,
+    "mode": "dense_resident",
+    "wall_ms": 2.958209,
+    "gpu_ms": 2.402875107
+  },
+  {
+    "rows": 8388608,
+    "groups": 256,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.281959,
+    "gpu_ms": 1.571124885
+  },
+  {
+    "rows": 8388608,
+    "groups": 256,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.031125,
+    "gpu_ms": 1.430499833
+  },
+  {
+    "rows": 8388608,
+    "groups": 256,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.537083,
+    "gpu_ms": 1.981083304
+  },
+  {
+    "rows": 8388608,
+    "groups": 256,
+    "mode": "dense_resident",
+    "wall_ms": 3.552709,
+    "gpu_ms": 2.993375063
+  },
+  {
+    "rows": 8388608,
+    "groups": 32,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.365042,
+    "gpu_ms": 1.729458105
+  },
+  {
+    "rows": 8388608,
+    "groups": 32,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.284542,
+    "gpu_ms": 1.732625067
+  },
+  {
+    "rows": 8388608,
+    "groups": 32,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.421291,
+    "gpu_ms": 1.969375182
+  },
+  {
+    "rows": 8388608,
+    "groups": 32,
+    "mode": "dense_resident",
+    "wall_ms": 2.803292,
+    "gpu_ms": 2.335666679
+  },
+  {
+    "rows": 8388608,
+    "groups": 512,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.283375,
+    "gpu_ms": 1.571374945
+  },
+  {
+    "rows": 8388608,
+    "groups": 512,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.200541,
+    "gpu_ms": 1.522250008
+  },
+  {
+    "rows": 8388608,
+    "groups": 512,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.73275,
+    "gpu_ms": 2.192000393
+  },
+  {
+    "rows": 8388608,
+    "groups": 512,
+    "mode": "dense_resident",
+    "wall_ms": 3.071459,
+    "gpu_ms": 2.487374935
+  },
+  {
+    "rows": 8388608,
+    "groups": 64,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.158209,
+    "gpu_ms": 1.483750064
+  },
+  {
+    "rows": 8388608,
+    "groups": 64,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.159583,
+    "gpu_ms": 1.509333495
+  },
+  {
+    "rows": 8388608,
+    "groups": 64,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.318959,
+    "gpu_ms": 1.808291767
+  },
+  {
+    "rows": 8388608,
+    "groups": 64,
+    "mode": "dense_resident",
+    "wall_ms": 3.01375,
+    "gpu_ms": 2.463874873
+  }
+]

@@ -1,0 +1,762 @@
+[
+  {
+    "rows": 8192,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.238917,
+    "wall_ms_range": [
+      0.2355,
+      0.246209
+    ],
+    "gpu_ms": 0.010333024,
+    "gpu_ms_range": [
+      0.01008343,
+      0.010374933
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.236792,
+    "wall_ms_range": [
+      0.217541,
+      0.246459
+    ],
+    "gpu_ms": 0.010374933,
+    "gpu_ms_range": [
+      0.010000076,
+      0.010374933
+    ],
+    "copy_ms": 0.0015,
+    "copy_ms_range": [
+      0.001458,
+      0.001541
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.237375,
+    "wall_ms_range": [
+      0.228875,
+      0.249667
+    ],
+    "gpu_ms": 0.010250136,
+    "gpu_ms_range": [
+      0.010000076,
+      0.010374933
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "bitmap_serial256k",
+    "wall_ms": 0.241834,
+    "wall_ms_range": [
+      0.231125,
+      0.247792
+    ],
+    "gpu_ms": 0.010374933,
+    "gpu_ms_range": [
+      0.010124873,
+      0.010416843
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "cpu_bitmap_neon",
+    "wall_ms": 0.004916,
+    "wall_ms_range": [
+      0.0045,
+      0.004916
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "cpu_bitmap_neon4",
+    "wall_ms": 0.008917,
+    "wall_ms_range": [
+      0.007334,
+      0.010167
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "cpu_neon",
+    "wall_ms": 0.003292,
+    "wall_ms_range": [
+      0.003041,
+      0.003333
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "cpu_scalar",
+    "wall_ms": 0.011792,
+    "wall_ms_range": [
+      0.0095,
+      0.013417
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "dense_copy",
+    "wall_ms": 0.244459,
+    "wall_ms_range": [
+      0.234458,
+      0.248208
+    ],
+    "gpu_ms": 0.010250136,
+    "gpu_ms_range": [
+      0.010000076,
+      0.010374933
+    ],
+    "copy_ms": 0.002959,
+    "copy_ms_range": [
+      0.002833,
+      0.003042
+    ]
+  },
+  {
+    "rows": 8192,
+    "mode": "dense_resident",
+    "wall_ms": 0.2405,
+    "wall_ms_range": [
+      0.234,
+      0.252125
+    ],
+    "gpu_ms": 0.010166783,
+    "gpu_ms_range": [
+      0.010041986,
+      0.010374933
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.257166,
+    "wall_ms_range": [
+      0.225334,
+      0.268625
+    ],
+    "gpu_ms": 0.023250002,
+    "gpu_ms_range": [
+      0.023166649,
+      0.023333356
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.2805,
+    "wall_ms_range": [
+      0.234541,
+      0.285459
+    ],
+    "gpu_ms": 0.023208559,
+    "gpu_ms_range": [
+      0.023041852,
+      0.023625325
+    ],
+    "copy_ms": 0.01125,
+    "copy_ms_range": [
+      0.009625,
+      0.012291
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.253209,
+    "wall_ms_range": [
+      0.225792,
+      0.268208
+    ],
+    "gpu_ms": 0.02312474,
+    "gpu_ms_range": [
+      0.023000408,
+      0.023416709
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "bitmap_serial256k",
+    "wall_ms": 0.26425,
+    "wall_ms_range": [
+      0.223792,
+      0.271042
+    ],
+    "gpu_ms": 0.023208093,
+    "gpu_ms_range": [
+      0.023083296,
+      0.023541506
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "cpu_bitmap_neon",
+    "wall_ms": 0.038708,
+    "wall_ms_range": [
+      0.035709,
+      0.038708
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "cpu_bitmap_neon4",
+    "wall_ms": 0.025042,
+    "wall_ms_range": [
+      0.020625,
+      0.025791
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "cpu_neon",
+    "wall_ms": 0.026125,
+    "wall_ms_range": [
+      0.024083,
+      0.026125
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "cpu_scalar",
+    "wall_ms": 0.075542,
+    "wall_ms_range": [
+      0.0715,
+      0.080791
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "dense_copy",
+    "wall_ms": 0.2835,
+    "wall_ms_range": [
+      0.244625,
+      0.286791
+    ],
+    "gpu_ms": 0.025124755,
+    "gpu_ms_range": [
+      0.024749897,
+      0.027625356
+    ],
+    "copy_ms": 0.023,
+    "copy_ms_range": [
+      0.018208,
+      0.023042
+    ]
+  },
+  {
+    "rows": 65536,
+    "mode": "dense_resident",
+    "wall_ms": 0.258083,
+    "wall_ms_range": [
+      0.224917,
+      0.280459
+    ],
+    "gpu_ms": 0.025041401,
+    "gpu_ms_range": [
+      0.0233748,
+      0.02762489
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 0.505584,
+    "wall_ms_range": [
+      0.469666,
+      0.517792
+    ],
+    "gpu_ms": 0.20454172,
+    "gpu_ms_range": [
+      0.196416397,
+      0.212708488
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "bitmap_copy",
+    "wall_ms": 0.6605,
+    "wall_ms_range": [
+      0.646708,
+      0.678958
+    ],
+    "gpu_ms": 0.168041792,
+    "gpu_ms_range": [
+      0.149124768,
+      0.176083762
+    ],
+    "copy_ms": 0.196542,
+    "copy_ms_range": [
+      0.188542,
+      0.1995
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "bitmap_resident",
+    "wall_ms": 0.765,
+    "wall_ms_range": [
+      0.704208,
+      0.797542
+    ],
+    "gpu_ms": 0.192041509,
+    "gpu_ms_range": [
+      0.179249793,
+      0.20029163
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "bitmap_serial256k",
+    "wall_ms": 1.238583,
+    "wall_ms_range": [
+      1.177834,
+      1.322416
+    ],
+    "gpu_ms": 0.202375464,
+    "gpu_ms_range": [
+      0.198124908,
+      0.212499872
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "cpu_bitmap_neon",
+    "wall_ms": 0.634375,
+    "wall_ms_range": [
+      0.589792,
+      0.635375
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "cpu_bitmap_neon4",
+    "wall_ms": 0.185916,
+    "wall_ms_range": [
+      0.177333,
+      0.189208
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "cpu_neon",
+    "wall_ms": 0.446625,
+    "wall_ms_range": [
+      0.423167,
+      0.450292
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "cpu_scalar",
+    "wall_ms": 1.181625,
+    "wall_ms_range": [
+      1.178125,
+      1.195375
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "dense_copy",
+    "wall_ms": 1.158792,
+    "wall_ms_range": [
+      1.126958,
+      1.188542
+    ],
+    "gpu_ms": 0.412999652,
+    "gpu_ms_range": [
+      0.405000057,
+      0.432291999
+    ],
+    "copy_ms": 0.437708,
+    "copy_ms_range": [
+      0.43375,
+      0.446584
+    ]
+  },
+  {
+    "rows": 1048576,
+    "mode": "dense_resident",
+    "wall_ms": 0.725792,
+    "wall_ms_range": [
+      0.696125,
+      0.738708
+    ],
+    "gpu_ms": 0.426250044,
+    "gpu_ms_range": [
+      0.420624856,
+      0.433249865
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "bitmap_chunk256k",
+    "wall_ms": 2.458542,
+    "wall_ms_range": [
+      2.204167,
+      2.529834
+    ],
+    "gpu_ms": 1.894250046,
+    "gpu_ms_range": [
+      1.732875127,
+      1.974333078
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "bitmap_copy",
+    "wall_ms": 4.35575,
+    "wall_ms_range": [
+      4.294959,
+      4.410875
+    ],
+    "gpu_ms": 1.667375211,
+    "gpu_ms_range": [
+      1.493374817,
+      1.714000013
+    ],
+    "copy_ms": 2.132584,
+    "copy_ms_range": [
+      2.128125,
+      2.193959
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "bitmap_resident",
+    "wall_ms": 2.338541,
+    "wall_ms_range": [
+      2.019792,
+      2.361625
+    ],
+    "gpu_ms": 1.654500142,
+    "gpu_ms_range": [
+      1.514041796,
+      1.716208179
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "bitmap_serial256k",
+    "wall_ms": 10.904667,
+    "wall_ms_range": [
+      8.9735,
+      11.001667
+    ],
+    "gpu_ms": 1.866874285,
+    "gpu_ms_range": [
+      1.850875095,
+      1.870874781
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "cpu_bitmap_neon",
+    "wall_ms": 4.290916,
+    "wall_ms_range": [
+      4.289875,
+      4.293209
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "cpu_bitmap_neon4",
+    "wall_ms": 1.183292,
+    "wall_ms_range": [
+      1.176791,
+      1.261959
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "cpu_neon",
+    "wall_ms": 2.990208,
+    "wall_ms_range": [
+      2.988541,
+      3.0105
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "cpu_scalar",
+    "wall_ms": 8.619583,
+    "wall_ms_range": [
+      8.532375,
+      8.68425
+    ],
+    "gpu_ms": 0.0,
+    "gpu_ms_range": [
+      0.0,
+      0.0
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "dense_copy",
+    "wall_ms": 7.508084,
+    "wall_ms_range": [
+      7.287625,
+      7.677792
+    ],
+    "gpu_ms": 2.625375055,
+    "gpu_ms_range": [
+      2.387625165,
+      2.807667013
+    ],
+    "copy_ms": 4.321166,
+    "copy_ms_range": [
+      4.301,
+      4.370625
+    ]
+  },
+  {
+    "rows": 8388608,
+    "mode": "dense_resident",
+    "wall_ms": 3.205958,
+    "wall_ms_range": [
+      2.984833,
+      3.408
+    ],
+    "gpu_ms": 2.684166655,
+    "gpu_ms_range": [
+      2.416708507,
+      2.820916474
+    ],
+    "copy_ms": 0.0,
+    "copy_ms_range": [
+      0.0,
+      0.0
+    ]
+  }
+]
