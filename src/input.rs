@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem::size_of_val};
 
 use crate::{DataType, Error, InputKind};
 
@@ -39,15 +39,20 @@ impl<'a> ColumnData<'a> {
             _ => None,
         }
     }
-    pub(crate) fn to_bytes(self) -> Vec<u8> {
-        match self {
+    pub(crate) fn to_bytes(self) -> cubecl::bytes::Bytes {
+        let (pointer, length) = match self {
             Self::F32(v) | Self::NullableF32 { values: v, .. } => {
-                v.iter().flat_map(|v| v.to_ne_bytes()).collect()
+                (v.as_ptr().cast::<u8>(), size_of_val(v))
             }
             Self::I32(v) | Self::NullableI32 { values: v, .. } => {
-                v.iter().flat_map(|v| v.to_ne_bytes()).collect()
+                (v.as_ptr().cast::<u8>(), size_of_val(v))
             }
-        }
+        };
+        // SAFETY: I32/F32 have no padding and all payloads (including NULL
+        // rows) are initialized by ColumnData's slice contract. Read only the
+        // borrowed slice extent, then copy it into independent owned storage.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+        crate::input_bytes::copy(bytes)
     }
 
     pub fn data_type(self) -> DataType {
