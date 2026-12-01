@@ -335,7 +335,7 @@ impl Executor {
         self.enforce(self.select_estimate(rows, u64::from(rows) * 4, None, plan.stats)?)?;
         let handle = (rows != 0).then(|| {
             let bytes: Vec<u8> = mask.iter().flat_map(|v| v.to_ne_bytes()).collect();
-            self.upload_bytes(&bytes)
+            self.upload_owned_bytes(bytes)
         });
         self.submit_selection(plan, handle, None, None)
     }
