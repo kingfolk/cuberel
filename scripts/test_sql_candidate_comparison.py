@@ -39,6 +39,57 @@ class CandidateComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "upload_bytes differs"):
             comparison.validate_workloads(rows, "fixture", 1, False)
 
+    def _transport_rows(self, mode="batched"):
+        rows = {v: [{f: "7" for f in comparison.METAL_COUNTS}]
+                for v in comparison.order_for(1, True)}
+        for v in ("baseline-off", "baseline-host"):
+            rows[v][0].update(upload_calls="16", allocation_calls="148", max_request_device_bytes="4096")
+        for v in ("candidate-off", "candidate-host"):
+            rows[v][0].update(upload_calls="4" if mode == "batched" else "16",
+                              allocation_calls="136" if mode == "batched" else "148",
+                              upload_buffers="16", input_upload_mode=mode, max_request_device_bytes="4096")
+        for v in ("baseline-host", "candidate-host"):
+            rows[v][0].update({f: "0" for f in comparison.PROFILE_BYTES + comparison.PROFILE_COUNTS})
+        case = dict(workload="aggregate", rows=1048576, batches=1, partitions=1,
+                    batch_sizes=[262144])
+        return rows, case
+
+    def test_batched_transport_exact_counter_contract(self):
+        rows, case = self._transport_rows()
+        comparison.validate_workloads(rows, "fixture", 1, True, "batched", case)
+        for field in ("upload_calls", "upload_buffers", "allocation_calls", "upload_bytes",
+                      "allocation_bytes", "max_request_device_bytes", "input_upload_mode"):
+            for corrupt in ("", "99"):
+                with self.subTest(field=field, corrupt=corrupt):
+                    changed, case = self._transport_rows()
+                    changed["candidate-host"][0][field] = corrupt
+                    with self.assertRaises(RuntimeError):
+                        comparison.validate_workloads(changed, "fixture", 1, True, "batched", case)
+
+    def test_explicit_separate_preserves_counts(self):
+        rows, case = self._transport_rows("separate")
+        comparison.validate_workloads(rows, "fixture", 1, True, "separate", case)
+        rows["candidate-off"][0]["upload_buffers"] = "4"
+        with self.assertRaisesRegex(RuntimeError, "upload_buffers"):
+            comparison.validate_workloads(rows, "fixture", 1, True, "separate", case)
+
+    def test_batched_projection_has_six_planes(self):
+        rows, case = self._transport_rows()
+        case.update(workload="project", rows=65536, batch_sizes=[65536])
+        for v in ("baseline-off", "baseline-host"):
+            rows[v][0].update(upload_calls="6", allocation_calls="20")
+        for v in ("candidate-off", "candidate-host"):
+            rows[v][0].update(upload_calls="1", allocation_calls="15", upload_buffers="6")
+        comparison.validate_workloads(rows, "fixture", 1, True, "batched", case)
+
+    def test_unaligned_or_multisource_batched_fixture_rejected(self):
+        for change in (dict(rows=1048575), dict(partitions=2), dict(batches=2),
+                       dict(batch_sizes=[8192])):
+            rows, case = self._transport_rows()
+            case.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                comparison.validate_workloads(rows, "fixture", 1, True, "batched", case)
+
     def test_paired_percentages_are_quantiled_per_repeat(self):
         rows = []
         for repeat, baseline, candidate in ((1, 1, 2), (2, 100, 101)):
