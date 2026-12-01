@@ -1,0 +1,1731 @@
+{
+  "processes": 125,
+  "samples": 3875,
+  "cases": 5,
+  "baseline_sha256": "4f8c8cfd978bb89e3ac877b141d0968f3fcc520fc9ce3308a2ceccbbbfce074c",
+  "candidate_sha256": "0b2a3ae675179f825a44175a20d248650572957e5da4d2b43f11538bbebb0c3f",
+  "validator_sha256": "456e2fe2f4ade0c6ca9cb809be6d24d58f3c5873df91cb980341ec83475024d5",
+  "tables_exactly_regenerated": true,
+  "host_metrics_ms": {
+    "primary": {
+      "baseline-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.257585,
+          "min": 0.253749,
+          "max": 0.311041,
+          "process_values": [
+            0.257585,
+            0.311041,
+            0.257459,
+            0.253749,
+            0.270958
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.468708,
+          "min": 0.434333,
+          "max": 0.494708,
+          "process_values": [
+            0.468708,
+            0.434333,
+            0.494708,
+            0.439458,
+            0.48225
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.28825,
+          "min": 0.287834,
+          "max": 0.289874,
+          "process_values": [
+            0.288625,
+            0.289874,
+            0.287834,
+            0.288084,
+            0.28825
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.916751,
+          "min": 0.88154,
+          "max": 0.966502,
+          "process_values": [
+            0.88154,
+            0.941081,
+            0.916751,
+            0.966502,
+            0.884208
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.084874,
+          "min": 0.08316,
+          "max": 0.089874,
+          "process_values": [
+            0.086242,
+            0.084874,
+            0.089874,
+            0.08316,
+            0.083506
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.055167,
+          "min": 0.054626,
+          "max": 0.056292,
+          "process_values": [
+            0.055167,
+            0.055167,
+            0.055042,
+            0.054626,
+            0.056292
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.161374,
+          "min": 0.15475,
+          "max": 0.162875,
+          "process_values": [
+            0.159,
+            0.162667,
+            0.162875,
+            0.15475,
+            0.161374
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 3.609334,
+          "min": 3.328834,
+          "max": 3.659792,
+          "process_values": [
+            3.622126,
+            3.609334,
+            3.404499,
+            3.328834,
+            3.659792
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.413791,
+          "min": 0.392625,
+          "max": 0.431919,
+          "process_values": [
+            0.413791,
+            0.431293,
+            0.392625,
+            0.400872,
+            0.431919
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.001916,
+          "min": 0.00171,
+          "max": 0.001999,
+          "process_values": [
+            0.001916,
+            0.001917,
+            0.001875,
+            0.00171,
+            0.001999
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.000709,
+          "min": 0.000625,
+          "max": 0.000958,
+          "process_values": [
+            0.000875,
+            0.000667,
+            0.000625,
+            0.000709,
+            0.000958
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.01125,
+          "min": 0.011166,
+          "max": 0.011667,
+          "process_values": [
+            0.011166,
+            0.011291,
+            0.011667,
+            0.01125,
+            0.011167
+          ]
+        }
+      },
+      "candidate-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.256626,
+          "min": 0.253834,
+          "max": 0.259959,
+          "process_values": [
+            0.256541,
+            0.259959,
+            0.253834,
+            0.256626,
+            0.256999
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.538626,
+          "min": 0.522375,
+          "max": 0.558082,
+          "process_values": [
+            0.538626,
+            0.522375,
+            0.547416,
+            0.558082,
+            0.527208
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.469459,
+          "min": 0.45,
+          "max": 0.488793,
+          "process_values": [
+            0.469459,
+            0.452459,
+            0.4805,
+            0.488793,
+            0.45
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.012333,
+          "min": 0.011961,
+          "max": 0.012709,
+          "process_values": [
+            0.012164,
+            0.012333,
+            0.011961,
+            0.012709,
+            0.012375
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.082994,
+          "min": 0.082209,
+          "max": 0.086665,
+          "process_values": [
+            0.082209,
+            0.086665,
+            0.082994,
+            0.086123,
+            0.08275
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.054584,
+          "min": 0.053542,
+          "max": 0.055542,
+          "process_values": [
+            0.053625,
+            0.055542,
+            0.053542,
+            0.055167,
+            0.054584
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.152959,
+          "min": 0.149958,
+          "max": 0.158707,
+          "process_values": [
+            0.150916,
+            0.158707,
+            0.149958,
+            0.155,
+            0.152959
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 3.174292,
+          "min": 3.11525,
+          "max": 3.408375,
+          "process_values": [
+            3.195376,
+            3.408375,
+            3.11525,
+            3.174292,
+            3.16675
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.411833,
+          "min": 0.397836,
+          "max": 0.424251,
+          "process_values": [
+            0.397836,
+            0.424251,
+            0.412372,
+            0.411833,
+            0.404875
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.001793,
+          "min": 0.001705,
+          "max": 0.001873,
+          "process_values": [
+            0.001873,
+            0.001834,
+            0.001793,
+            0.00179,
+            0.001705
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.000584,
+          "min": 0.000543,
+          "max": 0.000624,
+          "process_values": [
+            0.000584,
+            0.000584,
+            0.000543,
+            0.000584,
+            0.000624
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.008458,
+          "min": 0.008167,
+          "max": 0.008625,
+          "process_values": [
+            0.008167,
+            0.008625,
+            0.008209,
+            0.008542,
+            0.008458
+          ]
+        }
+      }
+    },
+    "scale8m": {
+      "baseline-host": {
+        "profile_validity_expand_ns": {
+          "median": 2.194295,
+          "min": 2.183627,
+          "max": 2.268923,
+          "process_values": [
+            2.196041,
+            2.268923,
+            2.194253,
+            2.183627,
+            2.194295
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 3.812706,
+          "min": 3.351998,
+          "max": 3.882834,
+          "process_values": [
+            3.882834,
+            3.812706,
+            3.351998,
+            3.846251,
+            3.415166
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 2.485331,
+          "min": 2.467626,
+          "max": 2.492296,
+          "process_values": [
+            2.485331,
+            2.467626,
+            2.482835,
+            2.486037,
+            2.492296
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 7.843623,
+          "min": 7.500329,
+          "max": 8.004584,
+          "process_values": [
+            7.611465,
+            7.500329,
+            8.004584,
+            7.87003,
+            7.843623
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.693609,
+          "min": 0.685508,
+          "max": 0.709928,
+          "process_values": [
+            0.704199,
+            0.691718,
+            0.709928,
+            0.685508,
+            0.693609
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.369999,
+          "min": 0.365375,
+          "max": 0.375124,
+          "process_values": [
+            0.374247,
+            0.368915,
+            0.375124,
+            0.365375,
+            0.369999
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 1.255834,
+          "min": 1.246541,
+          "max": 1.295832,
+          "process_values": [
+            1.272753,
+            1.255834,
+            1.295832,
+            1.246541,
+            1.255083
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 26.895503,
+          "min": 25.080793,
+          "max": 27.035001,
+          "process_values": [
+            26.92379,
+            26.895503,
+            27.035001,
+            25.080793,
+            26.720746
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 3.261997,
+          "min": 3.220793,
+          "max": 3.276413,
+          "process_values": [
+            3.26525,
+            3.261997,
+            3.276413,
+            3.220793,
+            3.258581
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.01442,
+          "min": 0.013744,
+          "max": 0.014666,
+          "process_values": [
+            0.014418,
+            0.014449,
+            0.01442,
+            0.013744,
+            0.014666
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.004292,
+          "min": 0.004246,
+          "max": 0.006085,
+          "process_values": [
+            0.004246,
+            0.004292,
+            0.004249,
+            0.005042,
+            0.006085
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.011541,
+          "min": 0.011417,
+          "max": 0.012,
+          "process_values": [
+            0.011459,
+            0.011541,
+            0.012,
+            0.011417,
+            0.011834
+          ]
+        }
+      },
+      "candidate-host": {
+        "profile_validity_expand_ns": {
+          "median": 2.208124,
+          "min": 2.195254,
+          "max": 2.329453,
+          "process_values": [
+            2.198334,
+            2.195254,
+            2.208124,
+            2.268956,
+            2.329453
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 4.234417,
+          "min": 4.050287,
+          "max": 4.442625,
+          "process_values": [
+            4.234417,
+            4.234333,
+            4.050287,
+            4.442625,
+            4.245459
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 3.647419,
+          "min": 3.405421,
+          "max": 3.888585,
+          "process_values": [
+            3.664294,
+            3.647419,
+            3.405421,
+            3.888585,
+            3.642292
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.097162,
+          "min": 0.095628,
+          "max": 0.09908,
+          "process_values": [
+            0.09908,
+            0.097162,
+            0.097591,
+            0.095628,
+            0.097125
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.694801,
+          "min": 0.680728,
+          "max": 0.704099,
+          "process_values": [
+            0.704099,
+            0.697613,
+            0.680728,
+            0.694801,
+            0.693841
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.375126,
+          "min": 0.370953,
+          "max": 0.378544,
+          "process_values": [
+            0.378544,
+            0.370953,
+            0.375252,
+            0.375126,
+            0.373251
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 1.216626,
+          "min": 1.205503,
+          "max": 1.222877,
+          "process_values": [
+            1.222164,
+            1.222877,
+            1.205876,
+            1.205503,
+            1.216626
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 25.395708,
+          "min": 23.750123,
+          "max": 25.467292,
+          "process_values": [
+            25.42025,
+            25.382876,
+            25.467292,
+            23.750123,
+            25.395708
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 3.256292,
+          "min": 3.236749,
+          "max": 3.281542,
+          "process_values": [
+            3.252496,
+            3.256292,
+            3.274661,
+            3.236749,
+            3.281542
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.014122,
+          "min": 0.013831,
+          "max": 0.014457,
+          "process_values": [
+            0.013831,
+            0.013962,
+            0.014457,
+            0.014122,
+            0.014173
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.0035,
+          "min": 0.003414,
+          "max": 0.003705,
+          "process_values": [
+            0.003624,
+            0.003414,
+            0.003416,
+            0.003705,
+            0.0035
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.011292,
+          "min": 0.011042,
+          "max": 0.011583,
+          "process_values": [
+            0.011042,
+            0.011042,
+            0.0115,
+            0.011292,
+            0.011583
+          ]
+        }
+      }
+    },
+    "batch64k": {
+      "baseline-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.306291,
+          "min": 0.276543,
+          "max": 0.313709,
+          "process_values": [
+            0.306291,
+            0.301415,
+            0.276543,
+            0.313709,
+            0.313127
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.301792,
+          "min": 0.253543,
+          "max": 0.322499,
+          "process_values": [
+            0.322499,
+            0.301792,
+            0.253543,
+            0.29,
+            0.308251
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.309332,
+          "min": 0.289788,
+          "max": 0.313128,
+          "process_values": [
+            0.289788,
+            0.293457,
+            0.309332,
+            0.313128,
+            0.311875
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.675413,
+          "min": 0.546418,
+          "max": 0.764081,
+          "process_values": [
+            0.764081,
+            0.675413,
+            0.546418,
+            0.666709,
+            0.716834
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.347386,
+          "min": 0.338837,
+          "max": 0.351589,
+          "process_values": [
+            0.338837,
+            0.34424,
+            0.347386,
+            0.348965,
+            0.351589
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.19104,
+          "min": 0.181873,
+          "max": 0.191667,
+          "process_values": [
+            0.181873,
+            0.185958,
+            0.191666,
+            0.19104,
+            0.191667
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.616374,
+          "min": 0.58954,
+          "max": 0.618915,
+          "process_values": [
+            0.58954,
+            0.597415,
+            0.616374,
+            0.618915,
+            0.618668
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 7.75421,
+          "min": 7.596749,
+          "max": 7.81604,
+          "process_values": [
+            7.596749,
+            7.715,
+            7.75421,
+            7.795666,
+            7.81604
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 1.695247,
+          "min": 1.638501,
+          "max": 1.723795,
+          "process_values": [
+            1.638501,
+            1.679622,
+            1.695247,
+            1.708086,
+            1.723795
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.007249,
+          "min": 0.007124,
+          "max": 0.007712,
+          "process_values": [
+            0.007124,
+            0.007208,
+            0.007712,
+            0.007461,
+            0.007249
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.002042,
+          "min": 0.002001,
+          "max": 0.002083,
+          "process_values": [
+            0.002001,
+            0.002042,
+            0.002083,
+            0.002042,
+            0.002042
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.0105,
+          "min": 0.010292,
+          "max": 0.010959,
+          "process_values": [
+            0.010292,
+            0.01075,
+            0.0105,
+            0.010375,
+            0.010959
+          ]
+        }
+      },
+      "candidate-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.265585,
+          "min": 0.251331,
+          "max": 0.27554,
+          "process_values": [
+            0.265585,
+            0.27554,
+            0.264873,
+            0.266331,
+            0.251331
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.252457,
+          "min": 0.23608,
+          "max": 0.336127,
+          "process_values": [
+            0.23608,
+            0.257707,
+            0.251877,
+            0.336127,
+            0.252457
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.16229,
+          "min": 0.151248,
+          "max": 0.255377,
+          "process_values": [
+            0.16229,
+            0.161706,
+            0.151248,
+            0.255377,
+            0.176458
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.047287,
+          "min": 0.045668,
+          "max": 0.04767,
+          "process_values": [
+            0.04767,
+            0.047501,
+            0.047086,
+            0.047287,
+            0.045668
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.348321,
+          "min": 0.342279,
+          "max": 0.349717,
+          "process_values": [
+            0.349717,
+            0.34591,
+            0.348321,
+            0.349087,
+            0.342279
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.190541,
+          "min": 0.186082,
+          "max": 0.19383,
+          "process_values": [
+            0.19383,
+            0.190541,
+            0.18975,
+            0.191998,
+            0.186082
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.606041,
+          "min": 0.598002,
+          "max": 0.612956,
+          "process_values": [
+            0.612956,
+            0.604788,
+            0.608918,
+            0.606041,
+            0.598002
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 7.671375,
+          "min": 7.611168,
+          "max": 7.762253,
+          "process_values": [
+            7.762253,
+            7.6635,
+            7.671375,
+            7.710291,
+            7.611168
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 1.695793,
+          "min": 1.680956,
+          "max": 1.717084,
+          "process_values": [
+            1.717084,
+            1.695793,
+            1.714291,
+            1.690794,
+            1.680956
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.007207,
+          "min": 0.007082,
+          "max": 0.007502,
+          "process_values": [
+            0.007082,
+            0.007502,
+            0.007128,
+            0.007379,
+            0.007207
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.001792,
+          "min": 0.001709,
+          "max": 0.001835,
+          "process_values": [
+            0.001709,
+            0.001792,
+            0.001835,
+            0.001794,
+            0.001749
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.008042,
+          "min": 0.007542,
+          "max": 0.00825,
+          "process_values": [
+            0.008125,
+            0.008042,
+            0.00825,
+            0.007916,
+            0.007542
+          ]
+        }
+      }
+    },
+    "no-null": {
+      "baseline-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.236625,
+          "min": 0.234751,
+          "max": 0.237209,
+          "process_values": [
+            0.234751,
+            0.235542,
+            0.237209,
+            0.236625,
+            0.236709
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.195625,
+          "min": 0.192541,
+          "max": 0.198793,
+          "process_values": [
+            0.192541,
+            0.194377,
+            0.198166,
+            0.198793,
+            0.195625
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.839458,
+          "min": 0.800748,
+          "max": 0.8705,
+          "process_values": [
+            0.869165,
+            0.8705,
+            0.800748,
+            0.815792,
+            0.839458
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.086705,
+          "min": 0.084299,
+          "max": 0.088499,
+          "process_values": [
+            0.084826,
+            0.088081,
+            0.084299,
+            0.088499,
+            0.086705
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.055917,
+          "min": 0.055458,
+          "max": 0.057791,
+          "process_values": [
+            0.055458,
+            0.055791,
+            0.055917,
+            0.057791,
+            0.056958
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.160208,
+          "min": 0.156293,
+          "max": 0.164084,
+          "process_values": [
+            0.156293,
+            0.161666,
+            0.160042,
+            0.164084,
+            0.160208
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 3.555125,
+          "min": 3.554874,
+          "max": 3.570709,
+          "process_values": [
+            3.5605,
+            3.555125,
+            3.554959,
+            3.570709,
+            3.554874
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.429293,
+          "min": 0.424917,
+          "max": 0.433543,
+          "process_values": [
+            0.429293,
+            0.424917,
+            0.433002,
+            0.433543,
+            0.428707
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.001916,
+          "min": 0.001833,
+          "max": 0.001916,
+          "process_values": [
+            0.001916,
+            0.001916,
+            0.001915,
+            0.001916,
+            0.001833
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.000625,
+          "min": 0.000584,
+          "max": 0.000667,
+          "process_values": [
+            0.000625,
+            0.000625,
+            0.000626,
+            0.000667,
+            0.000584
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.010917,
+          "min": 0.010792,
+          "max": 0.011459,
+          "process_values": [
+            0.010792,
+            0.011042,
+            0.010917,
+            0.011459,
+            0.010833
+          ]
+        }
+      },
+      "candidate-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.398875,
+          "min": 0.379208,
+          "max": 0.410377,
+          "process_values": [
+            0.398875,
+            0.379208,
+            0.402374,
+            0.410377,
+            0.394126
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.454584,
+          "min": 0.442168,
+          "max": 0.523874,
+          "process_values": [
+            0.446418,
+            0.442168,
+            0.455793,
+            0.454584,
+            0.523874
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.012083,
+          "min": 0.011997,
+          "max": 0.012249,
+          "process_values": [
+            0.012249,
+            0.011997,
+            0.012083,
+            0.012125,
+            0.012083
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.083535,
+          "min": 0.081965,
+          "max": 0.085912,
+          "process_values": [
+            0.084992,
+            0.083214,
+            0.083535,
+            0.081965,
+            0.085912
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.055541,
+          "min": 0.054333,
+          "max": 0.055918,
+          "process_values": [
+            0.055541,
+            0.054333,
+            0.055918,
+            0.055542,
+            0.054625
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.155708,
+          "min": 0.15225,
+          "max": 0.159416,
+          "process_values": [
+            0.156917,
+            0.155708,
+            0.15404,
+            0.15225,
+            0.159416
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 2.922292,
+          "min": 2.845083,
+          "max": 2.956459,
+          "process_values": [
+            2.936041,
+            2.907916,
+            2.845083,
+            2.922292,
+            2.956459
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.409,
+          "min": 0.39729,
+          "max": 0.410332,
+          "process_values": [
+            0.409165,
+            0.39729,
+            0.409,
+            0.410332,
+            0.404708
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.001836,
+          "min": 0.001791,
+          "max": 0.001957,
+          "process_values": [
+            0.001957,
+            0.001836,
+            0.001875,
+            0.001833,
+            0.001791
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.000583,
+          "min": 0.000542,
+          "max": 0.000625,
+          "process_values": [
+            0.000584,
+            0.000583,
+            0.000583,
+            0.000625,
+            0.000542
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.00875,
+          "min": 0.008416,
+          "max": 0.008959,
+          "process_values": [
+            0.00875,
+            0.008416,
+            0.008959,
+            0.008625,
+            0.008959
+          ]
+        }
+      }
+    },
+    "project-output": {
+      "baseline-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.015167,
+          "min": 0.015125,
+          "max": 0.015292,
+          "process_values": [
+            0.015167,
+            0.015209,
+            0.015292,
+            0.015167,
+            0.015125
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.018166,
+          "min": 0.016791,
+          "max": 0.019333,
+          "process_values": [
+            0.017708,
+            0.016791,
+            0.018166,
+            0.019333,
+            0.018292
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.022208,
+          "min": 0.022124,
+          "max": 0.022666,
+          "process_values": [
+            0.02225,
+            0.022124,
+            0.022208,
+            0.022666,
+            0.022208
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.065083,
+          "min": 0.0615,
+          "max": 0.072124,
+          "process_values": [
+            0.069834,
+            0.065083,
+            0.072124,
+            0.0615,
+            0.061918
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.006584,
+          "min": 0.00654,
+          "max": 0.006667,
+          "process_values": [
+            0.00658,
+            0.00654,
+            0.006667,
+            0.006624,
+            0.006584
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.012083,
+          "min": 0.012041,
+          "max": 0.01225,
+          "process_values": [
+            0.012083,
+            0.012083,
+            0.01225,
+            0.01225,
+            0.012041
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.053042,
+          "min": 0.052333,
+          "max": 0.054833,
+          "process_values": [
+            0.053042,
+            0.053375,
+            0.052333,
+            0.052374,
+            0.054833
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 0.550792,
+          "min": 0.544625,
+          "max": 0.559834,
+          "process_values": [
+            0.550042,
+            0.559834,
+            0.5545,
+            0.544625,
+            0.550792
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.271208,
+          "min": 0.266791,
+          "max": 0.274959,
+          "process_values": [
+            0.272624,
+            0.271208,
+            0.266791,
+            0.274959,
+            0.26825
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.156416,
+          "min": 0.155542,
+          "max": 0.157875,
+          "process_values": [
+            0.156792,
+            0.156416,
+            0.157875,
+            0.155542,
+            0.155876
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "candidate-host": {
+        "profile_validity_expand_ns": {
+          "median": 0.015292,
+          "min": 0.015291,
+          "max": 0.017125,
+          "process_values": [
+            0.015292,
+            0.015292,
+            0.017125,
+            0.015291,
+            0.015458
+          ]
+        },
+        "profile_value_encode_ns": {
+          "median": 0.03425,
+          "min": 0.030458,
+          "max": 0.037084,
+          "process_values": [
+            0.03425,
+            0.030458,
+            0.037084,
+            0.033624,
+            0.036416
+          ]
+        },
+        "profile_validity_encode_ns": {
+          "median": 0.032833,
+          "min": 0.032166,
+          "max": 0.035208,
+          "process_values": [
+            0.035,
+            0.032167,
+            0.035208,
+            0.032166,
+            0.032833
+          ]
+        },
+        "profile_runtime_upload_ns": {
+          "median": 0.004209,
+          "min": 0.004124,
+          "max": 0.004374,
+          "process_values": [
+            0.004208,
+            0.004374,
+            0.004124,
+            0.004209,
+            0.004331
+          ]
+        },
+        "profile_runtime_allocate_ns": {
+          "median": 0.006581,
+          "min": 0.006376,
+          "max": 0.006791,
+          "process_values": [
+            0.006541,
+            0.006669,
+            0.006376,
+            0.006581,
+            0.006791
+          ]
+        },
+        "profile_pipeline_prepare_ns": {
+          "median": 0.012126,
+          "min": 0.011833,
+          "max": 0.012499,
+          "process_values": [
+            0.012499,
+            0.012126,
+            0.012168,
+            0.011918,
+            0.011833
+          ]
+        },
+        "profile_pipeline_submit_ns": {
+          "median": 0.053292,
+          "min": 0.052833,
+          "max": 0.054083,
+          "process_values": [
+            0.053042,
+            0.054083,
+            0.052833,
+            0.053292,
+            0.053999
+          ]
+        },
+        "profile_completion_sync_ns": {
+          "median": 0.548042,
+          "min": 0.538667,
+          "max": 0.551958,
+          "process_values": [
+            0.551958,
+            0.538667,
+            0.548042,
+            0.543458,
+            0.550125
+          ]
+        },
+        "profile_readback_api_ns": {
+          "median": 0.270708,
+          "min": 0.265417,
+          "max": 0.274916,
+          "process_values": [
+            0.274916,
+            0.27154,
+            0.270708,
+            0.270417,
+            0.265417
+          ]
+        },
+        "profile_scalar_decode_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_arrow_export_ns": {
+          "median": 0.158916,
+          "min": 0.154667,
+          "max": 0.163917,
+          "process_values": [
+            0.162458,
+            0.154667,
+            0.156,
+            0.158916,
+            0.163917
+          ]
+        },
+        "profile_device_window_ns": null,
+        "profile_device_boundary_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_merge_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "profile_global_output_ns": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "process_values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    }
+  }
+}

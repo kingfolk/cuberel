@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: planned, with the first input-transport stack in progress. Baseline is
+Status: F1/F2 implemented and evaluated locally; F3–F7 planned. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -103,3 +103,13 @@ under-report retained input or retire sibling views incorrectly. F3 must first
 make the backing/range/lifetime contract explicit and prove compatible budgets,
 retirement and failure behavior, or use a separately verified runtime API with
 independent allocations. This dependency is not waived for lower launch counts.
+
+## 2026-12-01 F2 implementation and evaluation
+
+Local F1 `7c889ce` -> F2 `1198efa` -> evaluation layer. F2 passes 192 actual
+CPU/native Metal all-feature release tests and the documented feature/static
+checks. The [matched evaluation](benchmarks/sql-aligned-input.md) verifies 125
+processes / 3,875 samples: paired warm p50 changes -13.3%/-13.6% at 1M/8M.
+Candidate remains 2.12x/2.22x CPU time. Primary first queries are slower and
+projection paired p95 varies; retain both. F3 backing/range contract is next;
+no batching/bitmap/SIMD/cross-batch-state feature is implied by F2 completion.

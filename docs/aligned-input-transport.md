@@ -61,3 +61,6 @@ The hypothesis is fewer host allocations/copies and possible complete-query
 improvement, with no assumed percentage or CPU win. Publish paired Off changes,
 process p50 ranges, p95 and first observations plus Host scope changes/perturbation.
 The [P1 milestone](metal-performance-milestone.md) CPU-win gate remains separate.
+
+The [matched evaluation](benchmarks/sql-aligned-input.md) records warm p50 gains
+of 13.3%/13.6% at 1M/8M, first/tail counterexamples and the remaining CPU gap.
