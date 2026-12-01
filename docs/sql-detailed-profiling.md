@@ -34,7 +34,7 @@ sync, read, launch or allocation API is called by Host collection.
 | `validity_expand_ns`, `validity_expand_bytes` | Arrow NULL bitmap to dense U32 validity; bytes generated, only columns with actual NULLs |
 | `value_encode_ns`, `value_encode_bytes` | Existing per-value host byte encoding before input creation |
 | `validity_encode_ns`, `validity_encode_bytes` | Existing dense U32 validity byte encoding, including all-ones planes |
-| `runtime_upload_ns` | `Bytes::from_bytes_vec` alignment conversion plus `client.create`; includes input construction/runtime allocation/queue work, not physical transfer time |
+| `runtime_upload_ns` | `client.create` and its runtime allocation/queue work; final aligned input construction is in value/validity encoding, not physical transfer time |
 | `runtime_allocate_ns` | Explicit `client.empty` calls; excludes input creation and runtime internal/cache allocations |
 | `pipeline_prepare_ns` | Host pipeline descriptor/prepare/budget validation inside execute_pipeline_host; separate from adapter preflight |
 | `pipeline_submit_ns` | Existing stage submission, including intermediate allocations and kernel preparation/runtime calls; not isolated driver time |
@@ -161,8 +161,8 @@ For the next bounded experiment inside the pinned runtime, use the
 It keeps production dependencies unchanged and compares stock, dormant diagnostic
 hooks, and enabled per-query host timelines before interpreting component costs.
 
-The owned-input path consumes each already-encoded Vec instead of cloning through
-`create_from_slice`. The pinned aligned `Bytes` constructor can still copy, and
-the backend still performs its existing write/completion checks. This is owned
-transport, not zero-copy Arrow import. Historical reports retain the boundary
-for their recorded source revision.
+The [direct aligned input path](aligned-input-transport.md) constructs final
+owned Bytes in the encoding scopes and submits them through `client.create`.
+The backend still performs its existing copy/write/completion checks. This is
+owned transport, not zero-copy Arrow import. Historical reports retain the
+Vec/alignment-conversion boundary for their recorded source revision.

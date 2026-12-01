@@ -331,10 +331,9 @@ impl Executor {
         let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeAllocateNs);
         self.client.empty(bytes)
     }
-    // Own the encoded payload through the runtime's queued write. The pinned
-    // Bytes constructor still enforces alignment; this avoids the two Vec
-    // clones in create_from_slice without importing borrowed host memory.
-    pub(crate) fn upload_owned_bytes(&self, bytes: Vec<u8>) -> Handle {
+    // The input plane is already owned and aligned before entering the queued
+    // write. Keep its exact logical length and the existing runtime failure path.
+    pub(crate) fn upload_owned_bytes(&self, bytes: Bytes) -> Handle {
         let length = bytes.len();
         self.counters.allocations.fetch_add(1, Ordering::Relaxed);
         self.counters
@@ -342,7 +341,7 @@ impl Executor {
             .fetch_add(length as u64, Ordering::Relaxed);
         let handle = {
             let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
-            self.client.create(Bytes::from_bytes_vec(bytes))
+            self.client.create(bytes)
         };
         self.counters.uploads.fetch_add(1, Ordering::Relaxed);
         self.counters
@@ -391,12 +390,10 @@ impl Executor {
                     bytes
                 };
                 let values = self.upload_owned_bytes(bytes);
-                let flags: Vec<u8> = {
+                let flags = {
                     let _profile =
                         crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
-                    let flags: Vec<u8> = (0..batch.row_count())
-                        .flat_map(|i| validity.map_or(1, |v| v[i]).to_ne_bytes())
-                        .collect();
+                    let flags = crate::input_bytes::validity(validity, batch.row_count());
                     crate::profiling::add(
                         crate::profiling::Metric::ValidityEncodeBytes,
                         flags.len() as u64,

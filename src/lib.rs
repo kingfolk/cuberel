@@ -54,6 +54,7 @@ mod error;
 mod executor;
 mod expr;
 mod input;
+mod input_bytes;
 mod ir_support;
 mod pipeline;
 mod profiling;
