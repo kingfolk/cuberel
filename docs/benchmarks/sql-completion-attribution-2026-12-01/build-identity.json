@@ -1,0 +1,41 @@
+{
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "harness_revision": "f9a1b0bcf6f8113441c397df30297c725778056c",
+  "prepare_sha256": "3e53f945fea813ed82ad988589d7cfc8fc1f3b340f9e17d737c46edf098d1f1e",
+  "legacy_prepare_sha256": "492d77aa67af08d0d7e27ae42f0a4e72240f81fcffb05e6f1f0d6af6d9451867",
+  "collector_sha256": "620c4decbf9a98e64ca3c986991348196249044407af2278b1db715633d9ed62",
+  "native_collector_sha256": "d84283e61ca5a7427d96f8e6f19852ebb23013481a33f8de8159a92987a08bba",
+  "runtime_patch_sha256": "daabd5485479c4377a496b2a636f22d03e87591c169a12db752e6e695b61045f",
+  "harness_patch_sha256": "34060aa1241a1000e166f178cf4532a2764c81f50c719c696990c19f5b6cd555",
+  "runtime_source_sha256": "3bfe98619c383da685fb74a1243ad152a16a6664b39272c6b26fb0dccdd3db44",
+  "harness_source_sha256": "98af1171aa155541b9ddc4dcfa36980b78870ebf47fbe99c9dd2e6608c7df135",
+  "lock_verification": {
+    "same_package_names_versions": true,
+    "registry_versions_and_checksums_unchanged": true,
+    "cubecl_git_packages_replaced_with_paths": 21,
+    "stock_lock_sha256": "ec320e17d2d7fd62b2532fbc005f5d5fa80bd4e6d42329e72f748949011f0b49",
+    "probe_lock_sha256": "8ae16c9238a1134248e64eebfaa230f80b6918a8737a82001510c4de7f1842ac"
+  },
+  "binaries": {
+    "stock": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-bitmap-validity-2026-11-30/candidate-sql-acceptance",
+      "sha256": "4f8c8cfd978bb89e3ac877b141d0968f3fcc520fc9ce3308a2ceccbbbfce074c"
+    },
+    "probe": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-completion-2026-12-01/probe-sql-acceptance",
+      "sha256": "82d7b61a362db7528f3e679f58fcdac20fbae60d38f8019b6b1a281519819505"
+    }
+  },
+  "environment": {
+    "rustc --version --verbose": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1",
+    "cargo --version": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "sw_vers": "ProductName:\t\tmacOS\nProductVersion:\t\t15.5\nBuildVersion:\t\t24F74",
+    "sysctl -n hw.model hw.memsize hw.ncpu machdep.cpu.brand_string": "MacBookPro17,1\n17179869184\n8\nApple M1"
+  },
+  "stock_origin_revision": "ac6411cbacdfdc80c3959a090a6eba71f0d4288a",
+  "analysis_sha256": {
+    "host_study.py": "ff5edcb59af776279206033e73b811a5eaf7856ceaa5779896afe421a241c6a3",
+    "native.py": "b94949bd7b94ec16577bd88312ffa2bcdcb4e6ed7aa6356be428a688eba7c7a6",
+    "sql_candidate_comparison.py": "ec92bf34245f1f60c7a55cd950e4c7fca6ef8f74ab097cec02cd79680d365b0e"
+  }
+}

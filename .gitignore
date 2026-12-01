@@ -11,3 +11,6 @@
 
 # Rust build artifacts and CubeCL runtime caches
 /target/
+
+# Local Python bytecode caches
+__pycache__/

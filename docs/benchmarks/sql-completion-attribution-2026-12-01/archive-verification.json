@@ -1,0 +1,32 @@
+{
+  "relocated_files_verified": 592,
+  "derived_statistics_exactly_regenerated": true,
+  "all_hashes_unchanged_after_regeneration": true,
+  "formal_processes": 100,
+  "formal_samples": 3100,
+  "native_samples": 620,
+  "native_buffers": 69440,
+  "host_intervals": 1145818,
+  "negative_checks": {
+    "pending": {
+      "rejected": true,
+      "diagnostic": "runtime attribution study failed: sample 0 has dropped or pending callbacks"
+    },
+    "missing-gpu": {
+      "rejected": true,
+      "diagnostic": "runtime attribution study failed: gpu_start_ns must be a positive integer"
+    },
+    "dispatch-count": {
+      "rejected": true,
+      "diagnostic": "runtime attribution study failed: sample 0 native ops do not match CSV launches"
+    },
+    "environment": {
+      "rejected": true,
+      "diagnostic": "runtime attribution study failed: process environment differs from the frozen request"
+    },
+    "exit": {
+      "rejected": true,
+      "diagnostic": "runtime attribution study failed: process did not exit successfully: no-null-repeat4-probe-enabled"
+    }
+  }
+}

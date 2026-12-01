@@ -361,3 +361,7 @@ first input-copy optimization against immutable baseline binaries.
 The [bitmap expansion evaluation](docs/benchmarks/sql-bitmap-validity.md) measures
 the next nullable-input improvement against the owned-input baseline, preserving
 the no-NULL control, its independent follow-up and the remaining CPU gap.
+
+The [current completion attribution](docs/benchmarks/sql-completion-attribution.md)
+compares host queue/wait scopes with native Metal command-buffer execution and
+records perturbation, raw traces and the remaining CPU gap.

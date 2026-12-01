@@ -1,0 +1,45 @@
+{
+  "output_path": "/private/tmp/cuberel-completion-2026-12-01",
+  "build_identity_sha256": "0465cd4345e2fac68bfeec09af5d3b625f6e4eb9b50ca0f25cde81dc6df0240b",
+  "study_sha256": "739872414dfe34c74c2d229e60afc424e78aa71fb814e7d2a6065a5a17f60ab1",
+  "acceptance_runner_sha256": "94bb898d557279d5cefd90b5a28c11e28208dd2da0b537b5d7662edc9065fe29",
+  "protocol_git_revision": "9b9aa6e3fcb6bc84d130de26c71c7c1436b23a30",
+  "protocol_git_status": "",
+  "created_utc": "2026-12-01T03:00:07.780353+00:00",
+  "command": [
+    "scripts/completion_attribution/study.py",
+    "--stock",
+    "target/performance-baselines/sql-bitmap-validity-2026-11-30/candidate-sql-acceptance",
+    "--probe",
+    "target/performance-baselines/sql-completion-2026-12-01/probe-sql-acceptance",
+    "--manifest",
+    "benchmarks/sql-completion-attribution.json",
+    "--build-identity",
+    "/private/tmp/cuberel-completion-probe-final-2026-12-01/verified-build.json",
+    "--out",
+    "/private/tmp/cuberel-completion-2026-12-01",
+    "--repeats",
+    "5",
+    "--warm",
+    "30"
+  ],
+  "platform": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "python": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 17.0.0 (clang-1700.6.4.2)]",
+  "warm_samples": 30,
+  "repeats": 5,
+  "manifest_sha256": "bac4e107da3c77787e5567a6db682ca95483e2913f86dd004872bfb400948dfa",
+  "manifest_description": "Predeclared current-baseline completion attribution after owned-input and bitmap expansion: 4 fixed aggregate cases, 5 fresh-process repeats, 30 warm plus first; counterbalanced CPU/stock Off/stock Host/probe dormant/probe enabled. Record host queue/wait and native command-buffer timestamps without changing runtime submissions or waits; report postquery callback journal drain and perturbation.",
+  "binaries": {
+    "stock": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-bitmap-validity-2026-11-30/candidate-sql-acceptance",
+      "sha256": "4f8c8cfd978bb89e3ac877b141d0968f3fcc520fc9ce3308a2ceccbbbfce074c"
+    },
+    "probe": {
+      "path": "/Users/devilhill/Codes/cuberel/target/performance-baselines/sql-completion-2026-12-01/probe-sql-acceptance",
+      "sha256": "82d7b61a362db7528f3e679f58fcdac20fbae60d38f8019b6b1a281519819505"
+    }
+  },
+  "environment_inherited": {},
+  "environment_capture": "safe runtime settings only; credentials and unrelated environment values are omitted",
+  "note": "Sequential fresh processes; latency is diagnostic; OS and driver caches are not cleared."
+}
