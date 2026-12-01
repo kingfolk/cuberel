@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1/F2 implemented and evaluated locally; F3–F7 planned. CPU-win gate unmet. Baseline is
+Status: F1–F3 implemented and evaluated; F4–F7 planned. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -113,3 +113,15 @@ processes / 3,875 samples: paired warm p50 changes -13.3%/-13.6% at 1M/8M.
 Candidate remains 2.12x/2.22x CPU time. Primary first queries are slower and
 projection paired p95 varies; retain both. F3 backing/range contract is next;
 no batching/bitmap/SIMD/cross-batch-state feature is implied by F2 completion.
+
+## 2026-12-01 F3 implementation and evaluation
+
+Backing/range foundation `e1c7851` -> explicit Batched upload `e8f292d` -> frozen
+comparison `6ec483c`. The [F3 evaluation](benchmarks/sql-batched-input.md) retains
+375 formal processes / 11,625 samples and 50 smoke processes / 150 samples.
+Immutable-F2 paired warm p50 improves 3.5%/5.3% at 1M/8M; the same-binary mode
+follow-up improves 6.5%/3.6%. Candidate remains about 2.06x/2.14x CPU time in the
+F2 study, and first/p95 regressions remain. Separate stays default; Batched is
+explicit on pinned CPU/native Metal. 204 release tests and feature/static checks
+pass. F3 is accepted within that scope; F4 compact inputs/F5 reduction remain
+next, and P1 F7/CPU-win is unmet.
