@@ -1,0 +1,41 @@
+{
+  "relocated_verification": {
+    "separate": {
+      "cases": 5,
+      "processes": 125,
+      "samples": 3875,
+      "tables_exactly_regenerated": true
+    },
+    "batched": {
+      "cases": 5,
+      "processes": 125,
+      "samples": 3875,
+      "tables_exactly_regenerated": true
+    },
+    "same-binary": {
+      "cases": 5,
+      "processes": 125,
+      "samples": 3875,
+      "tables_exactly_regenerated": true
+    },
+    "smoke-separate": {
+      "cases": 5,
+      "processes": 25,
+      "samples": 75,
+      "tables_exactly_regenerated": true
+    },
+    "smoke-batched": {
+      "cases": 5,
+      "processes": 25,
+      "samples": 75,
+      "tables_exactly_regenerated": true
+    }
+  },
+  "source_files": 66,
+  "all_source_hashes_match_frozen_build": true,
+  "analysis_exactly_regenerated": true,
+  "binary_hashes_match_after_sampling": true,
+  "archive_sha256": "0c8065fc06fd88381af295685428777d446dda7fe828c8ba01c94ee7d63acaeb",
+  "public_csvs": "LF-normalized mirrors; original raw bytes are retained in evidence.tar.gz",
+  "candidate_revision": "6ec483ce6e981dde5d91065c81ea63195c259386"
+}
