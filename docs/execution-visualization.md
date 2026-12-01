@@ -1,9 +1,11 @@
 # SQL execution visualization: assessment and first version
 
-Evaluated 2026-12-01 against Cuberel `96e7f9e` (main at worktree creation),
+Evaluated 2026-12-01, initially at Cuberel `96e7f9e`; integrated and revalidated
+on the subsequently merged main `f854efb` (PRs #58–#61),
 CubeCL `5037c0639ce3b1205392bdbe43dcf25e2ea09e29`, DataFusion 55.2.0.
-Development is isolated on `feat/execution-visualization`; the user's existing
-`feat/batched-input-upload` checkout and its uncommitted changes are not inputs.
+Development is isolated on `feat/execution-visualization`. The user's primary
+checkout and its uncommitted work were never modified; only committed main
+changes were incorporated in this worktree.
 
 ## Decision
 
@@ -155,9 +157,28 @@ ignored `artifacts/execution-viewer/`. The Rust integration test compares captur
 off, truncated and complete modes for identical SQL results and device work,
 checks graph/launch reconciliation and resource drain. The Python tests reject
 malformed graphs and embedded-script payloads. An optional jsdom test executes
-the generated inline JavaScript against four real snapshots, selects nodes and
+the generated inline JavaScript against six real snapshots, selects nodes and
 requests, and verifies stage/edge counts. A static PNG from the same captured
 Metal data was visually inspected. Browser preview of the local HTML was blocked
 by the browser tool's file-URL policy; actual browser layout was not verified.
 The static preview is not a screenshot of that HTML. See `validation.txt` in that
 artifact directory for the commands and observed results from this worktree.
+
+On the integrated `f854efb` baseline, 11 focused Rust tests passed (including
+CPU and native Metal), five Python validation/security tests passed, and six
+real-query snapshots passed the optional DOM interaction checks. The runtime-free
+DataFusion library check, all-feature example build, scoped Clippy with warnings
+denied, rustfmt and diff whitespace checks passed. Native Metal aggregate capture
+retained four requests and 24 launches; projection retained four requests and
+28 launches. Truncation retained one request and reported three omitted requests.
+These counts describe the 4096-row example, not a performance improvement.
+
+The optional DOM check requires jsdom only in a disposable test environment:
+
+```sh
+# After generating the six documented snapshot variants (including limit 0):
+NODE_PATH=target/viewer-dom/node_modules node scripts/test_execution_viewer_dom.cjs \
+  artifacts/execution-viewer
+```
+
+jsdom is not used by the generated viewer, the Python renderer or the Rust library.

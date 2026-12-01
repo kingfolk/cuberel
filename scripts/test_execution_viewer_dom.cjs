@@ -8,7 +8,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const root = process.argv[2];
 assert(root, 'pass the generated execution-viewer artifact directory');
 let count = 0;
-for (const name of ['metal-aggregate', 'metal-projection', 'metal-cpu-only', 'metal-truncated']) {
+for (const name of ['cpu-aggregate', 'metal-aggregate', 'metal-projection', 'metal-cpu-only', 'metal-truncated', 'metal-disabled']) {
   const data = JSON.parse(fs.readFileSync(path.join(root, name+'.json'), 'utf8'));
   const errors=[];
   const log=new VirtualConsole();
@@ -21,6 +21,7 @@ for (const name of ['metal-aggregate', 'metal-projection', 'metal-cpu-only', 'me
   assert.equal(d.querySelector('#fragment-view').hidden,data.fragments.length===0);
   if(data.fragments.length) {
     const fragment=data.fragments[0], capture=fragment.captures[0];
+    if (capture) {
     const select=d.querySelector('#request');
     assert.equal(select.options.length,capture.requests.length);
     for (let i=0;i<capture.requests.length;i++) {
@@ -29,6 +30,10 @@ for (const name of ['metal-aggregate', 'metal-projection', 'metal-cpu-only', 'me
       assert.equal(d.querySelectorAll('svg .edge').length,capture.requests[i].stages.reduce((n,s)=>n+s.dependencies.length,0));
     }
     assert(d.querySelector('#request-summary').textContent.includes(`Capture dropped: ${capture.dropped}`));
+    } else {
+      assert.equal(d.querySelectorAll('svg .stage').length,0);
+      assert(d.querySelector('#request-summary').textContent.includes('No request captures'));
+    }
     d.querySelector('button[data-node="root"]').click();
     assert(d.querySelector('#fragment-view').hidden);
     d.querySelector(`button[data-node="${fragment.node_id}"]`).click();
