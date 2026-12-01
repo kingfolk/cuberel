@@ -128,7 +128,7 @@ struct ResidentColumn {
 pub struct DeviceBatch {
     client: Client,
     rows: u32,
-    pub(crate) source: Arc<()>,
+    pub(crate) source: Arc<crate::backing::BatchSource>,
     columns: BTreeMap<String, ResidentColumn>,
 }
 impl DeviceBatch {
@@ -142,7 +142,7 @@ impl DeviceBatch {
         Arc::ptr_eq(&self.source, &other.source)
     }
     pub(crate) fn logical_bytes(&self) -> Result<u64, crate::BudgetError> {
-        crate::budget::upload_bytes(u64::from(self.rows), self.columns.len())
+        Ok(self.source.input_bytes)
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         self.columns
@@ -163,7 +163,10 @@ impl DeviceBatch {
         Ok(Self {
             client: client.clone(),
             rows: rows as u32,
-            source: Arc::new(()),
+            source: Arc::new(crate::backing::BatchSource::new(
+                crate::budget::upload_bytes(rows, batch.columns().count())?,
+                None,
+            )),
             columns: batch
                 .columns()
                 .map(|(name, data)| {
@@ -415,7 +418,7 @@ impl Executor {
         Ok(DeviceBatch {
             client: self.client.clone(),
             rows: rows as u32,
-            source: Arc::new(()),
+            source: Arc::new(crate::backing::BatchSource::new(bytes, None)),
             columns,
         })
     }

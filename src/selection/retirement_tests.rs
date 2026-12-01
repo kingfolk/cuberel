@@ -311,3 +311,64 @@ fn cpu_selection_retirement() {
 fn metal_selection_retirement() {
     exercise(cubecl::Device::metal(Default::default()).unwrap());
 }
+
+fn exercise_shared_retirement_witness(device: cubecl::Device) {
+    use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
+    let client = device.client();
+    let executor = crate::Executor::new(client.clone()).unwrap();
+    let planes = client.create_tensors(
+        (0..3)
+            .map(|_| {
+                (
+                    MemoryLayoutDescriptor::new(MemoryLayoutStrategy::Contiguous, [4].into(), 1),
+                    crate::input_bytes::words(&[0]),
+                )
+            })
+            .collect(),
+    );
+    let handles: Vec<_> = planes.into_iter().map(|p| p.memory).collect();
+    let error = handles[2].clone();
+    let submitted = crate::executor::SubmittedExpression {
+        rows: 1,
+        values: Some(handles[0].clone()),
+        validity: Some(handles[1].clone()),
+        error: Some(error.clone()),
+        retained: handles.clone(),
+    };
+    let retired = super::completion_predicate(submitted, None);
+    assert!(retired.values.is_none() && retired.validity.is_none());
+    assert_eq!(
+        retired.retained.len(),
+        1,
+        "sibling error witness must survive retirement"
+    );
+    assert_eq!(
+        crate::backing::view_key(&retired.retained[0]),
+        crate::backing::view_key(&error)
+    );
+    super::completion_tests::reject_output(&client, executor.settings(), error);
+    assert!(matches!(
+        retired.complete(&client, &executor.counters),
+        Err(crate::ExecutionError::Backend(_))
+    ));
+    // A rejected write to the error range must not taint disjoint siblings.
+    assert_eq!(
+        client.read_one(handles[0].clone()).unwrap().to_vec(),
+        0u32.to_ne_bytes()
+    );
+    assert_eq!(
+        client.read_one(handles[1].clone()).unwrap().to_vec(),
+        0u32.to_ne_bytes()
+    );
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_shared_retirement_preserves_error_witness() {
+    exercise_shared_retirement_witness(cubecl::Device::cpu().unwrap());
+}
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_shared_retirement_preserves_error_witness() {
+    exercise_shared_retirement_witness(cubecl::Device::metal(Default::default()).unwrap());
+}
