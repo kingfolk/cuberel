@@ -54,6 +54,8 @@ def verify(out):
                        "case_id": case["id"], "manifest": True,
                        "shared_host_bytes": case["shared_host_bytes"], "shared_device_bytes": case["shared_device_bytes"],
                        "name": f"{case['id']}-{variant}-repeat{repeat}"}
+                if variant.startswith("candidate") and meta.get("candidate_input_upload") is not None:
+                    job["input_upload_mode"] = meta["candidate_input_upload"]
                 stem = out / job["name"]
                 command = json.loads(Path(str(stem) + ".command.json").read_text())
                 if command != {"argv": acceptance.build_command(binary["path"], job, meta["warm_samples"]),
@@ -69,7 +71,10 @@ def verify(out):
                 expected.extend(dict(row, case_id=case["id"], repeat=str(repeat), variant=variant) for row in rows)
                 processes.append({"case_id": case["id"], "repeat": repeat, "variant": variant,
                                   "metrics": comparison._process_metrics(rows)})
-            comparison.validate_workloads(variants, case["id"], repeat, meta["include_host"])
+            comparison.validate_workloads(variants, case["id"], repeat, meta["include_host"],
+                                         meta.get("candidate_input_upload"), case)
+    fields = list(dict.fromkeys(key for row in expected for key in row))
+    expected = [{key: row.get(key, "") for key in fields} for row in expected]
     if read_csv(out / "samples.csv") != expected:
         raise ValueError("unified samples differ from raw process CSVs")
     summary = [{"case_id": p["case_id"], "repeat": str(p["repeat"]), "variant": p["variant"],

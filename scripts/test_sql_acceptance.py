@@ -100,6 +100,12 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--profiling", "off"])
         baseline_command = runner.build_command("sql_acceptance", jobs[0], 3)
         self.assertNotIn("--profiling", baseline_command)
+        upload_command = runner.build_command(
+            "sql_acceptance", {**cpu, "input_upload_mode": "batched"}, 3)
+        self.assertEqual(upload_command[-2:], ["--input-upload", "batched"])
+        with self.assertRaisesRegex(ValueError, "SQL device jobs"):
+            runner.build_command("sql_acceptance",
+                                 {**jobs[0], "input_upload_mode": "separate"}, 3)
 
     def test_legacy_fixture_counts(self):
         self.assertEqual(len(runner.cases()), 26)
@@ -135,6 +141,33 @@ class OutputValidationTests(unittest.TestCase):
                 bad = [rows[0], changed]
                 with self.assertRaises(RuntimeError):
                     runner.validate_output(bad, self._job(), 1)
+
+    def test_upload_mode_validation_is_optional_for_legacy_and_strict_when_requested(self):
+        rows = self._rows()
+        # Legacy CSV from the pre-feature binary remains accepted without a mode request.
+        runner.validate_output(rows, self._job(), 1)
+
+        job = {**self._job(), "input_upload_mode": "batched"}
+        for row in rows:
+            row["input_upload_mode"] = "batched"
+            row["upload_buffers"] = "4"
+            row["upload_calls"] = "2"
+        runner.validate_output(rows, job, 1)
+
+        for changes, message in (({"input_upload_mode": "separate"}, "input_upload_mode"),
+                                 ({"upload_buffers": ""}, "invalid upload_buffers"),
+                                 ({"upload_buffers": "x"}, "invalid upload_buffers"),
+                                 ({"upload_calls": "5"}, "exceeds")):
+            bad = [dict(row) for row in rows]
+            bad[1].update(changes)
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    runner.validate_output(bad, job, 1)
+
+        for row in rows:
+            row["upload_buffers"] = "0"
+            row["upload_calls"] = "0"
+        runner.validate_output(rows, job, 1)
 
     def test_datafusion_mode_must_be_blank(self):
         rows = self._rows(backend="datafusion", mode=None)

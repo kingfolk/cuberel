@@ -197,6 +197,13 @@ def build_command(binary, job, warm_samples):
         command.append(job["readback_mode"])
     if job["path"] == "sql" and job["backend"] != "datafusion":
         command.extend(["--profiling", job.get("profiling_mode") or "off"])
+    input_upload_mode = job.get("input_upload_mode")
+    if input_upload_mode is not None:
+        if job["path"] != "sql" or job["backend"] == "datafusion":
+            raise ValueError("input_upload_mode applies only to SQL device jobs")
+        if input_upload_mode not in ("separate", "batched"):
+            raise ValueError("input_upload_mode must be separate or batched")
+        command.extend(["--input-upload", input_upload_mode])
     if job.get("manifest"):
         command.extend(["--shared-host-bytes", str(job["shared_host_bytes"]),
                         "--shared-device-bytes", str(job["shared_device_bytes"])])
@@ -212,6 +219,20 @@ def validate_output(rows, job, warm_samples):
                                       job["batch_size"] if job["path"] == "sql" else "")))
     # Exact string comparisons catch reordered/mislabeled outputs and blank SQL sizes.
     for index, row in enumerate(rows):
+        requested_upload_mode = job.get("input_upload_mode")
+        if requested_upload_mode is not None:
+            if row.get("input_upload_mode") != requested_upload_mode:
+                raise RuntimeError(f"unexpected input_upload_mode at sample {index}: {name}")
+            buffers = row.get("upload_buffers")
+            calls = row.get("upload_calls")
+            if buffers is None or calls is None:
+                raise RuntimeError(f"missing upload descriptor metrics: {name}")
+            if re.fullmatch(r"[0-9]+", buffers) is None:
+                raise RuntimeError(f"invalid upload_buffers at sample {index}: {name}")
+            if re.fullmatch(r"[0-9]+", calls) is None:
+                raise RuntimeError(f"invalid upload_calls at sample {index}: {name}")
+            if int(calls) > int(buffers):
+                raise RuntimeError(f"upload_calls exceeds upload_buffers at sample {index}: {name}")
         for field, value in expected.items():
             if row.get(field) != str(value):
                 raise RuntimeError(f"unexpected {field} at sample {index}: {name}: {row.get(field)!r}")

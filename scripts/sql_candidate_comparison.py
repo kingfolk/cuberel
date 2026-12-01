@@ -65,13 +65,71 @@ def _same(rows_by_variant, variants, fields, case_id, repeat, sample):
                                    f"{variant}={other.get(field)!r}")
 
 
-def validate_workloads(rows_by_variant, case_id, repeat, include_host):
+def validate_case(case, candidate_input_upload):
+    if candidate_input_upload == "batched":
+        if (case["workload"] not in ("aggregate", "project") or case["batches"] != 1
+                or case["partitions"] != 1 or len(case["batch_sizes"]) != 1
+                or case["rows"] % case["batch_sizes"][0] != 0):
+            raise ValueError("batched comparison requires rectangular single-source/partition fixtures")
+        # These fixed row/plane shapes have no native CPU/Metal backing padding.
+        if case["batch_sizes"][0] % 65536:
+            raise ValueError("batched comparison requires batch size divisible by 65536")
+
+
+def _integer(row, field):
+    value = row.get(field)
+    if value is None or not value.isdecimal():
+        raise RuntimeError(f"missing/noninteger {field}")
+    return int(value)
+
+
+def _upload_contract(parent, candidate, mode, case):
+    calls = _integer(parent, "upload_calls")
+    if "input_upload_mode" in parent and parent["input_upload_mode"] != "separate":
+        raise RuntimeError("baseline input_upload_mode must be separate")
+    if "upload_buffers" in parent and _integer(parent, "upload_buffers") != calls:
+        raise RuntimeError("baseline upload_buffers differs from upload_calls")
+    if candidate.get("input_upload_mode") != mode:
+        raise RuntimeError("candidate input_upload_mode differs from requested mode")
+    if mode == "separate":
+        expected_calls, expected_allocations = calls, _integer(parent, "allocation_calls")
+    else:
+        planes = 4 if case["workload"] == "aggregate" else 6
+        batches = case["rows"] // case["batch_sizes"][0]
+        if calls != batches * planes:
+            raise RuntimeError("baseline upload_calls differs from fixed fixture plane count")
+        expected_calls = batches
+        expected_allocations = _integer(parent, "allocation_calls") - (calls - batches)
+    for field, expected in (("upload_calls", expected_calls), ("upload_buffers", calls),
+                            ("allocation_calls", expected_allocations)):
+        if _integer(candidate, field) != expected:
+            raise RuntimeError(f"candidate {field} differs from transport contract")
+    # The fixed aligned fixtures must retain the same request budget.
+    if _integer(parent, "max_request_device_bytes") != _integer(candidate, "max_request_device_bytes"):
+        raise RuntimeError("max_request_device_bytes differs")
+
+
+def validate_workloads(rows_by_variant, case_id, repeat, include_host,
+                       candidate_input_upload=None, case=None):
     metal = ["baseline-off", "candidate-off"]
     if include_host:
         metal += ["baseline-host", "candidate-host"]
     count_fields = list(METAL_COUNTS)
-    for sample in range(len(rows_by_variant[metal[0]])):
+    if candidate_input_upload == "batched":
+        if case is None:
+            raise ValueError("batched comparison requires fixture contract")
+        validate_case(case, candidate_input_upload)
+        count_fields = [f for f in count_fields if f not in ("upload_calls", "allocation_calls")]
+    sample_count = len(rows_by_variant[metal[0]])
+    if any(len(rows_by_variant[v]) != sample_count for v in ["cpu", *metal]):
+        raise RuntimeError("variant sample counts differ")
+    for sample in range(sample_count):
         _same(rows_by_variant, metal, count_fields, case_id, repeat, sample)
+        if candidate_input_upload is not None:
+            for suffix in (["off", "host"] if include_host else ["off"]):
+                _upload_contract(rows_by_variant["baseline-" + suffix][sample],
+                                 rows_by_variant["candidate-" + suffix][sample],
+                                 candidate_input_upload, case)
         if include_host:
             hosts = ["baseline-host", "candidate-host"]
             _same(rows_by_variant, hosts, list(PROFILE_BYTES + PROFILE_COUNTS),
@@ -157,6 +215,7 @@ def _metadata(args, manifest_bytes, identity, baseline, candidate):
         "safe_environment": {key: os.environ[key] for key in SAFE_ENV if key in os.environ},
         "repeats": args.repeats, "warm_samples": args.warm,
         "include_host": args.include_host,
+        "candidate_input_upload": args.candidate_input_upload,
         "note": "Sequential fresh processes; caches are not cleared; no concurrent queries.",
     }
 
@@ -173,6 +232,7 @@ def main(argv=None):
     parser.add_argument("--repeats", type=acceptance.positive_int, default=5)
     parser.add_argument("--warm", type=acceptance.positive_int, default=30)
     parser.add_argument("--include-host", action="store_true")
+    parser.add_argument("--candidate-input-upload", choices=("separate", "batched"))
     args = parser.parse_args(argv)
     baseline, candidate = args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)
     binary_hashes = {"baseline": sha256(baseline), "candidate": sha256(candidate)}
@@ -182,6 +242,11 @@ def main(argv=None):
             parser.error("comparison manifest workloads must be project or aggregate")
         if len(case["batch_sizes"]) != 1 or case["readback_modes"] != ["batched"]:
             parser.error("each comparison case must have one batch size and batched readback")
+    for case in manifest["cases"]:
+        try:
+            validate_case(case, args.candidate_input_upload)
+        except ValueError as error:
+            parser.error(str(error))
     identity = json.loads(args.baseline_identity.read_text())
     try:
         expected = identity["binaries"][args.baseline_key]["sha256"]
@@ -213,6 +278,8 @@ def main(argv=None):
                        "shared_host_bytes": case["shared_host_bytes"],
                        "shared_device_bytes": case["shared_device_bytes"],
                        "name": f"{case['id']}-{variant}-repeat{repeat}"}
+                if variant.startswith("candidate") and args.candidate_input_upload is not None:
+                    job["input_upload_mode"] = args.candidate_input_upload
                 command = acceptance.build_command(binary, job, args.warm)
                 stem = job["name"]
                 (args.out / f"{stem}.command.json").write_text(json.dumps({
@@ -239,9 +306,11 @@ def main(argv=None):
                     all_samples.append(dict(row, case_id=case["id"], repeat=repeat, variant=variant))
                 processes.append({"case_id": case["id"], "repeat": repeat, "variant": variant,
                                   "metrics": _process_metrics(rows)})
-            validate_workloads(run_rows, case["id"], repeat, args.include_host)
+            validate_workloads(run_rows, case["id"], repeat, args.include_host,
+                               args.candidate_input_upload, case)
             with (args.out / "samples.csv").open("w", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=list(all_samples[0]))
+                fields = list(dict.fromkeys(key for row in all_samples for key in row))
+                writer = csv.DictWriter(handle, fieldnames=fields)
                 writer.writeheader()
                 writer.writerows(all_samples)
             with (args.out / "process-summary.csv").open("w", newline="") as handle:
