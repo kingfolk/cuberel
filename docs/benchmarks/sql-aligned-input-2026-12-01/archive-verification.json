@@ -1,0 +1,10 @@
+{
+  "verified_files": 699,
+  "all_archived_hashes_match": true,
+  "all_tables_exactly_regenerated": true,
+  "full_processes": 125,
+  "full_samples": 3875,
+  "smoke_processes": 25,
+  "smoke_samples": 75,
+  "combined_scopes_nearest_rank_verified": true
+}
