@@ -1,0 +1,19 @@
+{
+  "baseline_revision": "ffabee48ce7222b1838de387c0c1e84556a1f29e",
+  "os": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "clang": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+  "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "files": {
+    "ceiling.mm": "d22db4ae318a549b68e18096256e42062b7266498965f5ecc98dfdf5afa1eafe",
+    "bandwidth.mm": "896609be5ec021f89b8653a106c86e6d84d5c8532ec8e6278fc530550331d00b",
+    "ceiling": "6e9e270bf6e05109bff758ca82a1ecb3050cf473f8606d7dba5c7b724b126a2e",
+    "bandwidth": "50771b8184abfc549b988cb83dc0b5d7cf402d6b45fd7660f9282972ab636c9d",
+    "libceiling.dylib": "595416be2f254dac28fe20cd98dca5a0bf1414b17c19122e090b7c91b0678af8",
+    "source/examples/bench_ceiling_sql.rs": "cdcb52403074b6ed6e03f37f0043fece69c0b47c4842d49ab2fddd1138f0e429",
+    "source/Cargo.toml": "a7a7f7eeee0680aad69c846fb27a828aa686209dd386118955c78605c8f081bd",
+    "source/Cargo.lock": "ec320e17d2d7fd62b2532fbc005f5d5fa80bd4e6d42329e72f748949011f0b49",
+    "run_study.py": "6054b5763114011f915c07791b389bb1732cb04e7fbef06eac69344d05aca6c7",
+    "protocol.md": "1709a6749d3df9c553af47dfccbcab1fa22d1a30082758615e3094fd663e71f3",
+    "/private/tmp/cuberel-runtime-stock/release/examples/bench_ceiling_sql": "6335770876f4b6de2f6f759f700f4fb4c4040dac87ed77fd660fb14976be17b7"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "cpu_memcpy": {
+    "wall_ms": 2.113833,
+    "gpu_ms": 0.0,
+    "logical_GBps": 63.494953
+  },
+  "gpu_stream": {
+    "wall_ms": 2.7525,
+    "gpu_ms": 2.26774998,
+    "logical_GBps": 59.185417
+  },
+  "gpu_empty": {
+    "wall_ms": 0.219875,
+    "gpu_ms": 0.004500151,
+    "logical_GBps": 0.0
+  }
+}

@@ -1,0 +1,122 @@
+[
+  {
+    "rows": 1048576,
+    "batch": 262144,
+    "mode": "datafusion",
+    "total_ms": 3.364124,
+    "execute_ms": 2.535083,
+    "prepare_ms": 0.82225,
+    "peak_host_bytes": 0.0,
+    "peak_device_bytes": 0.0,
+    "launches": 0.0,
+    "total_range": [
+      3.362709,
+      3.49675
+    ]
+  },
+  {
+    "rows": 1048576,
+    "batch": 262144,
+    "mode": "metal",
+    "total_ms": 8.332083,
+    "execute_ms": 7.17025,
+    "prepare_ms": 1.180208,
+    "peak_host_bytes": 67387160.0,
+    "peak_device_bytes": 4377388.0,
+    "launches": 44.0,
+    "total_range": [
+      8.285584,
+      8.355417
+    ]
+  },
+  {
+    "rows": 1048576,
+    "batch": 1048576,
+    "mode": "datafusion",
+    "total_ms": 3.766958,
+    "execute_ms": 2.861583,
+    "prepare_ms": 0.901541,
+    "peak_host_bytes": 0.0,
+    "peak_device_bytes": 0.0,
+    "launches": 0.0,
+    "total_range": [
+      3.755875,
+      3.858334
+    ]
+  },
+  {
+    "rows": 1048576,
+    "batch": 1048576,
+    "mode": "metal",
+    "total_ms": 8.302209,
+    "execute_ms": 7.1955,
+    "prepare_ms": 1.122666,
+    "peak_host_bytes": 243547928.0,
+    "peak_device_bytes": 17509596.0,
+    "launches": 16.0,
+    "total_range": [
+      8.296666,
+      8.336834
+    ]
+  },
+  {
+    "rows": 8388608,
+    "batch": 262144,
+    "mode": "datafusion",
+    "total_ms": 22.710958,
+    "execute_ms": 21.694167,
+    "prepare_ms": 1.043959,
+    "peak_host_bytes": 0.0,
+    "peak_device_bytes": 0.0,
+    "launches": 0.0,
+    "total_range": [
+      22.492541,
+      22.78425
+    ]
+  },
+  {
+    "rows": 8388608,
+    "batch": 262144,
+    "mode": "metal",
+    "total_ms": 56.065333,
+    "execute_ms": 54.795333,
+    "prepare_ms": 1.243625,
+    "peak_host_bytes": 127942424.0,
+    "peak_device_bytes": 4377388.0,
+    "launches": 352.0,
+    "total_range": [
+      55.396667,
+      56.266416
+    ]
+  },
+  {
+    "rows": 8388608,
+    "batch": 1048576,
+    "mode": "datafusion",
+    "total_ms": 24.636542,
+    "execute_ms": 23.614,
+    "prepare_ms": 1.04,
+    "peak_host_bytes": 0.0,
+    "peak_device_bytes": 0.0,
+    "launches": 0.0,
+    "total_range": [
+      24.355417,
+      24.679166
+    ]
+  },
+  {
+    "rows": 8388608,
+    "batch": 1048576,
+    "mode": "metal",
+    "total_ms": 57.997167,
+    "execute_ms": 56.830917,
+    "prepare_ms": 1.154375,
+    "peak_host_bytes": 304103192.0,
+    "peak_device_bytes": 17509596.0,
+    "launches": 128.0,
+    "total_range": [
+      57.864624,
+      59.493583
+    ]
+  }
+]

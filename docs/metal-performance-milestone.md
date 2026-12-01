@@ -1,0 +1,105 @@
+# P1: bounded Metal integer-aggregate performance closure
+
+Status: planned, with the first input-transport stack in progress. Baseline is
+merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
+follow-up to M4; it does not renumber or replace the separate M5 relational plan.
+
+## Objective and evidence
+
+For the existing synthetic nullable-I32 filter/global-aggregate fixtures, make
+ordinary host-input SQL faster than matched DataFusion CPU on both 1,048,576 and
+8,388,608 rows, while retaining the production semantic/resource/lifecycle
+contracts. Use the [M1 feasibility study](benchmarks/metal-ceiling-2026-12-01/README.zh-CN.md)
+as evidence that a faster algorithm/execution path exists, not as product
+acceptance: its native bridge bypasses production admission and cancellation.
+
+Current same-study stock/CPU times are 8.337/3.412 ms at 1M and 56.451/22.306 ms
+at 8M. The <=1M-block feasibility prototype reaches 1.470/5.763 ms, including
+per-query input copies and SQL planning. Four-thread NEON still wins the raw
+simple-aggregate comparison; GPU superiority over optimized CPU is not assumed.
+
+## Feature stack
+
+Each implementation layer contains its independent correctness/resource tests.
+Evidence layers compare immutable parent/candidate binaries; no inferred saving
+from subtracting separate profiler medians substitutes for a complete query.
+
+| Feature | Reviewable delivery | Dependencies / gate |
+|---|---|---|
+| F1 | Freeze feasibility evidence, scope and acceptance contracts | Main 5947c40; no product speedup claim |
+| F2 | Direct aligned owned input construction | Preserve dense U32 ABI, native bits, exact lengths, pre-upload budgets and async ownership; remove intermediate byte Vec/alignment copy |
+| F3 | Batched input submission with explicit backing/range ownership | F2; first audit shared-allocation identity, residency, retention/retirement, taint and limits; do not simply replace create calls with create_tensors |
+| F4 | Compact bitmap / all-valid input representation | Versioned ABI and kernel identity, independent value/bitmap offsets, tails, input estimates and public compatibility; preserve existing dense inputs |
+| F5 | Integer multi-row/SIMD aggregate reduction | F4 or independently demonstrated dense path; exact I64 low/high, shared counts, small partial/merge dispatch count; no change to F32 trees or checked effects |
+| F6 | Bounded cross-batch staging and completion/state | Measured remaining bottleneck; explicit finite slots/window, backpressure, global state lifetime and final output only at EOF; no gate held while polling child |
+| F7 | Final matched CPU/old-Metal/new-Metal acceptance | Selected implementation complete; report every control, failure, first sample, process range and actual supported scope |
+
+F2, F3, F4 and F5 can each ship only with evidence for their own scope. The first
+implementation stack is F1 -> F2 -> input A/B evidence. Subsequent layers follow
+the dependency gates above; an unsafe or unsupported shortcut is not a feature.
+No dependency upgrade or direct MSL/native bridge product path is presupposed.
+
+## Fixed measurement and success criteria
+
+Primary fixtures: aggregate 1M/256K and 8M/256K, threshold 50%, requested NULL
+20%, one source chunk/partition, Batched readback. Controls: 1M/64K aggregate,
+1M/256K aggregate without NULLs, 64K/64K full projection. Keep host 256 MiB and
+device 64 MiB logical caps; default placement/batch policy/readback are unchanged.
+Use the existing v1 manifest/harness/oracle and profiling Off for recommendations.
+
+Before each A/B freeze a scoped contract, exact source and locked binary hashes.
+Run five fresh-process repeats and thirty warm plus first; counterbalance order
+with the existing runner and execute jobs sequentially after all builds/tests.
+Retain all regressions/outliers/failures. Report per-process nearest-rank p50/p95,
+then process summaries, paired p50 changes and ranges. Host/Device diagnostics
+are separate observations, not faster implementation variants.
+
+The milestone CPU-win gate requires **both primary cases** to have candidate
+whole-query warm p50 at least 10% lower than matched CPU in every paired process
+repeat, with no overlapping CPU/candidate process-p50 ranges. This is an
+engineering guard above observed variation, not a statistical confidence claim.
+No first-query/cold-start or general-SQL win is implied. Show the CPU-favorable
+controls even if they fail; retain explicit placement rather than install an
+unmeasured automatic threshold.
+
+An individual optimization may be useful without passing the milestone gate.
+Record F7 as unmet if the final production implementation does not meet it.
+No feature count, smaller profiler scope or prototype result can mark P1 complete.
+
+## Required invariants
+
+- Exact SQL results/schema/metadata, NULL vs zero/empty identities, CountStar vs
+  Count(expr), widening I32 sum and existing total-input bounds.
+- Preserve checked-effect/error order; unsupported F32/shape/type remains on its
+  current path. No replay or CPU retry after consuming device input.
+- Admission precedes allocation/upload. Count pending input, state, staging,
+  outputs and retained owners conservatively; no hidden cap increase or unbounded
+  collection. Distinguish logical bytes, shared backing capacity and runtime cache.
+- Immutable input ownership outlives queued work; no borrowed import or pointer
+  cache. Reuse a staging slot only after its reads complete.
+- Cancellation stops future input; in-flight resources survive drain. Keep sticky
+  fault/poison, child-error propagation and shared-resource reuse/isolation.
+- Exact CPU/native Metal tests, empty/tail/slice/extreme-I32 cases, multiple
+  batches/partitions, failures/budgets/cancel and SQL-only/no-runtime builds.
+  Finish appropriate strict Clippy, rustdoc, fmt and diff checks before sampling.
+
+## F2 predeclared experiment
+
+Use the existing five-case `benchmarks/sql-owned-input.json` matrix against the
+current bitmap baseline. Only owned input construction changes: dense layout,
+plane order, logical upload/allocation/read/launch counts, estimates, kernel IDs
+and defaults must match. Each plane is still submitted before preparing the next.
+The hypothesis is fewer host allocations/copies and a possible full-query gain;
+no CPU win or fixed percentage is predicted. Host value/validity encode and
+runtime-upload scopes retain their meaning, but aligned construction moves into
+encoding; do not compare isolated historical scopes as identical work.
+
+## F3 known prerequisite
+
+The pinned `Client::create_tensors` coallocates subviews sharing one managed
+binding ID. Current result/selection residency and retirement paths deduplicate
+by that ID, while their byte values use view lengths. A mechanical switch could
+under-report retained input or retire sibling views incorrectly. F3 must first
+make the backing/range/lifetime contract explicit and prove compatible budgets,
+retirement and failure behavior, or use a separately verified runtime API with
+independent allocations. This dependency is not waived for lower launch counts.
