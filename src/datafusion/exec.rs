@@ -37,6 +37,7 @@ use crate::Executor;
 pub(crate) struct Engine {
     pub(crate) batch_policy: Option<super::BatchPolicy>,
     pub(crate) profiling_mode: super::ProfilingMode,
+    pub(crate) stage_graph_limit: usize,
     pub(crate) executor: Executor,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
@@ -50,6 +51,7 @@ impl Engine {
         Self {
             batch_policy: None,
             profiling_mode: super::ProfilingMode::Off,
+            stage_graph_limit: 0,
             executor,
             gate: resources.gate(),
             resources,
@@ -185,6 +187,15 @@ pub struct CubeExec {
     observations: ObservationCache,
 }
 impl CubeExec {
+    /// Diagnostic copies accumulated by this physical plan, across executions.
+    pub fn captured_stage_graphs(&self) -> Vec<super::CapturedPartition> {
+        super::capture::snapshot(&self.observations)
+    }
+    /// Original DataFusion region, including its input subtree.
+    pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.region.root().clone()
+    }
+
     pub(crate) fn fragment_filters(&self) -> usize {
         self.fragment.filter_count
     }
@@ -290,6 +301,7 @@ impl ExecutionPlan for CubeExec {
             &self.metrics,
             partition,
             self.engine.profiling_mode,
+            self.engine.stage_graph_limit,
         );
         let state = StreamState {
             input: stream,

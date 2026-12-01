@@ -52,3 +52,10 @@ required-features = ["datafusion"]
 [[example]]
 name = "sql_acceptance"
 required-features = ["datafusion"]
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+
+[[example]]
+name = "execution_snapshot"
+required-features = ["datafusion"]

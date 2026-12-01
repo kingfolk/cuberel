@@ -470,7 +470,7 @@ impl GlobalPlan {
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
             .map_err(execution)?;
         drop(submit_timer);
-        observation.fusion(result.graph());
+        observation.fusion(result.graph(), batch.num_rows());
         let complete_timer = observation.complete_export.timer();
         let values = result
             .materialize()
@@ -553,6 +553,15 @@ pub struct CubeAggregateExec {
     observations: super::observation::ObservationCache,
 }
 impl CubeAggregateExec {
+    /// Diagnostic copies accumulated by this physical plan, across executions.
+    pub fn captured_stage_graphs(&self) -> Vec<super::CapturedPartition> {
+        super::capture::snapshot(&self.observations)
+    }
+    /// Original DataFusion region, including its input subtree.
+    pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.plan.nodes[0].clone()
+    }
+
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         Ok(Self {
             plan: Arc::new(GlobalPlan::compile(root)?),
@@ -654,6 +663,7 @@ impl ExecutionPlan for CubeAggregateExec {
             &self.metrics,
             0,
             self.engine.profiling_mode,
+            self.engine.stage_graph_limit,
         );
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
