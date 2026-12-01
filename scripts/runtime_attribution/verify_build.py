@@ -19,13 +19,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(prepared, stock_repo, stock_binary, probe_binary):
+def verify(prepared, stock_repo, stock_binary, probe_binary, baseline=BASE):
     identity = json.loads((prepared / "identity.json").read_text())
-    require(identity["runtime_revision"] == PIN and identity["harness_revision"] == BASE, "unexpected source revisions")
+    require(identity["runtime_revision"] == PIN and identity["harness_revision"] == baseline, "unexpected source revisions")
     require(source_digest(prepared / "cubecl") == identity["runtime_source_sha256"], "diagnostic runtime source changed")
     require(source_digest(prepared / "cuberel") == identity["harness_source_sha256"], "diagnostic harness source changed")
     # The stock sources that execute the query must still be the fixed baseline.
-    subprocess.run(["git", "-C", str(stock_repo), "diff", "--exit-code", BASE, "--",
+    subprocess.run(["git", "-C", str(stock_repo), "diff", "--exit-code", baseline, "--",
                     "src", "examples", "Cargo.toml", "Cargo.lock"], check=True, stdout=subprocess.PIPE)
     a = tomllib.loads((stock_repo / "Cargo.lock").read_text())
     b = tomllib.loads((prepared / "cuberel/Cargo.lock").read_text())

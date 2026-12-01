@@ -44,6 +44,13 @@ fn now() -> u64 {
         .as_nanos()
         .min(u64::MAX as u128) as u64
 }
+/// Diagnostic callback collection uses the same host clock, never the GPU clock.
+pub fn timestamp_ns() -> u64 {
+    now()
+}
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
 /// Does not invoke any runtime/Metal API. Disabled hooks read one atomic only.
 pub fn span(name: &'static str, bytes: u64) -> Option<Span> {
     if !ENABLED.load(Ordering::Acquire) {

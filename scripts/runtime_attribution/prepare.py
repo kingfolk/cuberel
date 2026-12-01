@@ -41,11 +41,11 @@ def source_digest(root):
     return digest.hexdigest()
 
 
-def prepare(repo, runtime_repo, out):
+def prepare(repo, runtime_repo, out, harness_revision=BASE):
     out.mkdir(parents=True, exist_ok=False)
     runtime, harness = out / "cubecl", out / "cuberel"
     archive(runtime_repo, PIN, runtime)
-    archive(repo, BASE, harness)
+    archive(repo, harness_revision, harness)
     originals = {}
     def edit(path, old, new):
         originals.setdefault(path, (runtime / path).read_bytes())
@@ -149,7 +149,7 @@ def prepare(repo, runtime_repo, out):
     patch += "".join(difflib.unified_diff([], (runtime / module).read_text().splitlines(True), fromfile="/dev/null", tofile="b/" + module))
     (out / "runtime.patch").write_text(patch)
     (out / "harness.patch").write_text("".join(difflib.unified_diff(harness_original.decode().splitlines(True), (harness / harness_path).read_text().splitlines(True), fromfile="a/" + harness_path, tofile="b/" + harness_path)))
-    identity = {"runtime_revision": PIN, "harness_revision": BASE,
+    identity = {"runtime_revision": PIN, "harness_revision": harness_revision,
                 "prepare_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "collector_sha256": hashlib.sha256((HERE / "collector.rs").read_bytes()).hexdigest(),
                 "runtime_patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
