@@ -22,6 +22,7 @@ use std::{
 /// bytes count requested capacities, including unsuccessful allocation attempts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExecutionStats {
+    /// Runtime input create calls; Batched submits multiple planes per call.
     pub upload_calls: u64,
     pub upload_bytes: u64,
     pub readback_calls: u64,
@@ -31,6 +32,7 @@ pub struct ExecutionStats {
     pub count_readbacks: u64,
     /// Explicit requested logical allocation attempts; excludes runtime metadata/cache.
     pub allocation_calls: u64,
+    /// Requested capacities; grouped inputs include their explicit backing padding.
     pub allocation_bytes: u64,
 }
 
@@ -38,6 +40,7 @@ pub struct ExecutionStats {
 pub(crate) struct ExecutionCounters {
     uploads: AtomicU64,
     upload_bytes: AtomicU64,
+    upload_buffers: AtomicU64,
     reads: AtomicU64,
     read_buffers: AtomicU64,
     read_bytes: AtomicU64,
@@ -151,7 +154,7 @@ impl DeviceBatch {
             .collect()
     }
     // Private allocation-free descriptor; never submitted or exposed as a batch.
-    pub(crate) fn describe(client: &Client, batch: &Batch<'_>) -> Result<Self, ExecutionError> {
+    pub(crate) fn describe(executor: &Executor, batch: &Batch<'_>) -> Result<Self, ExecutionError> {
         let rows = batch.row_count() as u64;
         if rows > u64::from(u32::MAX) / 4 {
             return Err(BindingError::AddressOverflow {
@@ -161,10 +164,10 @@ impl DeviceBatch {
             .into());
         }
         Ok(Self {
-            client: client.clone(),
+            client: executor.client.clone(),
             rows: rows as u32,
             source: Arc::new(crate::backing::BatchSource::new(
-                crate::budget::upload_bytes(rows, batch.columns().count())?,
+                executor.input_bytes(rows, batch.columns().count())?,
                 None,
             )),
             columns: batch
@@ -320,9 +323,12 @@ impl Executor {
     pub fn stats(&self) -> ExecutionStats {
         self.counters.snapshot()
     }
+    /// Input plane descriptors successfully submitted, distinct from create API calls.
+    pub fn upload_buffers(&self) -> u64 {
+        self.counters.upload_buffers.load(Ordering::Relaxed)
+    }
     /// Cumulative buffer descriptors requested by explicit read APIs, including
-    /// failed requests. A batched API call can request multiple buffers. Excludes
-    /// implicit backend transfers; shared with executor clones, like stats().
+    /// failed requests. Excludes implicit backend transfers and shares clone counters.
     pub fn readback_buffers(&self) -> u64 {
         self.counters.read_buffers.load(Ordering::Relaxed)
     }
@@ -347,6 +353,7 @@ impl Executor {
             self.client.create(bytes)
         };
         self.counters.uploads.fetch_add(1, Ordering::Relaxed);
+        self.counters.upload_buffers.fetch_add(1, Ordering::Relaxed);
         self.counters
             .upload_bytes
             .fetch_add(length as u64, Ordering::Relaxed);
@@ -367,7 +374,7 @@ impl Executor {
             }
             .into());
         }
-        let bytes = crate::budget::upload_bytes(rows, batch.columns().count())?;
+        let bytes = self.input_bytes(rows, batch.columns().count())?;
         self.enforce(crate::ResourceEstimate {
             input_bytes: bytes,
             device_bytes: bytes,
@@ -376,6 +383,12 @@ impl Executor {
             stages: 1,
             ..crate::ResourceEstimate::default()
         })?;
+        if self.input_upload == crate::InputUploadMode::Batched
+            && rows != 0
+            && batch.columns().count() != 0
+        {
+            return self.upload_batched(batch, bytes);
+        }
         let mut columns = BTreeMap::new();
         for (name, data) in batch.columns() {
             let validity = data.validity();
@@ -419,6 +432,106 @@ impl Executor {
             client: self.client.clone(),
             rows: rows as u32,
             source: Arc::new(crate::backing::BatchSource::new(bytes, None)),
+            columns,
+        })
+    }
+    fn upload_batched(
+        &self,
+        batch: &Batch<'_>,
+        backing_bytes: u64,
+    ) -> Result<DeviceBatch, ExecutionError> {
+        use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
+        let payload_bytes =
+            crate::budget::upload_bytes(batch.row_count() as u64, batch.columns().count())?;
+        let plane_count =
+            batch
+                .columns()
+                .count()
+                .checked_mul(2)
+                .ok_or(crate::BudgetError::Overflow {
+                    component: "input plane descriptors",
+                })?;
+        let mut descriptors = Vec::with_capacity(plane_count);
+        let mut columns = BTreeMap::new();
+        for (name, data) in batch.columns() {
+            let validity = data.validity();
+            let values = {
+                let _span = crate::profiling::span(crate::profiling::Metric::ValueEncodeNs);
+                let bytes = data.to_bytes();
+                crate::profiling::add(
+                    crate::profiling::Metric::ValueEncodeBytes,
+                    bytes.len() as u64,
+                );
+                bytes
+            };
+            let flags = {
+                let _span = crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
+                let bytes = crate::input_bytes::validity(validity, batch.row_count());
+                crate::profiling::add(
+                    crate::profiling::Metric::ValidityEncodeBytes,
+                    bytes.len() as u64,
+                );
+                bytes
+            };
+            for bytes in [values, flags] {
+                descriptors.push((
+                    MemoryLayoutDescriptor::new(
+                        MemoryLayoutStrategy::Contiguous,
+                        [bytes.len()].into(),
+                        1,
+                    ),
+                    bytes,
+                ));
+            }
+            columns.insert(
+                name.to_string(),
+                ResidentColumn {
+                    field: Field::new(name, data.data_type()).with_nullable(validity.is_some()),
+                    has_null: validity.is_some_and(|v| v.contains(&0)),
+                    values: None,
+                    validity: None,
+                },
+            );
+        }
+        self.counters.allocations.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .allocation_bytes
+            .fetch_add(backing_bytes, Ordering::Relaxed);
+        let layouts = {
+            let _span = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
+            self.client.create_tensors(descriptors)
+        };
+        assert_eq!(
+            layouts.len(),
+            plane_count,
+            "pinned grouped layout shape changed"
+        );
+        let id = layouts[0].memory.memory.clone().binding().id().value;
+        assert!(
+            layouts
+                .iter()
+                .all(|l| l.memory.memory.clone().binding().id().value == id
+                    && l.memory.size() == backing_bytes
+                    && l.memory.size_in_used() == batch.row_count() as u64 * 4
+                    && l.strides[0] == 1),
+            "pinned contiguous backing layout changed"
+        );
+        self.counters.uploads.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .upload_buffers
+            .fetch_add(plane_count as u64, Ordering::Relaxed);
+        self.counters
+            .upload_bytes
+            .fetch_add(payload_bytes, Ordering::Relaxed);
+        let mut handles = layouts.into_iter().map(|l| l.memory);
+        for column in columns.values_mut() {
+            column.values = Some(handles.next().expect("value layout"));
+            column.validity = Some(handles.next().expect("validity layout"));
+        }
+        Ok(DeviceBatch {
+            client: self.client.clone(),
+            rows: batch.row_count() as u32,
+            source: Arc::new(crate::backing::BatchSource::new(backing_bytes, Some(id))),
             columns,
         })
     }
@@ -575,3 +688,10 @@ mod tests {
 ))]
 #[path = "resident_upload_tests.rs"]
 mod upload_tests;
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "batched_upload_tests.rs"]
+mod batched_upload_tests;

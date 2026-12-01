@@ -50,6 +50,14 @@ async fn plan(
     (ctx, p)
 }
 async fn exercise(executor: Executor) {
+    for mode in [
+        cuberel::InputUploadMode::Separate,
+        cuberel::InputUploadMode::Batched,
+    ] {
+        exercise_mode(executor.clone().with_input_upload_mode(mode)).await;
+    }
+}
+async fn exercise_mode(executor: Executor) {
     let executor = executor.with_aggregate_readback_mode(cuberel::AggregateReadbackMode::Batched);
     let resources = SharedResources::default();
     let (ctx, p) = plan(&executor, &resources).await;

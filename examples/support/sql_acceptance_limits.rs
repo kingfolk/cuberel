@@ -1,6 +1,6 @@
 //! CLI-only logical adapter budget configuration.
 use super::support::Result;
-use cuberel::datafusion::ProfilingMode;
+use cuberel::{InputUploadMode, datafusion::ProfilingMode};
 
 /// Explicit logical adapter caps for a measurement; upstream/driver memory is excluded.
 pub fn shared_limits(args: &[String]) -> Result<cuberel::datafusion::SharedLimits> {
@@ -12,13 +12,23 @@ pub fn profiling_mode(args: &[String]) -> Result<ProfilingMode> {
     Ok(parse_measurement_flags(args)?.1)
 }
 
+/// Parse the optional SQL input transport mode, defaulting to separate planes.
+pub fn input_upload_mode(args: &[String]) -> Result<InputUploadMode> {
+    Ok(parse_measurement_flags(args)?.2)
+}
+
 fn parse_measurement_flags(
     args: &[String],
-) -> Result<(cuberel::datafusion::SharedLimits, ProfilingMode)> {
+) -> Result<(
+    cuberel::datafusion::SharedLimits,
+    ProfilingMode,
+    InputUploadMode,
+)> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
     let mut device = false;
     let mut profiling = None;
+    let mut input_upload = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -42,6 +52,21 @@ fn parse_measurement_flags(
                 *seen = true;
                 *target = parsed;
             }
+            "--input-upload" => {
+                if input_upload.is_some() {
+                    return Err("duplicate measurement flag: --input-upload".into());
+                }
+                input_upload = Some(match value.as_str() {
+                    "separate" => InputUploadMode::Separate,
+                    "batched" => InputUploadMode::Batched,
+                    _ => {
+                        return Err(format!(
+                            "input-upload must be separate or batched, got {value}"
+                        )
+                        .into());
+                    }
+                });
+            }
             "--profiling" => {
                 if profiling.is_some() {
                     return Err("duplicate measurement flag: --profiling".into());
@@ -61,5 +86,9 @@ fn parse_measurement_flags(
         }
         index += 2;
     }
-    Ok((limits, profiling.unwrap_or(ProfilingMode::Off)))
+    Ok((
+        limits,
+        profiling.unwrap_or(ProfilingMode::Off),
+        input_upload.unwrap_or(InputUploadMode::Separate),
+    ))
 }

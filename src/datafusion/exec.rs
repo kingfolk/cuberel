@@ -209,7 +209,7 @@ impl DisplayAs for CubeExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, profiling={:?}",
+            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, profiling={:?}",
             self.fragment.filter_count != 0,
             self.fragment.filter_count,
             self.schema().fields().len(),
@@ -220,6 +220,7 @@ impl DisplayAs for CubeExec {
             self.engine.resources.limits(),
             self.engine.batch_policy,
             self.engine.executor.aggregate_readback_mode(),
+            self.engine.executor.input_upload_mode(),
             self.engine.profiling_mode
         )
     }
@@ -467,6 +468,14 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     async fn detached_worker(executor: Executor) {
+        for mode in [
+            crate::InputUploadMode::Separate,
+            crate::InputUploadMode::Batched,
+        ] {
+            detached_worker_mode(executor.clone().with_input_upload_mode(mode)).await;
+        }
+    }
+    async fn detached_worker_mode(executor: Executor) {
         use super::super::resources::{SharedLimits, SharedResources};
         let resources = SharedResources::new(SharedLimits {
             max_requests: 1,
@@ -611,6 +620,14 @@ mod tests {
     }
 
     async fn cancellation(executor: Executor) {
+        for mode in [
+            crate::InputUploadMode::Separate,
+            crate::InputUploadMode::Batched,
+        ] {
+            cancellation_mode(executor.clone().with_input_upload_mode(mode)).await;
+        }
+    }
+    async fn cancellation_mode(executor: Executor) {
         let engine = Arc::new(Engine::new(executor.clone()));
         // Keep this admission/worker test independent of DataFusion's optional
         // repartition producers; exchange cancellation is tested separately.
@@ -697,6 +714,14 @@ mod tests {
     }
 
     async fn exchange_cancellation(executor: Executor) {
+        for mode in [
+            crate::InputUploadMode::Separate,
+            crate::InputUploadMode::Batched,
+        ] {
+            exchange_cancellation_mode(executor.clone().with_input_upload_mode(mode)).await;
+        }
+    }
+    async fn exchange_cancellation_mode(executor: Executor) {
         use ::datafusion::{
             common::ScalarValue,
             logical_expr::Operator,
@@ -755,10 +780,33 @@ mod tests {
                 .await
                 .is_err()
         );
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while engine.resources.snapshot().active_requests == 0 {
+                assert!(!task.is_finished(), "query must wait behind held admission");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("exchange producer must reach admission before cancellation");
         task.abort();
         let _ = task.await;
         let fresh = reset_plan_states(plan.clone()).unwrap();
         drop(plan);
+        // Repartition aborts producer tasks asynchronously. Root JoinHandle
+        // completion alone does not prove those tasks dropped their Cube streams.
+        // Keep admission closed until cancellation actually releases every lease;
+        // then prove no queued producer can upload after admission resumes.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let state = engine.resources.snapshot();
+                if state.active_streams == 0 && state.active_requests == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled exchange producers must release stream/request leases");
         drop(held);
         let permit =
             tokio::time::timeout(Duration::from_secs(30), engine.gate.clone().acquire_owned())

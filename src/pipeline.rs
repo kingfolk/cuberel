@@ -244,7 +244,7 @@ impl Executor {
         batch: &Batch<'_>,
         parameters: &Parameters,
     ) -> Result<ResourceEstimate, ExecutionError> {
-        let descriptor = DeviceBatch::describe(&self.client, batch)?;
+        let descriptor = DeviceBatch::describe(self, batch)?;
         self.estimate_pipeline(pipeline, &descriptor, parameters)
     }
     /// Validate and enforce the entire fragment before any new allocation/launch.
@@ -268,7 +268,7 @@ impl Executor {
     ) -> Result<DevicePipeline, ExecutionError> {
         let plan = {
             let _profile = crate::profiling::span(crate::profiling::Metric::PipelinePrepareNs);
-            let descriptor = DeviceBatch::describe(&self.client, batch)?;
+            let descriptor = DeviceBatch::describe(self, batch)?;
             let plan = self.prepare_pipeline(pipeline, &descriptor, parameters)?;
             self.enforce(plan.estimate)?;
             plan

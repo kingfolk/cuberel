@@ -95,7 +95,8 @@ impl Default for ResourceBudget {
 
 /// Conservative logical device-byte bound: existing inputs plus every newly
 /// requested allocation, with no credit for asynchronous temporary retirement.
-/// Category bytes exclude driver padding, metadata, staging, shared memory/cache.
+/// Category bytes include explicit grouped input alignment; they exclude hidden
+/// driver padding, metadata, staging and shared memory/cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceEstimate {
     pub input_bytes: u64,

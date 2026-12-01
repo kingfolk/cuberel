@@ -65,6 +65,7 @@ mod schema;
 mod selected;
 mod selection;
 mod selection_kernel;
+mod upload;
 
 pub use aggregate::{
     Aggregate, AggregateReadbackMode, AggregateResult, AggregateStats, AggregateValue,
@@ -86,3 +87,5 @@ pub use resident::{DeviceBatch, DeviceResult, ExecutionStats, HostColumn};
 pub use schema::{ColumnId, DataType, Field, ParameterId, Schema};
 pub use selected::{DeviceProjection, SelectedColumn};
 pub use selection::{DeviceSelection, SelectionResidency, SelectionStats};
+
+pub use upload::InputUploadMode;

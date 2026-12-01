@@ -34,6 +34,7 @@ pub struct Executor {
     cube_size: u32,
     pub(crate) budget: crate::ResourceBudget,
     pub(crate) aggregate_readback: crate::AggregateReadbackMode,
+    pub(crate) input_upload: crate::InputUploadMode,
     pub(crate) counters: Arc<ExecutionCounters>,
     pub(crate) define_count: Arc<AtomicUsize>,
 }
@@ -62,6 +63,7 @@ impl Executor {
             cube_size,
             budget: crate::ResourceBudget::UNLIMITED,
             aggregate_readback: crate::AggregateReadbackMode::Scalar,
+            input_upload: crate::InputUploadMode::Separate,
             counters: Arc::new(ExecutionCounters::default()),
             define_count: Arc::new(AtomicUsize::new(0)),
         })
@@ -257,7 +259,7 @@ impl Executor {
         batch: &Batch<'_>,
         parameters: &Parameters,
     ) -> Result<OutputBytes, ExecutionError> {
-        let output = self.submit_expression(program, batch, parameters)?;
+        let (output, _) = self.submit_expression(program, batch, parameters)?;
         output.materialize_bytes(&self.client, &self.counters)
     }
 
@@ -268,7 +270,7 @@ impl Executor {
         program: &KernelProgram,
         batch: &Batch<'_>,
         parameters: &Parameters,
-    ) -> Result<SubmittedExpression, ExecutionError> {
+    ) -> Result<(SubmittedExpression, Arc<crate::backing::BatchSource>), ExecutionError> {
         let layout = BindingLayout::new(program);
         layout.bind_host(batch, parameters)?;
         self.preflight_expression(&layout, batch.row_count() as u64)?;
@@ -281,15 +283,15 @@ impl Executor {
                     .map_err(BindingError::from)?;
             }
         }
-        let input =
-            crate::budget::upload_bytes(batch.row_count() as u64, active.columns().count())?;
+        let input = self.input_bytes(batch.row_count() as u64, active.columns().count())?;
         let mut account =
             crate::budget::Account::new(batch.row_count() as u64, input, batch.row_count() as u64);
         account.expression(program, true)?;
         self.enforce(account.finish()?)?;
         let engine = self.without_budget();
         let device = engine.upload(&active)?;
-        engine.submit_resident_expression(program, &device, parameters)
+        let submitted = engine.submit_resident_expression(program, &device, parameters)?;
+        Ok((submitted, device.source.clone()))
     }
 
     pub(crate) fn preflight_expression(
@@ -587,6 +589,10 @@ pub enum ExecutionError {
         required: u32,
         max: u32,
     },
+    InputBackingTooLarge {
+        required: u64,
+        max: u64,
+    },
     InvalidAggregateCount {
         count: u32,
         rows: u32,
@@ -642,6 +648,10 @@ impl fmt::Display for ExecutionError {
             Self::UnsupportedDevice { reason } => {
                 write!(f, "unsupported execution settings: {reason}")
             }
+            Self::InputBackingTooLarge { required, max } => write!(
+                f,
+                "batched input backing needs {required} bytes; allocation limit is {max}"
+            ),
             Self::GridTooLarge { required, max } => write!(
                 f,
                 "query needs {required} cubes on x; device limit is {max}"

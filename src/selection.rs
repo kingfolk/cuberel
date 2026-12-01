@@ -265,14 +265,14 @@ impl Executor {
             .count();
         self.enforce(self.select_estimate(
             plan.rows,
-            crate::budget::upload_bytes(u64::from(plan.rows), columns)?,
+            self.input_bytes(u64::from(plan.rows), columns)?,
             Some(program),
             plan.stats,
         )?)?;
-        let predicate = self
+        let (predicate, source) = self
             .without_budget()
             .submit_expression(program, batch, parameters)?;
-        self.selection_from_predicate(plan, predicate, Arc::default())
+        self.selection_from_predicate(plan, predicate, source)
     }
 
     /// Select from an existing immutable snapshot without uploading columns or
