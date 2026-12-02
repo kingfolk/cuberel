@@ -11,6 +11,7 @@ use cubecl::{
         Builtin, ConstantValue, FloatKind, IntKind, OpInserter, UIntKind,
         attributes::{BoolAttr, FloatAttr},
         dialect::{
+            bitwise::{BitwiseAndOp, ShiftRightOp},
             branch::{IfOp, ReturnOp},
             cmp::{
                 FEqualOp, FGreaterThanOp, FGreaterThanOrEqualOp, FLessThanOp, FLessThanOrEqualOp,
@@ -20,7 +21,7 @@ use cubecl::{
             general::{
                 BoolAndOp, BoolNotOp, BoolOrOp, CastOp, ReadBuiltinOp, ReinterpretCastOp, SelectOp,
             },
-            math::{FMulOp, FmaOp, IAddOp, IMulOp, ISubOp, UDivOp},
+            math::{FMulOp, FmaOp, IAddOp, IMulOp, ISubOp, UDivOp, URemOp},
             memory::{IndexOp, LoadOp, StoreOp},
         },
         pliron::{
@@ -37,12 +38,14 @@ use cubecl::{
 };
 
 use crate::{
-    Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr, abi::BindingLayout,
+    Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
+    abi::{BindingLayout, InputValidity},
     cubecl_abi::KernelDeclaration,
 };
 
 // Change when emitted semantics or instruction policy changes.
 pub const CODEGEN_VERSION: u32 = 9;
+const COMPACT_INPUT_CODEGEN_VERSION: u32 = 10;
 
 /// Structural identity for compilation and caching of an expression kernel.
 /// Dynamic values, handles, and row counts are absent.
@@ -94,6 +97,10 @@ impl ExpressionKernel {
         kernel.selected = true;
         kernel
     }
+    pub(crate) fn with_layout(mut self, layout: BindingLayout) -> Self {
+        self.layout = layout;
+        self
+    }
     pub(crate) fn identity(&self) -> ExpressionIdentity {
         let mut nodes = Vec::new();
         let mut remapped: Vec<ExprId> = Vec::with_capacity(self.program.nodes().len());
@@ -122,7 +129,11 @@ impl ExpressionKernel {
             remapped.push(id);
         }
         ExpressionIdentity {
-            version: CODEGEN_VERSION,
+            version: if self.layout.version() == 4 {
+                CODEGEN_VERSION
+            } else {
+                COMPACT_INPUT_CODEGEN_VERSION
+            },
             normalization_version: 1,
             nodes,
             root: remapped[self.program.root().index()],
@@ -422,17 +433,55 @@ pub(crate) fn emit_scalar(
         };
         let valid = match node.op() {
             ScalarOp::Column(id) if node.is_nullable() => {
-                let buffer = declaration
-                    .column_validity(id)
-                    .expect("nullable column validity");
-                let ptr = body.register_with_result(&IndexOp::maybe_checked(
-                    body.ctx_mut(),
-                    buffer,
-                    index,
-                    true,
-                ));
-                let raw = body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr));
-                body.register_with_result(&CastOp::new(body.ctx_mut(), bool_ty, raw))
+                match declaration.layout().input_validity(id) {
+                    InputValidity::AllValid => valid_true,
+                    InputValidity::Dense => {
+                        let buffer = declaration.column_validity(id).expect("dense validity");
+                        let ptr = body.register_with_result(&IndexOp::maybe_checked(
+                            body.ctx_mut(),
+                            buffer,
+                            index,
+                            true,
+                        ));
+                        let raw = body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr));
+                        body.register_with_result(&CastOp::new(body.ctx_mut(), bool_ty, raw))
+                    }
+                    InputValidity::Bitmap => {
+                        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(body.ctx());
+                        let row =
+                            body.register_with_result(&CastOp::new(body.ctx_mut(), u32_ty, index));
+                        let width = literal(body, ConstantValue::UInt(32), UIntKind::U32.into());
+                        let word =
+                            body.register_with_result(&UDivOp::new(body.ctx_mut(), row, width));
+                        let bit =
+                            body.register_with_result(&URemOp::new(body.ctx_mut(), row, width));
+                        let address = body.register_with_result(&CastOp::new(
+                            body.ctx_mut(),
+                            ElemType::Index.to_type(body.ctx()),
+                            word,
+                        ));
+                        let buffer = declaration.column_validity(id).expect("bitmap validity");
+                        let ptr = body.register_with_result(&IndexOp::maybe_checked(
+                            body.ctx_mut(),
+                            buffer,
+                            address,
+                            true,
+                        ));
+                        let bits = body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr));
+                        let bits = body.register_with_result(&ShiftRightOp::new(
+                            body.ctx_mut(),
+                            bits,
+                            bit,
+                        ));
+                        let one = literal(body, ConstantValue::UInt(1), UIntKind::U32.into());
+                        let raw = body.register_with_result(&BitwiseAndOp::new(
+                            body.ctx_mut(),
+                            bits,
+                            one,
+                        ));
+                        body.register_with_result(&CastOp::new(body.ctx_mut(), bool_ty, raw))
+                    }
+                }
             }
             ScalarOp::Parameter(id) if node.is_nullable() => {
                 let raw = declaration

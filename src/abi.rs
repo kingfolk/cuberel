@@ -1,6 +1,11 @@
 //! Versioned, value-independent kernel argument layout and host-side preflight.
 
-use std::{collections::BTreeSet, error::Error as StdError, fmt};
+use std::{
+    collections::BTreeSet,
+    error::Error as StdError,
+    fmt,
+    hash::{Hash, Hasher},
+};
 
 use cubecl::prelude::AddressType;
 
@@ -10,6 +15,17 @@ use crate::{
 };
 
 pub const BINDING_ABI_VERSION: u32 = 4;
+/// Input bitmap/all-valid layouts; dense output planes retain the v4 contract.
+pub const COMPACT_INPUT_ABI_VERSION: u32 = 5;
+
+/// Input-only representation; outputs and checked-error planes remain dense.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum InputValidity {
+    #[default]
+    Dense,
+    Bitmap,
+    AllValid,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicalType {
@@ -115,12 +131,13 @@ impl ScalarSlot {
 
 /// Does not contain parameter values, row counts, device handles or expression ops.
 /// Equality identifies an ABI, not the complete kernel compilation identity.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingLayout {
     version: u32,
     address_type: AddressType,
     buffers: Vec<BufferSlot>,
     scalars: Vec<ScalarSlot>,
+    input_validities: Vec<(ColumnId, InputValidity)>,
 }
 
 impl BindingLayout {
@@ -233,6 +250,55 @@ impl BindingLayout {
             address_type: AddressType::U32,
             buffers,
             scalars,
+            input_validities: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_input_validities(
+        program: &KernelProgram,
+        mut input: impl FnMut(&str) -> InputValidity,
+    ) -> Self {
+        let mut layout = Self::new(program);
+        let formats: Vec<_> = layout
+            .buffers
+            .iter()
+            .filter_map(|slot| {
+                if let BufferSource::ColumnValidity(id) = slot.source {
+                    let format = input(&slot.name);
+                    (format != InputValidity::Dense).then_some((id, format))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !formats.is_empty() {
+            layout.version = COMPACT_INPUT_ABI_VERSION;
+            layout.input_validities = formats;
+            let all_valid: BTreeSet<_> = layout
+                .input_validities
+                .iter()
+                .filter(|(_, kind)| *kind == InputValidity::AllValid)
+                .map(|(id, _)| id.index())
+                .collect();
+            layout.buffers.retain(|slot| !matches!(slot.source, BufferSource::ColumnValidity(id) if all_valid.contains(&id.index())));
+            for (index, slot) in layout.buffers.iter_mut().enumerate() {
+                slot.index = index;
+            }
+        }
+        layout
+    }
+    pub(crate) fn input_validity(&self, id: ColumnId) -> InputValidity {
+        self.input_validities
+            .iter()
+            .find(|(column, _)| *column == id)
+            .map_or(InputValidity::Dense, |(_, format)| *format)
+    }
+    pub(crate) fn buffer_len(&self, slot: &BufferSlot, rows: u64) -> u64 {
+        if matches!(slot.source, BufferSource::ColumnValidity(id) if self.input_validity(id) == InputValidity::Bitmap)
+        {
+            rows.div_ceil(32)
+        } else {
+            rows
         }
     }
 
@@ -306,10 +372,11 @@ impl BindingLayout {
                     actual: descriptor.element_type,
                 });
             }
-            if descriptor.logical_len != row_count {
+            let logical_len = self.buffer_len(slot, row_count);
+            if descriptor.logical_len != logical_len {
                 return Err(BindingError::BufferLength {
                     index,
-                    expected: row_count,
+                    expected: logical_len,
                     actual: descriptor.logical_len,
                 });
             }
@@ -326,7 +393,7 @@ impl BindingLayout {
                 });
             }
             let available = descriptor.allocation_bytes - used_offsets;
-            let required = extent.byte_len as u64;
+            let required = logical_len * slot.element_type().size_bytes();
             if available < required {
                 return Err(BindingError::BufferTooSmall {
                     index,
@@ -483,6 +550,20 @@ impl BindingLayout {
                 }
             })
             .collect()
+    }
+}
+
+// Keep the legacy v4 hash sequence exact. Compact input layouts append their
+// representation only under a new ABI version; rows/handles/bitmap bits are absent.
+impl Hash for BindingLayout {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.version.hash(state);
+        self.address_type.hash(state);
+        self.buffers.hash(state);
+        self.scalars.hash(state);
+        if !self.input_validities.is_empty() {
+            self.input_validities.hash(state);
+        }
     }
 }
 
@@ -664,3 +745,10 @@ impl StdError for BindingError {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "compact_abi_tests.rs"]
+mod compact_tests;
