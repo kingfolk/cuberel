@@ -256,16 +256,19 @@ impl Executor {
     ) -> Result<DeviceSelection, ExecutionError> {
         self.require_output_type(program, DataType::Bool)?;
         let layout = BindingLayout::new(program);
-        let host = layout.bind_host(batch, parameters)?;
+        let host = layout.validate_host_inputs(batch, parameters)?;
         let plan = SelectionPlan::new(&self.client, host.extent().row_count(), self.cube_size())?;
-        let columns = layout
-            .buffers()
-            .iter()
-            .filter(|s| matches!(s.source(), crate::abi::BufferSource::Column(_)))
-            .count();
+        let mut active = Batch::new(batch.row_count());
+        for slot in layout.buffers() {
+            if matches!(slot.source(), crate::abi::BufferSource::Column(_)) {
+                active = active
+                    .with_existing_column(slot.name(), batch)
+                    .map_err(BindingError::from)?;
+            }
+        }
         self.enforce(self.select_estimate(
             plan.rows,
-            self.input_bytes(u64::from(plan.rows), columns)?,
+            self.input_bytes_batch(&active)?,
             Some(program),
             plan.stats,
         )?)?;
@@ -284,7 +287,7 @@ impl Executor {
         parameters: &Parameters,
     ) -> Result<DeviceSelection, ExecutionError> {
         self.require_output_type(program, DataType::Bool)?;
-        batch.validate(&self.client, &BindingLayout::new(program), parameters)?;
+        batch.validate(&self.client, &batch.layout(program), parameters)?;
         let plan = SelectionPlan::new(&self.client, batch.row_count(), self.cube_size())?;
         self.enforce(self.select_estimate(
             plan.rows,

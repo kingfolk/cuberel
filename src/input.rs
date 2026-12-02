@@ -78,6 +78,7 @@ impl<'a> ColumnData<'a> {
 pub struct Batch<'a> {
     row_count: usize,
     columns: BTreeMap<String, ColumnData<'a>>,
+    pub(crate) bitmaps: BTreeMap<String, crate::validity::BitmapView<'a>>,
 }
 
 impl<'a> Batch<'a> {
@@ -85,6 +86,7 @@ impl<'a> Batch<'a> {
         Self {
             row_count,
             columns: BTreeMap::new(),
+            bitmaps: BTreeMap::new(),
         }
     }
     pub fn row_count(&self) -> usize {
@@ -97,6 +99,33 @@ impl<'a> Batch<'a> {
     }
     pub(crate) fn column(&self, name: &str) -> Option<ColumnData<'a>> {
         self.columns.get(name).copied()
+    }
+    pub(crate) fn validity(
+        &self,
+        name: &str,
+        data: ColumnData<'a>,
+    ) -> crate::validity::HostValidity<'a> {
+        self.bitmaps
+            .get(name)
+            .copied()
+            .map(crate::validity::HostValidity::Bitmap)
+            .unwrap_or_else(|| {
+                data.validity().map_or(
+                    crate::validity::HostValidity::AllValid,
+                    crate::validity::HostValidity::Dense,
+                )
+            })
+    }
+    pub(crate) fn with_existing_column(
+        mut self,
+        name: &str,
+        source: &Batch<'a>,
+    ) -> Result<Self, Error> {
+        self = self.with_column(name, source.column(name).expect("validated input"))?;
+        if let Some(bitmap) = source.bitmaps.get(name) {
+            self.bitmaps.insert(name.into(), *bitmap);
+        }
+        Ok(self)
     }
     pub fn with_column(
         mut self,

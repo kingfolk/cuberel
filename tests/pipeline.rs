@@ -268,7 +268,27 @@ fn errors(device: Device) {
     ));
 }
 fn floats(device: Device) {
-    let e = Executor::new(device.client()).unwrap();
+    for validity in [
+        cuberel::InputValidityMode::Dense,
+        cuberel::InputValidityMode::Compact,
+    ] {
+        for upload in [
+            cuberel::InputUploadMode::Separate,
+            cuberel::InputUploadMode::Batched,
+        ] {
+            floats_mode(device.client(), validity, upload);
+        }
+    }
+}
+fn floats_mode(
+    client: cubecl::prelude::Client,
+    validity: cuberel::InputValidityMode,
+    upload: cuberel::InputUploadMode,
+) {
+    let e = Executor::new(client)
+        .unwrap()
+        .with_input_validity_mode(validity)
+        .with_input_upload_mode(upload);
     let schema = Schema::from_fields(
         &[Field::new("f", DataType::F32).with_nullable(true)],
         &[Field::new("limit", DataType::F32)],

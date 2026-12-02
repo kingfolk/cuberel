@@ -46,6 +46,11 @@ pub enum Error {
         expected: usize,
         actual: usize,
     },
+    InvalidValidityBitmap {
+        offset: usize,
+        rows: usize,
+        bytes: usize,
+    },
     InvalidValidity {
         name: String,
         index: usize,
@@ -116,6 +121,14 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "column {name:?} has {actual} validity flags; expected {expected}"
+            ),
+            Self::InvalidValidityBitmap {
+                offset,
+                rows,
+                bytes,
+            } => write!(
+                f,
+                "validity bitmap offset {offset} and {rows} rows exceed {bytes} bytes"
             ),
             Self::InvalidValidity { name, index, value } => write!(
                 f,

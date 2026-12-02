@@ -3,7 +3,6 @@ use crate::{
     Aggregate, AggregateResult, Batch, DataType, DeviceAggregates, DeviceBatch, DeviceProjection,
     DeviceResult, DeviceSelection, ExecutionError, Executor, Field, KernelProgram, Parameters,
     ResourceEstimate, SelectedColumn,
-    abi::BindingLayout,
     aggregate::fused::FusedPlan,
     completion::{ExitContext, check_all, synchronize},
 };
@@ -308,7 +307,7 @@ impl Executor {
         }
         for (index, predicate) in pipeline.filters.iter().enumerate() {
             self.require_output_type(predicate, DataType::Bool)?;
-            let layout = BindingLayout::new(predicate);
+            let layout = batch.layout(predicate);
             batch.validate(&self.client, &layout, parameters)?;
             self.preflight_expression(&layout, u64::from(batch.row_count()))?;
             if index > 0

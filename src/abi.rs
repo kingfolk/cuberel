@@ -421,6 +421,18 @@ impl BindingLayout {
         batch: &Batch<'a>,
         parameters: &Parameters,
     ) -> Result<HostBindings<'a>, BindingError> {
+        if !batch.bitmaps.is_empty() {
+            return Err(BindingError::SettingsMismatch {
+                field: "packed host validity requires executor binding",
+            });
+        }
+        self.validate_host_inputs(batch, parameters)
+    }
+    pub(crate) fn validate_host_inputs<'a>(
+        &self,
+        batch: &Batch<'a>,
+        parameters: &Parameters,
+    ) -> Result<HostBindings<'a>, BindingError> {
         let extent = self.extent(batch.row_count() as u64)?;
         let mut columns = Vec::new();
         let mut column_validities = Vec::new();
@@ -460,7 +472,7 @@ impl BindingLayout {
                     .buffers
                     .iter()
                     .any(|s| s.source == BufferSource::ColumnValidity(id))
-                    && validity.is_some_and(|v| v.contains(&0))
+                    && batch.validity(&slot.name, data).has_null()
                 {
                     return Err(Error::UnexpectedNull {
                         kind,

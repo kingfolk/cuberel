@@ -53,6 +53,7 @@ pub struct PlacementReport {
     pub batch_policy: Option<super::BatchPolicy>,
     pub aggregate_readback_mode: Option<crate::AggregateReadbackMode>,
     pub input_upload_mode: Option<crate::InputUploadMode>,
+    pub input_validity_mode: Option<crate::InputValidityMode>,
     pub device: Option<String>,
     pub semantic_profile: &'static str,
     pub per_request_budget: Option<crate::ResourceBudget>,
@@ -63,7 +64,7 @@ impl fmt::Display for PlacementReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, profiling={:?}",
+            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
             self.mode,
             self.device,
             self.semantic_profile,
@@ -72,6 +73,7 @@ impl fmt::Display for PlacementReport {
             self.batch_policy,
             self.aggregate_readback_mode,
             self.input_upload_mode,
+            self.input_validity_mode,
             self.profiling_mode
         )?;
         for d in &self.decisions {
@@ -113,6 +115,10 @@ pub fn placement_report(
             .engine
             .as_ref()
             .map(|e| e.executor.input_upload_mode()),
+        input_validity_mode: options
+            .engine
+            .as_ref()
+            .map(|e| e.executor.input_validity_mode()),
         batch_policy: options.enabled.then_some(options.batch_policy).flatten(),
         device: options
             .engine

@@ -40,6 +40,7 @@ struct Spec {
     root: Option<ExprId>,
 }
 pub(crate) struct FusedPlan {
+    layout: BindingLayout,
     union: KernelProgram,
     predicate: Option<KernelProgram>,
     arguments: Option<KernelProgram>,
@@ -109,7 +110,7 @@ impl FusedPlan {
         if specs.is_empty() {
             return Err("metadata-only COUNT needs no fused kernel");
         }
-        let layout = BindingLayout::new(&union);
+        let layout = batch.layout(&union);
         batch
             .validate(&executor.client, &layout, parameters)
             .map_err(|_| "fused input layout unsupported")?;
@@ -141,6 +142,7 @@ impl FusedPlan {
         )
         .map_err(|_| "fused shared memory or reduction limits exceeded")?;
         Ok(Self {
+            layout,
             union,
             predicate,
             arguments,
@@ -177,7 +179,7 @@ impl FusedPlan {
         aggregates: &[(&str, Aggregate)],
         parameters: &Parameters,
     ) -> Result<DeviceAggregates, ExecutionError> {
-        let layout = BindingLayout::new(&self.union);
+        let layout = self.layout.clone();
         let mut retained = Vec::new();
         let mut buffers = Vec::new();
         if batch.row_count() != 0 {
@@ -217,6 +219,7 @@ impl FusedPlan {
         retained.extend(buffers.iter().cloned());
         if !self.reduction.levels.is_empty() {
             let kernel = FusedKernel {
+                layout: layout.clone(),
                 union: self.union,
                 predicate: self.predicate,
                 arguments: self.arguments,
@@ -339,6 +342,7 @@ impl FusedPlan {
     }
 }
 struct FusedKernel {
+    layout: BindingLayout,
     union: KernelProgram,
     predicate: Option<KernelProgram>,
     arguments: Option<KernelProgram>,
@@ -360,16 +364,21 @@ impl KernelMetadata for FusedKernel {
             )
             .identity()
         };
-        KernelId::new::<Self>()
-            .info((
-                1u32,
-                "fused-active-pairwise-sum-v1",
-                identity(&self.union),
-                self.predicate.as_ref().map(identity),
-                self.arguments.as_ref().map(identity),
-                self.specs.clone(),
-            ))
-            .cube_dim(self.settings.cube_dim)
+        let info = (
+            1u32,
+            "fused-active-pairwise-sum-v1",
+            identity(&self.union),
+            self.predicate.as_ref().map(identity),
+            self.arguments.as_ref().map(identity),
+            self.specs.clone(),
+        );
+        let id = KernelId::new::<Self>();
+        let id = if self.layout.version() == 4 {
+            id.info(info)
+        } else {
+            id.info((info, "compact-input-v1", self.layout.clone()))
+        };
+        id.cube_dim(self.settings.cube_dim)
             .address_type(self.settings.address_type)
             .mode(self.settings.execution_mode)
     }
@@ -380,7 +389,7 @@ impl KernelMetadata for FusedKernel {
 impl CubeKernel for FusedKernel {
     fn define(&self) -> KernelDefinition {
         self.definitions.fetch_add(1, Ordering::Relaxed);
-        let layout = BindingLayout::new(&self.union);
+        let layout = self.layout.clone();
         let mut declaration = layout
             .declare_inputs(
                 &self.client,
@@ -617,6 +626,7 @@ mod tests {
         let plan = FusedPlan::prepare(&e, &batch, None, &args, &Parameters::new()).unwrap();
         let id = |plan: &FusedPlan| {
             FusedKernel {
+                layout: plan.layout.clone(),
                 union: plan.union.clone(),
                 predicate: plan.predicate.clone(),
                 arguments: plan.arguments.clone(),

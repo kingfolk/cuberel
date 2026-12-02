@@ -239,7 +239,18 @@ mod runtime {
             cuberel::InputUploadMode::Separate,
             cuberel::InputUploadMode::Batched,
         ] {
-            exercise_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                cuberel::InputValidityMode::Dense,
+                cuberel::InputValidityMode::Compact,
+            ] {
+                exercise_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     async fn exercise_mode(executor: Executor) {
@@ -461,7 +472,18 @@ mod runtime {
             cuberel::InputUploadMode::Separate,
             cuberel::InputUploadMode::Batched,
         ] {
-            sums_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                cuberel::InputValidityMode::Dense,
+                cuberel::InputValidityMode::Compact,
+            ] {
+                sums_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     async fn sums_mode(executor: Executor) {

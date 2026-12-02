@@ -35,6 +35,7 @@ pub struct Executor {
     pub(crate) budget: crate::ResourceBudget,
     pub(crate) aggregate_readback: crate::AggregateReadbackMode,
     pub(crate) input_upload: crate::InputUploadMode,
+    pub(crate) input_validity: crate::InputValidityMode,
     pub(crate) counters: Arc<ExecutionCounters>,
     pub(crate) define_count: Arc<AtomicUsize>,
 }
@@ -64,6 +65,7 @@ impl Executor {
             budget: crate::ResourceBudget::UNLIMITED,
             aggregate_readback: crate::AggregateReadbackMode::Scalar,
             input_upload: crate::InputUploadMode::Separate,
+            input_validity: crate::InputValidityMode::Dense,
             counters: Arc::new(ExecutionCounters::default()),
             define_count: Arc::new(AtomicUsize::new(0)),
         })
@@ -81,8 +83,8 @@ impl Executor {
         self.define_count.load(Ordering::Relaxed)
     }
 
-    /// Return the `KernelId` that will be used for compilation and caching
-    /// of this program on this executor's device and settings.
+    /// Return the dense reference `KernelId` for this device/settings. Compact
+    /// snapshots use a representation-specific identity; see resident_kernel_identity().
     pub fn kernel_id(&self, program: &KernelProgram) -> KernelId {
         let kernel = ExpressionKernel::new(
             program.clone(),
@@ -93,7 +95,8 @@ impl Executor {
         kernel.id()
     }
 
-    /// Return the structural compilation identity for this program.
+    /// Return the dense reference compilation identity for this program.
+    /// Compact snapshot identities additionally encode each input representation.
     pub fn kernel_identity(&self, program: &KernelProgram) -> ExpressionIdentity {
         let kernel = ExpressionKernel::new(
             program.clone(),
@@ -104,6 +107,22 @@ impl Executor {
         kernel.identity()
     }
 
+    /// Identity for the concrete snapshot layout, independent of its rows/values.
+    pub fn resident_kernel_identity(
+        &self,
+        program: &KernelProgram,
+        batch: &DeviceBatch,
+    ) -> Result<ExpressionIdentity, ExecutionError> {
+        batch.validate_client(&self.client)?;
+        Ok(ExpressionKernel::new(
+            program.clone(),
+            self.client.clone(),
+            self.settings(),
+            self.define_count.clone(),
+        )
+        .with_layout(batch.layout(program))
+        .identity())
+    }
     pub(crate) fn settings(&self) -> KernelSettings {
         KernelSettings::new(
             CubeDim::new_1d(self.cube_size).into(),
@@ -272,18 +291,18 @@ impl Executor {
         parameters: &Parameters,
     ) -> Result<(SubmittedExpression, Arc<crate::backing::BatchSource>), ExecutionError> {
         let layout = BindingLayout::new(program);
-        layout.bind_host(batch, parameters)?;
+        layout.validate_host_inputs(batch, parameters)?;
         self.preflight_expression(&layout, batch.row_count() as u64)?;
         // Preserve the convenience API's upload-only-referenced-columns behavior.
         let mut active = Batch::new(batch.row_count());
         for slot in layout.buffers() {
             if let BufferSource::Column(_) = slot.source() {
                 active = active
-                    .with_column(slot.name(), batch.column(slot.name()).expect("validated"))
+                    .with_existing_column(slot.name(), batch)
                     .map_err(BindingError::from)?;
             }
         }
-        let input = self.input_bytes(batch.row_count() as u64, active.columns().count())?;
+        let input = self.input_bytes_batch(&active)?;
         let mut account =
             crate::budget::Account::new(batch.row_count() as u64, input, batch.row_count() as u64);
         account.expression(program, true)?;
@@ -344,7 +363,7 @@ impl Executor {
         parameters: &Parameters,
         selection: Option<&DeviceSelection>,
     ) -> Result<SubmittedExpression, ExecutionError> {
-        let layout = BindingLayout::new(program);
+        let layout = batch.layout(program);
         batch.validate(&self.client, &layout, parameters)?;
         self.preflight_expression(&layout, u64::from(batch.row_count()))?;
         let rows = batch.row_count();
@@ -390,7 +409,11 @@ impl Executor {
             // ordinary emitter initializes every row; selected outputs initialize
             // only the count prefix, which the selected materializer alone reads.
             buffers.push(unsafe {
-                DeviceBuffer::from_raw_parts(handle, slot.element_type(), u64::from(rows))
+                DeviceBuffer::from_raw_parts(
+                    handle,
+                    slot.element_type(),
+                    layout.buffer_len(slot, u64::from(rows)),
+                )
             });
         }
         let bound = layout.bind_device(&self.client, u64::from(rows), &buffers, parameters)?;
@@ -405,7 +428,8 @@ impl Executor {
             self.client.clone(),
             settings.clone(),
             self.define_count.clone(),
-        );
+        )
+        .with_layout(layout.clone());
         // SAFETY: this private emitter uses the same immutable layout/settings,
         // guards every load/store by row_count (and device count for selected
         // inputs), with no barriers or output aliasing.

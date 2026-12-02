@@ -445,7 +445,12 @@ impl GlobalPlan {
             &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
         )
         .map_err(execution)?;
-        let arrow = ArrowBatch::try_new(&self.input_program, &input).map_err(execution)?;
+        let arrow = ArrowBatch::try_new_with_mode(
+            &self.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
         drop(adapt_timer);
         let preflight_timer = observation.resource_preflight.timer();
@@ -562,7 +567,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, profiling={:?}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -572,6 +577,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.batch_policy,
             self.engine.executor.aggregate_readback_mode(),
             self.engine.executor.input_upload_mode(),
+            self.engine.executor.input_validity_mode(),
             self.engine.profiling_mode
         )
     }
@@ -786,7 +792,18 @@ mod tests {
             crate::InputUploadMode::Separate,
             crate::InputUploadMode::Batched,
         ] {
-            waiting_cancel_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                crate::InputValidityMode::Dense,
+                crate::InputValidityMode::Compact,
+            ] {
+                waiting_cancel_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     #[cfg(any(feature = "cpu", feature = "metal"))]
@@ -848,7 +865,11 @@ mod tests {
         assert_eq!(result[0].num_rows(), 1);
         assert_eq!(
             executor.stats().upload_bytes - before.upload_bytes,
-            24,
+            if executor.input_validity_mode() == crate::InputValidityMode::Compact {
+                12
+            } else {
+                24
+            },
             "canceled waiter must not upload later"
         );
     }

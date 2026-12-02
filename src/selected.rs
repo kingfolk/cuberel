@@ -3,7 +3,6 @@ use crate::completion::{ExitContext, check_all, synchronize};
 use crate::{
     DeviceBatch, DeviceSelection, ExecutionError, Executor, Field, HostColumn, KernelProgram,
     Parameters,
-    abi::BindingLayout,
     executor::{OutputBytes, SubmittedExpression},
     resident::{ExecutionCounters, decode_host_column},
 };
@@ -132,7 +131,7 @@ impl Executor {
             if name.is_empty() || !names.insert(name) {
                 return Err(ExecutionError::InvalidProjectionName);
             }
-            let layout = BindingLayout::new(program);
+            let layout = batch.layout(program);
             batch.validate(&self.client, &layout, parameters)?;
             self.preflight_expression(&layout, u64::from(batch.row_count()))?;
             if batch.row_count() != 0

@@ -204,7 +204,27 @@ fn integers(device: Device) {
 // Input, validity, COUNT, and exact MIN/MAX result bits.
 type FloatCase<'a> = (&'a [f32], &'a [u32], u64, Option<u32>, Option<u32>);
 fn floats(device: Device) {
-    let e = Executor::new(device.client()).unwrap();
+    for validity in [
+        cuberel::InputValidityMode::Dense,
+        cuberel::InputValidityMode::Compact,
+    ] {
+        for upload in [
+            cuberel::InputUploadMode::Separate,
+            cuberel::InputUploadMode::Batched,
+        ] {
+            floats_mode(device.client(), validity, upload);
+        }
+    }
+}
+fn floats_mode(
+    client: cubecl::prelude::Client,
+    validity: cuberel::InputValidityMode,
+    upload: cuberel::InputUploadMode,
+) {
+    let e = Executor::new(client)
+        .unwrap()
+        .with_input_validity_mode(validity)
+        .with_input_upload_mode(upload);
     let schema =
         Schema::from_fields(&[Field::new("f", DataType::F32).with_nullable(true)], &[]).unwrap();
     let f = prepare(&col("f"), &schema).unwrap();
