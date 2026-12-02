@@ -90,6 +90,69 @@ class CandidateComparisonTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 comparison.validate_workloads(rows, "fixture", 1, True, "batched", case)
 
+    def _validity_rows(self, mode="compact", null_percent=20, project=False):
+        rows = {v: [{f: "7" for f in comparison.METAL_COUNTS}]
+                for v in comparison.order_for(1, True)}
+        case = dict(workload="project" if project else "aggregate", rows=65536 if project else 1048576,
+                    batches=1, partitions=1, batch_sizes=[65536 if project else 262144],
+                    null_percent=null_percent, pass_percent=50)
+        # Literal independent fixture budgets from the frozen F3 baseline.
+        parent = dict(upload_calls="1" if project else "4", upload_buffers="6" if project else "16",
+                      upload_bytes="1572864" if project else "16777216", allocation_calls="16" if project else "136",
+                      allocation_bytes="4202628" if project else "17509552", input_upload_mode="batched",
+                      max_request_device_bytes="4202628" if project else "4377388",
+                      peak_device_bytes="4202628" if project else "4377388", peak_host_bytes="100000000")
+        candidate = {**parent, "input_validity_mode": mode}
+        if mode == "compact":
+            if project:
+                candidate.update(upload_buffers="5", upload_bytes="802816", allocation_bytes="3432580",
+                                 max_request_device_bytes="3432580", peak_device_bytes="3432580")
+            elif null_percent == 0:
+                candidate.update(upload_buffers="8", upload_bytes="8388608", allocation_bytes="9120944",
+                                 max_request_device_bytes="2280236", peak_device_bytes="2280236")
+            else:
+                candidate.update(upload_buffers="16", upload_bytes="8650752", allocation_bytes="9383088",
+                                 max_request_device_bytes="2345772", peak_device_bytes="2345772")
+        for v in ("baseline-off", "baseline-host"):
+            rows[v][0].update(parent)
+        for v in ("candidate-off", "candidate-host"):
+            rows[v][0].update(candidate)
+        for v in ("baseline-host", "candidate-host"):
+            rows[v][0].update({f: "0" for f in comparison.PROFILE_BYTES + comparison.PROFILE_COUNTS})
+            rows[v][0]["profile_value_encode_bytes"] = "786432" if project else "8388608"
+            rows[v][0]["profile_validity_expand_bytes"] = ("524288" if project else "8388608") if null_percent else "0"
+            rows[v][0]["profile_validity_encode_bytes"] = "786432" if project else "8388608"
+            rows[v][0]["profile_validity_expand_ns"] = "123"
+        if mode == "compact":
+            rows["candidate-host"][0].update(profile_validity_expand_bytes="0", profile_validity_expand_ns="0",
+                 profile_validity_encode_bytes="16384" if project else ("262144" if null_percent else "0"))
+        return rows, case
+
+    def test_compact_exact_payload_budget_and_profile_contract(self):
+        for nulls, project in ((20, False), (0, False), (20, True)):
+            rows, case = self._validity_rows(null_percent=nulls, project=project)
+            comparison.validate_workloads(rows, "fixture", 1, True, "batched", case, "batched", "compact")
+        for field in ("upload_calls", "upload_buffers", "upload_bytes", "allocation_calls", "allocation_bytes",
+                      "max_request_device_bytes", "peak_device_bytes", "peak_host_bytes",
+                      "profile_value_encode_bytes", "profile_validity_expand_bytes", "profile_validity_encode_bytes",
+                      "profile_validity_expand_ns", "launches", "readback_buffers"):
+            for value in ("", "999999"):
+                rows, case = self._validity_rows()
+                rows["candidate-host"][0][field] = value
+                with self.subTest(field=field, value=value), self.assertRaises(RuntimeError):
+                    comparison.validate_workloads(rows, "fixture", 1, True, "batched", case, "batched", "compact")
+
+    def test_dense_validity_control_and_legacy_parent_mode(self):
+        rows, case = self._validity_rows(mode="dense")
+        comparison.validate_workloads(rows, "fixture", 1, True, "batched", case, "batched", "dense")
+        rows["baseline-off"][0]["input_validity_mode"] = "compact"
+        with self.assertRaisesRegex(RuntimeError, "baseline input_validity_mode"):
+            comparison.validate_workloads(rows, "fixture", 1, True, "batched", case, "batched", "dense")
+        for baseline_mode in (None, "separate"):
+            rows, case = self._validity_rows()
+            with self.assertRaisesRegex(ValueError, "matched explicit batched"):
+                comparison.validate_workloads(rows, "fixture", 1, True, "batched", case, baseline_mode, "compact")
+
     def test_paired_percentages_are_quantiled_per_repeat(self):
         rows = []
         for repeat, baseline, candidate in ((1, 1, 2), (2, 100, 101)):

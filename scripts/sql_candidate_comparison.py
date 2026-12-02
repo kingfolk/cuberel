@@ -109,13 +109,74 @@ def _upload_contract(parent, candidate, mode, case):
         raise RuntimeError("max_request_device_bytes differs")
 
 
+def validate_validity_case(case, baseline_upload, candidate_upload):
+    if baseline_upload != "batched" or candidate_upload != "batched":
+        raise ValueError("validity comparison requires matched explicit batched uploads")
+    validate_case(case, candidate_upload)
+    if case["rows"] <= 0 or case["null_percent"] not in (0, 20) or case["pass_percent"] != 50:
+        raise ValueError("validity comparison requires fixed positive 0/20-NULL fixtures at threshold 50")
+
+
+def _validity_contract(parent, candidate, mode, case, host):
+    rows, batch = case["rows"], case["batch_sizes"][0]
+    batches = rows // batch
+    columns = 2 if case["workload"] == "aggregate" else 3
+    bitmaps = 2 if case["null_percent"] else 0
+    dense_payload = rows * columns * 8
+    values = rows * columns * 4
+    flags = dense_payload - values if mode == "dense" else batches * ((batch + 31) // 32) * 4 * bitmaps
+    payload = values + flags
+    saved = dense_payload - payload
+    for label, row in (("baseline", parent), ("candidate", candidate)):
+        if row.get("input_upload_mode") != "batched":
+            raise RuntimeError(f"{label} input_upload_mode must be batched")
+        if _integer(row, "upload_calls") != batches:
+            raise RuntimeError(f"{label} upload_calls differs from fixture")
+    if "input_validity_mode" in parent and parent["input_validity_mode"] != "dense":
+        raise RuntimeError("baseline input_validity_mode must be dense")
+    if candidate.get("input_validity_mode") != mode:
+        raise RuntimeError("candidate input_validity_mode differs from requested mode")
+    expected = ((parent, "upload_buffers", batches * columns * 2),
+                (parent, "upload_bytes", dense_payload),
+                (candidate, "upload_buffers", batches * (columns * 2 if mode == "dense" else columns + bitmaps)),
+                (candidate, "upload_bytes", payload),
+                (candidate, "allocation_bytes", _integer(parent, "allocation_bytes") - saved))
+    for row, field, value in expected:
+        if _integer(row, field) != value:
+            raise RuntimeError(f"{field} differs from validity representation contract")
+    for field in ("max_request_device_bytes", "peak_device_bytes"):
+        if _integer(candidate, field) != _integer(parent, field) - saved // batches:
+            raise RuntimeError(f"{field} differs from validity representation contract")
+    if _integer(parent, "peak_host_bytes") != _integer(candidate, "peak_host_bytes"):
+        raise RuntimeError("peak_host_bytes differs")
+    if host:
+        for row, expanded, encoded in ((parent, rows * 8 if bitmaps else 0, rows * columns * 4),
+                                       (candidate, rows * 8 if bitmaps and mode == "dense" else 0, flags)):
+            for field, value in (("profile_validity_expand_bytes", expanded),
+                                 ("profile_validity_encode_bytes", encoded),
+                                 ("profile_value_encode_bytes", values)):
+                if _integer(row, field) != value:
+                    raise RuntimeError(f"{field} differs from validity representation contract")
+        if mode == "compact" and _integer(candidate, "profile_validity_expand_ns") != 0:
+            raise RuntimeError("compact validity expansion scope must be zero")
+
+
 def validate_workloads(rows_by_variant, case_id, repeat, include_host,
-                       candidate_input_upload=None, case=None):
+                       candidate_input_upload=None, case=None, baseline_input_upload=None,
+                       candidate_input_validity=None):
     metal = ["baseline-off", "candidate-off"]
     if include_host:
         metal += ["baseline-host", "candidate-host"]
     count_fields = list(METAL_COUNTS)
-    if candidate_input_upload == "batched":
+    if candidate_input_validity is not None:
+        if candidate_input_validity not in ("dense", "compact"):
+            raise ValueError("invalid candidate validity mode")
+        if case is None:
+            raise ValueError("validity comparison requires fixture contract")
+        validate_validity_case(case, baseline_input_upload, candidate_input_upload)
+        if candidate_input_validity == "compact":
+            count_fields = [f for f in count_fields if f not in ("upload_bytes", "allocation_bytes")]
+    elif candidate_input_upload == "batched":
         if case is None:
             raise ValueError("batched comparison requires fixture contract")
         validate_case(case, candidate_input_upload)
@@ -125,14 +186,22 @@ def validate_workloads(rows_by_variant, case_id, repeat, include_host,
         raise RuntimeError("variant sample counts differ")
     for sample in range(sample_count):
         _same(rows_by_variant, metal, count_fields, case_id, repeat, sample)
-        if candidate_input_upload is not None:
+        if candidate_input_validity is not None:
+            for suffix in (["off", "host"] if include_host else ["off"]):
+                _validity_contract(rows_by_variant["baseline-" + suffix][sample],
+                                   rows_by_variant["candidate-" + suffix][sample],
+                                   candidate_input_validity, case, suffix == "host")
+        elif candidate_input_upload is not None:
             for suffix in (["off", "host"] if include_host else ["off"]):
                 _upload_contract(rows_by_variant["baseline-" + suffix][sample],
                                  rows_by_variant["candidate-" + suffix][sample],
                                  candidate_input_upload, case)
         if include_host:
             hosts = ["baseline-host", "candidate-host"]
-            _same(rows_by_variant, hosts, list(PROFILE_BYTES + PROFILE_COUNTS),
+            profile_fields = list(PROFILE_BYTES + PROFILE_COUNTS)
+            if candidate_input_validity == "compact":
+                profile_fields = [f for f in profile_fields if f not in ("profile_validity_expand_bytes", "profile_validity_encode_bytes")]
+            _same(rows_by_variant, hosts, profile_fields,
                   case_id, repeat, sample)
         expected = rows_by_variant["cpu"][sample].get("output_rows")
         if expected is None or not expected.isdecimal():
@@ -216,6 +285,8 @@ def _metadata(args, manifest_bytes, identity, baseline, candidate):
         "repeats": args.repeats, "warm_samples": args.warm,
         "include_host": args.include_host,
         "candidate_input_upload": args.candidate_input_upload,
+        "baseline_input_upload": args.baseline_input_upload,
+        "candidate_input_validity": args.candidate_input_validity,
         "note": "Sequential fresh processes; caches are not cleared; no concurrent queries.",
     }
 
@@ -233,7 +304,11 @@ def main(argv=None):
     parser.add_argument("--warm", type=acceptance.positive_int, default=30)
     parser.add_argument("--include-host", action="store_true")
     parser.add_argument("--candidate-input-upload", choices=("separate", "batched"))
+    parser.add_argument("--baseline-input-upload", choices=("separate", "batched"))
+    parser.add_argument("--candidate-input-validity", choices=("dense", "compact"))
     args = parser.parse_args(argv)
+    if args.baseline_input_upload is not None and args.candidate_input_validity is None:
+        parser.error("baseline upload override requires a matched validity comparison")
     baseline, candidate = args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)
     binary_hashes = {"baseline": sha256(baseline), "candidate": sha256(candidate)}
     raw_manifest, manifest = acceptance.load_manifest(args.manifest)
@@ -245,6 +320,8 @@ def main(argv=None):
     for case in manifest["cases"]:
         try:
             validate_case(case, args.candidate_input_upload)
+            if args.candidate_input_validity is not None:
+                validate_validity_case(case, args.baseline_input_upload, args.candidate_input_upload)
         except ValueError as error:
             parser.error(str(error))
     identity = json.loads(args.baseline_identity.read_text())
@@ -280,6 +357,10 @@ def main(argv=None):
                        "name": f"{case['id']}-{variant}-repeat{repeat}"}
                 if variant.startswith("candidate") and args.candidate_input_upload is not None:
                     job["input_upload_mode"] = args.candidate_input_upload
+                if variant.startswith("baseline") and args.baseline_input_upload is not None:
+                    job["input_upload_mode"] = args.baseline_input_upload
+                if variant.startswith("candidate") and args.candidate_input_validity is not None:
+                    job["input_validity_mode"] = args.candidate_input_validity
                 command = acceptance.build_command(binary, job, args.warm)
                 stem = job["name"]
                 (args.out / f"{stem}.command.json").write_text(json.dumps({
@@ -307,7 +388,8 @@ def main(argv=None):
                 processes.append({"case_id": case["id"], "repeat": repeat, "variant": variant,
                                   "metrics": _process_metrics(rows)})
             validate_workloads(run_rows, case["id"], repeat, args.include_host,
-                               args.candidate_input_upload, case)
+                               args.candidate_input_upload, case, args.baseline_input_upload,
+                               args.candidate_input_validity)
             with (args.out / "samples.csv").open("w", newline="") as handle:
                 fields = list(dict.fromkeys(key for row in all_samples for key in row))
                 writer = csv.DictWriter(handle, fieldnames=fields)
