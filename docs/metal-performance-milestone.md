@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F3 implemented and evaluated; F4–F7 planned. CPU-win gate unmet. Baseline is
+Status: F1–F4 implemented and evaluated; F5–F7 planned. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -125,3 +125,19 @@ F2 study, and first/p95 regressions remain. Separate stays default; Batched is
 explicit on pinned CPU/native Metal. 204 release tests and feature/static checks
 pass. F3 is accepted within that scope; F4 compact inputs/F5 reduction remain
 next, and P1 F7/CPU-win is unmet.
+
+
+## 2026-12-05 F4 implementation and evaluation
+
+ABI `8f9c332` -> compact transport `c1cf603` -> frozen experiments `1436d5a`.
+The [F4 evaluation](benchmarks/sql-compact-validity.md) retains three predeclared
+studies: 375 formal processes / 11,625 samples and 75 smoke processes / 225 samples.
+F3-to-Compact paired warm p50 improves 26.7%/30.5% at 1M/8M; same-binary
+Dense/Compact improves 29.1%/28.3%. Candidate remains 1.47x/1.60x CPU in the F3
+study and 1.40x/1.64x in the same-binary study. Dense-control variation and every
+warm/first/p95 regression are retained. Nullable payload falls 16→8.25 MiB /
+128→66 MiB, with exact estimates/caps and unchanged launch/readback counts.
+220 release tests, 29 Python tests and feature/static checks pass. Dense validity
+and Separate upload remain defaults; Compact/Batched is explicit. F4 is accepted
+within this scope; F5 integer multi-row/SIMD reduction is next, with 44/352
+launches and 12/96 readback calls remaining. P1 F7/CPU-win is still unmet.
