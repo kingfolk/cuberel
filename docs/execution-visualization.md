@@ -1,4 +1,6 @@
-# SQL execution visualization: assessment and first version
+# SQL execution visualization
+
+Updated 2026-12-05: reusable library export, stage inspection and bounded long-graph navigation.
 
 Evaluated 2026-12-01, initially at Cuberel `96e7f9e`; integrated and revalidated
 on the subsequently merged main `f854efb` (PRs #58–#61),
@@ -61,7 +63,7 @@ Cuberel's GPU scan is a compaction prefix-sum primitive, not a SQL table scan.
 SQL operators can fuse into one kernel or expand into several kernels; assigning
 equal time slices or a single kernel per SQL operator would be misleading.
 
-## First version
+## Implemented feature
 
 `AdapterOptions::with_stage_graph_capture(limit)` enables bounded copies of
 actual `DevicePipeline::graph()` values at the existing SQL submission point.
@@ -90,10 +92,18 @@ queries cover global COUNT/SUM/MIN/MAX and filter/project with a CPU ORDER BY.
 `scripts/execution_viewer.py` produces one offline HTML file from that JSON using
 only Python's standard library. No server, package install, CDN or network is
 needed to view it. Select a physical node, partition and request to inspect the
-submission DAG; boundaries differ visually from compute stages. Original plans,
+submission DAG; boundaries differ visually from compute stages. Select a stage
+with the mouse, Enter or Space to inspect its role, predecessors and successors.
+Fit, zoom and 100% controls keep long graphs navigable. Changing partition/request
+resets the selection; empty and omitted-only captures disable graph controls.
+Original plans,
 fragment source regions, logical plan and the checked result remain inspectable.
 The viewer validates structure, references, counts and size limits and safely
-escapes embedded data. Both CLIs refuse to overwrite an existing output file.
+escapes embedded data. Its readable source template is
+`scripts/execution_viewer.html`; keep that file beside the Python renderer when
+copying the tool. Generated HTML embeds everything and needs no template at view
+time. Both CLIs refuse to overwrite an existing output file. A missing template
+does not create an empty output.
 
 ### Reproduce
 
@@ -118,6 +128,51 @@ policy. A fifth example argument sets the graph retention count, e.g. `1` to
 show omitted requests or `0` to disable capture. Re-run with a new output path.
 Use `--features datafusion` for CPU alone or
 `--no-default-features --features metal,datafusion` for Metal alone.
+
+### Reusable export API
+
+The runtime-independent `datafusion` feature now exports `execution_snapshot`,
+`SnapshotMetadata` and `ExecutionSnapshot`. The example uses the same public API;
+applications can capture their own physical plans and registered data sources:
+
+```rust,ignore
+use cuberel::datafusion::{SnapshotMetadata, execution_snapshot};
+// Capture a fresh plan with with_stage_graph_capture(8), execute it normally,
+// and measure collect with an Instant in the caller.
+let snapshot = execution_snapshot(&plan, SnapshotMetadata {
+    backend: "metal",
+    sql,
+    logical_plan: &logical_plan_text,
+    original_plan: &original_plan_text,
+    result: "success: result validated",
+    query_wall: collect_elapsed,
+})?;
+snapshot.write_new("execution.json")?;
+```
+
+Export is read-only: it does not poll streams, launch kernels, read device
+buffers, synchronize a device or start any timer. The result document owns no
+plan or device references. `snapshot.json()` provides the serialized v1 document
+for another sink; `write_new` refuses to overwrite a file. The optional
+`serde_json` dependency is enabled with `datafusion`; non-SQL builds do not gain
+it through this feature.
+
+Caller-supplied context must describe the actual run. Unexecuted and failed plans
+can also be exported; provide an explicit `result` summary such as `not executed`
+or `failed: ...`. Retained graphs still mean successful submission, not successful
+completion. Captures and metrics accumulate on reused physical plans. The export
+must happen after collection/drain when a consistent completed-run view is needed.
+Concurrent live export is not an atomic, whole-query snapshot. Use `Duration::ZERO`
+when query wall time was not collected; its v1 zero sentinel displays as
+`Not timed`, rather than suggesting an observed zero-duration query.
+
+The exporter preserves node/partition metric identity and memory/time units. It
+rejects tree depth over 128, more than 2000 physical nodes, more than 20000 metrics,
+more than 10000 captured partitions, more than 262144 total stages, text fields
+over 2 MiB and documents over 12 MiB. Integers beyond JavaScript's exact range
+are rejected, including duration/counter overflow; they are never rounded into
+misleading values. Standard timestamp/ratio/custom metrics without a scalar unit
+are excluded. The v1 JSON format remains compatible with earlier snapshots.
 
 ### Measurement and mapping limits
 
@@ -152,33 +207,66 @@ features need separate correctness, concurrency and perturbation validation.
 
 ## Validation
 
-The generated CPU/Metal demonstrations and focused verification logs live under
-ignored `artifacts/execution-viewer/`. The Rust integration test compares capture
-off, truncated and complete modes for identical SQL results and device work,
-checks graph/launch reconciliation and resource drain. The Python tests reject
-malformed graphs and embedded-script payloads. An optional jsdom test executes
-the generated inline JavaScript against six real snapshots, selects nodes and
-requests, and verifies stage/edge counts. A static PNG from the same captured
-Metal data was visually inspected. Browser preview of the local HTML was blocked
-by the browser tool's file-URL policy; actual browser layout was not verified.
-The static preview is not a screenshot of that HTML. See `validation.txt` in that
-artifact directory for the commands and observed results from this worktree.
+The 2026-12-05 completion checks are archived under ignored
+`artifacts/execution-viewer/continuation/`. The original December 1 evidence
+remains available in its existing artifact paths. This continuation stays on the
+same isolated worktree and committed `f854efb` baseline; it does not modify or
+switch the user's primary checkout.
 
-On the integrated `f854efb` baseline, 11 focused Rust tests passed (including
-CPU and native Metal), five Python validation/security tests passed, and six
-real-query snapshots passed the optional DOM interaction checks. The runtime-free
-DataFusion library check, all-feature example build, scoped Clippy with warnings
-denied, rustfmt and diff whitespace checks passed. Native Metal aggregate capture
-retained four requests and 24 launches; projection retained four requests and
-28 launches. Truncation retained one request and reported three omitted requests.
-These counts describe the 4096-row example, not a performance improvement.
+- Thirteen focused Rust integration tests passed, including CPU and native Metal
+  capture, export, ordinary execution, diagnostics and profiling. Two new unit
+  tests cover scalar metric units and rejection of inexact omitted counters.
+- Export tests cover unexecuted plans, independent partition records, checked
+  overflow after submission, resource drain and identical executor work before
+  and after export. Planning-only tests need no CubeCL runtime. File overwrite,
+  text size, exact integer range and excessive plan depth are rejected.
+- Seven Python checks passed, including JSON injection/malformed input checks,
+  non-overwrite and missing-template behavior. Optional jsdom interaction checks
+  cover mouse/keyboard stage inspection, zoom/fit at the 4096-stage cap,
+  partition/request selection reset, unknown timing and omitted-only states.
+- Six fresh real-query snapshots matched a separate DataFusion CPU oracle and
+  passed DOM node/partition/request/stage checks: CubeCL CPU aggregate, Metal
+  aggregate, Metal projection with CPU sort, CPU-only placement, truncated
+  capture and disabled capture. Full Metal aggregate and projection graphs
+  reconcile 24 and 28 total launches respectively for four 1024-row requests.
+- All-feature example build, runtime-free DataFusion library check, scoped
+  Clippy with warnings denied, rustfmt and diff whitespace checks passed.
 
-The optional DOM check requires jsdom only in a disposable test environment:
+Current sandbox permissions do not permit native Metal access: the initial
+sandboxed device test lost its runtime connection. The required Metal tests and
+fixture generation then passed through the permission system's approved
+execution outside the sandbox. No CPU replacement was used for Metal checks.
+
+The prior browser-tool file-URL denial remains respected. No alternate browser
+route was used. Inline JavaScript and interaction behavior are verified with
+jsdom; the browser layout itself has not been visually verified. The static
+PNG overview is generated from the same real captured JSON and is not an HTML
+screenshot. Per-kernel GPU timing and per-expression compiler provenance remain
+outside this feature's supported scope.
+
+### Verification commands
 
 ```sh
-# After generating the six documented snapshot variants (including limit 0):
-NODE_PATH=target/viewer-dom/node_modules node scripts/test_execution_viewer_dom.cjs \
-  artifacts/execution-viewer
+cargo test --locked --all-features --test datafusion_snapshot \
+  --test datafusion_stage_capture --test datafusion_diagnostics \
+  --test datafusion_execution --test datafusion_profiling -- --test-threads=1
+cargo test --locked --all-features --lib datafusion::snapshot
+cargo check --locked --no-default-features --features datafusion --lib
+cargo clippy --locked --all-features --example execution_snapshot \
+  --test datafusion_snapshot --test datafusion_stage_capture -- -D warnings
+python3 -B -m unittest scripts/test_execution_viewer.py -v
 ```
 
-jsdom is not used by the generated viewer, the Python renderer or the Rust library.
+The Python validation/CLI checks need only the standard library. Their optional
+DOM case uses Node (on PATH, with the bundled desktop runtime as a fallback) and
+jsdom, resolved through `NODE_PATH` or `target/viewer-dom/node_modules`; missing
+optional dependencies produce an explicit skip. jsdom is not used by the viewer,
+renderer or Rust library. With generated real snapshots, run:
+
+```sh
+NODE_PATH=target/viewer-dom/node_modules node scripts/test_execution_viewer_dom.cjs \
+  --real artifacts/execution-viewer/continuation
+```
+
+The retained validation record lists the exact target-directory/profile flags,
+results, baseline and generated artifact hashes from this worktree.

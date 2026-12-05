@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cuberel execution viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #11151a;
+      --panel: #191f26;
+      --panel-raised: #202832;
+      --line: #303a45;
+      --text: #e8edf2;
+      --muted: #9daab6;
+      --cyan: #69d5d0;
+      --amber: #f1bc69;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at 20% -20%, #253340 0, transparent 50%), var(--bg);
+      color: var(--text);
+      font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    button, select { font: inherit; }
+    button:focus-visible, select:focus-visible, .stage:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }
+    main { max-width: 1600px; margin: auto; padding: 16px 22px 42px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+    .eyebrow, .label { color: var(--muted); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+    h1 { font-size: 21px; margin: 1px 0 0; }
+    .backend { border: 1px solid var(--line); background: var(--panel); padding: 5px 10px; border-radius: 999px; color: var(--cyan); font-weight: 650; }
+    .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 12px 16px; margin-bottom: 14px; background: linear-gradient(120deg, #1c2932, #192129 62%); border: 1px solid #34434e; border-radius: 13px; }
+    .sql { max-height: 72px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #dce9ee; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 3px 0 0; }
+    .wall { min-width: 160px; text-align: right; }
+    .wall strong { display: block; color: var(--cyan); font-size: 21px; font-variant-numeric: tabular-nums; }
+    .wall span { color: var(--muted); font-size: 11px; }
+    .grid { display: grid; grid-template-columns: minmax(250px, .72fr) minmax(500px, 1.7fr); gap: 14px; align-items: start; }
+    .panel { min-width: 0; padding: 15px; background: var(--panel); border: 1px solid var(--line); border-radius: 13px; }
+    .panel h2 { margin: 0 0 9px; font-size: 15px; }
+    .tree-panel { max-height: min(70vh, 760px); overflow: auto; }
+    .tree, .tree ul { list-style: none; padding: 0; margin: 0; }
+    .tree ul { padding-left: 15px; margin: 5px 0 0 8px; border-left: 1px solid #35424e; }
+    .tree li { margin: 4px 0; }
+    .node { display: flex; width: 100%; gap: 7px; align-items: flex-start; padding: 7px 8px; color: var(--text); text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+    .node:hover { background: var(--panel-raised); }
+    .node.active { background: #253b43; border-color: #3d8c8a; }
+    .node-name { font-weight: 650; }
+    .node-id { margin-left: auto; color: var(--muted); white-space: nowrap; font: 10px ui-monospace, monospace; }
+    .desc { margin: 2px 0 0 9px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+    .section-title { margin: 12px 0 6px; color: var(--muted); font-size: 11px; letter-spacing: .09em; text-transform: uppercase; }
+    .metrics { max-height: 170px; overflow: auto; }
+    .metric-table { width: 100%; border-collapse: collapse; }
+    .metric-table th, .metric-table td { padding: 6px; border-bottom: 1px solid var(--line); text-align: left; }
+    .metric-table th { color: var(--muted); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+    .metric-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+    .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 8px 0; }
+    .controls label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+    select, .control-button { min-height: 32px; padding: 5px 8px; color: var(--text); background: #11171c; border: 1px solid var(--line); border-radius: 7px; }
+    select { min-width: 140px; }
+    .control-button { cursor: pointer; }
+    .control-button:hover { background: var(--panel-raised); }
+    .badge { display: inline-flex; padding: 3px 8px; color: #b5e2b2; background: #27332c; border: 1px solid #4b6551; border-radius: 999px; font-size: 11px; font-weight: 650; }
+    .badge.off { color: #f1c28a; background: #322a25; border-color: #69533c; }
+    .stat { padding: 5px 8px; color: var(--muted); background: #151b21; border: 1px solid var(--line); border-radius: 7px; font-size: 11px; }
+    .stat b { color: var(--text); font-variant-numeric: tabular-nums; }
+    .notice, .empty { padding: 8px 10px; color: var(--muted); background: #151b21; border-radius: 8px; font-size: 12px; }
+    .notice { margin: 6px 0; border-left: 2px solid #65798a; }
+    .diagram-title { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin: 11px 0 5px; }
+    .diagram-title h3 { margin: 0; font-size: 13px; }
+    .diagram-title span { color: var(--muted); font-size: 11px; }
+    .zoom-controls { display: flex; align-items: center; gap: 5px; margin: 5px 0; }
+    .zoom-controls output { min-width: 78px; color: var(--muted); text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .dag-viewport { width: 100%; height: min(46vh, 440px); min-height: 250px; overflow: auto; overscroll-behavior: contain; background: #13191f; border: 1px solid var(--line); border-radius: 9px; }
+    .dag { display: block; max-width: none; transform-origin: top left; }
+    .edge { fill: none; stroke: #788796; stroke-width: 1.7; marker-end: url(#arrow); }
+    .stage { cursor: pointer; }
+    .stage rect { fill: #263c49; stroke: #4b98ad; stroke-width: 1.4; }
+    .stage.boundary rect { fill: #433525; stroke: #c28a45; }
+    .stage.selected rect { stroke: var(--cyan); stroke-width: 3; }
+    .stage text { fill: #edf2f5; font: 12px ui-sans-serif, system-ui, sans-serif; pointer-events: none; }
+    .stage .sub { fill: #aebbc5; font-size: 10px; }
+    .stage-inspector { margin-top: 8px; padding: 10px; background: #151b21; border: 1px solid var(--line); border-radius: 9px; }
+    .stage-inspector dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 11px; margin: 7px 0 0; }
+    .stage-inspector h3 { margin: 0 0 1px; font-size: 13px; }
+    .stage-inspector dt { color: var(--muted); font-size: 11px; }
+    .stage-inspector dd { margin: 0; overflow-wrap: anywhere; font-size: 12px; }
+    .legend { display: flex; gap: 12px; margin-top: 6px; color: var(--muted); font-size: 10px; }
+    .swatch { display: inline-block; width: 9px; height: 9px; margin-right: 4px; background: #263c49; border: 1px solid #4b98ad; border-radius: 3px; }
+    .swatch.boundary { background: #433525; border-color: #c28a45; }
+    .details { margin-top: 13px; }
+    details { margin: 7px 0; padding: 9px 11px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; }
+    summary { cursor: pointer; font-weight: 650; }
+    details pre { max-height: 360px; overflow: auto; padding: 10px; background: #12171c; border-radius: 7px; color: #d0dbe2; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .foot { margin-top: 12px; padding: 10px 12px; color: var(--muted); background: #171d23; border-left: 2px solid #718595; border-radius: 0 8px 8px 0; font-size: 11px; }
+    @media (max-width: 850px) {
+      main { padding: 12px 10px 28px; }
+      .grid { grid-template-columns: 1fr; }
+      .tree-panel { max-height: 34vh; }
+      .hero { grid-template-columns: minmax(0, 1fr) auto; }
+      .dag-viewport { height: 44vh; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <div><div class="eyebrow">Cuberel · captured SQL execution</div><h1>Execution snapshot</h1></div>
+      <div class="backend" id="backend"></div>
+    </header>
+    <section class="hero" aria-label="SQL and query duration">
+      <div><div class="label">SQL</div><pre class="sql" id="sql"></pre></div>
+      <div class="wall"><div class="label">Query wall time</div><strong id="wall"></strong><span>host aggregate · not stage GPU time</span></div>
+    </section>
+
+    <div class="grid">
+      <section class="panel tree-panel" aria-labelledby="plan-heading">
+        <h2 id="plan-heading">Physical plan nodes</h2>
+        <p class="notice">Select a node to inspect node-level aggregate metrics and its separately captured request data.</p>
+        <ul class="tree" id="tree"></ul>
+      </section>
+      <section class="panel" aria-labelledby="selected-title">
+        <h2 id="selected-title">Selected node</h2>
+        <div class="section-title">Node aggregate metrics</div>
+        <div class="metrics" id="metrics"></div>
+        <div class="section-title">Captured request · separate observation</div>
+        <div id="fragment-empty" class="empty">No captured fragment is linked to this node.</div>
+        <div id="fragment-view" hidden>
+          <div class="controls">
+            <label>Partition<select id="partition" aria-label="Partition"></select></label>
+            <label>Request<select id="request" aria-label="Captured request"></select></label>
+          </div>
+          <div id="request-summary"></div>
+          <div id="omission-notice" class="notice" hidden></div>
+          <div class="diagram-title"><h3>Submission dependency graph</h3><span>Edges show dependencies, not time</span></div>
+          <p class="notice">Stage kinds describe runtime roles; they do not identify individual SQL expression provenance. “Scan” is a prefix sum for stable compaction, not a scan of the input table. Per-stage timing is unavailable.</p>
+          <div class="zoom-controls" aria-label="Graph zoom controls">
+            <button class="control-button" type="button" id="fit-graph">Fit</button>
+            <button class="control-button" type="button" id="zoom-out" aria-label="Zoom out">−</button>
+            <output id="zoom-level" aria-live="polite">Fit</output>
+            <button class="control-button" type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            <button class="control-button" type="button" id="actual-size" aria-label="Actual graph size">100%</button>
+          </div>
+          <div class="dag-viewport" id="dag-viewport" aria-label="Submission dependency graph"></div>
+          <div class="legend"><span><i class="swatch"></i>Kernel stage</span><span><i class="swatch boundary"></i>Upload / resident input / materialize boundary</span></div>
+          <section class="stage-inspector" id="stage-inspector" aria-live="polite">
+            <h3 id="stage-title">Selected stage</h3>
+            <dl><dt>Kind</dt><dd id="stage-kind"></dd>
+            <dt>Role</dt><dd id="stage-role"></dd>
+            <dt>Class</dt><dd id="stage-class"></dd>
+            <dt>Dependencies</dt><dd id="stage-dependencies"></dd>
+            <dt>Dependents</dt><dd id="stage-dependents"></dd></dl>
+          </section>
+          <details><summary>Source DataFusion region</summary><pre id="source-plan"></pre></details>
+        </div>
+      </section>
+    </div>
+
+    <section class="details" aria-label="Plans and result">
+      <details><summary>Logical plan</summary><pre id="logical-plan"></pre></details>
+      <details><summary>Original physical plan</summary><pre id="original-plan"></pre></details>
+      <details><summary>Executed physical plan</summary><pre id="executed-plan"></pre></details>
+      <details><summary>Query result</summary><pre id="result"></pre></details>
+    </section>
+    <footer class="foot">Per-stage GPU time is unavailable. Host aggregate timings can overlap and are not additive. The request graph was captured after submission and before checked completion. An omitted count reports requests not retained by the capture limit. The CPU backend is the CubeCL CPU device executor. Selected node metrics summarize the physical-plan node; they are not attributed to a captured request or stage.</footer>
+  </main>
+
+  <script type="application/json" id="snapshot">__DATA__</script>
+  <script>
+    (() => {
+      "use strict";
+
+      const data = JSON.parse(document.getElementById("snapshot").textContent);
+      const nodes = new Map(data.nodes.map((node) => [node.id, node]));
+      const fragments = new Map(data.fragments.map((fragment) => [fragment.node_id, fragment]));
+      const stageDescriptions = {
+        ResidentInput: "Consume input already resident on the device.",
+        Upload: "Upload host input to the device; this is a transfer boundary.",
+        Predicate: "Evaluate a translated row predicate.",
+        Scan: "Compute a prefix sum for stable compaction; this is not a SQL table scan.",
+        AddOffsets: "Propagate prefix-sum offsets between blocks.",
+        Scatter: "Write selected rows to compacted output positions.",
+        Projection: "Evaluate a translated projection or aggregate argument; exact SQL expression provenance is not recorded.",
+        AggregatePartial: "Compute partial aggregate states.",
+        AggregateMerge: "Merge partial aggregate states.",
+        FusedAggregatePartial: "Evaluate fused predicate or aggregate input work and compute partial aggregate states.",
+        Materialize: "Materialize or export output at the completion boundary."
+      };
+      const boundaryKinds = new Set(["ResidentInput", "Upload", "Materialize"]);
+      const byId = (id) => document.getElementById(id);
+      const put = (id, value) => { byId(id).textContent = value == null ? "" : String(value); };
+      const emptyBox = (message) => {
+        const box = document.createElement("div");
+        box.className = "empty";
+        box.textContent = message;
+        return box;
+      };
+
+      put("backend", data.backend);
+      put("sql", data.sql);
+      put("wall", data.query_wall_ns === 0 ? "Not timed" : `${data.query_wall_ns.toLocaleString()} ns`);
+      put("logical-plan", data.logical_plan);
+      put("original-plan", data.original_plan);
+      put("executed-plan", data.executed_plan);
+      put("result", data.result);
+
+      function makeNodeButton(node) {
+        const listItem = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "node";
+        button.dataset.node = node.id;
+        const name = document.createElement("span");
+        name.className = "node-name";
+        name.textContent = node.name;
+        const id = document.createElement("span");
+        id.className = "node-id";
+        id.textContent = node.id;
+        button.append(name, id);
+        button.addEventListener("click", () => selectNode(node.id));
+        listItem.append(button);
+        if (node.description) {
+          const description = document.createElement("div");
+          description.className = "desc";
+          description.textContent = node.description;
+          listItem.append(description);
+        }
+        return { listItem, button };
+      }
+
+      function renderTree(rootId) {
+        const root = byId("tree");
+        const buttonById = new Map();
+        const pending = [{ id: rootId, list: root }];
+        while (pending.length) {
+          const current = pending.pop();
+          const node = nodes.get(current.id);
+          const { listItem, button } = makeNodeButton(node);
+          buttonById.set(node.id, button);
+          current.list.append(listItem);
+          if (node.children.length) {
+            const childList = document.createElement("ul");
+            listItem.append(childList);
+            for (let index = node.children.length - 1; index >= 0; index -= 1) {
+              pending.push({ id: node.children[index], list: childList });
+            }
+          }
+        }
+        return buttonById;
+      }
+
+      const nodeButtons = renderTree("root");
+      let selectedNodeId = data.fragments.length ? data.fragments[0].node_id : "root";
+      let currentScale = 1;
+      let baseGraphSize = null;
+
+      function renderMetrics(node) {
+        const host = byId("metrics");
+        host.replaceChildren();
+        if (!node.metrics.length) {
+          host.append(emptyBox("No aggregate metrics recorded for this node."));
+          return;
+        }
+        const table = document.createElement("table");
+        table.className = "metric-table";
+        const head = document.createElement("tr");
+        ["Metric", "Value", "Unit"].forEach((label) => {
+          const cell = document.createElement("th");
+          cell.textContent = label;
+          head.append(cell);
+        });
+        const thead = document.createElement("thead");
+        thead.append(head);
+        const body = document.createElement("tbody");
+        node.metrics.forEach((metric) => {
+          const row = document.createElement("tr");
+          [metric.name, metric.value.toLocaleString(), metric.unit].forEach((value) => {
+            const cell = document.createElement("td");
+            cell.textContent = String(value);
+            row.append(cell);
+          });
+          body.append(row);
+        });
+        table.append(thead, body);
+        host.append(table);
+      }
+
+      function setZoom(scale, label) {
+        if (!baseGraphSize) return;
+        currentScale = Math.max(0.000001, Math.min(8, scale));
+        const svg = byId("dag-viewport").querySelector("svg");
+        if (svg) {
+          svg.style.width = `${baseGraphSize.width * currentScale}px`;
+          svg.style.height = `${baseGraphSize.height * currentScale}px`;
+          svg.dataset.zoom = currentScale.toFixed(3);
+        }
+        put("zoom-level", label || `${(currentScale * 100).toLocaleString(undefined, { maximumFractionDigits: 3 })}%`);
+      }
+
+      function fitGraph() {
+        if (!baseGraphSize) return;
+        const viewport = byId("dag-viewport");
+        const availableWidth = viewport.clientWidth || 900;
+        const availableHeight = viewport.clientHeight || 400;
+        const scale = Math.min(1, availableWidth / baseGraphSize.width,
+          availableHeight / baseGraphSize.height);
+        setZoom(scale);
+        put("zoom-level", `Fit · ${(currentScale * 100).toLocaleString(undefined, { maximumFractionDigits: 3 })}%`);
+        viewport.scrollTop = 0;
+        viewport.scrollLeft = 0;
+      }
+
+      function stageLayout(stages) {
+        const stageById = new Map(stages.map((stage) => [stage.id, stage]));
+        const level = new Map();
+        const remaining = new Map();
+        const dependents = new Map(stages.map((stage) => [stage.id, []]));
+        stages.forEach((stage) => {
+          remaining.set(stage.id, stage.dependencies.length);
+          stage.dependencies.forEach((dependency) => dependents.get(dependency).push(stage.id));
+        });
+        const ready = stages.filter((stage) => stage.dependencies.length === 0).map((stage) => stage.id);
+        let visited = 0;
+        while (ready.length) {
+          const id = ready.pop();
+          const stage = stageById.get(id);
+          const layer = stage.dependencies.length
+            ? 1 + Math.max(...stage.dependencies.map((dependency) => level.get(dependency)))
+            : 0;
+          level.set(id, layer);
+          visited += 1;
+          dependents.get(id).forEach((dependent) => {
+            const count = remaining.get(dependent) - 1;
+            remaining.set(dependent, count);
+            if (count === 0) ready.push(dependent);
+          });
+        }
+        if (visited !== stages.length) throw new Error("Stage graph is cyclic or incomplete.");
+        const columns = new Map();
+        stages.forEach((stage) => {
+          const layer = level.get(stage.id);
+          if (!columns.has(layer)) columns.set(layer, []);
+          columns.get(layer).push(stage.id);
+        });
+        const positions = new Map();
+        columns.forEach((ids, layer) => ids.forEach((id, row) => {
+          positions.set(id, { x: 24 + layer * 204, y: 24 + row * 88 });
+        }));
+        const maxLayer = Math.max(...columns.keys());
+        const maxRows = Math.max(...Array.from(columns.values(), (ids) => ids.length));
+        return {
+          positions,
+          dependents,
+          width: Math.max(620, 48 + (maxLayer + 1) * 204),
+          height: Math.max(150, 48 + maxRows * 88)
+        };
+      }
+
+      function stageRole(stage) {
+        return stageDescriptions[stage.kind] || "Runtime stage role not described by this viewer.";
+      }
+
+      function showStage(stages, stageId, stageElements) {
+        const stageById = new Map(stages.map((stage) => [stage.id, stage]));
+        const stage = stageById.get(stageId);
+        stageElements.forEach((element, id) => element.classList.toggle("selected", id === stageId));
+        put("stage-title", `Selected stage · ${stage.id}`);
+        put("stage-kind", stage.kind);
+        put("stage-role", stageRole(stage));
+        put("stage-class", boundaryKinds.has(stage.kind) ? "Boundary; no kernel launch" : "Kernel stage");
+        put("stage-dependencies", stage.dependencies.length ? stage.dependencies.join(", ") : "None");
+        const successors = stages.filter((candidate) => candidate.dependencies.includes(stageId)).map((candidate) => candidate.id);
+        put("stage-dependents", successors.length ? successors.join(", ") : "None");
+      }
+
+      function clearGraph() {
+        byId("dag-viewport").replaceChildren();
+        baseGraphSize = null;
+        put("zoom-level", "—");
+        ["fit-graph", "zoom-in", "zoom-out", "actual-size"].forEach((id) => byId(id).disabled = true);
+        byId("stage-inspector").hidden = true;
+      }
+
+      function renderDag(stages) {
+        const host = byId("dag-viewport");
+        host.replaceChildren();
+        baseGraphSize = null;
+        if (!stages.length) {
+          clearGraph();
+          host.append(emptyBox("No stages were captured for this request."));
+          byId("stage-inspector").hidden = true;
+          return;
+        }
+        byId("stage-inspector").hidden = false;
+        ["fit-graph", "zoom-in", "zoom-out", "actual-size"].forEach((id) => byId(id).disabled = false);
+        const { positions, dependents, width, height } = stageLayout(stages);
+        const namespace = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(namespace, "svg");
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        svg.setAttribute("class", "dag");
+        svg.setAttribute("role", "group");
+        svg.setAttribute("aria-label", "Stage submission dependency graph");
+        const definitions = document.createElementNS(namespace, "defs");
+        const marker = document.createElementNS(namespace, "marker");
+        marker.setAttribute("id", "arrow");
+        marker.setAttribute("markerWidth", "8");
+        marker.setAttribute("markerHeight", "8");
+        marker.setAttribute("refX", "7");
+        marker.setAttribute("refY", "4");
+        marker.setAttribute("orient", "auto");
+        const arrow = document.createElementNS(namespace, "path");
+        arrow.setAttribute("d", "M0,0 L8,4 L0,8 z");
+        arrow.setAttribute("fill", "#788796");
+        marker.append(arrow);
+        definitions.append(marker);
+        svg.append(definitions);
+
+        stages.forEach((stage) => stage.dependencies.forEach((dependency) => {
+          const start = positions.get(dependency);
+          const end = positions.get(stage.id);
+          const edge = document.createElementNS(namespace, "path");
+          edge.setAttribute("class", "edge");
+          edge.setAttribute("d", `M ${start.x + 160} ${start.y + 30} C ${start.x + 180} ${start.y + 30}, ${end.x - 20} ${end.y + 30}, ${end.x} ${end.y + 30}`);
+          svg.append(edge);
+        }));
+
+        const stageElements = new Map();
+        stages.forEach((stage) => {
+          const point = positions.get(stage.id);
+          const group = document.createElementNS(namespace, "g");
+          const isBoundary = boundaryKinds.has(stage.kind);
+          group.setAttribute("class", `stage${isBoundary ? " boundary" : " kernel"}`);
+          group.setAttribute("tabindex", "0");
+          group.setAttribute("role", "button");
+          group.setAttribute("data-stage-id", String(stage.id));
+          group.setAttribute("aria-label", `Stage ${stage.id}, ${stage.kind}, ${isBoundary ? "boundary" : "kernel"}; dependencies ${stage.dependencies.length}; dependents ${dependents.get(stage.id).length}`);
+          group.setAttribute("transform", `translate(${point.x} ${point.y})`);
+          const rectangle = document.createElementNS(namespace, "rect");
+          rectangle.setAttribute("width", "160");
+          rectangle.setAttribute("height", "60");
+          rectangle.setAttribute("rx", "9");
+          group.append(rectangle);
+          const label = document.createElementNS(namespace, "text");
+          label.setAttribute("x", "10");
+          label.setAttribute("y", "23");
+          label.textContent = stage.kind;
+          group.append(label);
+          const secondary = document.createElementNS(namespace, "text");
+          secondary.setAttribute("class", "sub");
+          secondary.setAttribute("x", "10");
+          secondary.setAttribute("y", "44");
+          secondary.textContent = `Stage ${stage.id} · ${stage.dependencies.length} dependencies`;
+          group.append(secondary);
+          group.addEventListener("click", () => showStage(stages, stage.id, stageElements));
+          group.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              showStage(stages, stage.id, stageElements);
+            }
+          });
+          stageElements.set(stage.id, group);
+          svg.append(group);
+        });
+        host.append(svg);
+        baseGraphSize = { width, height };
+        const firstStage = stages[0];
+        showStage(stages, firstStage.id, stageElements);
+        fitGraph();
+      }
+
+      function renderRequest(fragment) {
+        const partitionSelect = byId("partition");
+        const requestSelect = byId("request");
+        const summary = byId("request-summary");
+        const omission = byId("omission-notice");
+        partitionSelect.replaceChildren();
+        partitionSelect.disabled = fragment.captures.length === 0;
+        fragment.captures.forEach((capture, index) => {
+          const option = document.createElement("option");
+          option.value = String(index);
+          option.textContent = `Partition ${capture.partition}`;
+          partitionSelect.append(option);
+        });
+
+        const renderPartition = () => {
+          summary.replaceChildren();
+          omission.hidden = true;
+          requestSelect.replaceChildren();
+          requestSelect.disabled = true;
+          if (!fragment.captures.length) {
+            summary.append(emptyBox("No partition captures were recorded for this fragment."));
+            clearGraph();
+            return;
+          }
+          const capture = fragment.captures[Number(partitionSelect.value)];
+          requestSelect.disabled = capture.requests.length === 0;
+          capture.requests.forEach((request, index) => {
+            const option = document.createElement("option");
+            option.value = String(index);
+            option.textContent = `Request ${index + 1}`;
+            requestSelect.append(option);
+          });
+          if (capture.dropped > 0) {
+            omission.hidden = false;
+            omission.textContent = `${capture.dropped.toLocaleString()} request(s) omitted by the capture limit.`;
+          }
+          const renderSelectedRequest = () => {
+            summary.replaceChildren();
+            const request = capture.requests[Number(requestSelect.value)];
+            if (!request) {
+              summary.append(emptyBox(capture.dropped
+                ? `No requests retained in this partition; ${capture.dropped.toLocaleString()} omitted.`
+                : "No requests were captured in this partition."));
+              clearGraph();
+              return;
+            }
+            const badge = document.createElement("span");
+            badge.className = `badge${request.fused ? "" : " off"}`;
+            badge.textContent = request.fused ? "Fused" : "Unfused";
+            summary.append(badge);
+            if (request.fusion_reason) {
+              const reason = document.createElement("span");
+              reason.className = "stat";
+              reason.textContent = `Fusion reason: ${request.fusion_reason}`;
+              summary.append(reason);
+            }
+            [["Input rows", request.input_rows], ["Kernel launches", request.kernel_launches],
+              ["Stages", request.stages.length]].forEach(([label, value]) => {
+              const stat = document.createElement("span");
+              stat.className = "stat";
+              const number = document.createElement("b");
+              number.textContent = Number(value).toLocaleString();
+              stat.append(document.createTextNode(`${label}: `), number);
+              summary.append(stat);
+            });
+            renderDag(request.stages);
+          };
+          requestSelect.onchange = renderSelectedRequest;
+          renderSelectedRequest();
+        };
+        partitionSelect.onchange = renderPartition;
+        renderPartition();
+      }
+
+      function selectNode(id) {
+        selectedNodeId = id;
+        nodeButtons.forEach((button, nodeId) => button.classList.toggle("active", nodeId === id));
+        const node = nodes.get(id);
+        put("selected-title", `${node.name} · ${id}`);
+        renderMetrics(node);
+        const fragment = fragments.get(id);
+        byId("fragment-view").hidden = !fragment;
+        byId("fragment-empty").hidden = Boolean(fragment);
+        if (fragment) {
+          put("source-plan", fragment.source_plan);
+          renderRequest(fragment);
+        }
+      }
+
+      byId("fit-graph").addEventListener("click", fitGraph);
+      byId("actual-size").addEventListener("click", () => setZoom(1));
+      byId("zoom-in").addEventListener("click", () => setZoom(currentScale * 1.25));
+      byId("zoom-out").addEventListener("click", () => setZoom(currentScale / 1.25));
+      selectNode(selectedNodeId);
+    })();
+  </script>
+</body>
+</html>

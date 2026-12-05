@@ -6,18 +6,18 @@ mod enabled {
     use cuberel::{
         Executor,
         datafusion::{
-            AdapterOptions, CapturedPartition, CubeAggregateExec, CubeExec, PlacementMode,
-            ProfilingMode, SharedResources, register,
+            AdapterOptions, PlacementMode, ProfilingMode, SharedResources, SnapshotMetadata,
+            execution_snapshot, register,
         },
     };
     use datafusion::{
         common::ScalarValue,
         datasource::MemTable,
         execution::session_state::SessionStateBuilder,
-        physical_plan::{ExecutionPlan, collect, displayable, metrics::MetricValue},
+        physical_plan::{collect, displayable},
         prelude::{SessionConfig, SessionContext},
     };
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::{path::PathBuf, sync::Arc, time::Instant};
 
     fn rows(batches: &[RecordBatch]) -> Vec<Vec<ScalarValue>> {
@@ -32,79 +32,6 @@ mod enabled {
                 })
             })
             .collect()
-    }
-    fn captures(partitions: Vec<CapturedPartition>) -> Value {
-        json!(
-            partitions
-                .into_iter()
-                .map(|p| json!({
-                    "partition":p.partition, "dropped":p.omitted_requests,
-                    "requests":p.requests.into_iter().map(|r| json!({
-                        "input_rows":r.input_rows, "fused":r.graph.is_fused(),
-                        "fusion_reason":r.graph.fusion_reason(),
-                        "kernel_launches":r.graph.kernel_launches(),
-                        "stages":r.graph.stages().iter().enumerate().map(|(id,s)| json!({
-                            "id":id,"kind":format!("{:?}",s.kind),"dependencies":s.dependencies
-                        })).collect::<Vec<_>>()
-                    })).collect::<Vec<_>>()
-                }))
-                .collect::<Vec<_>>()
-        )
-    }
-    fn walk(
-        plan: &Arc<dyn ExecutionPlan>,
-        id: String,
-        nodes: &mut Vec<Value>,
-        fragments: &mut Vec<Value>,
-    ) {
-        let mut metrics = Vec::new();
-        if let Some(set) = plan.metrics() {
-            for metric in set.iter() {
-                let v = metric.value();
-                let name = v.name();
-                let unit = match v {
-                    MetricValue::StartTimestamp(_)
-                    | MetricValue::EndTimestamp(_)
-                    | MetricValue::Ratio { .. }
-                    | MetricValue::PruningMetrics { .. }
-                    | MetricValue::Custom { .. } => continue,
-                    MetricValue::ElapsedCompute(_) | MetricValue::Time { .. } => "ns",
-                    _ if name.ends_with("_ns") => "ns",
-                    _ if name.ends_with("_bytes")
-                        || name.ends_with("_capacity_bytes")
-                        || name == "mem_used" =>
-                    {
-                        "bytes"
-                    }
-                    _ => "count",
-                };
-                metrics.push(json!({"name":format!("{} [partition={:?}, labels={:?}]",name,metric.partition(),metric.labels()),
-                    "value":v.as_usize(),"unit":unit}));
-            }
-        }
-        let fragment = if let Some(c) = plan.downcast_ref::<CubeExec>() {
-            Some((c.source_plan(), c.captured_stage_graphs()))
-        } else {
-            plan.downcast_ref::<CubeAggregateExec>()
-                .map(|c| (c.source_plan(), c.captured_stage_graphs()))
-        };
-        if let Some((source, partitions)) = fragment {
-            // A completed example run must retain every request unless the explicit
-            // retention limit was reached. Node totals are never assigned to stages.
-            fragments.push(json!({"node_id":id,"source_plan":displayable(source.as_ref()).indent(true).to_string(),
-                "captures":captures(partitions)}));
-        }
-        let children: Vec<_> = plan
-            .children()
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("{id}.{i}"))
-            .collect();
-        nodes.push(json!({"id":id,"name":plan.name(),"description":displayable(plan.as_ref()).one_line().to_string(),
-            "children":children,"metrics":metrics}));
-        for (i, child) in plan.children().iter().enumerate() {
-            walk(child, format!("{id}.{i}"), nodes, fragments);
-        }
     }
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut args = std::env::args().skip(1);
@@ -186,7 +113,7 @@ mod enabled {
         }
         let start = Instant::now();
         let result = collect(plan.clone(), ctx.task_ctx()).await?;
-        let query_wall_ns = start.elapsed().as_nanos() as u64;
+        let query_wall = start.elapsed();
         assert_eq!(
             result.first().map(RecordBatch::schema),
             oracle.first().map(RecordBatch::schema)
@@ -196,15 +123,31 @@ mod enabled {
             rows(&oracle),
             "DataFusion CPU oracle mismatch"
         );
-        let mut nodes = Vec::new();
-        let mut fragments = Vec::new();
-        walk(&plan, "root".into(), &mut nodes, &mut fragments);
+        let flat = rows(&result);
+        let summary = format!(
+            "CPU oracle matched; {} rows; first 8 rows: {:?}",
+            flat.len(),
+            &flat[..flat.len().min(8)]
+        );
+        let snapshot = execution_snapshot(
+            &plan,
+            SnapshotMetadata {
+                backend: &backend,
+                sql,
+                logical_plan: &logical,
+                original_plan: &original_text,
+                result: &summary,
+                query_wall,
+            },
+        )?;
+        let data: Value = serde_json::from_str(snapshot.json())?;
+        let fragments = data["fragments"].as_array().ok_or("missing fragments")?;
         if case != "cpu-only" {
             assert!(!fragments.is_empty(), "query did not use Cuberel");
         }
         let mut total_captured = 0;
         let mut total_omitted = 0;
-        for fragment in &fragments {
+        for fragment in fragments {
             for p in fragment["captures"].as_array().unwrap() {
                 total_omitted += p["dropped"].as_u64().unwrap();
                 for r in p["requests"].as_array().unwrap() {
@@ -233,18 +176,7 @@ mod enabled {
         if total_omitted == 0 && limit > 0 {
             assert_eq!(total_captured, executor.stats().kernel_launches);
         }
-        let flat = rows(&result);
-        let snapshot = json!({"format":"cuberel-execution-v1","backend":backend,"sql":sql,
-            "logical_plan":logical,"original_plan":original_text,"executed_plan":displayable(plan.as_ref()).indent(true).to_string(),
-            "result":format!("CPU oracle matched; {} rows; first 8 rows: {:?}",flat.len(),&flat[..flat.len().min(8)]),
-            "query_wall_ns":query_wall_ns,"nodes":nodes,"fragments":fragments});
-        // Refuse accidental overwrites. This is an example, not a benchmark.
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&output)?;
-        file.write_all(serde_json::to_string_pretty(&snapshot)?.as_bytes())?;
+        snapshot.write_new(&output)?;
         drop(result);
         drop(oracle);
         let resource_snapshot = resources.snapshot();
@@ -254,7 +186,7 @@ mod enabled {
         println!(
             "{}: CPU oracle passed, {} fragments, {} captured launches, {} omitted requests",
             output.display(),
-            snapshot["fragments"].as_array().unwrap().len(),
+            fragments.len(),
             total_captured,
             total_omitted
         );

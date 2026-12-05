@@ -12,6 +12,7 @@ mod fragment;
 mod global;
 mod observation;
 mod resources;
+mod snapshot;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
@@ -23,6 +24,7 @@ pub use exec::CubeExec;
 pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
+pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
 use std::sync::Arc;
 

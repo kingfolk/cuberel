@@ -1,4 +1,7 @@
 import json
+import copy
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +10,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import execution_viewer as viewer
+
+
+NODE = shutil.which("node") or str(Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node")
+DOM_TEST = Path(__file__).with_name("test_execution_viewer_dom.cjs")
 
 
 def snapshot():
@@ -42,6 +49,47 @@ def snapshot():
     }
 
 
+def multiple_partition_snapshot():
+    data = snapshot()
+    request = data["fragments"][0]["captures"][0]["requests"][0]
+    data["fragments"][0]["captures"] = [
+        {"partition": 0, "dropped": 1,
+         "requests": [copy.deepcopy(request), copy.deepcopy(request)]},
+        {"partition": 1, "dropped": 2, "requests": [copy.deepcopy(request)]},
+    ]
+    return data
+
+
+def omitted_only_snapshot():
+    data = snapshot()
+    data["fragments"][0]["captures"] = [
+        {"partition": 0, "dropped": 3, "requests": []},
+        {"partition": 1, "dropped": 0, "requests": []},
+    ]
+    data["query_wall_ns"] = 0
+    return data
+
+
+def maximum_depth_snapshot():
+    data = snapshot()
+    stages = []
+    for stage_id in range(viewer.MAX_STAGES):
+        if stage_id == 0:
+            kind = "Upload"
+        elif stage_id == viewer.MAX_STAGES - 1:
+            kind = "Materialize"
+        else:
+            kind = "Predicate"
+        stages.append({"id": stage_id, "kind": kind,
+                       "dependencies": [] if stage_id == 0 else [stage_id - 1]})
+    request = data["fragments"][0]["captures"][0]["requests"][0]
+    request["stages"] = stages
+    request["fused"] = False
+    request["kernel_launches"] = viewer.MAX_STAGES - 2
+    data["nodes"][1]["metrics"][0]["value"] = viewer.MAX_STAGES - 2
+    return data
+
+
 class ExecutionViewerTests(unittest.TestCase):
     def test_minimal_snapshot_renders_offline_dashboard(self):
         html = viewer.render_html(viewer.validate_snapshot(snapshot()))
@@ -50,10 +98,14 @@ class ExecutionViewerTests(unittest.TestCase):
         self.assertIn("Host aggregate timings can overlap and are not additive", html)
         self.assertIn("after submission and before checked completion", html)
         self.assertIn("CubeCL CPU device executor", html)
-        self.assertIn("Capture dropped", html)
+        self.assertIn("omitted by the capture limit", html)
         self.assertIn('id="snapshot"', html)
         self.assertNotIn("fetch(", html)
         self.assertNotIn("https://", html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("<script src=", html)
+        self.assertIn("stable compaction; this is not a SQL table scan", html)
+        self.assertIn("do not identify individual SQL expression provenance", html)
 
     def test_inline_json_cannot_close_script_or_break_javascript_lines(self):
         data = snapshot()
@@ -128,6 +180,37 @@ class ExecutionViewerTests(unittest.TestCase):
                                      "--out", str(output)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn("snapshot must be an object", result.stderr)
+
+    def test_missing_template_does_not_leave_an_empty_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copied_script = Path(directory) / "execution_viewer.py"
+            copied_script.write_text(Path(viewer.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+            source = Path(directory) / "input.json"
+            source.write_text(json.dumps(snapshot()), encoding="utf-8")
+            output = Path(directory) / "output.html"
+            result = subprocess.run([sys.executable, str(copied_script), str(source), "--out", str(output)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(output.exists())
+
+    def test_dom_interactions_and_maximum_accepted_graph(self):
+        if not Path(NODE).exists():
+            self.skipTest(f"bundled Node runtime missing: {NODE}")
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("interactive.html", "omitted.html", "long.html")]
+            fixtures = [multiple_partition_snapshot(), omitted_only_snapshot(), maximum_depth_snapshot()]
+            for path, data in zip(paths, fixtures):
+                path.write_text(viewer.render_html(viewer.validate_snapshot(data)), encoding="utf-8")
+            environment = os.environ.copy()
+            environment["NODE_PATH"] = os.pathsep.join(filter(None, [environment.get("NODE_PATH"), str(Path(__file__).parents[1] / "target/viewer-dom/node_modules")]))
+            dependency = subprocess.run([str(NODE), "-e", "require.resolve('jsdom')"], env=environment, capture_output=True)
+            if dependency.returncode:
+                self.skipTest("optional DOM checks require jsdom; set NODE_PATH to its node_modules")
+            result = subprocess.run(
+                [str(NODE), str(DOM_TEST), *(str(path) for path in paths)],
+                capture_output=True, text=True, timeout=90, env=environment,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("DOM execution viewer checks passed", result.stdout)
 
 
 if __name__ == "__main__":

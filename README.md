@@ -351,6 +351,8 @@ and [the reproducible M2 acceptance report](docs/benchmarks/milestone-03-accepta
 
 The [offline SQL execution viewer](docs/execution-visualization.md) links actual
 physical fragments to captured submission DAGs, fusion and node metrics.
+Use `datafusion::execution_snapshot` to export an application plan; the viewer
+provides stage inspection and fit/zoom controls.
 
 The [detailed SQL profiler](docs/sql-detailed-profiling.md) separates host encoding, runtime calls and explicit device-window diagnostics.
 
