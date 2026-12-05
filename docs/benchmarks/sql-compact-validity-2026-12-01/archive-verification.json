@@ -1,0 +1,60 @@
+{
+  "relocated_verification": {
+    "dense": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "2399ca97f988054428fad121c34621fbe5b354cd132ae32f277baad32737ff42",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    },
+    "compact": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "2399ca97f988054428fad121c34621fbe5b354cd132ae32f277baad32737ff42",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    },
+    "same-binary": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-dense": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "2399ca97f988054428fad121c34621fbe5b354cd132ae32f277baad32737ff42",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-compact": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "2399ca97f988054428fad121c34621fbe5b354cd132ae32f277baad32737ff42",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-same-binary": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "candidate_sha256": "22920f85d74789c4ad02ca3b7a5fa402ed4c44cf42816a39ad52447a4cede79f",
+      "tables_exactly_regenerated": true
+    }
+  },
+  "source_files": 71,
+  "integration_test_files": 35,
+  "all_source_and_test_hashes_match_frozen_build": true,
+  "analysis_exactly_regenerated": true,
+  "binary_hashes_match_after_sampling": true,
+  "archive_sha256": "de92aef7fb81ffea687264654de0228c47162f0d1893341b5fe212fdd525ea21",
+  "public_csvs": "LF-normalized mirrors; original raw bytes are retained in evidence.tar.gz",
+  "candidate_revision": "1436d5ab8f1e04349cfe8e4cf7a89c618e716362"
+}
