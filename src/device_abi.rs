@@ -128,8 +128,9 @@ impl DeviceBuffer {
     /// The handle must represent real live runtime memory with an appropriately
     /// aligned allocation base. Its readable elements must be initialized and
     /// represented by element_type. For a write-only output, initialization is
-    /// not required. Validity buffers must contain only 0 or 1. NULL payloads
-    /// must still be initialized F32 values. Metadata cannot prove these conditions.
+    /// not required. Dense validity must contain 0/1; packed input validity must
+    /// contain initialized native U32 bitmap words with unused tail bits zero.
+    /// NULL payloads must still be initialized numeric values. Metadata cannot prove these conditions.
     pub unsafe fn from_raw_parts(
         handle: Handle,
         element_type: PhysicalType,
@@ -282,12 +283,15 @@ impl BindingLayout {
         }
         let handles = buffers
             .iter()
-            .map(|buffer| {
+            .zip(self.buffers())
+            .map(|(buffer, slot)| {
                 let mut handle = buffer.handle.clone();
                 // Validation proved this subtraction is in range. CubeCL derives
                 // metadata length from this view's bytes, not BufferArg's len field.
                 handle.offset_end = Some(
-                    handle.size() - handle.offset_start.unwrap_or(0) - extent.byte_len() as u64,
+                    handle.size()
+                        - handle.offset_start.unwrap_or(0)
+                        - self.buffer_len(slot, row_count) * slot.element_type().size_bytes(),
                 );
                 handle
             })
@@ -413,8 +417,14 @@ impl ValidatedBindings {
             });
             // SAFETY: bind_device checked and narrowed the handle to exactly the
             // logical extent. ABI v4 has scalar F32/U32 buffers, not vector lanes.
-            let buffer =
-                unsafe { BufferArg::from_raw_parts(handle, self.extent.row_count() as usize) };
+            let buffer = unsafe {
+                BufferArg::from_raw_parts(
+                    handle,
+                    self.layout
+                        .buffer_len(slot, u64::from(self.extent.row_count()))
+                        as usize,
+                )
+            };
             launcher.register_buffer(buffer, slot.element_type().size_bytes() as usize);
         }
         if let Some((indices, selected_count)) = selected {
