@@ -106,6 +106,17 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SQL device jobs"):
             runner.build_command("sql_acceptance",
                                  {**jobs[0], "input_upload_mode": "separate"}, 3)
+        validity_command = runner.build_command(
+            "sql_acceptance", {**cpu, "input_validity_mode": "compact"}, 3)
+        self.assertEqual(validity_command[-2:], ["--input-validity", "compact"])
+        self.assertNotIn("--input-validity", runner.build_command("sql_acceptance", jobs[0], 3))
+        for invalid_job in (
+                {**jobs[0], "input_validity_mode": "dense"},
+                {**cpu, "path": "dsl", "input_validity_mode": "dense"},
+                {**cpu, "input_validity_mode": "sparse"}):
+            with self.subTest(invalid_job=invalid_job):
+                with self.assertRaisesRegex(ValueError, "input_validity_mode"):
+                    runner.build_command("sql_acceptance", invalid_job, 3)
 
     def test_legacy_fixture_counts(self):
         self.assertEqual(len(runner.cases()), 26)
@@ -168,6 +179,25 @@ class OutputValidationTests(unittest.TestCase):
             row["upload_buffers"] = "0"
             row["upload_calls"] = "0"
         runner.validate_output(rows, job, 1)
+
+    def test_validity_mode_is_optional_for_legacy_and_strict_when_requested(self):
+        rows = self._rows()
+        runner.validate_output(rows, self._job(), 1)
+
+        job = {**self._job(), "input_validity_mode": "compact"}
+        for row in rows:
+            row["input_validity_mode"] = "compact"
+        runner.validate_output(rows, job, 1)
+
+        for value in (None, "", "dense", "sparse"):
+            bad = [dict(row) for row in rows]
+            if value is None:
+                bad[1].pop("input_validity_mode")
+            else:
+                bad[1]["input_validity_mode"] = value
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "input_validity_mode"):
+                    runner.validate_output(bad, job, 1)
 
     def test_datafusion_mode_must_be_blank(self):
         rows = self._rows(backend="datafusion", mode=None)

@@ -204,6 +204,13 @@ def build_command(binary, job, warm_samples):
         if input_upload_mode not in ("separate", "batched"):
             raise ValueError("input_upload_mode must be separate or batched")
         command.extend(["--input-upload", input_upload_mode])
+    input_validity_mode = job.get("input_validity_mode")
+    if input_validity_mode is not None:
+        if job["path"] != "sql" or job["backend"] == "datafusion":
+            raise ValueError("input_validity_mode applies only to SQL device jobs")
+        if input_validity_mode not in ("dense", "compact"):
+            raise ValueError("input_validity_mode must be dense or compact")
+        command.extend(["--input-validity", input_validity_mode])
     if job.get("manifest"):
         command.extend(["--shared-host-bytes", str(job["shared_host_bytes"]),
                         "--shared-device-bytes", str(job["shared_device_bytes"])])
@@ -219,6 +226,10 @@ def validate_output(rows, job, warm_samples):
                                       job["batch_size"] if job["path"] == "sql" else "")))
     # Exact string comparisons catch reordered/mislabeled outputs and blank SQL sizes.
     for index, row in enumerate(rows):
+        requested_validity_mode = job.get("input_validity_mode")
+        if (requested_validity_mode is not None and
+                row.get("input_validity_mode") != requested_validity_mode):
+            raise RuntimeError(f"unexpected input_validity_mode at sample {index}: {name}")
         requested_upload_mode = job.get("input_upload_mode")
         if requested_upload_mode is not None:
             if row.get("input_upload_mode") != requested_upload_mode:

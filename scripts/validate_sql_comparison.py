@@ -56,6 +56,10 @@ def verify(out):
                        "name": f"{case['id']}-{variant}-repeat{repeat}"}
                 if variant.startswith("candidate") and meta.get("candidate_input_upload") is not None:
                     job["input_upload_mode"] = meta["candidate_input_upload"]
+                if variant.startswith("baseline") and meta.get("baseline_input_upload") is not None:
+                    job["input_upload_mode"] = meta["baseline_input_upload"]
+                if variant.startswith("candidate") and meta.get("candidate_input_validity") is not None:
+                    job["input_validity_mode"] = meta["candidate_input_validity"]
                 stem = out / job["name"]
                 command = json.loads(Path(str(stem) + ".command.json").read_text())
                 if command != {"argv": acceptance.build_command(binary["path"], job, meta["warm_samples"]),
@@ -72,7 +76,8 @@ def verify(out):
                 processes.append({"case_id": case["id"], "repeat": repeat, "variant": variant,
                                   "metrics": comparison._process_metrics(rows)})
             comparison.validate_workloads(variants, case["id"], repeat, meta["include_host"],
-                                         meta.get("candidate_input_upload"), case)
+                                         meta.get("candidate_input_upload"), case, meta.get("baseline_input_upload"),
+                                         meta.get("candidate_input_validity"))
     fields = list(dict.fromkeys(key for row in expected for key in row))
     expected = [{key: row.get(key, "") for key in fields} for row in expected]
     if read_csv(out / "samples.csv") != expected:

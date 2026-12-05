@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "description": "P1-F4 compact validity: immutable F3 Batched/Dense versus candidate Batched/Dense dormant control and Batched/Compact, plus identical-candidate-binary Dense/Compact isolation; fixed five aligned fixtures, five processes and 30 warm; exact representation formulas replace equality only for input bytes/descriptors and corresponding budgets/profile bytes.",
+  "cases": [
+    {
+      "id": "primary",
+      "workload": "aggregate",
+      "rows": 1048576,
+      "pass_percent": 50,
+      "null_percent": 20,
+      "batches": 1,
+      "partitions": 1,
+      "batch_sizes": [
+        262144
+      ],
+      "readback_modes": [
+        "batched"
+      ],
+      "shared_host_bytes": 268435456,
+      "shared_device_bytes": 67108864
+    },
+    {
+      "id": "scale8m",
+      "workload": "aggregate",
+      "rows": 8388608,
+      "pass_percent": 50,
+      "null_percent": 20,
+      "batches": 1,
+      "partitions": 1,
+      "batch_sizes": [
+        262144
+      ],
+      "readback_modes": [
+        "batched"
+      ],
+      "shared_host_bytes": 268435456,
+      "shared_device_bytes": 67108864
+    },
+    {
+      "id": "batch64k",
+      "workload": "aggregate",
+      "rows": 1048576,
+      "pass_percent": 50,
+      "null_percent": 20,
+      "batches": 1,
+      "partitions": 1,
+      "batch_sizes": [
+        65536
+      ],
+      "readback_modes": [
+        "batched"
+      ],
+      "shared_host_bytes": 268435456,
+      "shared_device_bytes": 67108864
+    },
+    {
+      "id": "no-null",
+      "workload": "aggregate",
+      "rows": 1048576,
+      "pass_percent": 50,
+      "null_percent": 0,
+      "batches": 1,
+      "partitions": 1,
+      "batch_sizes": [
+        262144
+      ],
+      "readback_modes": [
+        "batched"
+      ],
+      "shared_host_bytes": 268435456,
+      "shared_device_bytes": 67108864
+    },
+    {
+      "id": "project-output",
+      "workload": "project",
+      "rows": 65536,
+      "pass_percent": 50,
+      "null_percent": 20,
+      "batches": 1,
+      "partitions": 1,
+      "batch_sizes": [
+        65536
+      ],
+      "readback_modes": [
+        "batched"
+      ],
+      "shared_host_bytes": 268435456,
+      "shared_device_bytes": 67108864
+    }
+  ]
+}
