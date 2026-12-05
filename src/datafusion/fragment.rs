@@ -400,8 +400,12 @@ impl Fragment {
             &RecordBatchOptions::new().with_row_count(Some(input.num_rows())),
         )
         .map_err(error)?;
-        let adapter =
-            ArrowBatch::try_new(&self.input_program, &renamed).map_err(super::exec::execution)?;
+        let adapter = ArrowBatch::try_new_with_mode(
+            &self.input_program,
+            &renamed,
+            executor.input_validity_mode(),
+        )
+        .map_err(super::exec::execution)?;
         let host = adapter.as_batch().map_err(super::exec::execution)?;
         drop(adapt_timer);
         let preflight_timer = observation.resource_preflight.timer();

@@ -36,6 +36,7 @@ struct ArrowColumn<'a> {
     name: String,
     values: ColumnData<'a>,
     validity: Option<Vec<u32>>,
+    bitmap: Option<crate::validity::BitmapView<'a>>,
 }
 
 /// A borrowed value view plus owned dense validity for referenced columns.
@@ -54,6 +55,13 @@ impl<'a> ArrowBatch<'a> {
         program: &KernelProgram,
         input: &'a RecordBatch,
     ) -> Result<Self, ArrowAdapterError> {
+        Self::try_new_with_mode(program, input, crate::InputValidityMode::Dense)
+    }
+    pub(crate) fn try_new_with_mode(
+        program: &KernelProgram,
+        input: &'a RecordBatch,
+        mode: crate::InputValidityMode,
+    ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         layout.extent(input.num_rows() as u64)?;
         let schema = input.schema();
@@ -69,7 +77,7 @@ impl<'a> ArrowBatch<'a> {
                 columns.push((slot.name(), array.as_ref()));
             }
         }
-        Self::from_columns(program, input.num_rows(), &columns)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode)
     }
 
     /// Bind named Float32/Int32 arrays directly. All supplied arrays must match the
@@ -78,6 +86,14 @@ impl<'a> ArrowBatch<'a> {
         program: &KernelProgram,
         row_count: usize,
         columns: &[(&str, &'a dyn Array)],
+    ) -> Result<Self, ArrowAdapterError> {
+        Self::from_columns_mode(program, row_count, columns, crate::InputValidityMode::Dense)
+    }
+    fn from_columns_mode(
+        program: &KernelProgram,
+        row_count: usize,
+        columns: &[(&str, &'a dyn Array)],
+        mode: crate::InputValidityMode,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         // Enforce the existing byte/row ABI limits before expanding any bitmap.
@@ -137,19 +153,32 @@ impl<'a> ArrowBatch<'a> {
                 // values() already incorporates the ScalarBuffer's slice offset.
                 // BitChunks independently honors the NullBuffer's bit offset.
                 // Never apply Array::offset() a second time to either view.
-                let validity = (array.null_count() != 0).then(|| {
-                    let _profile =
-                        crate::profiling::span(crate::profiling::Metric::ValidityExpandNs);
-                    crate::profiling::add(
-                        crate::profiling::Metric::ValidityExpandBytes,
-                        row_count as u64 * 4,
-                    );
-                    expand_validity(array.nulls().expect("nonzero null count"))
-                });
+                let validity = (mode == crate::InputValidityMode::Dense && array.null_count() != 0)
+                    .then(|| {
+                        let _profile =
+                            crate::profiling::span(crate::profiling::Metric::ValidityExpandNs);
+                        crate::profiling::add(
+                            crate::profiling::Metric::ValidityExpandBytes,
+                            row_count as u64 * 4,
+                        );
+                        expand_validity(array.nulls().expect("nonzero null count"))
+                    });
+                let bitmap = if mode == crate::InputValidityMode::Compact && array.null_count() != 0
+                {
+                    let bits = array.nulls().expect("nonzero null count").inner();
+                    Some(crate::validity::BitmapView::new(
+                        bits.values(),
+                        bits.offset(),
+                        bits.len(),
+                    )?)
+                } else {
+                    None
+                };
                 selected.push(ArrowColumn {
                     name: slot.name().into(),
                     values,
                     validity,
+                    bitmap,
                 });
             }
         }
@@ -179,6 +208,9 @@ impl<'a> ArrowBatch<'a> {
                 _ => unreachable!("normalized Arrow payload"),
             };
             batch = batch.with_column(&column.name, data)?;
+            if let Some(bitmap) = column.bitmap {
+                batch.bitmaps.insert(column.name.clone(), bitmap);
+            }
         }
         Ok(batch)
     }
@@ -207,7 +239,7 @@ impl Executor {
         input: &RecordBatch,
         parameters: &Parameters,
     ) -> Result<ArrayRef, ArrowAdapterError> {
-        let input = ArrowBatch::try_new(program, input)?;
+        let input = ArrowBatch::try_new_with_mode(program, input, self.input_validity_mode())?;
         let batch = input.as_batch()?;
         match program.output_type() {
             DataType::F32 => Ok(Arc::new(
@@ -240,7 +272,7 @@ impl Executor {
             }
             .into());
         }
-        let input = ArrowBatch::try_new(program, input)?;
+        let input = ArrowBatch::try_new_with_mode(program, input, self.input_validity_mode())?;
         let batch = input.as_batch()?;
         let values = self.execute_mask(program, &batch, parameters)?;
         Ok(BooleanArray::new(
@@ -494,3 +526,10 @@ impl StdError for ArrowAdapterError {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "compact_arrow_tests.rs"]
+mod compact_tests;

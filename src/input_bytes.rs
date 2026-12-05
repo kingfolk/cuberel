@@ -5,7 +5,7 @@ use std::mem::{size_of, size_of_val};
 // An empty Vec<u128> gives Bytes an owned, 16-byte-aligned allocation without
 // initializing or encoding an intermediate byte Vec. Reserving enough capacity
 // up front also avoids Bytes growth (including its alignment reallocation).
-fn capacity(byte_len: usize) -> Bytes {
+pub(crate) fn capacity(byte_len: usize) -> Bytes {
     Bytes::from_elems(Vec::<u128>::with_capacity(
         byte_len.div_ceil(size_of::<u128>()),
     ))

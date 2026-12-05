@@ -209,7 +209,7 @@ impl DisplayAs for CubeExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, profiling={:?}",
+            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
             self.fragment.filter_count != 0,
             self.fragment.filter_count,
             self.schema().fields().len(),
@@ -221,6 +221,7 @@ impl DisplayAs for CubeExec {
             self.engine.batch_policy,
             self.engine.executor.aggregate_readback_mode(),
             self.engine.executor.input_upload_mode(),
+            self.engine.executor.input_validity_mode(),
             self.engine.profiling_mode
         )
     }
@@ -472,7 +473,18 @@ mod tests {
             crate::InputUploadMode::Separate,
             crate::InputUploadMode::Batched,
         ] {
-            detached_worker_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                crate::InputValidityMode::Dense,
+                crate::InputValidityMode::Compact,
+            ] {
+                detached_worker_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     async fn detached_worker_mode(executor: Executor) {
@@ -624,7 +636,18 @@ mod tests {
             crate::InputUploadMode::Separate,
             crate::InputUploadMode::Batched,
         ] {
-            cancellation_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                crate::InputValidityMode::Dense,
+                crate::InputValidityMode::Compact,
+            ] {
+                cancellation_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     async fn cancellation_mode(executor: Executor) {
@@ -718,7 +741,18 @@ mod tests {
             crate::InputUploadMode::Separate,
             crate::InputUploadMode::Batched,
         ] {
-            exchange_cancellation_mode(executor.clone().with_input_upload_mode(mode)).await;
+            for validity in [
+                crate::InputValidityMode::Dense,
+                crate::InputValidityMode::Compact,
+            ] {
+                exchange_cancellation_mode(
+                    executor
+                        .clone()
+                        .with_input_upload_mode(mode)
+                        .with_input_validity_mode(validity),
+                )
+                .await;
+            }
         }
     }
     async fn exchange_cancellation_mode(executor: Executor) {
@@ -826,7 +860,12 @@ mod tests {
         assert_eq!(output.iter().map(RecordBatch::num_rows).sum::<usize>(), 125);
         assert_eq!(
             executor.stats().upload_bytes - before.upload_bytes,
-            (129 + 125) * 8
+            (129 + 125)
+                * if executor.input_validity_mode() == crate::InputValidityMode::Compact {
+                    4
+                } else {
+                    8
+                }
         );
     }
     #[cfg(feature = "cpu")]

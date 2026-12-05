@@ -269,3 +269,29 @@ fn input_upload_cli_modes_are_explicit_and_checked() {
         assert!(limits::input_upload_mode(&args(&values)).is_err());
     }
 }
+
+#[test]
+fn input_validity_cli_modes_are_explicit_and_checked() {
+    use cuberel::InputValidityMode;
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        limits::input_validity_mode(&[]).unwrap(),
+        InputValidityMode::Dense
+    );
+    for (value, expected) in [
+        ("dense", InputValidityMode::Dense),
+        ("compact", InputValidityMode::Compact),
+    ] {
+        assert_eq!(
+            limits::input_validity_mode(&args(&["--input-validity", value])).unwrap(),
+            expected
+        );
+    }
+    for values in [
+        vec!["--input-validity"],
+        vec!["--input-validity", "auto"],
+        vec!["--input-validity", "compact", "--input-validity", "dense"],
+    ] {
+        assert!(limits::input_validity_mode(&args(&values)).is_err());
+    }
+}

@@ -3,7 +3,6 @@ use crate::completion::{ExitContext, synchronize};
 use crate::{
     DataType, DeviceBatch, DeviceProjection, DeviceSelection, ExecutionError, Executor,
     KernelProgram, Parameters,
-    abi::BindingLayout,
     executor::SubmittedExpression,
     reduction_kernel::{ReductionKernel, ReductionKind},
     resident::ExecutionCounters,
@@ -385,7 +384,7 @@ impl Executor {
             }
             if let Some(program) = aggregate.program() {
                 expressions += 1;
-                let layout = BindingLayout::new(program);
+                let layout = batch.layout(program);
                 batch.validate(&self.client, &layout, parameters)?;
                 self.preflight_expression(&layout, u64::from(batch.row_count()))?;
                 if selected

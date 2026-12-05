@@ -120,6 +120,7 @@ impl ExecutionCounters {
 struct ResidentColumn {
     field: Field,
     has_null: bool,
+    validity_kind: crate::abi::InputValidity,
     values: Option<Handle>,
     validity: Option<Handle>,
 }
@@ -167,7 +168,7 @@ impl DeviceBatch {
             client: executor.client.clone(),
             rows: rows as u32,
             source: Arc::new(crate::backing::BatchSource::new(
-                executor.input_bytes(rows, batch.columns().count())?,
+                executor.input_bytes_batch(batch)?,
                 None,
             )),
             columns: batch
@@ -176,15 +177,26 @@ impl DeviceBatch {
                     (
                         name.into(),
                         ResidentColumn {
-                            field: Field::new(name, data.data_type())
-                                .with_nullable(data.validity().is_some()),
-                            has_null: data.validity().is_some_and(|v| v.contains(&0)),
+                            field: Field::new(name, data.data_type()).with_nullable(
+                                data.validity().is_some() || batch.bitmaps.contains_key(name),
+                            ),
+                            has_null: batch.validity(name, data).has_null(),
+                            validity_kind: executor.input_kind(batch, name, data),
                             values: None,
                             validity: None,
                         },
                     )
                 })
                 .collect(),
+        })
+    }
+    pub(crate) fn layout(&self, program: &KernelProgram) -> BindingLayout {
+        BindingLayout::with_input_validities(program, |name| {
+            self.columns
+                .get(name)
+                .map_or(crate::abi::InputValidity::Dense, |column| {
+                    column.validity_kind
+                })
         })
     }
     pub(crate) fn validate_client(&self, client: &Client) -> Result<(), ExecutionError> {
@@ -374,7 +386,7 @@ impl Executor {
             }
             .into());
         }
-        let bytes = self.input_bytes(rows, batch.columns().count())?;
+        let bytes = self.input_bytes_batch(batch)?;
         self.enforce(crate::ResourceEstimate {
             input_bytes: bytes,
             device_bytes: bytes,
@@ -383,6 +395,9 @@ impl Executor {
             stages: 1,
             ..crate::ResourceEstimate::default()
         })?;
+        if self.input_validity == crate::InputValidityMode::Compact || !batch.bitmaps.is_empty() {
+            return self.upload_compact(batch, bytes);
+        }
         if self.input_upload == crate::InputUploadMode::Batched
             && rows != 0
             && batch.columns().count() != 0
@@ -423,6 +438,7 @@ impl Executor {
                 ResidentColumn {
                     field: Field::new(name, data.data_type()).with_nullable(validity.is_some()),
                     has_null,
+                    validity_kind: crate::abi::InputValidity::Dense,
                     values,
                     validity: flags,
                 },
@@ -488,6 +504,7 @@ impl Executor {
                 ResidentColumn {
                     field: Field::new(name, data.data_type()).with_nullable(validity.is_some()),
                     has_null: validity.is_some_and(|v| v.contains(&0)),
+                    validity_kind: crate::abi::InputValidity::Dense,
                     values: None,
                     validity: None,
                 },
@@ -535,6 +552,128 @@ impl Executor {
             columns,
         })
     }
+    fn upload_compact(
+        &self,
+        batch: &Batch<'_>,
+        backing_bytes: u64,
+    ) -> Result<DeviceBatch, ExecutionError> {
+        use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
+        let mut columns = BTreeMap::new();
+        let mut planes = Vec::new();
+        for (name, data) in batch.columns() {
+            let validity = batch.validity(name, data);
+            let kind = self.input_kind(batch, name, data);
+            if batch.row_count() != 0 {
+                let values = {
+                    let _span = crate::profiling::span(crate::profiling::Metric::ValueEncodeNs);
+                    let bytes = data.to_bytes();
+                    crate::profiling::add(
+                        crate::profiling::Metric::ValueEncodeBytes,
+                        bytes.len() as u64,
+                    );
+                    bytes
+                };
+                planes.push(values);
+                let _span = crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
+                if let Some(bytes) = validity.encode(batch.row_count(), kind) {
+                    crate::profiling::add(
+                        crate::profiling::Metric::ValidityEncodeBytes,
+                        bytes.len() as u64,
+                    );
+                    planes.push(bytes);
+                }
+            }
+            columns.insert(
+                name.to_string(),
+                ResidentColumn {
+                    field: Field::new(name, data.data_type()).with_nullable(
+                        data.validity().is_some() || batch.bitmaps.contains_key(name),
+                    ),
+                    has_null: validity.has_null(),
+                    validity_kind: kind,
+                    values: None,
+                    validity: None,
+                },
+            );
+        }
+        let grouped = self.input_upload == crate::InputUploadMode::Batched && !planes.is_empty();
+        let payload = planes.iter().map(|b| b.len() as u64).sum::<u64>();
+        let count = planes.len();
+        let lengths: Vec<_> = planes.iter().map(|b| b.len() as u64).collect();
+        let handles = if grouped {
+            self.counters.allocations.fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .allocation_bytes
+                .fetch_add(backing_bytes, Ordering::Relaxed);
+            let layouts = {
+                let _span = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
+                self.client.create_tensors(
+                    planes
+                        .into_iter()
+                        .map(|bytes| {
+                            (
+                                MemoryLayoutDescriptor::new(
+                                    MemoryLayoutStrategy::Contiguous,
+                                    [bytes.len()].into(),
+                                    1,
+                                ),
+                                bytes,
+                            )
+                        })
+                        .collect(),
+                )
+            };
+            assert_eq!(layouts.len(), count, "pinned compact plane count changed");
+            let id = layouts[0].memory.memory.clone().binding().id().value;
+            assert!(
+                layouts.iter().zip(lengths).all(|(layout, len)| layout
+                    .memory
+                    .memory
+                    .clone()
+                    .binding()
+                    .id()
+                    .value
+                    == id
+                    && layout.memory.size() == backing_bytes
+                    && layout.memory.size_in_used() == len
+                    && layout.strides[0] == 1),
+                "pinned compact backing layout changed"
+            );
+            self.counters.uploads.fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .upload_buffers
+                .fetch_add(count as u64, Ordering::Relaxed);
+            self.counters
+                .upload_bytes
+                .fetch_add(payload, Ordering::Relaxed);
+            layouts.into_iter().map(|l| l.memory).collect::<Vec<_>>()
+        } else {
+            planes
+                .into_iter()
+                .map(|bytes| self.upload_owned_bytes(bytes))
+                .collect()
+        };
+        let backing = if grouped {
+            Some(handles[0].memory.clone().binding().id().value)
+        } else {
+            None
+        };
+        let mut handles = handles.into_iter();
+        if batch.row_count() != 0 {
+            for column in columns.values_mut() {
+                column.values = Some(handles.next().expect("compact value plane"));
+                if column.validity_kind != crate::abi::InputValidity::AllValid {
+                    column.validity = Some(handles.next().expect("compact bitmap plane"));
+                }
+            }
+        }
+        Ok(DeviceBatch {
+            client: self.client.clone(),
+            rows: batch.row_count() as u32,
+            source: Arc::new(crate::backing::BatchSource::new(backing_bytes, backing)),
+            columns,
+        })
+    }
     /// Submit one program using resident inputs. Does not complete or read back.
     pub fn execute_resident(
         &self,
@@ -557,7 +696,7 @@ impl Executor {
             return Err(ExecutionError::ForeignDeviceBatch);
         }
         for program in programs {
-            let layout = BindingLayout::new(program);
+            let layout = batch.layout(program);
             batch.validate(&self.client, &layout, parameters)?;
             self.preflight_expression(&layout, u64::from(batch.rows))?;
         }
@@ -695,3 +834,10 @@ mod upload_tests;
 ))]
 #[path = "batched_upload_tests.rs"]
 mod batched_upload_tests;
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "compact_input_tests.rs"]
+mod compact_input_tests;
