@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import query_flamechart as viewer
@@ -27,10 +28,10 @@ def sample(sample_id="warm-1", *, phase="warm", mode="on", wall=1_000_000_000, w
                 {"id": 1, "parent_id": 0, "name": "准备", "start_ns": 120_000_000, "end_ns": 200_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": "prepare"},
                 {"id": 2, "parent_id": 0, "name": "执行", "start_ns": 200_000_000, "end_ns": 850_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": None},
                 {"id": 3, "parent_id": 2, "name": "请求（含排队）", "start_ns": 220_000_000, "end_ns": 820_000_000, "thread": "async", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 4, "parent_id": 3, "name": "profile_runtime_upload_ns", "start_ns": 250_000_000, "end_ns": 800_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 5, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 300_000_000, "end_ns": 550_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 6, "parent_id": 2, "name": "profile_validity_expand_ns", "start_ns": 400_000_000, "end_ns": 600_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 7, "parent_id": 2, "name": "zero duration", "start_ns": 700_000_000, "end_ns": 700_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 4, "parent_id": 3, "name": "profile_runtime_upload_ns", "start_ns": 250_000_000, "end_ns": 800_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": None},
+                {"id": 5, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 300_000_000, "end_ns": 550_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "cuberel::encode::ValidityEncoder::encode", "file": "src/encode/validity.rs", "line": 87, "operation": "Bitmap::from_iter"}},
+                {"id": 6, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 400_000_000, "end_ns": 600_000_000, "thread": "ThreadId(43)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "cuberel::expand::ValidityExpander::expand", "file": "src/expand/validity.rs", "line": 142, "operation": None}},
+                {"id": 7, "parent_id": 2, "name": "zero duration", "start_ns": 700_000_000, "end_ns": 700_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "</code><img src=x>", "file": "<svg onload=alert(1)>", "line": 7, "operation": "<script>bad()</script>"}},
             ],
         }
         if warning:
@@ -51,6 +52,51 @@ def timeline():
 
 
 class QueryFlamechartTests(unittest.TestCase):
+    def test_loads_and_validates_plain_text_help_catalog(self):
+        catalog = viewer.load_help_catalog()
+        self.assertGreaterEqual(len(catalog), 31)
+        for name in ("profile_pipeline_submit_ns", "profile_completion_sync_ns", "profile_readback_api_ns"):
+            self.assertEqual(set(catalog[name]), {"summary", "includes", "meaning"})
+            self.assertTrue(all(isinstance(value, str) and value.strip() for value in catalog[name].values()))
+        for bad in ([], {"span": {"summary": "a", "includes": "b"}},
+                    {"span": {"summary": "a", "includes": "b", "meaning": " "}},
+                    {"span": {"summary": "a", "includes": 2, "meaning": "c"}},
+                    {"span": {"summary": "a" * (viewer.MAX_HELP_TEXT + 1), "includes": "b", "meaning": "c"}}):
+            with self.subTest(bad=str(bad)[:80]), self.assertRaises(ValueError):
+                viewer.validate_help_catalog(bad)
+
+    def test_help_json_is_script_safe_and_missing_catalog_leaves_no_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evil = {"x</script><img src=x>": {"summary": "</script><img src=x>", "includes": "& separator \u2028 end", "meaning": "separator \u2029 end"}}
+            catalog_path = root / "evil.json"
+            catalog_path.write_text(json.dumps(evil, ensure_ascii=False), encoding="utf-8")
+            help_catalog = viewer.load_help_catalog(catalog_path)
+            html = viewer.render_html(timeline(), help_catalog)
+            payload = html.split('<script type="application/json" id="span-help">', 1)[1].split("</script>", 1)[0]
+            self.assertNotIn("</script", payload.lower())
+            self.assertIn("\\u003c/script", payload)
+            self.assertIn("\\u2028", payload)
+            self.assertIn("\\u2029", payload)
+            self.assertNotIn("https://", html)
+
+            inp, out = root / "input.json", root / "must-not-exist.html"
+            inp.write_text(json.dumps(timeline()), encoding="utf-8")
+            missing = root / "missing.json"
+            with unittest.mock.patch.object(viewer, "HELP_CATALOG", missing):
+                result = viewer.main([str(inp), "--out", str(out)])
+            self.assertEqual(result, 2)
+            self.assertFalse(out.exists(), "catalog errors must happen before exclusive output creation")
+
+    def test_template_tokens_in_user_text_round_trip(self):
+        data = timeline()
+        data["metadata"]["note"] = "__SPAN_HELP_JSON__ __TIMELINE_JSON__"
+        help_catalog = {"custom": {"summary": "__TIMELINE_JSON__", "includes": "__SPAN_HELP_JSON__", "meaning": "literal tokens"}}
+        html = viewer.render_html(data, help_catalog)
+        for block_id, expected in (("timeline", data), ("span-help", help_catalog)):
+            payload = html.split(f'<script type="application/json" id="{block_id}">', 1)[1].split("</script>", 1)[0]
+            self.assertEqual(json.loads(payload), expected)
+
     def test_validates_schema_and_complete_containment(self):
         self.assertIs(viewer.validate_timeline(timeline())["samples"][0]["phase"], "first")
         bad = timeline()
@@ -93,6 +139,30 @@ class QueryFlamechartTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 viewer.validate_timeline(bad)
 
+    def test_validates_optional_source_schema_and_legacy_spans(self):
+        value = timeline()
+        spans = value["samples"][0]["trace"]["spans"]
+        spans[0]["source"] = None
+        viewer.validate_timeline(value)
+        for source in (
+            {"function": "f", "file": "x.rs", "line": 1},
+            {"function": "f", "file": "x.rs", "line": 1, "operation": None, "extra": 1},
+            {"function": 3, "file": "x.rs", "line": 1, "operation": None},
+            {"function": "f", "file": "x.rs", "line": True, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 0, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 2**53, "operation": None},
+            {"function": "x" * (viewer.MAX_TEXT + 1), "file": "x.rs", "line": 1, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 1, "operation": 4},
+        ):
+            bad = timeline()
+            bad["samples"][0]["trace"]["spans"][0]["source"] = source
+            with self.subTest(source=str(source)[:80]), self.assertRaises(ValueError):
+                viewer.validate_timeline(bad)
+        legacy = timeline()
+        for span in legacy["samples"][0]["trace"]["spans"]:
+            span.pop("source", None)
+        viewer.validate_timeline(legacy)
+
     def test_cli_writes_offline_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
             inp, out = Path(directory) / "input.json", Path(directory) / "out.html"
@@ -110,8 +180,16 @@ class QueryFlamechartTests(unittest.TestCase):
         if not Path(NODE).exists():
             self.skipTest(f"bundled Node runtime missing: {NODE}")
         with tempfile.TemporaryDirectory() as directory:
-            paths = [Path(directory) / name for name in ("normal.html", "partial.html")]
+            paths = [Path(directory) / name for name in ("normal.html", "partial.html", "help.html")]
             fixtures = [timeline(), {"format": viewer.FORMAT, "metadata": {}, "samples": [sample("partial", warning=True), sample("off", mode="off")]}]
+            help_fixture = timeline()
+            spans = help_fixture["samples"][1]["trace"]["spans"]
+            for name, start in (("profile_pipeline_submit_ns", 300_000_000), ("profile_completion_sync_ns", 350_000_000),
+                                ("profile_readback_api_ns", 400_000_000), ("constructor", 450_000_000)):
+                spans.append({"id": len(spans), "parent_id": 0, "name": name, "start_ns": start, "end_ns": start + 10_000_000,
+                              "thread": "ThreadId(42)", "partition": None, "request_id": None, "fragment": None,
+                              "source": {"function": "test::recorded_function", "file": "src/test.rs", "line": 1, "operation": None}})
+            fixtures.append(help_fixture)
             for path, value in zip(paths, fixtures):
                 path.write_text(viewer.render_html(viewer.validate_timeline(value)), encoding="utf-8")
             environment = os.environ.copy()

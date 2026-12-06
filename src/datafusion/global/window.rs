@@ -22,7 +22,7 @@ impl GlobalPlan {
         lease: &mut RequestLease,
         observation: &Observation,
     ) -> Result<DevicePipeline> {
-        let _prepare_trace = crate::trace::scoped("窗口批次准备");
+        let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
         let adapt = observation.arrow_adapt.timer();
         let input = RecordBatch::try_new_with_options(
@@ -52,7 +52,7 @@ impl GlobalPlan {
         drop(preflight);
         drop(prepare);
         let _execute = observation.execute_export.timer();
-        let _submit_trace = crate::trace::scoped("窗口上传与提交");
+        let _submit_trace = crate::trace::scope!("窗口上传与提交");
         let _submit = observation.upload_submit.timer();
         let result = executor
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -79,7 +79,7 @@ impl GlobalPlan {
                 Box::new(error),
             )
         };
-        let _execute_trace = crate::trace::scoped("有界聚合窗口");
+        let _execute_trace = crate::trace::scope!("有界聚合窗口");
         let mut pending = Vec::with_capacity(requests.len());
         let mut deferred = None;
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
@@ -101,7 +101,7 @@ impl GlobalPlan {
         // A later admission/preparation error cannot hide an earlier batch's
         // checked SQL error. Complete earlier submitted requests in source order.
         let _execute = observation.execute_export.timer();
-        let _complete_trace = crate::trace::scoped("窗口完成与标量回读");
+        let _complete_trace = crate::trace::scope!("窗口完成与标量回读");
         let _complete = observation.complete_export.timer();
         let values = if pending.iter().all(DevicePipeline::window_readable) {
             DevicePipeline::materialize_aggregate_window(&pending).map_err(execution)?
@@ -208,10 +208,12 @@ pub(super) async fn consume(
                     },
                 )
                 .await?;
-            let _trace = engine
-                .trace
-                .as_ref()
-                .map(|c| c.thread_span("主机窗口全局聚合合并"));
+            let _trace = engine.trace.as_ref().map(|c| {
+                c.thread_span(
+                    "主机窗口全局聚合合并",
+                    crate::trace_source!().with_operation("cuberel::datafusion::global::merge"),
+                )
+            });
             let start = (engine.profiling_mode != super::super::ProfilingMode::Off)
                 .then(std::time::Instant::now);
             for values in batches {

@@ -386,9 +386,9 @@ impl Fragment {
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
     ) -> Result<RecordBatch> {
-        let prepare_timer_trace = crate::trace::scoped("批次准备");
+        let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
-        let adapt_timer_trace = crate::trace::scoped("Arrow 适配");
+        let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let error = |e| super::exec::execution(e);
         let columns = self
@@ -411,7 +411,7 @@ impl Fragment {
         let host = adapter.as_batch().map_err(super::exec::execution)?;
         drop(adapt_timer);
         drop(adapt_timer_trace);
-        let preflight_timer_trace = crate::trace::scoped("资源预检");
+        let preflight_timer_trace = crate::trace::scope!("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
         let estimate = executor
             .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -428,9 +428,12 @@ impl Fragment {
         drop(prepare_timer_trace);
         let device_window =
             crate::profiling::DeviceWindow::begin(&executor.client, input.num_rows() != 0);
-        let _execute_timer_trace = crate::trace::scoped("批次执行与导出");
+        let _execute_timer_trace = crate::trace::scope!("批次执行与导出");
         let _execute_timer = observation.execute_export.timer();
-        let submit_timer_trace = crate::trace::scoped("上传与提交（host）");
+        let submit_timer_trace = crate::trace::scope!(
+            "上传与提交（host）",
+            "cuberel::Executor::execute_pipeline_host"
+        );
         let submit_timer = observation.upload_submit.timer();
         let result = executor
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -438,7 +441,10 @@ impl Fragment {
         drop(submit_timer);
         drop(submit_timer_trace);
         observation.fusion(result.graph(), input.num_rows());
-        let complete_timer_trace = crate::trace::scoped("完成同步与导出（host）");
+        let complete_timer_trace = crate::trace::scope!(
+            "完成同步与导出（host）",
+            "cuberel::DevicePipeline::materialize_arrow"
+        );
         let complete_timer = observation.complete_export.timer();
         let materialized = result
             .materialize_arrow()
