@@ -35,6 +35,7 @@ use crate::Executor;
 /// The permit belongs to the blocking worker through completion, even after drop.
 #[derive(Clone)]
 pub(crate) struct Engine {
+    pub(crate) aggregate_completion: super::AggregateCompletionMode,
     pub(crate) batch_policy: Option<super::BatchPolicy>,
     pub(crate) profiling_mode: super::ProfilingMode,
     pub(crate) stage_graph_limit: usize,
@@ -50,6 +51,7 @@ impl Engine {
     }
     pub(crate) fn with_resources(executor: Executor, resources: SharedResources) -> Self {
         Self {
+            aggregate_completion: super::AggregateCompletionMode::PerBatch,
             batch_policy: None,
             profiling_mode: super::ProfilingMode::Off,
             stage_graph_limit: 0,
@@ -179,6 +181,90 @@ impl Engine {
         .await
         .map_err(execution)
         .map_err(failure)?
+    }
+    /// Requests are admitted before they are retained while polling the child.
+    /// The worker owns every lease and the single shared permit through drain,
+    /// including when its awaiting stream is dropped.
+    pub(crate) async fn run_window<T, F>(
+        self: &Arc<Self>,
+        mut requests: Vec<(arrow_array::RecordBatch, RequestLease)>,
+        canceled: Arc<AtomicBool>,
+        observation: Arc<Observation>,
+        work: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Executor, &mut [(arrow_array::RecordBatch, RequestLease)]) -> Result<T>
+            + Send
+            + 'static,
+    {
+        debug_assert!(!requests.is_empty() && requests.len() <= 2);
+        let request = self.trace.as_ref().map(|context| {
+            context.request(
+                Some(observation.partition),
+                Some(observation.fragment.as_str()),
+                crate::trace_source!(),
+            )
+        });
+        let context = request.as_ref().map(|s| s.context());
+        let queue_trace = context
+            .as_ref()
+            .map(|c| c.span_with_source("窗口设备准入排队", crate::trace_source!()));
+        let queue_timer = observation.queue.timer();
+        let permit = self.gate.clone().acquire_owned().await.map_err(execution)?;
+        drop(queue_timer);
+        drop(queue_trace);
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _request = request;
+            let worker = context
+                .as_ref()
+                .map(|c| c.thread_span("有界聚合窗口工作线程", crate::trace_source!()));
+            let _entered = worker.as_ref().map(|s| s.context().enter());
+            let _permit = permit;
+            let outcome = (|| {
+                engine.resources.ensure_healthy()?;
+                if canceled.load(Ordering::Acquire) {
+                    return Err(execution("cancelled before window submission"));
+                }
+                let _observed = observation.worker(&engine.executor);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(&engine.executor, &mut requests)
+                }))
+                .unwrap_or_else(|_| Err(execution("blocking window worker panicked")));
+                if result.is_err() {
+                    let _drain = crate::trace::scope!("窗口错误路径排空");
+                    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        cubecl::future::block_on(engine.executor.client.sync())
+                    }));
+                    if !matches!(drained, Ok(Ok(()))) {
+                        engine.resources.poison();
+                        return Err(execution("backend drain failed; resource group poisoned"));
+                    }
+                }
+                if result.is_ok() {
+                    for (_, lease) in &mut requests {
+                        lease.complete();
+                    }
+                }
+                result
+            })();
+            observation.add(
+                if outcome.is_ok() {
+                    "requests_completed"
+                } else {
+                    "request_errors"
+                },
+                if outcome.is_ok() {
+                    requests.len() as u64
+                } else {
+                    1
+                },
+            );
+            outcome
+        })
+        .await
+        .map_err(execution)?
     }
 }
 impl fmt::Debug for Engine {
@@ -932,6 +1018,182 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn metal_cancel_exchange_between_fragments() {
         exchange_cancellation(
+            Executor::with_cube_size(
+                cubecl::Device::metal(Default::default()).unwrap().client(),
+                64,
+            )
+            .unwrap(),
+        )
+        .await;
+    }
+    async fn window_lifetime(executor: Executor) {
+        use super::super::{
+            observation::Observation,
+            resources::{SharedLimits, SharedResources},
+        };
+        use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let resources = SharedResources::new(SharedLimits {
+            max_requests: 2,
+            ..SharedLimits::default()
+        });
+        let trace = crate::trace::QueryTrace::new(512);
+        let root = trace.context().span("window cancellation");
+        let mut engine = Engine::with_resources(executor, resources.clone());
+        engine.trace = Some(root.context());
+        let engine = Arc::new(engine);
+        let observation = Observation::new(
+            &ExecutionPlanMetricsSet::new(),
+            0,
+            super::super::ProfilingMode::Off,
+            0,
+            "window-test",
+        );
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)])),
+            vec![Arc::new(Int32Array::from(vec![1]))],
+        )
+        .unwrap();
+        let requests = || {
+            (0..2)
+                .map(|_| (batch.clone(), resources.request(&batch, 4096).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let e = engine.clone();
+        let o = observation.clone();
+        let pending = requests();
+        let task = tokio::spawn(async move {
+            e.run_window(
+                pending,
+                Arc::new(AtomicBool::new(false)),
+                o,
+                move |_, requests| {
+                    for (_, lease) in requests {
+                        lease.device(64)?;
+                    }
+                    let _ = started_tx.send(());
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+            .await
+        });
+        started_rx.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(resources.snapshot().active_requests, 2);
+        assert_eq!(resources.snapshot().device_bytes, 128);
+        assert!(engine.gate.clone().try_acquire_owned().is_err());
+        assert!(resources.request(&batch, 0).is_err());
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while resources.snapshot().active_requests != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(resources.snapshot().device_bytes, 0);
+        assert_eq!(resources.snapshot().host_bytes, 0);
+        let failed = engine
+            .run_window(
+                requests(),
+                Arc::new(AtomicBool::new(false)),
+                observation.clone(),
+                |_, requests| -> datafusion::common::Result<()> {
+                    for (_, lease) in requests {
+                        lease.device(64)?;
+                    }
+                    panic!("controlled window panic")
+                },
+            )
+            .await;
+        assert!(failed.unwrap_err().to_string().contains("panicked"));
+        assert!(!resources.snapshot().poisoned);
+        assert_eq!(resources.snapshot().active_requests, 0);
+        assert_eq!(resources.snapshot().device_bytes, 0);
+        engine
+            .run_window(
+                requests(),
+                Arc::new(AtomicBool::new(false)),
+                observation.clone(),
+                |_, _| Ok(()),
+            )
+            .await
+            .unwrap();
+        // A queued, cancelled window must release both admitted host batches and
+        // never call its worker; the shared permit is owned by another request.
+        let held = engine.gate.clone().acquire_owned().await.unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        let e = engine.clone();
+        let o = observation.clone();
+        let pending = requests();
+        let queued = tokio::spawn(async move {
+            e.run_window(pending, Arc::new(AtomicBool::new(false)), o, move |_, _| {
+                r.store(true, Ordering::Release);
+                Ok(())
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        queued.abort();
+        assert!(queued.await.unwrap_err().is_cancelled());
+        assert_eq!(resources.snapshot().active_requests, 0);
+        assert!(!ran.load(Ordering::Acquire));
+        drop(held);
+        // Poison is rechecked after admission/queueing, before user work.
+        let held = engine.gate.clone().acquire_owned().await.unwrap();
+        let r = ran.clone();
+        let e = engine.clone();
+        let pending = requests();
+        let queued = tokio::spawn(async move {
+            e.run_window(
+                pending,
+                Arc::new(AtomicBool::new(false)),
+                observation,
+                move |_, _| {
+                    r.store(true, Ordering::Release);
+                    Ok(())
+                },
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        resources.poison();
+        drop(held);
+        assert!(
+            queued
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("poisoned")
+        );
+        assert!(!ran.load(Ordering::Acquire));
+        assert_eq!(resources.snapshot().active_requests, 0);
+        assert_eq!(resources.snapshot().host_bytes, 0);
+        drop(root);
+        trace.seal();
+        let snapshot = trace.snapshot();
+        assert_eq!(snapshot["open_spans"], 0);
+        assert_eq!(snapshot["containment_violations"], 0);
+        assert_eq!(snapshot["dropped"], 0);
+    }
+    #[cfg(feature = "cpu")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cpu_window_worker_owns_both_leases_until_drain() {
+        window_lifetime(
+            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        )
+        .await;
+    }
+    #[cfg(feature = "metal")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metal_window_worker_owns_both_leases_until_drain() {
+        window_lifetime(
             Executor::with_cube_size(
                 cubecl::Device::metal(Default::default()).unwrap().client(),
                 64,

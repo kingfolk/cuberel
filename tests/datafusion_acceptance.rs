@@ -37,63 +37,74 @@ fn has_global(plan: &Arc<dyn ExecutionPlan>) -> bool {
 async fn exercise(executor: Option<cuberel::Executor>) {
     let executor =
         executor.map(|e| e.with_aggregate_readback_mode(cuberel::AggregateReadbackMode::Batched));
-    for case in cases() {
-        let f = Fixture::new(case).unwrap();
-        for w in [Workload::Project, Workload::Aggregate, Workload::Mixed] {
-            let resources = SharedResources::default();
-            let options = executor
-                .as_ref()
-                .map(|e| AdapterOptions::with_resources(e.clone(), resources.clone()))
-                .unwrap_or_default();
-            let config = SessionConfig::new().with_target_partitions(case.partitions);
-            let ctx = SessionContext::new_with_state(
-                register(
-                    SessionStateBuilder::new_with_default_features().with_config(config),
-                    options,
-                )
-                .build(),
-            );
-            f.register(&ctx).unwrap();
-            let sql = w.sql(case.pass);
-            let plan = ctx
-                .sql(&sql)
-                .await
-                .unwrap()
-                .create_physical_plan()
-                .await
-                .unwrap();
-            assert_eq!(
-                cubes(&plan) > 0,
-                executor.is_some(),
-                "{sql}: {}",
-                displayable(plan.as_ref()).indent(true)
-            );
-            if executor.is_some() && w == Workload::Aggregate {
-                assert!(
-                    has_global(&plan),
-                    "global aggregate must execute on the selected backend"
+    let modes = if executor.is_some() {
+        vec![
+            cuberel::datafusion::AggregateCompletionMode::PerBatch,
+            cuberel::datafusion::AggregateCompletionMode::Windowed,
+        ]
+    } else {
+        vec![cuberel::datafusion::AggregateCompletionMode::PerBatch]
+    };
+    for completion in modes {
+        for case in cases() {
+            let f = Fixture::new(case).unwrap();
+            for w in [Workload::Project, Workload::Aggregate, Workload::Mixed] {
+                let resources = SharedResources::default();
+                let options = executor
+                    .as_ref()
+                    .map(|e| AdapterOptions::with_resources(e.clone(), resources.clone()))
+                    .unwrap_or_default()
+                    .with_aggregate_completion_mode(completion);
+                let config = SessionConfig::new().with_target_partitions(case.partitions);
+                let ctx = SessionContext::new_with_state(
+                    register(
+                        SessionStateBuilder::new_with_default_features().with_config(config),
+                        options,
+                    )
+                    .build(),
                 );
+                f.register(&ctx).unwrap();
+                let sql = w.sql(case.pass);
+                let plan = ctx
+                    .sql(&sql)
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    cubes(&plan) > 0,
+                    executor.is_some(),
+                    "{sql}: {}",
+                    displayable(plan.as_ref()).indent(true)
+                );
+                if executor.is_some() && w == Workload::Aggregate {
+                    assert!(
+                        has_global(&plan),
+                        "global aggregate must execute on the selected backend"
+                    );
+                }
+                let out = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+                compare(
+                    &plan.schema(),
+                    &out,
+                    &f.expected(w).unwrap(),
+                    w == Workload::Project && case.partitions > 1,
+                )
+                .unwrap_or_else(|e| panic!("{case:?} {sql}: {e}"));
+                drop(out);
+                let s = resources.snapshot();
+                assert_eq!(
+                    (
+                        s.active_requests,
+                        s.active_streams,
+                        s.host_bytes,
+                        s.device_bytes
+                    ),
+                    (0, 0, 0, 0)
+                );
+                assert!(!s.poisoned);
             }
-            let out = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
-            compare(
-                &plan.schema(),
-                &out,
-                &f.expected(w).unwrap(),
-                w == Workload::Project && case.partitions > 1,
-            )
-            .unwrap_or_else(|e| panic!("{case:?} {sql}: {e}"));
-            drop(out);
-            let s = resources.snapshot();
-            assert_eq!(
-                (
-                    s.active_requests,
-                    s.active_streams,
-                    s.host_bytes,
-                    s.device_bytes
-                ),
-                (0, 0, 0, 0)
-            );
-            assert!(!s.poisoned);
         }
     }
 }
@@ -324,5 +335,36 @@ fn aggregate_reduction_cli_modes_are_explicit_and_checked() {
         ],
     ] {
         assert!(limits::aggregate_reduction_mode(&args(&values)).is_err());
+    }
+}
+
+#[test]
+fn aggregate_completion_cli_modes_are_explicit_and_checked() {
+    use cuberel::datafusion::AggregateCompletionMode;
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        limits::aggregate_completion_mode(&[]).unwrap(),
+        AggregateCompletionMode::PerBatch
+    );
+    for (name, expected) in [
+        ("per-batch", AggregateCompletionMode::PerBatch),
+        ("windowed", AggregateCompletionMode::Windowed),
+    ] {
+        assert_eq!(
+            limits::aggregate_completion_mode(&args(&["--aggregate-completion", name])).unwrap(),
+            expected
+        );
+    }
+    for flags in [
+        vec!["--aggregate-completion"],
+        vec!["--aggregate-completion", "auto"],
+        vec![
+            "--aggregate-completion",
+            "windowed",
+            "--aggregate-completion",
+            "per-batch",
+        ],
+    ] {
+        assert!(limits::aggregate_completion_mode(&args(&flags)).is_err());
     }
 }

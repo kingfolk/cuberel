@@ -1,7 +1,8 @@
 //! CLI-only logical adapter budget configuration.
 use super::support::Result;
 use cuberel::{
-    AggregateReductionMode, InputUploadMode, InputValidityMode, datafusion::ProfilingMode,
+    AggregateReductionMode, InputUploadMode, InputValidityMode,
+    datafusion::{AggregateCompletionMode, ProfilingMode},
 };
 
 /// Explicit logical adapter caps for a measurement; upstream/driver memory is excluded.
@@ -29,6 +30,11 @@ pub fn aggregate_reduction_mode(args: &[String]) -> Result<AggregateReductionMod
     Ok(parse_measurement_flags(args)?.4)
 }
 
+/// Parse the optional aggregate completion mode, defaulting to per-batch.
+pub fn aggregate_completion_mode(args: &[String]) -> Result<AggregateCompletionMode> {
+    Ok(parse_measurement_flags(args)?.5)
+}
+
 fn parse_measurement_flags(
     args: &[String],
 ) -> Result<(
@@ -37,6 +43,7 @@ fn parse_measurement_flags(
     InputUploadMode,
     InputValidityMode,
     AggregateReductionMode,
+    AggregateCompletionMode,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -45,6 +52,7 @@ fn parse_measurement_flags(
     let mut input_upload = None;
     let mut input_validity = None;
     let mut aggregate_reduction = None;
+    let mut aggregate_completion = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -113,6 +121,21 @@ fn parse_measurement_flags(
                     }
                 });
             }
+            "--aggregate-completion" => {
+                if aggregate_completion.is_some() {
+                    return Err("duplicate measurement flag: --aggregate-completion".into());
+                }
+                aggregate_completion = Some(match value.as_str() {
+                    "per-batch" => AggregateCompletionMode::PerBatch,
+                    "windowed" => AggregateCompletionMode::Windowed,
+                    _ => {
+                        return Err(format!(
+                            "aggregate-completion must be per-batch or windowed, got {value}"
+                        )
+                        .into());
+                    }
+                });
+            }
             "--profiling" => {
                 if profiling.is_some() {
                     return Err("duplicate measurement flag: --profiling".into());
@@ -138,5 +161,6 @@ fn parse_measurement_flags(
         input_upload.unwrap_or(InputUploadMode::Separate),
         input_validity.unwrap_or(InputValidityMode::Dense),
         aggregate_reduction.unwrap_or(AggregateReductionMode::Pairwise),
+        aggregate_completion.unwrap_or(AggregateCompletionMode::PerBatch),
     ))
 }

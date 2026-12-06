@@ -44,6 +44,8 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+mod window;
+
 type Placement<T> = std::result::Result<T, Unsupported>;
 
 /// Planning-only evidence; no device allocation or input stream polling.
@@ -594,7 +596,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, aggregate_completion={:?}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -606,6 +608,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.input_upload_mode(),
             self.engine.executor.input_validity_mode(),
             self.engine.executor.aggregate_reduction_mode(),
+            self.engine.aggregate_completion,
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()
@@ -706,62 +709,77 @@ impl ExecutionPlan for CubeAggregateExec {
                         _ => AggregateValue::I32(None),
                     })
                     .collect::<Vec<_>>();
-                let mut seen = 0_u64;
-                let mut ordinal = 0;
-                while let Some(batch) = input.try_next().await? {
-                    stream_observation.input(batch.num_rows());
-                    seen = seen
-                        .checked_add(batch.num_rows() as u64)
-                        .ok_or_else(|| execution("input count overflow"))?;
-                    if seen > plan.inspection.input_upper_bound {
-                        return Err(execution("input violated proven aggregate row bound"));
-                    }
-                    let scratch = super::resources::workspace(
-                        batch.num_rows(),
-                        plan.columns.len(),
-                        plan.kinds.len(),
-                    )?;
-                    let worker_plan = plan.clone();
-                    let cancelled = cancellation.0.clone();
-                    let worker_observation = stream_observation.clone();
-                    let values = engine
-                        .run_observed(
-                            batch,
-                            scratch,
-                            cancelled,
-                            Some(stream_observation.clone()),
-                            move |executor, batch, lease| {
-                                worker_plan.run(executor, batch, lease, &worker_observation)
-                            },
-                        )
-                        .await
-                        .map_err(|e| {
-                            ::datafusion::common::DataFusionError::Context(
-                                format!(
-                                    "Cuberel fragment={fragment_id} partition=0 batch={ordinal}"
-                                ),
-                                Box::new(e),
+                if engine.aggregate_completion == super::AggregateCompletionMode::Windowed
+                    && engine.profiling_mode != super::ProfilingMode::Device
+                {
+                    window::consume(
+                        &mut input,
+                        plan.clone(),
+                        engine.clone(),
+                        stream_observation.clone(),
+                        cancellation.0.clone(),
+                        &fragment_id,
+                        &mut states,
+                    )
+                    .await?;
+                } else {
+                    let mut seen = 0_u64;
+                    let mut ordinal = 0;
+                    while let Some(batch) = input.try_next().await? {
+                        stream_observation.input(batch.num_rows());
+                        seen = seen
+                            .checked_add(batch.num_rows() as u64)
+                            .ok_or_else(|| execution("input count overflow"))?;
+                        if seen > plan.inspection.input_upper_bound {
+                            return Err(execution("input violated proven aggregate row bound"));
+                        }
+                        let scratch = super::resources::workspace(
+                            batch.num_rows(),
+                            plan.columns.len(),
+                            plan.kinds.len(),
+                        )?;
+                        let worker_plan = plan.clone();
+                        let cancelled = cancellation.0.clone();
+                        let worker_observation = stream_observation.clone();
+                        let values = engine
+                            .run_observed(
+                                batch,
+                                scratch,
+                                cancelled,
+                                Some(stream_observation.clone()),
+                                move |executor, batch, lease| {
+                                    worker_plan.run(executor, batch, lease, &worker_observation)
+                                },
                             )
-                        })?;
-                    let merge_trace = engine.trace.as_ref().map(|c| {
-                        c.thread_span(
-                            "主机全局聚合合并",
-                            crate::trace_source!()
-                                .with_operation("cuberel::datafusion::global::merge"),
-                        )
-                    });
-                    let merge_start = (engine.profiling_mode != super::ProfilingMode::Off)
-                        .then(std::time::Instant::now);
-                    let merged = merge(&plan.kinds, &mut states, values);
-                    if let Some(start) = merge_start {
-                        stream_observation.add(
-                            "profile_global_merge_ns",
-                            start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-                        );
+                            .await
+                            .map_err(|e| {
+                                ::datafusion::common::DataFusionError::Context(
+                                    format!(
+                                        "Cuberel fragment={fragment_id} partition=0 batch={ordinal}"
+                                    ),
+                                    Box::new(e),
+                                )
+                            })?;
+                        let merge_trace = engine.trace.as_ref().map(|c| {
+                            c.thread_span(
+                                "主机全局聚合合并",
+                                crate::trace_source!()
+                                    .with_operation("cuberel::datafusion::global::merge"),
+                            )
+                        });
+                        let merge_start = (engine.profiling_mode != super::ProfilingMode::Off)
+                            .then(std::time::Instant::now);
+                        let merged = merge(&plan.kinds, &mut states, values);
+                        if let Some(start) = merge_start {
+                            stream_observation.add(
+                                "profile_global_merge_ns",
+                                start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                            );
+                        }
+                        drop(merge_trace);
+                        merged?;
+                        ordinal += 1;
                     }
-                    drop(merge_trace);
-                    merged?;
-                    ordinal += 1;
                 }
                 let output_trace = engine.trace.as_ref().map(|c| {
                     c.thread_span(
