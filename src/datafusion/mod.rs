@@ -5,15 +5,18 @@
 
 mod batch_policy;
 mod capability;
+mod capture;
 mod diagnostics;
 mod exec;
 mod fragment;
 mod global;
 mod observation;
 mod resources;
+mod snapshot;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
+pub use capture::{CapturedPartition, SubmittedStageGraph};
 pub use diagnostics::{
     Placement, PlacementDecision, PlacementMode, PlacementReport, placement_report,
 };
@@ -21,6 +24,7 @@ pub use exec::CubeExec;
 pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
+pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
 use std::sync::Arc;
 
@@ -86,6 +90,17 @@ impl AdapterOptions {
         self.profiling_mode = mode;
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).profiling_mode = mode;
+        }
+        self
+    }
+    /// Retain the first `limit` submitted stage graphs per node/partition (max 64).
+    /// Zero disables capture (default). Graphs over 4096 stages are omitted and
+    /// counted; this bounds diagnostics without changing execution. No clocks,
+    /// device calls or device synchronization are added. Rebuild plans to change it.
+    /// Graphs describe successful submission, before checked completion/export.
+    pub fn with_stage_graph_capture(mut self, limit: usize) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).stage_graph_limit = limit.min(64);
         }
         self
     }

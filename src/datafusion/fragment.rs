@@ -428,7 +428,7 @@ impl Fragment {
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
             .map_err(super::exec::execution)?;
         drop(submit_timer);
-        observation.fusion(result.graph());
+        observation.fusion(result.graph(), input.num_rows());
         let complete_timer = observation.complete_export.timer();
         let materialized = result
             .materialize_arrow()
