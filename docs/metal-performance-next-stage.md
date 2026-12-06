@@ -105,7 +105,8 @@ R0 不要求先跑完整昂贵验收矩阵，也不从单次 trace 宣布性能�
 - 只改 cuberel，不改 CubeCL fork。评估使用 §6 的单项筛选预算（6 进程 / 66 样本），需要时加一个诊断 trace 进程，以确认 command buffer 数量。
 
 **筛选结果（2026-12-06，[报告](benchmarks/sql-r1a-screen.md)）**：R1a 的配对 p50 中位数在 8M / 256K 为 −22.2%，1M / 256K 为 −12.6%，1M / 64K 为 −22.5%，9 个配对进程全部改善，工作计数不变。没有同轮 CPU，所以不构成 CPU 胜出结论。
-R2a 第一个子项（对齐 Arrow value buffer 零拷贝）在 8M 上为 +3.5%，无收益，留在实验分支上。下一步先用一个 trace 进程确认 R1a 的 command buffer 数量，以及 R2a 的成本去向，再决定 R4 或 runtime 侧的 R1 子项。
+trace 已确认 R1a 的机制：work command buffer 由 32 个降到 16 个，写入前等待由约 4.5 ms 降到约 0.4 ms。R2a（16 字节对齐的 Arrow value 零拷贝）在 F6 fixture 上从未生效：fixture 的 3 行切片偏移导致每次都回退为复制，所以其筛选结果不能用来判断零拷贝。
+R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms 完全串行，另有 48 个 signal-only flush。候选按顺序为：R4 有界重叠（在等待期间编码下一窗口）；runtime 侧在没有待完成工作时跳过 signal-only flush/wait；如实报告对齐的零拷贝 controller。
 
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 

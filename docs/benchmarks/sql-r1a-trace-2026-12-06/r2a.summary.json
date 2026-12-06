@@ -1,0 +1,1108 @@
+{
+  "format": "post-f6-summary-v1",
+  "complete": true,
+  "latency_total_ms": {
+    "r2a-diagnostic-host": [
+      199.048417,
+      19.824583,
+      19.034334
+    ]
+  },
+  "samples": [
+    {
+      "sample": 0,
+      "dropped_host_events": 0,
+      "sql_execute_ns": 183120792,
+      "windows": 17,
+      "window_gap_ns": 390790,
+      "scopes": {
+        "sql_prepare": {
+          "count": 1,
+          "sum_ns": 15927542,
+          "union_ns": 15927542,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        },
+        "has_null_word": {
+          "count": 576,
+          "sum_ns": 19314,
+          "union_ns": 19314,
+          "bytes": 18432,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "has_null": {
+          "count": 594,
+          "sum_ns": 72502,
+          "union_ns": 72502,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_bytes_estimate": {
+          "count": 99,
+          "sum_ns": 34415,
+          "union_ns": 34415,
+          "bytes": 25165824,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_describe": {
+          "count": 66,
+          "sum_ns": 110748,
+          "union_ns": 110748,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_prepare": {
+          "count": 66,
+          "sum_ns": 922624,
+          "union_ns": 922624,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_estimate_host": {
+          "count": 33,
+          "sum_ns": 681709,
+          "union_ns": 681709,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "value_owned_copy": {
+          "count": 64,
+          "sum_ns": 4206416,
+          "union_ns": 4206416,
+          "bytes": 67108864,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "validity_encode": {
+          "count": 64,
+          "sum_ns": 1987412,
+          "union_ns": 1987412,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_layout": {
+          "count": 32,
+          "sum_ns": 100624,
+          "union_ns": 100624,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_enqueue": {
+          "count": 32,
+          "sum_ns": 16207,
+          "union_ns": 16207,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_submit": {
+          "count": 33,
+          "sum_ns": 7778167,
+          "union_ns": 7778167,
+          "bytes": 8388608,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_queue": {
+          "count": 32,
+          "sum_ns": 8001039,
+          "union_ns": 7290874,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_storage_alloc": {
+          "count": 3,
+          "sum_ns": 54792,
+          "union_ns": 54792,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_initialize": {
+          "count": 416,
+          "sum_ns": 1093550,
+          "union_ns": 1093550,
+          "bytes": 69648384,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush_signal": {
+          "count": 48,
+          "sum_ns": 362209,
+          "union_ns": 362209,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush": {
+          "count": 64,
+          "sum_ns": 499254,
+          "union_ns": 499254,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_flush": {
+          "count": 32,
+          "sum_ns": 268332,
+          "union_ns": 268332,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_event_wait": {
+          "count": 64,
+          "sum_ns": 7084172,
+          "union_ns": 7084172,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)",
+            "ThreadId(12)"
+          ]
+        },
+        "metal_write_wait": {
+          "count": 32,
+          "sum_ns": 499044,
+          "union_ns": 499044,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_copy": {
+          "count": 128,
+          "sum_ns": 2251788,
+          "union_ns": 2251788,
+          "bytes": 69206016,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write": {
+          "count": 32,
+          "sum_ns": 3570042,
+          "union_ns": 3570042,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "server_owned_task": {
+          "count": 32,
+          "sum_ns": 4474543,
+          "union_ns": 4474543,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_kernel_load": {
+          "count": 64,
+          "sum_ns": 160217786,
+          "union_ns": 160217786,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_launch": {
+          "count": 64,
+          "sum_ns": 161150418,
+          "union_ns": 161150418,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_queue": {
+          "count": 16,
+          "sum_ns": 166081040,
+          "union_ns": 166081040,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_flush_work": {
+          "count": 16,
+          "sum_ns": 113211,
+          "union_ns": 113211,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_sync": {
+          "count": 16,
+          "sum_ns": 131667,
+          "union_ns": 131667,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_dispatch": {
+          "count": 16,
+          "sum_ns": 166589957,
+          "union_ns": 166589957,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_sync_await": {
+          "count": 16,
+          "sum_ns": 6285707,
+          "union_ns": 6285707,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_read_queue": {
+          "count": 16,
+          "sum_ns": 177624,
+          "union_ns": 177624,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "server_read": {
+          "count": 16,
+          "sum_ns": 534627,
+          "union_ns": 534627,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_read_dispatch": {
+          "count": 16,
+          "sum_ns": 932459,
+          "union_ns": 932459,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_run": {
+          "count": 17,
+          "sum_ns": 182364835,
+          "union_ns": 182364835,
+          "bytes": 33,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "sql_execute": {
+          "count": 1,
+          "sum_ns": 183120792,
+          "union_ns": 183120792,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        }
+      },
+      "per_window": {
+        "window_submit": {
+          "median_ns": 404501,
+          "total_ns": 7778167
+        },
+        "metal_write_wait": {
+          "median_ns": 29959,
+          "total_ns": 499044
+        },
+        "client_sync_await": {
+          "median_ns": 299334,
+          "total_ns": 6285707
+        },
+        "client_read_dispatch": {
+          "median_ns": 65500,
+          "total_ns": 932459
+        },
+        "metal_write_copy": {
+          "median_ns": 116792,
+          "total_ns": 2251788
+        },
+        "value_owned_copy": {
+          "median_ns": 204333,
+          "total_ns": 4206416
+        },
+        "validity_encode": {
+          "median_ns": 122375,
+          "total_ns": 1987412
+        }
+      },
+      "event_wait_ns_by_thread": {
+        "ThreadId(10)": 805503,
+        "ThreadId(12)": 6278669
+      },
+      "native": {
+        "dropped": 0,
+        "pending": 0,
+        "work_buffers": 16,
+        "signal_buffers": 48,
+        "dispatch_ops": 64,
+        "work_gpu_union_ns": 2131672,
+        "work_gpu_span_ns": 18104250,
+        "work_gpu_interval_median_ns": 126334.0,
+        "work_commit_to_callback_median_ns": 359833.0,
+        "signal_commit_to_callback_median_ns": 20958.5
+      }
+    },
+    {
+      "sample": 1,
+      "dropped_host_events": 0,
+      "sql_execute_ns": 18601791,
+      "windows": 17,
+      "window_gap_ns": 275916,
+      "scopes": {
+        "sql_prepare": {
+          "count": 1,
+          "sum_ns": 1222833,
+          "union_ns": 1222833,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        },
+        "has_null_word": {
+          "count": 576,
+          "sum_ns": 18456,
+          "union_ns": 18456,
+          "bytes": 18432,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "has_null": {
+          "count": 594,
+          "sum_ns": 61234,
+          "union_ns": 61234,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_bytes_estimate": {
+          "count": 99,
+          "sum_ns": 32913,
+          "union_ns": 32913,
+          "bytes": 25165824,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_describe": {
+          "count": 66,
+          "sum_ns": 87623,
+          "union_ns": 87623,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_prepare": {
+          "count": 66,
+          "sum_ns": 780789,
+          "union_ns": 780789,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_estimate_host": {
+          "count": 33,
+          "sum_ns": 548377,
+          "union_ns": 548377,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "value_owned_copy": {
+          "count": 64,
+          "sum_ns": 3209832,
+          "union_ns": 3209832,
+          "bytes": 67108864,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "validity_encode": {
+          "count": 64,
+          "sum_ns": 1912330,
+          "union_ns": 1912330,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_layout": {
+          "count": 32,
+          "sum_ns": 18245,
+          "union_ns": 18245,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_enqueue": {
+          "count": 32,
+          "sum_ns": 4084,
+          "union_ns": 4084,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_submit": {
+          "count": 33,
+          "sum_ns": 6322833,
+          "union_ns": 6322833,
+          "bytes": 8388608,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_queue": {
+          "count": 32,
+          "sum_ns": 5739292,
+          "union_ns": 5222543,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_initialize": {
+          "count": 416,
+          "sum_ns": 214211,
+          "union_ns": 214211,
+          "bytes": 69648384,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush_signal": {
+          "count": 48,
+          "sum_ns": 200838,
+          "union_ns": 200838,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush": {
+          "count": 64,
+          "sum_ns": 294918,
+          "union_ns": 294918,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_flush": {
+          "count": 32,
+          "sum_ns": 159917,
+          "union_ns": 159917,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_event_wait": {
+          "count": 64,
+          "sum_ns": 6443089,
+          "union_ns": 6443089,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)",
+            "ThreadId(12)"
+          ]
+        },
+        "metal_write_wait": {
+          "count": 32,
+          "sum_ns": 432081,
+          "union_ns": 432081,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_copy": {
+          "count": 128,
+          "sum_ns": 1910158,
+          "union_ns": 1910158,
+          "bytes": 69206016,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write": {
+          "count": 32,
+          "sum_ns": 3030956,
+          "union_ns": 3030956,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "server_owned_task": {
+          "count": 32,
+          "sum_ns": 3069959,
+          "union_ns": 3069959,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_kernel_load": {
+          "count": 64,
+          "sum_ns": 147502,
+          "union_ns": 147502,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_launch": {
+          "count": 64,
+          "sum_ns": 837920,
+          "union_ns": 837920,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_queue": {
+          "count": 16,
+          "sum_ns": 4280499,
+          "union_ns": 4280499,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_flush_work": {
+          "count": 16,
+          "sum_ns": 74208,
+          "union_ns": 74208,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_sync": {
+          "count": 16,
+          "sum_ns": 90958,
+          "union_ns": 90958,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_dispatch": {
+          "count": 16,
+          "sum_ns": 4761501,
+          "union_ns": 4761501,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_sync_await": {
+          "count": 16,
+          "sum_ns": 5689334,
+          "union_ns": 5689334,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_read_queue": {
+          "count": 16,
+          "sum_ns": 174335,
+          "union_ns": 174335,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "server_read": {
+          "count": 16,
+          "sum_ns": 491458,
+          "union_ns": 491458,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_read_dispatch": {
+          "count": 16,
+          "sum_ns": 888373,
+          "union_ns": 888373,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_run": {
+          "count": 17,
+          "sum_ns": 18250334,
+          "union_ns": 18250334,
+          "bytes": 33,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "sql_execute": {
+          "count": 1,
+          "sum_ns": 18601791,
+          "union_ns": 18601791,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        }
+      },
+      "per_window": {
+        "window_submit": {
+          "median_ns": 393583,
+          "total_ns": 6322833
+        },
+        "metal_write_wait": {
+          "median_ns": 27667,
+          "total_ns": 432081
+        },
+        "client_sync_await": {
+          "median_ns": 316250,
+          "total_ns": 5689334
+        },
+        "client_read_dispatch": {
+          "median_ns": 65792,
+          "total_ns": 888373
+        },
+        "metal_write_copy": {
+          "median_ns": 116667,
+          "total_ns": 1910158
+        },
+        "value_owned_copy": {
+          "median_ns": 197750,
+          "total_ns": 3209832
+        },
+        "validity_encode": {
+          "median_ns": 118917,
+          "total_ns": 1912330
+        }
+      },
+      "event_wait_ns_by_thread": {
+        "ThreadId(10)": 760630,
+        "ThreadId(12)": 5682459
+      },
+      "native": {
+        "dropped": 0,
+        "pending": 0,
+        "work_buffers": 16,
+        "signal_buffers": 48,
+        "dispatch_ops": 64,
+        "work_gpu_union_ns": 2548833,
+        "work_gpu_span_ns": 17230500,
+        "work_gpu_interval_median_ns": 129354.5,
+        "work_commit_to_callback_median_ns": 379000.0,
+        "signal_commit_to_callback_median_ns": 19771.0
+      }
+    },
+    {
+      "sample": 2,
+      "dropped_host_events": 0,
+      "sql_execute_ns": 17962250,
+      "windows": 17,
+      "window_gap_ns": 264164,
+      "scopes": {
+        "sql_prepare": {
+          "count": 1,
+          "sum_ns": 1072083,
+          "union_ns": 1072083,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        },
+        "has_null_word": {
+          "count": 576,
+          "sum_ns": 18920,
+          "union_ns": 18920,
+          "bytes": 18432,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "has_null": {
+          "count": 594,
+          "sum_ns": 61916,
+          "union_ns": 61916,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_bytes_estimate": {
+          "count": 99,
+          "sum_ns": 33329,
+          "union_ns": 33329,
+          "bytes": 25165824,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "input_describe": {
+          "count": 66,
+          "sum_ns": 88628,
+          "union_ns": 88628,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_prepare": {
+          "count": 66,
+          "sum_ns": 791002,
+          "union_ns": 791002,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "pipeline_estimate_host": {
+          "count": 33,
+          "sum_ns": 549874,
+          "union_ns": 549874,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "value_owned_copy": {
+          "count": 64,
+          "sum_ns": 3411170,
+          "union_ns": 3411170,
+          "bytes": 67108864,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "validity_encode": {
+          "count": 64,
+          "sum_ns": 1917039,
+          "union_ns": 1917039,
+          "bytes": 16777216,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_layout": {
+          "count": 32,
+          "sum_ns": 17836,
+          "union_ns": 17836,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_enqueue": {
+          "count": 32,
+          "sum_ns": 4252,
+          "union_ns": 4252,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_submit": {
+          "count": 33,
+          "sum_ns": 6543457,
+          "union_ns": 6543457,
+          "bytes": 8388608,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_owned_queue": {
+          "count": 32,
+          "sum_ns": 5883834,
+          "union_ns": 5375417,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_initialize": {
+          "count": 416,
+          "sum_ns": 210254,
+          "union_ns": 210254,
+          "bytes": 69648384,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush_signal": {
+          "count": 48,
+          "sum_ns": 204212,
+          "union_ns": 204212,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_flush": {
+          "count": 64,
+          "sum_ns": 305459,
+          "union_ns": 305459,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_flush": {
+          "count": 32,
+          "sum_ns": 161998,
+          "union_ns": 161998,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_event_wait": {
+          "count": 64,
+          "sum_ns": 5727747,
+          "union_ns": 5727747,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)",
+            "ThreadId(12)"
+          ]
+        },
+        "metal_write_wait": {
+          "count": 32,
+          "sum_ns": 444167,
+          "union_ns": 444167,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write_copy": {
+          "count": 128,
+          "sum_ns": 1899919,
+          "union_ns": 1899919,
+          "bytes": 69206016,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_write": {
+          "count": 32,
+          "sum_ns": 2979710,
+          "union_ns": 2979710,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "server_owned_task": {
+          "count": 32,
+          "sum_ns": 3019293,
+          "union_ns": 3019293,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_kernel_load": {
+          "count": 64,
+          "sum_ns": 148872,
+          "union_ns": 148872,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_launch": {
+          "count": 64,
+          "sum_ns": 826706,
+          "union_ns": 826706,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_queue": {
+          "count": 16,
+          "sum_ns": 4216163,
+          "union_ns": 4216163,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "metal_flush_work": {
+          "count": 16,
+          "sum_ns": 81373,
+          "union_ns": 81373,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "metal_sync": {
+          "count": 16,
+          "sum_ns": 97168,
+          "union_ns": 97168,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_sync_dispatch": {
+          "count": 16,
+          "sum_ns": 4717583,
+          "union_ns": 4717583,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_sync_await": {
+          "count": 16,
+          "sum_ns": 4981709,
+          "union_ns": 4981709,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "client_read_queue": {
+          "count": 16,
+          "sum_ns": 140291,
+          "union_ns": 140291,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "server_read": {
+          "count": 16,
+          "sum_ns": 465832,
+          "union_ns": 465832,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(10)"
+          ]
+        },
+        "client_read_dispatch": {
+          "count": 16,
+          "sum_ns": 809541,
+          "union_ns": 809541,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "window_run": {
+          "count": 17,
+          "sum_ns": 17628128,
+          "union_ns": 17628128,
+          "bytes": 33,
+          "threads": [
+            "ThreadId(12)"
+          ]
+        },
+        "sql_execute": {
+          "count": 1,
+          "sum_ns": 17962250,
+          "union_ns": 17962250,
+          "bytes": 0,
+          "threads": [
+            "ThreadId(1)"
+          ]
+        }
+      },
+      "per_window": {
+        "window_submit": {
+          "median_ns": 397834,
+          "total_ns": 6543457
+        },
+        "metal_write_wait": {
+          "median_ns": 31250,
+          "total_ns": 444167
+        },
+        "client_sync_await": {
+          "median_ns": 296417,
+          "total_ns": 4981709
+        },
+        "client_read_dispatch": {
+          "median_ns": 45542,
+          "total_ns": 809541
+        },
+        "metal_write_copy": {
+          "median_ns": 116292,
+          "total_ns": 1899919
+        },
+        "value_owned_copy": {
+          "median_ns": 204458,
+          "total_ns": 3411170
+        },
+        "validity_encode": {
+          "median_ns": 119584,
+          "total_ns": 1917039
+        }
+      },
+      "event_wait_ns_by_thread": {
+        "ThreadId(10)": 752124,
+        "ThreadId(12)": 4975623
+      },
+      "native": {
+        "dropped": 0,
+        "pending": 0,
+        "work_buffers": 16,
+        "signal_buffers": 48,
+        "dispatch_ops": 64,
+        "work_gpu_union_ns": 2005749,
+        "work_gpu_span_ns": 16665000,
+        "work_gpu_interval_median_ns": 122770.5,
+        "work_commit_to_callback_median_ns": 342958.5,
+        "signal_commit_to_callback_median_ns": 17812.5
+      }
+    }
+  ]
+}

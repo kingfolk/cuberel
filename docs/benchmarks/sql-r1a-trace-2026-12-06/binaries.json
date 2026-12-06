@@ -1,0 +1,5 @@
+{
+  "r1a_diagnostic": {"sha256": "b4d583e6862b0ec0db5d2647e444b8eadc6ea6fb8083ae8b71db03eee6e6fce5", "harness_revision": "54f4880", "prepare": "scripts/post_f6_attribution/prepare.py --harness-revision", "target_dir": "/private/tmp/cuberel-trace-target"},
+  "r2a_diagnostic": {"sha256": "fa201d73cd12f3f0f8ccf528793db310b5d5a5cf2c0e938a11d6e54560edc5e1", "harness_revision": "b436963", "prepare": "scripts/post_f6_attribution/prepare.py --harness-revision", "target_dir": "/private/tmp/cuberel-trace-target"},
+  "stock_comparator": "R0 diagnostic trace, docs/benchmarks/sql-post-f6-attribution-2026-12-06"
+}

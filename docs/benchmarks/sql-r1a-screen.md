@@ -7,8 +7,10 @@
 
 - **R1a（窗口内先上传全部请求、再按源顺序 launch）三个场景都更快**：8M / 256K 的配对 p50 中位数为 **−22.2%**，
   1M / 256K 为 **−12.6%**，1M / 64K 为 **−22.5%**。9 个配对进程全部改善。launch、读回、allocation 次数和 host peak 与父版本相同。
-- **R2a（对齐的 Arrow value buffer 零拷贝上传，叠在 R1a 上）没有收益**：8M 配对 p50 中位数为 **+3.5%**（−3.7% 到 +8.3%），
-  首次查询也更慢。它只保留在实验分支 `feat/arrow-shared-value-upload` 上，不进入候选组合。
+- **R1a 的机制已由 trace 直接确认**：每查询的 work command buffer 从 32 个降到 16 个，写入前的等待从约 4.5 ms 降到约 0.4 ms。
+- **R2a 的筛选没有测到零拷贝**：F6 fixture 先构造 `rows + 3` 行再 `slice(3, rows)`，所以每个 session batch 的 value 指针都偏移 12 字节，
+  达不到 CubeCL shared Bytes 要求的 16 字节对齐，每次都回退为复制（trace 中仍是 64 次 / 64 MiB 的 owned 复制）。
+  因此其 +3.5% 只反映额外包装的开销和噪声，不能证明或否定零拷贝。R2a 只保留在实验分支 `feat/arrow-shared-value-upload` 上。
 
 ## 结果
 
@@ -35,12 +37,27 @@
   R1a 筛选之前，R1a 源码通过了 fmt、严格 Clippy 和 258 个 release 测试；R2a 栈通过 260 个。
 - 入口：`scripts/post_f6_attribution/screen.py --parent … --candidate … --case <id> --out … --execute`。
 
+## 诊断 trace（scale8m，每个变体 1 个 Host 诊断进程，first + 2 warm）
+
+对照组为 [R0](sql-post-f6-attribution.md) 的 stock trace；各列为每个 warm 样本的累计值（ms），属于不同线程或相互嵌套的 scope，不能相加。
+
+| 变体 / 样本 | `sql_execute` | work / signal CB | GPU work 并集 | 写入前等待 | worker 等 sync | 窗口编码 | owned 复制 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| stock s1 / s2 | 21.20 / 20.54 | 32 / 32 | 1.69 / 1.70 | 4.55 / 4.36 | 3.47 / 3.52 | 7.18 / 6.90 | 3.62 / 3.38 |
+| R1a s1 / s2 | 18.55 / 17.51 | 16 / 48 | 2.29 / 2.02 | 0.41 / 0.34 | 5.74 / 4.70 | 6.41 / 6.79 | 3.32 / 3.61 |
+| R2a s1 / s2 | 18.60 / 17.96 | 16 / 48 | 2.55 / 2.01 | 0.43 / 0.44 | 5.69 / 4.98 | 6.32 / 6.54 | 3.21 / 3.41 |
+
+- R1a 让两个请求的 4 个 kernel 进入同一个 command buffer。每个 work buffer 从提交到回调的中位数从约 270 µs 升到 300–380 µs，所以 worker 等待 sync 的时间增加了约 1.2–2.3 ms；但每个窗口少了一次完整往返。
+- 现在每次写入前，都会提交一个 signal-only buffer 并等待（共 48 个）。窗口编码约 6.5 ms 和 sync 等待约 5 ms 仍然完全串行。
+- 诊断入口：`prepare.py --harness-revision <rev>` 生成源码，`trace.py` 运行一个诊断进程，`summarize.py` 汇总。证据见
+  [sql-r1a-trace-2026-12-06](sql-r1a-trace-2026-12-06/)。
+
 ## 机制与限制
 
 - R1a 的预期机制来自 [R0](sql-post-f6-attribution.md)：CubeCL 的 write 会先 flush，再等待整个 stream 上已排队的工作。
-  改为先上传后，第二个请求的写入不再等第一个请求的 kernel。本轮没有跑 trace，所以“每窗口 work command buffer 由 2 降到 1”尚未直接验证。
-- R2a 的零拷贝确实生效：server 的 write 只读取 Bytes 并做一次 memcpy。
-  没有收益的原因推测是：复制成本从 worker 挪到了 runtime 线程，而且 server 现在要从冷内存读取。这一点未经 trace 验证。首次查询变慢的原因也未调查。
+  改为先上传后，第二个请求的写入不再等第一个请求的 kernel。上面的 trace 已确认每窗口的 work command buffer 由 2 个降到 1 个。
+- R2a：server 的 write 只读取 Bytes 并做一次 memcpy，本身不要求 16 字节对齐；但 CubeCL 的 shared controller 声明的是 16 字节对齐，所以 cuberel 只对满足 16 字节对齐的指针才走共享。
+  要覆盖 F6 fixture 这类 4 字节对齐的切片，就需要一个如实报告对齐的 controller，并先证明写入路径不依赖 16 字节对齐。首次查询变慢的原因未调查。
 - 每个场景只有 3 个进程，不足以支持 p95 或稳定性结论。
 
 ## 证据

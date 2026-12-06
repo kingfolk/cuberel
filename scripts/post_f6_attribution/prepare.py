@@ -18,11 +18,29 @@ def module(name, path):
     return value
 
 
-def prepare(repo, runtime_repo, out):
+def prepare(repo, runtime_repo, out, harness_revision=BASE):
     scripts = repo / "scripts"
     legacy = module("r0_legacy_prepare", scripts / "runtime_attribution/prepare.py")
     complete = module("r0_completion_prepare", scripts / "completion_attribution/prepare.py")
-    legacy.prepare(repo, runtime_repo, out, harness_revision=BASE)
+    pinned_replace = legacy.replace
+    git_source = f'git = "https://github.com/kingfolk/cubecl.git", rev = "{PIN}"'
+
+    def cargo_replace(root, path, old, new):
+        # A candidate may depend on other crates of the same pinned revision
+        # (e.g. cubecl-common). Point each one at its local crate, then let the
+        # frozen helper replace the single remaining `cubecl` source.
+        if path == "Cargo.toml" and old == git_source:
+            lines = (root / path).read_text().splitlines(keepends=True)
+            for index, line in enumerate(lines):
+                crate = line.split(" = {", 1)[0]
+                if git_source in line and crate != "cubecl":
+                    local = json.dumps(str(out / "cubecl" / "crates" / crate))
+                    lines[index] = line.replace(git_source, f"path = {local}")
+            (root / path).write_text("".join(lines))
+        pinned_replace(root, path, old, new)
+
+    legacy.replace = cargo_replace
+    legacy.prepare(repo, runtime_repo, out, harness_revision=harness_revision)
     runtime, harness = out / "cubecl", out / "cuberel"
     # Preserve every registry version/checksum; only the 21 pinned CubeCL
     # packages become local path packages. Never regenerate the whole lockfile.
@@ -128,10 +146,10 @@ impl Drop for Span {''')
     replace(harness, example, "            let out = collect(plan.clone(), ctx.task_ctx()).await?;", '            let r0_execute = cubecl::diagnostic_trace::span("sql_execute", 0);\n            let out = collect(plan.clone(), ctx.task_ctx()).await?;')
     replace(harness, example, "            let x = ms(start);", "            let x = ms(start);\n            drop(r0_execute);")
     rp = complete.patch(runtime_repo, PIN, runtime)
-    hp = complete.patch(repo, BASE, harness)
+    hp = complete.patch(repo, harness_revision, harness)
     (out / "runtime.patch").write_text(rp)
     (out / "harness.patch").write_text(hp)
-    identity = {"runtime_revision": PIN, "harness_revision": BASE,
+    identity = {"runtime_revision": PIN, "harness_revision": harness_revision,
                 "prepare_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "legacy_prepare_sha256": hashlib.sha256(Path(legacy.__file__).read_bytes()).hexdigest(),
                 "native_collector_sha256": hashlib.sha256((scripts / "completion_attribution/native_collector.rs").read_bytes()).hexdigest(),
@@ -149,5 +167,6 @@ if __name__ == "__main__":
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--runtime-repo", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--harness-revision", default=BASE)
     args = parser.parse_args()
-    prepare(args.repo.resolve(), args.runtime_repo.resolve(), args.out.resolve())
+    prepare(args.repo.resolve(), args.runtime_repo.resolve(), args.out.resolve(), args.harness_revision)
