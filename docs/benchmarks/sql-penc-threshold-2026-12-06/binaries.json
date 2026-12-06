@@ -1,0 +1,6 @@
+{
+  "parent": {"sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e", "source": "F6 frozen executable (116d17f; product files identical to 1b50bb1)"},
+  "r1a": {"sha256": "11df278b04054a4192171ce5c265c73ce2ebd4e0955aebd0573e5f09a2e40056", "source": "54f4880"},
+  "parallel_encoding": {"sha256": "d9502e398bbf058323e3d78c91093a0b36ee873f601f2942f934d8f4359d20f9", "source": "455798b (F7 frozen candidate), PARALLEL_ENCODE_MIN_ROWS = 65_536"},
+  "parallel_encoding_131k": {"sha256": "fdc978923d5122906640ce2e02ec66dc01ff74472109286056f10ecc20adb1f5", "source": "455798b + PARALLEL_ENCODE_MIN_ROWS = 131_072 (this commit)", "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"}
+}

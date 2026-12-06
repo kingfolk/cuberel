@@ -137,11 +137,38 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertEqual(job["case"][1], 1048576)
         self.assertEqual(job["batch_size"], 65536)
 
-    def test_rejects_projection_and_unknown_fixtures(self):
-        for case in ("project-output", "missing"):
-            with self.assertRaises(ValueError):
-                screen.select_case(case)
+    def test_selects_projection_fixture_with_project_workload(self):
+        screen.select_case("project-output")
+        self.assertEqual(screen.job_spec("x", "/bin/echo")["case"][:2], ("project", 65536))
+        self.assertEqual(screen.job_spec("x", "/bin/echo", "cpu")["case"][:2], ("project", 65536))
+        screen.select_case("scale8m")
+
+    def test_rejects_unknown_fixture(self):
+        with self.assertRaises(ValueError):
+            screen.select_case("missing")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CpuParentTest(unittest.TestCase):
+    def test_cpu_parent_argv_is_matched_datafusion_plan(self):
+        job = screen.job_spec("p0-parent", "/bin/echo", "cpu")
+        argv = screen.build_argv(job, "/bin/echo", 10)
+        self.assertEqual(argv[1:3], ["datafusion", "sql"])
+        self.assertNotIn("--aggregate-completion", argv)
+        self.assertNotIn("--profiling", argv)
+        self.assertIn("--shared-host-bytes", argv)
+
+    def test_cpu_gate_requires_every_pair_and_disjoint_ranges(self):
+        def summary(parent, candidate):
+            proc = lambda values: {str(i): {"warm_p50_ms": v} for i, v in enumerate(values)}
+            return {"variants": {"parent": {"per_process": proc(parent)},
+                                 "candidate": {"per_process": proc(candidate)}}}
+        passing = screen.cpu_gate(summary([10.0, 10.2, 10.1], [8.9, 9.0, 8.8]))
+        self.assertTrue(passing["every_pair_at_most_0_90"])
+        self.assertTrue(passing["disjoint_faster_ranges"])
+        failing = screen.cpu_gate(summary([10.0, 10.2, 10.1], [8.9, 9.5, 8.8]))
+        self.assertFalse(failing["every_pair_at_most_0_90"])
+        self.assertTrue(failing["disjoint_faster_ranges"])

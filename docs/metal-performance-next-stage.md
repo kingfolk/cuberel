@@ -1,8 +1,8 @@
 # P1 后续：当前瓶颈与下一阶段性能计划
 
-2026-12-06。状态：总结与实验规划；R0 归因已完成（见 [R0 报告](benchmarks/sql-post-f6-attribution.md)），尚无新实现。
+2026-12-06。状态：R0 归因、R1a 与并行输入编码已完成（PR #78），F7 已按原协议验收通过（见 [F7 报告](benchmarks/sql-f7-acceptance.md)）。
 产品基线：已合并 F6 的 `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c`。
-承接 [P1 契约](metal-performance-milestone.md)，F1–F6 已交付，F7 CPU 验收仍未通过。
+承接 [P1 契约](metal-performance-milestone.md)，F1–F6 已交付；F7 CPU 门槛于 2026-12-06 在冻结候选 `455798b` 上通过，尚待 PR #78 合并。
 本文用 R0–R4 标记后续工作包，不重编号 F7，也不改变 M5/M6 关系能力范围。
 
 ## 1. 目前能够下的结论
@@ -103,6 +103,10 @@ R0 不要求先跑完整昂贵验收矩阵，也不从单次 trace 宣布性能�
 - 可证伪假设：`scale8m` Off 下每窗口的 work command buffer 从 2 降到 1，`metal_write_wait` 降到 signal-only 量级，SQL warm p50 低于父版本。若 work buffer 数不降或 p50 不降，就否定该假设，转向 R1 runtime 侧候选。
 - 不变量：kernel/ABI、launch 数、预算与 device 保留量、资源生命周期都不变。错误顺序保持：B 的准备/上传/admission 错误不能掩盖已上传 A 的 SQL 错误，所以 A 仍要 submit 并先完成；取消只停止尚未开始的上传。
 - 只改 cuberel，不改 CubeCL fork。评估使用 §6 的单项筛选预算（6 进程 / 66 样本），需要时加一个诊断 trace 进程，以确认 command buffer 数量。
+
+**CPU 差距检查（2026-12-06）**：当前候选（R1a + 并行编码）在小样本中，候选/CPU 比值在 1M 为 0.837–0.857，在 8M 为 0.794–0.802，两项门槛检查都满足。这只是差距估计，随后已冻结该组合并按原协议完成 F7。
+
+**F7 最终验收（2026-12-06，[报告](benchmarks/sql-f7-acceptance.md)）**：冻结候选 `455798b`，75 进程 / 2,325 样本，独立审计 8,124 项全部一致。两主场景**通过**原门槛：候选/CPU 在 1M 为 0.820–0.888（中位数 0.871），在 8M 为 0.778–0.808（中位数 0.793），候选进程 p50 区间与 CPU 不重叠。CPU 有利对照仍慢于 CPU（1M/64K 2.0x、no-null 1.28x、64K projection 2.9x），首次查询比 CPU 慢约 100 ms 以上，64K projection 相对父版本回退 5.1%（5/5 对）；之后的定向筛选未能把它归因到执行代码，但发现并行编码在 64K 聚合批次上慢 10.3%，阈值因此提高到 131,072 行（batch64k −6.4%，见[筛选报告](benchmarks/sql-r1a-screen.md#64k-批次与并行阈值f7-之后)）。1M 最差一对余量只有 1.2 个百分点；候选不含 main 上的 #77。
 
 **筛选结果（2026-12-06，[报告](benchmarks/sql-r1a-screen.md)）**：R1a 的配对 p50 中位数在 8M / 256K 为 −22.2%，1M / 256K 为 −12.6%，1M / 64K 为 −22.5%，9 个配对进程全部改善，工作计数不变。没有同轮 CPU，所以不构成 CPU 胜出结论。
 trace 已确认 R1a 的机制：work command buffer 由 32 个降到 16 个，写入前等待由约 4.5 ms 降到约 0.4 ms。R2a（16 字节对齐的 Arrow value 零拷贝）在 F6 fixture 上从未生效：fixture 的 3 行切片偏移导致每次都回退为复制，所以其筛选结果不能用来判断零拷贝。

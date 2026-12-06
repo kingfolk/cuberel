@@ -1,6 +1,8 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F6 merged; F7 CPU acceptance unmet. Current product baseline is
+Status: F1–F6 merged. **F7 CPU gate met on 2026-12-06** for the frozen R1a +
+parallel-encoding candidate `455798b` (PR #78, not yet merged); see the
+[F7 acceptance report](benchmarks/sql-f7-acceptance.md). Merged product baseline is
 merged main `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c`; latest matched results
 are in the [F6 final confirmation](benchmarks/sql-f6-integration.md).
 The [consolidated diagnosis and next-stage plan](metal-performance-next-stage.md)
