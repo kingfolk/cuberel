@@ -13,7 +13,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 #notice{margin:14px 24px 0;padding:10px 12px;border:1px solid #8a5e29;background:#382919;color:#ffe0b4;border-radius:7px;white-space:pre-line}#notice[hidden]{display:none}
 .legend{padding:12px 24px;color:var(--muted);font-size:12px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;padding:0 24px 24px;align-items:start}
 .chart-shell,.inspector{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}.chart-shell{overflow:hidden}.chart-top{height:34px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 12px;color:var(--muted);font-size:12px}.chart-scroll{overflow:auto;max-height:70vh;position:relative}.chart{position:relative;min-width:100%;padding:10px 0 18px}.row{height:38px;position:relative;border-bottom:1px solid rgba(139,157,177,.12)}.track-label{position:absolute;left:0;top:0;width:150px;height:100%;padding:10px 8px 0 12px;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:linear-gradient(90deg,var(--panel) 85%,transparent);z-index:2;pointer-events:none}.bar-area{position:absolute;left:150px;right:0;top:0;height:100%}.bar{position:absolute;top:5px;height:27px;min-width:0;border:0;border-radius:4px;padding:3px 0;text-indent:6px;color:#10151c;font-weight:650;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;box-shadow:0 1px 2px #0006}.bar:focus{outline:2px solid white;outline-offset:1px;z-index:4}.bar.collapsed:before{content:"＋ ";font-weight:800}.bar.expanded:before{content:"− ";font-weight:800}.bar.ended{background:#75c2a4}.bar.zero{width:10px!important;height:10px;top:13px;padding:0;border-radius:0;transform:rotate(45deg);background:#f5df74}.bar.open{width:12px!important;height:18px;top:9px;padding:0;border-radius:2px 10px 10px 2px;background:#ffc26f}.bar:hover{filter:brightness(1.15)}.axis{height:29px;position:relative;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px}.axis .track-label{padding-top:7px}.axis-area{position:absolute;left:150px;right:0;height:100%}.tick{position:absolute;top:0;height:100%;border-left:1px solid #526171;padding:5px 0 0 4px;white-space:nowrap}.tick:last-child{transform:translateX(-100%);border-left:0;border-right:1px solid #526171}.empty{padding:26px;color:var(--muted)}
-.inspector{padding:14px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector dd code{white-space:pre-wrap;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.help-lead{padding:9px;background:#202d39;border-radius:6px}.span-help{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}.span-help h3{font-size:13px;margin:0 0 9px}.help-field{margin:0 0 10px}.help-field h4{font-size:11px;color:var(--muted);margin:0 0 3px}.help-field p{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
+.inspector{padding:14px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector dd code{white-space:pre-wrap;overflow-wrap:anywhere}.inspector dd.dispatch-list{max-height:120px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.help-lead{padding:9px;background:#202d39;border-radius:6px}.span-help{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}.span-help h3{font-size:13px;margin:0 0 9px}.help-field{margin:0 0 10px}.help-field h4{font-size:11px;color:var(--muted);margin:0 0 3px}.help-field p{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
 @media(max-width:900px){.workspace{grid-template-columns:1fr}.inspector{position:static;max-height:none;overflow-y:visible}}
 </style>
 </head>
@@ -35,8 +35,8 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  <aside class="inspector"><h2 id="detail-name">选择一个区间</h2>
   <div class="help-field help-lead"><h4>这个区间在做什么</h4><p id="help-summary">—</p></div><dl>
   <dt>所在函数</dt><dd><code id="detail-function">—</code></dd><dt>主要调用</dt><dd id="detail-operation">—</dd><dt>源码位置</dt><dd id="detail-source-location">—</dd>
-  <dt>起点</dt><dd id="detail-start" class="value">—</dd><dt>终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt id="detail-thread-label">执行角色</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
-  <dt>Query ID</dt><dd id="detail-query">—</dd><dt>Host span</dt><dd id="detail-host-span">—</dd><dt>Runtime event</dt><dd id="detail-event">—</dd><dt>因果事件</dt><dd id="detail-related">—</dd><dt>结束线程</dt><dd id="detail-end-thread">—</dd><dt id="detail-detail-label" hidden>计算程序标识</dt><dd id="detail-event-detail" hidden>—</dd><dt>Bytes</dt><dd id="detail-bytes">—</dd><dt>Command buffer</dt><dd id="detail-command">—</dd><dt>Ops</dt><dd id="detail-ops">—</dd><dt>Callback</dt><dd id="detail-callback">—</dd><dt>Callback drain</dt><dd id="detail-callback-drain">—</dd><dt>CPU 驱动调度</dt><dd id="detail-cpu-schedule">—</dd>
+  <dt id="detail-start-label">起点</dt><dd id="detail-start" class="value">—</dd><dt id="detail-end-label">终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt id="detail-thread-label">执行角色</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
+  <dt>Query ID</dt><dd id="detail-query">—</dd><dt>Host span</dt><dd id="detail-host-span">—</dd><dt>Runtime event</dt><dd id="detail-event">—</dd><dt>因果事件</dt><dd id="detail-related">—</dd><dt>结束线程</dt><dd id="detail-end-thread">—</dd><dt id="detail-detail-label" hidden>计算程序标识</dt><dd id="detail-event-detail" hidden>—</dd><dt>Bytes</dt><dd id="detail-bytes">—</dd><dt>Command buffer</dt><dd id="detail-command">—</dd><dt>Ops</dt><dd id="detail-ops">—</dd><dt>Dispatches</dt><dd id="detail-dispatches" class="dispatch-list">—</dd><dt>注册（query_host_ns）</dt><dd id="detail-registered">—</dd><dt>Callback（query_host_ns）</dt><dd id="detail-callback">—</dd><dt>Callback drain</dt><dd id="detail-callback-drain">—</dd><dt>CPU 驱动调度</dt><dd id="detail-cpu-schedule">—</dd>
  </dl><section class="span-help" aria-live="polite" aria-label="区间说明"><h3>区间说明</h3>
   <div class="help-field"><h4>包含的工作</h4><p id="help-includes">—</p></div>
   <div class="help-field"><h4>耗时怎么理解</h4><p id="help-meaning">—</p></div>
@@ -69,7 +69,8 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  // Group presentation only: retain every captured interval and identity.
  const roleFor = s => s.thread === 'async' ? '查询流程' : (s.request_id != null ? '请求执行（主机）' : '主机处理');
  let currentLayer='application';
- const groupFor = s => trackMode.value === 'threads' ? displayThread(s.thread) : (currentLayer==='runtime' ? (s.kind==='queue'?'队列等待':'运行时处理') : (currentLayer==='gpu'?'GPU command buffer':roleFor(s)));
+ const runtimeRole = s => s.name.endsWith('_await') ? 'Future 等待' : (s.kind==='queue' ? '队列等待' : (s.name.includes('wait') ? '完成等待（主机）' : (s.name.startsWith('client_') ? '客户端处理' : (s.name.startsWith('server_') ? '服务端任务' : 'Metal／编译处理'))));
+ const groupFor = s => currentLayer==='gpu' ? 'GPU command buffer' : (trackMode.value === 'threads' ? displayThread(s.thread) : (currentLayer==='runtime' ? runtimeRole(s) : roleFor(s)));
  let zoom = 1, selected = null, collapsed = new Set(), current = null, activeItems=[];
  function nearestRankP50(items) {
    const ordered = [...items].sort((a,b) => a.wall_ns-b.wall_ns);
@@ -99,17 +100,27 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    if (!s) return;
    selected = s;
    const runtime=currentLayer==='runtime', gpu=currentLayer==='gpu', context=s.context||{};
-   document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
+   document.getElementById('detail-start-label').textContent=gpu?'GPU 起点（native 相对 ns）':'起点';
+   document.getElementById('detail-end-label').textContent=gpu?'GPU 终点（native 相对 ns）':'终点';
+   document.getElementById('detail-thread-label').textContent = currentLayer==='gpu' ? 'GPU 轨道' : (trackMode.value === 'threads' ? '原始线程' : '执行角色');
    const source = currentLayer==='application' ? s.source : null;
    document.getElementById('detail-detail-label').hidden=!runtime||s.detail==null;
    document.getElementById('detail-event-detail').hidden=!runtime||s.detail==null;
    document.getElementById('detail-event-detail').textContent=runtime&&s.detail!=null?s.detail:'—';
-   document.getElementById('detail-function').textContent = source ? source.function : (source === null ? '—' : '未记录（旧 trace）');
+   const dispatchSummary=gpu?s.dispatches.map(link=>{
+     const event=current.runtime.events[link.event_id];
+     return 'event#'+link.event_id+(event.detail==null?'':' · '+event.detail);
+   }).join('\n'):'—';
+   document.getElementById('detail-dispatches').textContent=dispatchSummary||'signal：无 dispatch event';
+   document.getElementById('detail-function').textContent = source ? source.function : (currentLayer==='runtime' ? '运行时事件不记录应用源码' : (currentLayer==='gpu' ? '命令缓冲区不记录应用源码' : (source === null ? '—' : '未记录（旧 trace）')));
    document.getElementById('detail-operation').textContent = source?.operation ?? '—';
    document.getElementById('detail-source-location').textContent = source ? `${source.file}:${source.line}` : '—';
-   for (const [id,value] of [['detail-name',s.display_label||displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',groupFor(s)],['detail-request',fmt(s.request_id??context.request_id)],['detail-partition',fmt(s.partition??context.partition)],['detail-fragment',fmt(s.fragment)],['detail-query',fmt(s.query_id??current?.runtime?.query_id??current?.trace?.query_id)],['detail-host-span',fmt(s.host_span_id??context.host_span_id)],['detail-event',runtime?fmt(s.id):'—'],['detail-related',runtime?fmt(s.related_event_id):(gpu?fmt(s.cause?.event_id):'—')],['detail-end-thread',runtime?fmt(s.end_thread):'—'],['detail-bytes',runtime?fmt(s.bytes):'—'],['detail-command',gpu?('CB#'+s.id):'—'],['detail-ops',gpu?(String(s.ops)+(s.ops===0?'（signal）':'')):'—'],['detail-callback',gpu?ns(s.callback_ns):'—'],['detail-callback-drain',runtime?ns(current.runtime.callback_drain_ns):'—'],['detail-cpu-schedule',gpu?ns(s.cpu_schedule_duration_ns):'—']])
+   for (const [id,value] of [['detail-name',s.display_label||displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',groupFor(s)],['detail-request',fmt(s.request_id??context.request_id)],['detail-partition',fmt(s.partition??context.partition)],['detail-fragment',fmt(s.fragment)],['detail-query',fmt(s.query_id??current?.runtime?.query_id??current?.trace?.query_id)],['detail-host-span',fmt(s.host_span_id??context.host_span_id)],['detail-event',runtime?fmt(s.id):'—'],['detail-related',runtime?fmt(s.related_event_id):(gpu?fmt(s.cause?.event_id):'—')],['detail-end-thread',runtime?fmt(s.end_thread):'—'],['detail-bytes',runtime?fmt(s.bytes):'—'],['detail-command',gpu?('CB#'+(s.command_id??s.id)):'—'],['detail-ops',gpu?(String(s.ops)+(s.ops===0?'（signal）':'')):'—'],['detail-callback',gpu?ns(s.callback_ns):'—'],['detail-callback-drain',runtime?ns(current.runtime.callback_drain_ns):'—'],['detail-cpu-schedule',gpu?(s.cpu_schedule_duration_ns==null?'不可用':ns(s.cpu_schedule_duration_ns)):'—']])
      document.getElementById(id).textContent = value;
-   const help = helpFor(s.name);
+   document.getElementById('detail-registered').textContent=gpu?ns(s.registered_ns):'—';
+   if(gpu&&s.callback_ns==null)document.getElementById('detail-callback').textContent='未采集';
+   if(gpu&&s.cpu_schedule_duration_ns==null)document.getElementById('detail-cpu-schedule').textContent='未采集';
+   const help = helpFor(currentLayer==='gpu'?'gpu_command_buffer':s.name);
    document.getElementById('help-summary').textContent = help?.summary ?? '尚无专门说明，请结合记录的函数和源码位置确认边界';
    document.getElementById('help-includes').textContent = help?.includes ?? '尚无专门说明；请依据记录的函数、主要调用和源码位置确认包含的工作，不根据区间名称猜测。';
    document.getElementById('help-meaning').textContent = help?.meaning ?? '尚无可验证的专门说明；父子区间存在嵌套时不能相加，也不要仅凭区间名称推断耗时含义。';
@@ -120,10 +131,11 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  }
  function resetDetail() {
    selected=null;
-   document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
-   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment','detail-query','detail-host-span','detail-event','detail-related','detail-end-thread','detail-event-detail','detail-bytes','detail-command','detail-ops','detail-callback','detail-callback-drain','detail-cpu-schedule'])document.getElementById(id).textContent='—';
+   document.getElementById('detail-thread-label').textContent = currentLayer==='gpu' ? 'GPU 轨道' : (trackMode.value === 'threads' ? '原始线程' : '执行角色');
+   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment','detail-query','detail-host-span','detail-event','detail-related','detail-end-thread','detail-event-detail','detail-bytes','detail-command','detail-ops','detail-dispatches','detail-registered','detail-callback','detail-callback-drain','detail-cpu-schedule'])document.getElementById(id).textContent='—';
    document.getElementById('detail-detail-label').hidden=true;document.getElementById('detail-event-detail').hidden=true;
    document.getElementById('detail-name').textContent='选择一个区间';document.getElementById('detail-name').removeAttribute('title');
+   document.getElementById('detail-start-label').textContent='起点';document.getElementById('detail-end-label').textContent='终点';
    document.getElementById('show-application').disabled=true;document.getElementById('show-application').hidden=currentLayer==='application';
    for(const id of ['help-summary','help-includes','help-meaning'])document.getElementById(id).textContent='—';
  }
@@ -170,7 +182,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    const runtimeEvents=runtime?.events||[];
    let spans=appSpans;
    if(currentLayer==='runtime')spans=runtimeEvents;
-   if(currentLayer==='gpu')spans=(runtime?.commands||[]).filter(c=>c.gpu_start_ns!=null&&c.gpu_end_ns!=null).map(c=>Object.assign({},c,{start_ns:c.gpu_start_ns,end_ns:c.gpu_end_ns,parent_id:null,thread:'GPU command buffer',request_id:c.cause?.context?.request_id??null,host_span_id:c.cause?.context?.host_span_id??null,partition:c.cause?.context?.partition??null,name:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),display_label:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),context:c.cause?.context||{}}));
+   if(currentLayer==='gpu')spans=(runtime?.commands||[]).filter(c=>c.gpu_start_ns!=null&&c.gpu_end_ns!=null).map((c,visualIndex)=>Object.assign({},c,{command_id:c.id,id:visualIndex,start_ns:c.gpu_start_ns,end_ns:c.gpu_end_ns,parent_id:null,thread:'GPU command buffer',request_id:c.cause?.context?.request_id??null,host_span_id:c.cause?.context?.host_span_id??null,partition:c.cause?.context?.partition??null,name:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),display_label:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),context:c.cause?.context||{}}));
    if(currentLayer==='gpu'&&runtime.commands.some(c=>c.gpu_start_ns==null||c.gpu_end_ns==null)){
      notice.hidden=false;notice.textContent=(notice.textContent?notice.textContent+'\n':'')+'有 command buffer 缺少 GPU timestamp 或未完成；缺失端点不绘制 GPU bar。';
    }
@@ -180,7 +192,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    if(!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:currentLayer==='runtime'?'运行时 trace 存在但没有采集到 event。':'Trace 存在但没有采集到 span。'}));updateZoom();return;}
    let origin,terminal;
    if(currentLayer==='gpu'){origin=Math.min(...spans.map(s=>s.start_ns));terminal=Math.max(...spans.map(s=>s.end_ns));document.getElementById('layer-legend').textContent='GPU command buffer 时间是独立相对坐标，未与 host 校准；command buffer wall 时间不是 shader busy 时间。';}
-   else {const all=[...appSpans,...runtimeEvents],points=all.flatMap(s=>[s.start_ns,s.end_ns].filter(v=>v!=null));origin=Math.min(...points);terminal=Math.max(...points);document.getElementById('layer-legend').textContent='应用与运行时共用同一个 query_host_ns extent；不是 GPU 时间。runtime queue 表示跨线程排队等待。此采集没有 GPU kernel 时间，GPU kernel：不可用。◆ 0 ns 区间；◇ 未结束区间。';}
+   else {const all=[...appSpans,...runtimeEvents],points=all.flatMap(s=>[s.start_ns,s.end_ns].filter(v=>v!=null));origin=Math.min(...points);terminal=Math.max(...points);document.getElementById('layer-legend').textContent='应用与运行时共用同一个 query_host_ns extent；不是 GPU 时间。queue 记录任务排队或跨 await 等待，按真实种类区分轨道。此采集没有 GPU kernel 时间，GPU kernel：不可用。◆ 0 ns 区间；◇ 未结束区间。';}
    const range=terminal-origin,duration=range||1;
    const threadOrder=[],threadSeen=new Set();for(const s of spans){const t=groupFor(s);if(!threadSeen.has(t)){threadSeen.add(t);threadOrder.push(t);}}
    const threadRank=new Map(threadOrder.map((thread,index)=>[thread,index]));
@@ -195,15 +207,15 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    for(const s of spans){const thread=groupFor(s),key=`${thread}\u0000${depth[s.id]}\u0000${laneFor[s.id]}`;if(!rowSeen.has(key)){rowSeen.add(key);rowKeys.push(key);}keyFor[s.id]=key;if(s.parent_id!=null)childIds.add(s.parent_id);}
    rowKeys.sort((a,b)=>{const[ta,da,la]=a.split('\u0000'),[tb,db,lb]=b.split('\u0000');return Number(da)-Number(db)||threadRank.get(ta)-threadRank.get(tb)||Number(la)-Number(lb);});
    const rowIndex=new Map(rowKeys.map((k,i)=>[k,i])),width=Math.max(700,Math.ceil(scroller.clientWidth-152));chart.style.width=`${width}px`;
-   const axis=document.createElement('div');axis.className='axis';const axisLabel=document.createElement('div');axisLabel.className='track-label';axisLabel.textContent='相对查询起点';axis.append(axisLabel);const axisArea=document.createElement('div');axisArea.className='axis-area';axis.append(axisArea);
-   for(let i=0;i<=4;i++){const tick=document.createElement('span');tick.className='tick';tick.style.left=`${i*25}%`;tick.textContent=`${(range*i/4/1e6).toFixed(3)} ms`;axisArea.append(tick);}chart.append(axis);
+   const axis=document.createElement('div');axis.className='axis';const axisLabel=document.createElement('div');axisLabel.className='track-label';axisLabel.textContent=currentLayer==='gpu'?'GPU 相对时间起点':'相对查询起点';axis.append(axisLabel);const axisArea=document.createElement('div');axisArea.className='axis-area';axis.append(axisArea);
+   for(let i=0;i<=4;i++){const tick=document.createElement('span');tick.className='tick';tick.style.left=`${i*25}%`;tick.textContent=`${((origin+range*i/4)/1e6).toFixed(3)} ms`;axisArea.append(tick);}chart.append(axis);
    for(let i=0;i<rowKeys.length;i++){const row=document.createElement('div');row.className='row';const[thread,dep,lane]=rowKeys[i].split('\u0000');const label=document.createElement('div');label.className='track-label';label.textContent=`${thread} · depth ${dep}${Number(lane)?` · lane ${Number(lane)+1}`:''}`;row.append(label);const area=document.createElement('div');area.className='bar-area';row.append(area);chart.append(row);}
    const hidden=visibleIds(spans),usedRows=new Set();
    for(const s of spans){
      if(hidden.has(s.id))continue;
      const rowNumber=rowIndex.get(keyFor[s.id]);usedRows.add(rowNumber);
      const bar=document.createElement('button');bar.type='button';bar.className=`bar ${s.end_ns==null?'open':(s.end_ns===s.start_ns?'zero':'ended')} ${childIds.has(s.id)?(collapsed.has(s.id)?'collapsed':'expanded'):''}`;
-     const help=helpFor(s.name);
+     const help=helpFor(currentLayer==='gpu'?'gpu_command_buffer':s.name);
      bar.dataset.spanId=String(s.id);bar.textContent=displayName(s.name);bar.title=`${s.name} · ${ns(s.start_ns)} → ${ns(s.end_ns)} · ${spanDuration(s)} · ${groupFor(s)}${s.source?` · ${s.source.function}`:''}${help?` · ${help.summary}`:''}`;
      bar.setAttribute('aria-label',`${displayName(s.name)}, ${spanDuration(s)}; Enter or Space to collapse or expand children`);
      if(childIds.has(s.id))bar.setAttribute('aria-expanded',String(!collapsed.has(s.id)));
@@ -228,9 +240,9 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  document.getElementById('zoom-out').addEventListener('click',()=>zoomBy(.8));
  document.addEventListener('keydown',e=>{if(e.target.matches('select,input,textarea')||document.getElementById('fit').disabled)return;if(e.key==='ArrowRight'){if(e.ctrlKey||e.metaKey)zoomBy(1.2);else scroller.scrollLeft+=80;}else if(e.key==='ArrowLeft'){if(e.ctrlKey||e.metaKey)zoomBy(.83);else scroller.scrollLeft-=80;}else if(e.key==='ArrowUp')zoomBy(1.2);else if(e.key==='ArrowDown')zoomBy(.83);});
  trackMode.addEventListener('change',()=>{
-   const selectedId=selected?.id, scrollLeft=scroller.scrollLeft, scrollTop=scroller.scrollTop;
+   const selectedId=selected?.command_id??selected?.id, scrollLeft=scroller.scrollLeft, scrollTop=scroller.scrollTop;
    render(true);
-   const span=activeItems[selectedId];
+   const span=activeItems.find(item=>(item.command_id??item.id)===selectedId);
    if(span)showDetail(span);
    scroller.scrollLeft=scrollLeft;scroller.scrollTop=scrollTop;
  });

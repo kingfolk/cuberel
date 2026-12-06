@@ -240,3 +240,12 @@ complete GPU execution, synchronization can include runtime/queue/scheduling wai
 and a read API duration is not pure copy time. Parent/child intervals overlap and
 must not be added. Descriptions should be checked against the captured build's
 source when interpreting old or custom traces.
+
+## Correlated runtime and Metal layers
+
+The optional [correlated diagnostic probe](correlated-observation.md) adds actual
+client/server queues, copies, kernel loading/encoding, synchronization and read
+work on the same query-host clock. The GPU layer shows real command-buffer timing
+on a separate, explicitly uncalibrated native axis, with actual dispatch links.
+Application-only captures remain supported; ordinary builds do not enable this
+probe. See the linked guide for reproducible isolated builds, bounds and limits.

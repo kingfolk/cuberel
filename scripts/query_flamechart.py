@@ -115,6 +115,7 @@ def validate_timeline(data):
         raise ValueError(f"samples must be an array with at most {MAX_SAMPLES} entries")
     ids = set()
     total_spans = 0
+    total_runtime_records = 0
     for index, raw in enumerate(samples):
         where = f"samples[{index}]"
         required_sample_keys = {"id", "phase", "mode", "wall_ns", "trace"}
@@ -255,7 +256,9 @@ def validate_timeline(data):
                     if not (parent_span["start_ns"] <= child_span["start_ns"] <= child_span["end_ns"] <= parent_span["end_ns"]):
                         raise ValueError(f"parent span {parent_id} must contain child span {child_id}")
         if "runtime" in sample:
-            _validate_runtime(sample["runtime"], trace, spans, where)
+            total_runtime_records += _validate_runtime(sample["runtime"], trace, spans, where)
+            if total_spans + total_runtime_records > MAX_TOTAL_SPANS:
+                raise ValueError(f"total application spans, runtime events, and commands exceed {MAX_TOTAL_SPANS}")
     default_id = data["metadata"].get("default_sample_id")
     if default_id is not None and default_id not in ids:
         raise ValueError("metadata.default_sample_id must identify a sample")
@@ -269,7 +272,7 @@ def _optional_uint(value, where):
 def _validate_runtime(runtime, trace, app_spans, where):
     """Validate the normalized runtime observation contract without coercion."""
     if runtime is None:
-        return
+        return 0
     rw = f"{where}.runtime"
     _obj(runtime, ("version", "sample", "query_id", "clock", "dropped", "active", "pending",
                   "callback_drain_ns", "native_clock", "events", "commands"), rw)
@@ -373,13 +376,25 @@ def _validate_runtime(runtime, trace, app_spans, where):
             raise ValueError(f"{ew}.parent_id must identify a synchronous scope event")
         if event["kind"] == "queue" and parent is not None:
             raise ValueError(f"{ew}.kind queue must have parent_id null")
+        if parent is not None:
+            parent_event = events[parent]
+            for field in ("query_id", "request_id", "host_span_id", "partition"):
+                if event[field] != parent_event[field]:
+                    raise ValueError(f"{ew}.{field} must match its synchronous parent")
+            if (parent_event["end_ns"] is not None and end is not None and
+                    (start < parent_event["start_ns"] or end > parent_event["end_ns"])):
+                raise ValueError(f"{ew} completed scope must fit within its parent interval")
 
+    command_ids = set()
+    dispatch_event_ids = set()
     for index, command in enumerate(commands):
         cw = f"{rw}.commands[{index}]"
         _obj(command, ("id", "ops", "cause", "dispatches", "registered_ns", "callback_ns", "completed",
                        "gpu_start_ns", "gpu_end_ns", "cpu_schedule_duration_ns"), cw)
-        if _uint(command["id"], f"{cw}.id") != index:
-            raise ValueError(f"{cw}.id must equal its zero-based index")
+        command_id = _uint(command["id"], f"{cw}.id")
+        if command_id in command_ids:
+            raise ValueError(f"{cw}.id must be unique")
+        command_ids.add(command_id)
         ops = _uint(command["ops"], f"{cw}.ops")
         cause = None if command["cause"] is None else link_ok(command["cause"], f"{cw}.cause")
         dispatches = command["dispatches"]
@@ -392,15 +407,29 @@ def _validate_runtime(runtime, trace, app_spans, where):
             event = events[event_id]
             if event["name"] != "metal_launch" or event["kind"] != "scope" or event["query_id"] != query_id:
                 raise ValueError(f"{cw}.dispatches[{dispatch_index}] must reference an actual metal_launch event in this query")
+            if event_id in dispatch_event_ids:
+                raise ValueError(f"{cw}.dispatches[{dispatch_index}] duplicates a dispatch event reference")
+            dispatch_event_ids.add(event_id)
         _uint(command["registered_ns"], f"{cw}.registered_ns")
-        _optional_uint(command["callback_ns"], f"{cw}.callback_ns")
+        callback = _optional_uint(command["callback_ns"], f"{cw}.callback_ns")
+        if callback is not None and callback < command["registered_ns"]:
+            raise ValueError(f"{cw}.callback_ns must not precede registered_ns")
         if type(command["completed"]) is not bool:
             raise ValueError(f"{cw}.completed must be boolean")
         gpu_start = _optional_uint(command["gpu_start_ns"], f"{cw}.gpu_start_ns")
         gpu_end = _optional_uint(command["gpu_end_ns"], f"{cw}.gpu_end_ns")
+        if (gpu_start is None) != (gpu_end is None):
+            raise ValueError(f"{cw}.gpu_start_ns and gpu_end_ns must be present together")
+        if gpu_start is not None and native is None:
+            raise ValueError(f"{cw} GPU timestamps require runtime.native_clock")
         if gpu_start is not None and gpu_end is not None and gpu_end < gpu_start:
             raise ValueError(f"{cw}.gpu_end_ns must not precede gpu_start_ns")
         _optional_uint(command["cpu_schedule_duration_ns"], f"{cw}.cpu_schedule_duration_ns")
+    if runtime['active'] != sum(e['end_ns'] is None for e in events):
+        raise ValueError(f"{rw}.active must match unfinished events")
+    if runtime['pending'] != sum(c['callback_ns'] is None for c in commands):
+        raise ValueError(f"{rw}.pending must match missing callbacks")
+    return len(events) + len(commands)
 
 
 def load_timeline(path):

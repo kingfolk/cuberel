@@ -44,23 +44,29 @@ def normalize(record, sample, sample_index, strict=True):
         raise ValueError('incomplete runtime journal: dropped, active or pending observations')
     if strict and any(sample['trace'][k] for k in ['dropped','open_spans','containment_violations']):
         raise ValueError('application trace is incomplete')
+    if not isinstance(record['events'],list) or not isinstance(record['commands'],list):
+        raise ValueError('runtime events and commands must be arrays')
     result=copy.deepcopy(record)
     absolute=[]
     for command in record['commands']:
+        if not isinstance(command,dict) or set(command)!={'id','ops','cause','dispatches','registered_ns','callback_ns','completed','gpu_start_ns','gpu_end_ns','cpu_schedule_start_ns','cpu_schedule_end_ns'}:
+            raise ValueError('unexpected native command fields')
         for field in ['gpu_start_ns','gpu_end_ns','cpu_schedule_start_ns','cpu_schedule_end_ns']:
             if command[field] is not None:integer(command[field],field,True)
         gs,ge=command['gpu_start_ns'],command['gpu_end_ns']
         if gs is not None and ge is not None:
             if ge<gs:raise ValueError('native GPU endpoints are reversed')
-            absolute.append(gs)
         elif strict:
             raise ValueError('completed Metal run has unavailable GPU endpoints')
+        absolute.extend(t for t in (gs,ge) if t is not None)
         if strict and (not command['completed'] or command['callback_ns'] is None):
             raise ValueError('native command did not complete')
     origin=min(absolute) if absolute else None
     result['native_clock']={'origin_ns':str(origin),'alignment':'unavailable'} if origin is not None else None
     dispatched=[]
     for command in result['commands']:
+        if command['gpu_start_ns'] is None or command['gpu_end_ns'] is None:
+            command['gpu_start_ns']=None;command['gpu_end_ns']=None
         command['gpu_start_ns']=None if command['gpu_start_ns'] is None or origin is None else command['gpu_start_ns']-origin
         command['gpu_end_ns']=None if command['gpu_end_ns'] is None or origin is None else command['gpu_end_ns']-origin
         cs,ce=command.pop('cpu_schedule_start_ns'),command.pop('cpu_schedule_end_ns')
@@ -145,7 +151,8 @@ def main():
     parser.add_argument('--summary',type=Path,required=True);parser.add_argument('--allow-partial',action='store_true')
     args=parser.parse_args()
     if args.out.exists() or args.summary.exists():parser.error('output paths must not already exist')
-    records=[json.loads(line,object_pairs_hook=viewer._unique_json_object) for line in args.runtime_jsonl.read_text().splitlines()]
+    if args.runtime_jsonl.stat().st_size>viewer.MAX_FILE_BYTES:parser.error('raw runtime journal exceeds input budget; split by process')
+    records=[json.loads(line,object_pairs_hook=viewer._unique_json_object,parse_constant=lambda v: (_ for _ in ()).throw(ValueError(f'invalid number: {v}'))) for line in args.runtime_jsonl.read_text().splitlines()]
     result,summary=attach(viewer.load_timeline(args.application),records,not args.allow_partial)
     with args.out.open('x') as f:json.dump(result,f,ensure_ascii=False)
     with args.summary.open('x') as f:json.dump(summary,f,indent=2,ensure_ascii=False)
