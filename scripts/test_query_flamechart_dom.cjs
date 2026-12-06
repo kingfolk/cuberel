@@ -1,0 +1,145 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { JSDOM, VirtualConsole } = require("jsdom");
+
+function page(path) {
+  const errors = [];
+  const dom = new JSDOM(fs.readFileSync(path, "utf8"), {
+    runScripts: "dangerously", pretendToBeVisual: true,
+    virtualConsole: new VirtualConsole().on("jsdomError", error => errors.push(error.message)),
+  });
+  assert.deepEqual(errors, [], `script errors in ${path}`);
+  return {dom, document: dom.window.document};
+}
+
+function key(el, window, keyName) {
+  el.dispatchEvent(new window.KeyboardEvent("keydown", {key:keyName, bubbles:true, cancelable:true}));
+}
+
+function checkNormal(path) {
+  const {dom, document} = page(path);
+  assert.equal(document.getElementById("sample").value, "warm-1", "nearest-rank warm on p50 selected");
+  assert.equal(document.querySelectorAll(".bar").length, 8);
+  const root=document.querySelector('[data-span-id="0"]');
+  assert.equal(root.textContent, "完整查询：准备＋执行");
+  assert.ok(root.classList.contains("expanded"));
+  assert.equal(root.getAttribute("aria-expanded"),"true");
+  assert.ok(document.getElementById("selection-rule").textContent.includes("nearest-rank p50"));
+  assert.ok(document.getElementById("context").textContent.includes('"backend": "metal"'));
+  assert.ok([...document.querySelectorAll(".tick")].some(x=>x.textContent==="200.000 ms"),"real relative ms axis ticks");
+  const sibA=document.querySelector('[data-span-id="5"]'),sibB=document.querySelector('[data-span-id="6"]');
+  assert.notEqual(sibA.parentElement.parentElement,sibB.parentElement.parentElement,"overlapping same-thread siblings occupy separate lanes");
+  assert.equal(sibA.style.width,"31.25%");
+  assert.equal(sibB.style.width,"25%");
+  assert.equal(document.querySelector('[data-span-id="5"]').textContent,"编码 NULL");
+  assert.equal(document.querySelector('[data-span-id="6"]').textContent,"展开 NULL");
+  assert.equal(document.querySelector('[data-span-id="4"]').textContent,"runtime 上传 API（host）");
+  assert.ok(document.querySelector('[data-span-id="4"]').title.includes("profile_runtime_upload_ns"));
+  const zero=document.querySelector('[data-span-id="7"]');
+  assert.ok(zero.classList.contains("zero"));
+  assert.equal(zero.style.width,"","zero-duration span gets no duration width");
+  key(root,dom.window,"Enter");
+  assert.equal(document.querySelectorAll(".bar").length,1,"root collapse hides all children");
+  assert.equal(document.querySelectorAll(".row").length,1,"empty rows are removed after collapse");
+  assert.equal(document.activeElement.dataset.spanId,"0","focus stays on the toggled span");
+  assert.equal(document.activeElement.getAttribute("aria-expanded"),"false");
+  const collapsed=document.querySelector('[data-span-id="0"]');
+  key(collapsed,dom.window," ");
+  assert.equal(document.querySelectorAll(".bar").length,8,"space expands the tree");
+  const prep=document.querySelector('[data-span-id="1"]'); prep.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(document.getElementById("detail-name").textContent,"准备");
+  assert.match(document.getElementById("detail-duration").textContent,/80,000,000 ns/);
+  assert.equal(document.getElementById("detail-request").textContent,"—");
+  assert.equal(document.getElementById("detail-fragment").textContent,"prepare");
+  assert.ok([...document.querySelectorAll('.row .track-label')].some(x=>x.textContent.includes("async")));
+  assert.ok([...document.querySelectorAll('.track-label')].some(x=>x.textContent.includes("ThreadId(42)")));
+  const before=Number.parseFloat(document.getElementById("chart").style.width);
+  document.getElementById("zoom-in").click();
+  assert.ok(Number.parseFloat(document.getElementById("chart").style.width)>before);
+  key(document,dom.window,"ArrowLeft");
+  document.getElementById("fit").click();
+  assert.equal(document.getElementById("zoom-label").textContent,"适配");
+  const selector=document.getElementById("sample"); selector.value="trace-off"; selector.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
+  assert.match(document.querySelector(".empty").textContent,/关闭了 trace/);
+  assert.match(document.getElementById("notice").textContent,/不能从中推断/);
+  assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
+  assert.equal(document.getElementById("detail-request").textContent,"—");
+  assert.equal(document.getElementById("fit").disabled,true);
+  selector.value="empty"; selector.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
+  assert.match(document.querySelector(".empty").textContent,/没有采集到 span/);
+  assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
+  assert.equal(document.getElementById("zoom-in").disabled,true);
+  assert.match(document.querySelector(".legend").textContent,/不是 GPU 时间/);
+  dom.window.close();
+}
+
+function checkWarnings(path) {
+  const {dom,document}=page(path);
+  assert.match(document.getElementById("notice").textContent,/已丢弃 1 个 span/);
+  assert.match(document.getElementById("notice").textContent,/仍未结束/);
+  assert.match(document.getElementById("notice").textContent,/parent ended before child; cancellation\/early close/);
+  assert.equal(document.querySelector('[data-span-id="4"]').title.includes("未结束"),true);
+  const selector=document.getElementById("sample"); selector.value="off"; selector.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
+  assert.match(document.querySelector(".empty").textContent,/关闭了 trace/);
+  dom.window.close();
+}
+
+function checkReal(path) {
+  const {dom,document}=page(path);
+  const data=JSON.parse(document.getElementById("timeline").textContent);
+  const expected=data.metadata.default_sample_id;
+  if(expected) assert.equal(document.getElementById("sample").value,expected,"metadata default sample is selected");
+  const sample=data.samples.find(s=>s.id===document.getElementById("sample").value);
+  assert(sample && sample.trace && sample.trace.spans.length,"real on sample selected");
+  const spans=sample.trace.spans,bars=[...document.querySelectorAll(".bar")];
+  assert.equal(bars.length,spans.length,"every real span is drawn");
+  const origin=Math.min(...spans.map(s=>s.start_ns));
+  const terminal=Math.max(...spans.map(s=>s.end_ns??s.start_ns));
+  const range=terminal-origin||1;
+  const depth=new Array(spans.length).fill(0);
+  for(const s of spans)if(s.parent_id!=null)depth[s.id]=depth[s.parent_id]+1;
+  for(const span of spans){
+    const bar=document.querySelector(`[data-span-id="${span.id}"]`);
+    assert(bar,`span ${span.id} present`);
+    const left=Number.parseFloat(bar.style.left);
+    assert.ok(Math.abs(left-(span.start_ns-origin)/range*100)<1e-4,`span ${span.id} true horizontal position`);
+    if(span.end_ns!=null&&span.end_ns>span.start_ns){
+      const width=Number.parseFloat(bar.style.width);
+      assert.ok(Math.abs(width-(span.end_ns-span.start_ns)/range*100)<1e-4,`span ${span.id} true duration width`);
+    }else assert.ok(bar.classList.contains(span.end_ns==null?"open":"zero"));
+  }
+  for(let i=0;i<spans.length;i++)for(let j=i+1;j<spans.length;j++){
+    const a=spans[i],b=spans[j];
+    if(a.thread!==b.thread||depth[a.id]!==depth[b.id])continue;
+    const aEnd=a.end_ns??Number.POSITIVE_INFINITY,bEnd=b.end_ns??Number.POSITIVE_INFINITY;
+    if(Math.max(a.start_ns,b.start_ns)<Math.min(aEnd,bEnd)){
+      assert.notEqual(document.querySelector(`[data-span-id="${a.id}"]`).parentElement.parentElement,
+                      document.querySelector(`[data-span-id="${b.id}"]`).parentElement.parentElement,
+                      `overlapping spans ${a.id} and ${b.id} get separate lanes`);
+    }
+  }
+  const root=document.querySelector('[data-span-id="0"]');
+  root.click();
+  assert.equal(document.querySelectorAll(".bar").length,1,"real root collapse hides descendants");
+  assert.equal(document.querySelectorAll(".row").length,1,"real collapse prunes empty tracks");
+  assert.equal(document.activeElement.dataset.spanId,"0");
+  root.focus();key(root,dom.window,"Enter");
+  assert.equal(document.querySelectorAll(".bar").length,spans.length,"real tree expands");
+  const nonAsync=spans.find(s=>s.thread!=="async");
+  if(nonAsync)assert.ok([...document.querySelectorAll(".row .track-label")].some(e=>e.textContent.includes(nonAsync.thread)));
+  dom.window.close();
+}
+
+const args=process.argv.slice(2);
+if(args[0]==="--real"){
+  assert(args.length>1,"expected at least one real rendered timeline");
+  for(const path of args.slice(1))checkReal(path);
+}else{
+  const [normal,partial,...realPaths]=args;
+  assert(normal && partial,"expected generated normal and partial HTML paths");
+  checkNormal(normal);checkWarnings(partial);
+  for(const path of realPaths)checkReal(path);
+}
+console.log("DOM query flamechart checks passed");

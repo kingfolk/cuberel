@@ -38,6 +38,7 @@ pub(crate) struct Engine {
     pub(crate) batch_policy: Option<super::BatchPolicy>,
     pub(crate) profiling_mode: super::ProfilingMode,
     pub(crate) stage_graph_limit: usize,
+    pub(crate) trace: Option<crate::trace::TraceContext>,
     pub(crate) executor: Executor,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
@@ -52,6 +53,7 @@ impl Engine {
             batch_policy: None,
             profiling_mode: super::ProfilingMode::Off,
             stage_graph_limit: 0,
+            trace: None,
             executor,
             gate: resources.gate(),
             resources,
@@ -88,6 +90,13 @@ impl Engine {
             + Send
             + 'static,
     {
+        let request = self.trace.as_ref().map(|context| {
+            context.request(
+                observation.as_ref().map(|o| o.partition),
+                observation.as_ref().map(|o| o.fragment.as_str()),
+            )
+        });
+        let request_context = request.as_ref().map(|span| span.context());
         if let Some(o) = &observation {
             o.workspace(scratch);
         }
@@ -103,6 +112,7 @@ impl Engine {
                 .map_err(|e| failure(DataFusionError::External(Box::new(e))))?;
         }
         let mut lease = self.resources.request(&batch, scratch).map_err(failure)?;
+        let queue_trace = request_context.as_ref().map(|c| c.span("设备准入排队"));
         let queue_timer = observation.as_ref().map(|o| o.queue.timer());
         let permit = self
             .gate
@@ -112,9 +122,15 @@ impl Engine {
             .map_err(execution)
             .map_err(failure)?;
         drop(queue_timer);
+        drop(queue_trace);
         let engine = self.clone();
         let worker_observation = observation.clone();
         tokio::task::spawn_blocking(move || {
+            let _request = request; // worker retains request lineage after caller cancellation
+            let worker_trace = request_context
+                .as_ref()
+                .map(|c| c.thread_span("阻塞执行工作线程"));
+            let _trace_entered = worker_trace.as_ref().map(|s| s.context().enter());
             let _permit = permit;
             let outcome = (|| {
                 engine.resources.ensure_healthy()?;
@@ -131,6 +147,7 @@ impl Engine {
                 if result.is_err() {
                     // Retain admission/reservations until submitted backend work is
                     // drained, including errors/panics during upload or submission.
+                    let _drain_trace = crate::trace::scoped("错误路径排空");
                     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         cubecl::future::block_on(engine.executor.client.sync())
                     }));
@@ -167,6 +184,7 @@ impl fmt::Debug for Engine {
             .field("cube_size", &self.executor.cube_size())
             .field("budget", &self.executor.budget())
             .field("shared_resources", &self.resources)
+            .field("host_timeline", &self.trace.is_some())
             .finish()
     }
 }
@@ -220,7 +238,7 @@ impl DisplayAs for CubeExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, stage_graph_capture_limit={}",
+            "CubeExec: filter={}, filters={}, outputs={}, nodes={}, boundary=[{}], semantic_profile=df55-i32-v1, max_in_flight=1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
             self.fragment.filter_count != 0,
             self.fragment.filter_count,
             self.schema().fields().len(),
@@ -235,7 +253,8 @@ impl DisplayAs for CubeExec {
             self.engine.executor.input_upload_mode(),
             self.engine.executor.input_validity_mode(),
             self.engine.profiling_mode,
-            self.engine.stage_graph_limit
+            self.engine.stage_graph_limit,
+            self.engine.trace.is_some()
         )
     }
 }
@@ -304,6 +323,7 @@ impl ExecutionPlan for CubeExec {
             partition,
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
+            &self.id,
         );
         let state = StreamState {
             input: stream,
@@ -507,7 +527,11 @@ mod tests {
             max_requests: 1,
             ..SharedLimits::default()
         });
-        let engine = Arc::new(Engine::with_resources(executor, resources.clone()));
+        let trace = crate::trace::QueryTrace::new(512);
+        let root = trace.context().span("cancellation and drain");
+        let mut engine = Engine::with_resources(executor, resources.clone());
+        engine.trace = Some(root.context());
+        let engine = Arc::new(engine);
         let batch = RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)])),
             vec![Arc::new(Int32Array::from(vec![1]))],
@@ -536,6 +560,11 @@ mod tests {
         started_rx.await.unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        let partial = trace.snapshot();
+        assert!(
+            partial["open_spans"].as_u64().unwrap() >= 3,
+            "query/request/worker stay open after caller abort: {partial}"
+        );
         assert_eq!(resources.snapshot().active_requests, 1);
         assert_eq!(resources.snapshot().device_bytes, 64);
         assert!(
@@ -623,6 +652,12 @@ mod tests {
         );
         assert!(!ran.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(resources.snapshot().active_requests, 0);
+        drop(root);
+        trace.seal();
+        let completed = trace.snapshot();
+        assert_eq!(completed["open_spans"], 0);
+        assert_eq!(completed["dropped"], 0);
+        assert_eq!(completed["containment_violations"], 0);
     }
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]

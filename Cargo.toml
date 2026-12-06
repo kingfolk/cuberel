@@ -57,3 +57,7 @@ required-features = ["datafusion"]
 [[example]]
 name = "execution_snapshot"
 required-features = ["datafusion"]
+
+[[example]]
+name = "query_timeline"
+required-features = ["datafusion"]
