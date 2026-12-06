@@ -675,7 +675,28 @@ async fn diagnostics(executor: Executor) {
         assert_eq!(snapshot["containment_violations"], 0);
         assert_eq!(snapshot["dropped"], 0);
         if enabled {
-            assert!(snapshot["spans"].as_array().unwrap().len() > 5);
+            let spans = snapshot["spans"].as_array().unwrap();
+            assert!(spans.len() > 5);
+            let prepare = spans
+                .iter()
+                .find(|s| s["name"] == "窗口批次准备")
+                .expect("window preparation source");
+            assert_eq!(prepare["source"]["file"], "src/datafusion/global/window.rs");
+            assert!(
+                prepare["source"]["function"]
+                    .as_str()
+                    .unwrap()
+                    .contains("submit_window_batch")
+            );
+            assert!(prepare["source"]["line"].as_u64().unwrap() > 0);
+            let merge = spans
+                .iter()
+                .find(|s| s["name"] == "主机窗口全局聚合合并")
+                .expect("window merge source");
+            assert_eq!(
+                merge["source"]["operation"],
+                "cuberel::datafusion::global::merge"
+            );
         }
         assert_eq!(resources.snapshot().active_requests, 0);
         assert_eq!(resources.snapshot().host_bytes, 0);
