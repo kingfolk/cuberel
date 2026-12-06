@@ -126,5 +126,22 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("median paired", screen.format_table(s))
 
 
+class CaseSelectionTest(unittest.TestCase):
+    def tearDown(self):
+        screen.select_case("scale8m")
+
+    def test_selects_aggregate_fixture_into_job_argv(self):
+        case = screen.select_case("batch64k")
+        self.assertEqual((case["rows"], case["batch_sizes"]), (1048576, [65536]))
+        job = screen.job_spec("x", "/bin/echo")
+        self.assertEqual(job["case"][1], 1048576)
+        self.assertEqual(job["batch_size"], 65536)
+
+    def test_rejects_projection_and_unknown_fixtures(self):
+        for case in ("project-output", "missing"):
+            with self.assertRaises(ValueError):
+                screen.select_case(case)
+
+
 if __name__ == "__main__":
     unittest.main()

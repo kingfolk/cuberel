@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded A/B screening runner: parent vs candidate, scale8m Windowed, profiling off."""
+"""Bounded A/B screening runner: parent vs candidate, one aggregate F6 fixture, Windowed, profiling off."""
 import argparse
 import csv
 import datetime as dt
@@ -19,6 +19,20 @@ acceptance = run.acceptance
 CASE = run.CASE
 VARIANTS = ("parent", "candidate")
 COUNTER_COLUMNS = ("launches", "readback_calls", "allocation_calls", "peak_host_bytes")
+
+
+MANIFEST = HERE.parents[1] / "benchmarks" / "sql-f6.json"
+
+
+def select_case(case_id):
+    """Use one aggregate fixture from the frozen F6 manifest (default scale8m)."""
+    global CASE
+    cases = {c["id"]: c for c in json.loads(MANIFEST.read_text())["cases"]}
+    case = cases.get(case_id)
+    if case is None or case["workload"] != "aggregate" or len(case["batch_sizes"]) != 1:
+        raise ValueError(f"unsupported screening case: {case_id}")
+    run.CASE = CASE = case
+    return case
 
 
 def job_spec(label, binary):
@@ -140,7 +154,12 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true", help="execute exactly the printed sequential plan")
     parser.add_argument("--processes", type=int, default=3)
     parser.add_argument("--warm", type=int, default=10)
+    parser.add_argument("--case", default="scale8m", help="aggregate fixture id from benchmarks/sql-f6.json")
     args = parser.parse_args(argv)
+    try:
+        select_case(args.case)
+    except ValueError as error:
+        parser.error(str(error))
     try:
         out, jobs, plan = prepare(args, os.environ)
     except (OSError, ValueError) as error:

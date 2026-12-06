@@ -1,0 +1,5 @@
+{
+  "parent": {"sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e", "source": "F6 frozen executable (116d17f; product files identical to 1b50bb1)"},
+  "r1a": {"sha256": "11df278b04054a4192171ce5c265c73ce2ebd4e0955aebd0573e5f09a2e40056", "source": "54f4880 feat/window-upload-before-launch", "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"},
+  "r2a": {"sha256": "2ab9a62e5de0096b1cead00aab39162d8244d89f3061d88402390b0bea4d5263", "source": "b436963 feat/arrow-shared-value-upload (stacked on 54f4880)", "build": "CARGO_TARGET_DIR=/private/tmp/cuberel-r2a-target cargo build --release --all-features --locked --offline --example sql_acceptance"}
+}
