@@ -40,7 +40,8 @@ pub(crate) struct Observation {
     output_capacity: Gauge,
     input_batch_rows: Gauge,
     set: ExecutionPlanMetricsSet,
-    partition: usize,
+    pub(crate) partition: usize,
+    pub(crate) fragment: String,
     fallback: Mutex<BTreeMap<&'static str, Count>>,
 }
 impl Observation {
@@ -50,12 +51,15 @@ impl Observation {
         partition: usize,
         profiling_mode: super::ProfilingMode,
         stage_graph_limit: usize,
+        fragment: &str,
     ) -> Arc<Self> {
         cache
             .lock()
             .unwrap()
             .entry(partition)
-            .or_insert_with(|| Self::new(set, partition, profiling_mode, stage_graph_limit))
+            .or_insert_with(|| {
+                Self::new(set, partition, profiling_mode, stage_graph_limit, fragment)
+            })
             .clone()
     }
     pub(crate) fn new(
@@ -63,6 +67,7 @@ impl Observation {
         partition: usize,
         profiling_mode: super::ProfilingMode,
         stage_graph_limit: usize,
+        fragment: &str,
     ) -> Arc<Self> {
         let names = [
             "input_rows",
@@ -134,6 +139,7 @@ impl Observation {
             input_batch_rows: MetricBuilder::new(set).gauge("max_input_batch_rows", partition),
             set: set.clone(),
             partition,
+            fragment: fragment.into(),
             fallback: Mutex::new(BTreeMap::new()),
         })
     }
@@ -360,7 +366,7 @@ mod tests {
     #[tokio::test]
     async fn pending_drop_and_terminal_error_are_observed_once() {
         let set = ExecutionPlanMetricsSet::new();
-        let o = Observation::new(&set, 0, super::super::ProfilingMode::Off, 0);
+        let o = Observation::new(&set, 0, super::super::ProfilingMode::Off, 0, "test");
         let mut stream = o.stream(Box::pin(RecordBatchStreamAdapter::new(
             Arc::new(arrow_schema::Schema::empty()),
             futures::stream::pending(),
@@ -370,7 +376,7 @@ mod tests {
         drop(stream);
         assert_eq!(o.counts["streams_canceled"].value(), 1);
         assert_eq!(o.active.value(), 0);
-        let o = Observation::new(&set, 1, super::super::ProfilingMode::Off, 0);
+        let o = Observation::new(&set, 1, super::super::ProfilingMode::Off, 0, "test");
         let mut stream = o.stream(Box::pin(RecordBatchStreamAdapter::new(
             Arc::new(arrow_schema::Schema::empty()),
             futures::stream::once(async { Err(DataFusionError::Execution("safe failure".into())) }),

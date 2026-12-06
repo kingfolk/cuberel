@@ -107,25 +107,35 @@ impl Drop for Scope {
     }
 }
 pub(crate) struct Span {
-    state: Rc<State>,
+    state: Option<Rc<State>>,
     metric: Metric,
-    start: Instant,
+    start: Option<Instant>,
+    #[cfg(feature = "datafusion")]
+    _trace: Option<crate::trace::LocalSpan>,
 }
 impl Drop for Span {
     fn drop(&mut self) {
-        self.state.add(
-            self.metric,
-            self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-        );
+        if let (Some(state), Some(start)) = (&self.state, self.start) {
+            state.add(
+                self.metric,
+                start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
+        }
     }
 }
 pub(crate) fn span(metric: Metric) -> Option<Span> {
-    CURRENT.with(|c| {
-        c.borrow().as_ref().map(|state| Span {
-            state: state.clone(),
-            metric,
-            start: Instant::now(),
-        })
+    let state = CURRENT.with(|c| c.borrow().clone());
+    #[cfg(feature = "datafusion")]
+    let trace = crate::trace::scoped(NAMES[metric as usize]);
+    let active = state.is_some();
+    #[cfg(feature = "datafusion")]
+    let active = active || trace.is_some();
+    active.then(|| Span {
+        start: state.as_ref().map(|_| Instant::now()),
+        state,
+        metric,
+        #[cfg(feature = "datafusion")]
+        _trace: trace,
     })
 }
 pub(crate) fn add(metric: Metric, value: u64) {

@@ -1,6 +1,6 @@
 # SQL execution visualization
 
-Updated 2026-12-05: reusable library export, stage inspection and bounded long-graph navigation.
+Updated 2026-12-06: independent [query host flamechart](query-flamechart.md) adds real timestamp capture; existing graph format remains unchanged.
 
 Evaluated 2026-12-01, initially at Cuberel `96e7f9e`; integrated and revalidated
 on the subsequently merged main `f854efb` (PRs #58–#61),
@@ -204,10 +204,9 @@ are excluded. The v1 JSON format remains compatible with earlier snapshots.
   placement report for eligibility/rejection reasoning.
 
 Future work should start with stable fragment/program IDs through lowering,
-then capture optional pass snapshots and read-only source links. A genuine
-execution timeline needs bounded event timestamps and a documented common clock;
-per-kernel GPU timing must be supported and measured by the backend. Those
-features need separate correctness, concurrency and perturbation validation.
+then capture optional pass snapshots and read-only source links. The optional [query host flamechart](query-flamechart.md) now captures bounded
+event timestamps on a common monotonic host clock. Per-kernel GPU timing still
+requires backend support, correlation and separate validation.
 
 ## Validation
 
