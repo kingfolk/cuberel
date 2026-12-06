@@ -106,7 +106,9 @@ PROJECT_BUDGET = {
 def _check_expected(row, expected, label):
     internal = {"n", "payload", "partial_per_batch"}
     for field, value in expected.items():
-        if field in internal:
+        # Profiling Off correctly leaves optional scopes blank. Host graph and
+        # byte metrics are checked independently by _check_profile below.
+        if field in internal or field.startswith("profile_"):
             continue
         if _integer(row, field, label) != value:
             raise RuntimeError(f"{label} {field} differs from frozen contract: "

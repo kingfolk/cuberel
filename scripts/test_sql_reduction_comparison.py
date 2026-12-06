@@ -54,7 +54,18 @@ class SqlReductionComparisonTests(unittest.TestCase):
                 else:
                     row.update(profile_value_encode_bytes="786432", profile_validity_expand_bytes="0",
                                profile_validity_expand_ns="0", profile_validity_encode_bytes="16384")
+            else:
+                for field in acceptance.PROFILE_COLUMNS:
+                    row[field] = ""
         return result
+
+    def test_off_profile_fields_are_unavailable_not_measured_zero(self):
+        rows = self._rows()
+        self.assertEqual(rows["baseline-off"][0]["profile_graph_aggregate_partial"], "")
+        reduction.validate_workloads(rows, self._case(), "multirow", True)
+        del rows["candidate-host"][0]["profile_graph_aggregate_partial"]
+        with self.assertRaisesRegex(RuntimeError, "missing/noninteger profile_graph_aggregate_partial"):
+            reduction.validate_workloads(rows, self._case(), "multirow", True)
 
     def test_literal_primary_multirow_budget(self):
         expected = {"payload": 8650752, "allocation_bytes": 8700000,
