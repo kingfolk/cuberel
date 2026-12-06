@@ -156,7 +156,7 @@ impl<'a> ArrowBatch<'a> {
                 let validity = (mode == crate::InputValidityMode::Dense && array.null_count() != 0)
                     .then(|| {
                         let _profile =
-                            crate::profiling::span(crate::profiling::Metric::ValidityExpandNs);
+                            crate::profiling::scope!(crate::profiling::Metric::ValidityExpandNs);
                         crate::profiling::add(
                             crate::profiling::Metric::ValidityExpandBytes,
                             row_count as u64 * 4,
@@ -302,7 +302,7 @@ impl DeviceProjection {
 }
 
 fn aggregate_record_batch(results: Vec<AggregateResult>) -> Result<RecordBatch, ArrowAdapterError> {
-    let _profile = crate::profiling::span(crate::profiling::Metric::ArrowExportNs);
+    let _profile = crate::profiling::scope!(crate::profiling::Metric::ArrowExportNs);
     let mut fields = Vec::with_capacity(results.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(results.len());
     for result in results {
@@ -335,7 +335,7 @@ fn aggregate_record_batch(results: Vec<AggregateResult>) -> Result<RecordBatch, 
         .map_err(ArrowAdapterError::Output)
 }
 fn projection_record_batch(columns: Vec<SelectedColumn>) -> Result<RecordBatch, ArrowAdapterError> {
-    let _profile = crate::profiling::span(crate::profiling::Metric::ArrowExportNs);
+    let _profile = crate::profiling::scope!(crate::profiling::Metric::ArrowExportNs);
     let mut fields = Vec::with_capacity(columns.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(columns.len());
     for column in columns {
