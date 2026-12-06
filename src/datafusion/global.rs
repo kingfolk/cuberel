@@ -567,7 +567,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, profiling={:?}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -578,6 +578,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.aggregate_readback_mode(),
             self.engine.executor.input_upload_mode(),
             self.engine.executor.input_validity_mode(),
+            self.engine.executor.aggregate_reduction_mode(),
             self.engine.profiling_mode
         )
     }
@@ -796,13 +797,19 @@ mod tests {
                 crate::InputValidityMode::Dense,
                 crate::InputValidityMode::Compact,
             ] {
-                waiting_cancel_mode(
-                    executor
-                        .clone()
-                        .with_input_upload_mode(mode)
-                        .with_input_validity_mode(validity),
-                )
-                .await;
+                for reduction in [
+                    crate::AggregateReductionMode::Pairwise,
+                    crate::AggregateReductionMode::MultiRow,
+                ] {
+                    waiting_cancel_mode(
+                        executor
+                            .clone()
+                            .with_input_upload_mode(mode)
+                            .with_input_validity_mode(validity)
+                            .with_aggregate_reduction_mode(reduction),
+                    )
+                    .await;
+                }
             }
         }
     }

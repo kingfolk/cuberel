@@ -1,6 +1,8 @@
 //! CLI-only logical adapter budget configuration.
 use super::support::Result;
-use cuberel::{InputUploadMode, InputValidityMode, datafusion::ProfilingMode};
+use cuberel::{
+    AggregateReductionMode, InputUploadMode, InputValidityMode, datafusion::ProfilingMode,
+};
 
 /// Explicit logical adapter caps for a measurement; upstream/driver memory is excluded.
 pub fn shared_limits(args: &[String]) -> Result<cuberel::datafusion::SharedLimits> {
@@ -22,6 +24,11 @@ pub fn input_validity_mode(args: &[String]) -> Result<InputValidityMode> {
     Ok(parse_measurement_flags(args)?.3)
 }
 
+/// Parse the optional aggregate reduction mode, defaulting to pairwise.
+pub fn aggregate_reduction_mode(args: &[String]) -> Result<AggregateReductionMode> {
+    Ok(parse_measurement_flags(args)?.4)
+}
+
 fn parse_measurement_flags(
     args: &[String],
 ) -> Result<(
@@ -29,6 +36,7 @@ fn parse_measurement_flags(
     ProfilingMode,
     InputUploadMode,
     InputValidityMode,
+    AggregateReductionMode,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -36,6 +44,7 @@ fn parse_measurement_flags(
     let mut profiling = None;
     let mut input_upload = None;
     let mut input_validity = None;
+    let mut aggregate_reduction = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -89,6 +98,21 @@ fn parse_measurement_flags(
                     }
                 });
             }
+            "--aggregate-reduction" => {
+                if aggregate_reduction.is_some() {
+                    return Err("duplicate measurement flag: --aggregate-reduction".into());
+                }
+                aggregate_reduction = Some(match value.as_str() {
+                    "pairwise" => AggregateReductionMode::Pairwise,
+                    "multirow" => AggregateReductionMode::MultiRow,
+                    _ => {
+                        return Err(format!(
+                            "aggregate-reduction must be pairwise or multirow, got {value}"
+                        )
+                        .into());
+                    }
+                });
+            }
             "--profiling" => {
                 if profiling.is_some() {
                     return Err("duplicate measurement flag: --profiling".into());
@@ -113,5 +137,6 @@ fn parse_measurement_flags(
         profiling.unwrap_or(ProfilingMode::Off),
         input_upload.unwrap_or(InputUploadMode::Separate),
         input_validity.unwrap_or(InputValidityMode::Dense),
+        aggregate_reduction.unwrap_or(AggregateReductionMode::Pairwise),
     ))
 }

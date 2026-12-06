@@ -34,6 +34,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "integer.rs"]
+mod integer;
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Spec {
     kind: ReductionKind,
@@ -50,6 +53,7 @@ pub(crate) struct FusedPlan {
     predicate_error: bool,
     argument_error: bool,
     reduction: ReductionPlan,
+    multirow: Option<integer::StateShape>,
 }
 impl FusedPlan {
     pub(crate) fn prepare(
@@ -141,6 +145,33 @@ impl FusedPlan {
             words,
         )
         .map_err(|_| "fused shared memory or reduction limits exceeded")?;
+        let multirow = if executor.aggregate_reduction == crate::AggregateReductionMode::MultiRow
+            && specs.iter().all(|s| {
+                !matches!(
+                    s.kind,
+                    ReductionKind::MinF32 | ReductionKind::MaxF32 | ReductionKind::SumF32
+                )
+            }) {
+            let shape = integer::StateShape::new(&specs);
+            (shape.words * 2 < hw.max_bindings as usize
+                && (executor.cube_size() as usize * shape.words * 4) <= hw.max_shared_memory_size)
+                .then_some(shape)
+        } else {
+            None
+        };
+        let reduction = if let Some(shape) = &multirow {
+            ReductionPlan::with_rows_per_lane(
+                &executor.client,
+                batch.row_count(),
+                (executor.cube_size(), integer::ROWS_PER_LANE),
+                1,
+                shape.words as u64,
+                shape.words,
+            )
+            .map_err(|_| "multi-row reduction limits exceeded")?
+        } else {
+            reduction
+        };
         Ok(Self {
             layout,
             union,
@@ -152,13 +183,19 @@ impl FusedPlan {
             predicate_error,
             argument_error,
             reduction,
+            multirow,
         })
     }
     pub(crate) fn launches(&self) -> (usize, usize) {
         let levels = self.reduction.levels.len();
         (
             usize::from(levels != 0),
-            levels.saturating_sub(1) * self.specs.len(),
+            levels.saturating_sub(1)
+                * if self.multirow.is_some() {
+                    1
+                } else {
+                    self.specs.len()
+                },
         )
     }
     pub(crate) fn account(
@@ -179,6 +216,9 @@ impl FusedPlan {
         aggregates: &[(&str, Aggregate)],
         parameters: &Parameters,
     ) -> Result<DeviceAggregates, ExecutionError> {
+        if self.multirow.is_some() {
+            return integer::submit(self, executor, batch, aggregates, parameters);
+        }
         let layout = self.layout.clone();
         let mut retained = Vec::new();
         let mut buffers = Vec::new();
