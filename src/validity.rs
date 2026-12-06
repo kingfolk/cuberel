@@ -221,7 +221,12 @@ impl HostValidity<'_> {
             let fast = full.min((view.bytes.len().saturating_sub(base + 4)) / 4);
             for chunk in (0..fast).step_by(block.len() / 4) {
                 let words = (fast - chunk).min(block.len() / 4);
-                for (w, out) in block[..words * 4].chunks_exact_mut(4).enumerate() {
+                for (w, out) in block[..words * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
                     let at = base + (chunk + w) * 4;
                     let bits = u64::from_le_bytes(view.bytes[at..at + 8].try_into().unwrap());
                     out.copy_from_slice(&((bits >> shift) as u32).to_ne_bytes());
