@@ -1,4 +1,6 @@
-# F6 evaluation: bulk bitmap encoding and bounded completion
+# F6 original evaluation: bulk bitmap encoding and bounded completion
+
+> These three cohorts describe frozen source `6c1e674`. See the [final diagnostic integration confirmation](sql-f6-integration.md) for the latest integrated source: 1M is approximately CPU parity and 8M is slower; stable CPU acceptance remains unmet. Original observations below are preserved and not pooled.
 
 F6 delivers separately validated bitmap construction and an explicit two-request completion window. Final same-binary paired warm p50 improves **7.0% / 8.0% at 1M / 8M**. Candidate median latency is **3.554 / 22.680 ms**, versus matched DataFusion CPU **3.708 / 23.278 ms** (ratio **0.96x / 0.97x**). These modest median advantages **do not pass P1's stable CPU-win gate**: neither primary achieves >=10% improvement in every repeat, and 8M has two slower-than-CPU repeats and overlapping ranges. All counterexamples remain.
 

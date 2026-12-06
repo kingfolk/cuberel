@@ -1,0 +1,55 @@
+{
+  "relocated_verification": {
+    "same-binary": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+      "candidate_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+      "study": "same-binary",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-same-binary": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+      "candidate_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+      "study": "same-binary",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    }
+  },
+  "candidate_revision": "116d17f3b9dbeb7d96edcbc3c3e6f93fca2eabe0",
+  "integration_main_revision": "0402f4b5e3012a7acf8670788f74d7d686f89530",
+  "source_files": 82,
+  "integration_test_files": 40,
+  "unchanged_core_files": {
+    "src/aggregate/integer.rs": "6b60aef09c292a5ea1405a43bf1c4cbfcfb6436550b211eab5cec68a4b1e5816",
+    "src/aggregate/fused.rs": "269dd96a209e9ee4b4ce26f8547ff8ec124039af075c54a51f591178fa043c3c",
+    "src/reduction_kernel.rs": "adb29d973c5cee7b8a193dc2a804c0bba8834c98ca67a71135173088e73b689b",
+    "src/abi.rs": "84d33c6e1c0f5796b9f70785a3424d7c01f1650f2495041d28133cac9b508a2b",
+    "src/emitter.rs": "3f741bfb3de0050167a503661c5d471ab577379877e7698e872a09075d061656",
+    "src/validity.rs": "0fa7fc686bdff31e5defe1b002a3ac385e55fa815abd7824c5b5d9d480b262c3",
+    "src/input_bytes.rs": "c46b4c18f20e33d3d7f8ece49b041e6d652da3aa2eaf7e1074f6a2f062d58d98"
+  },
+  "all_source_test_hashes_match": true,
+  "binary_hash_matches_after_sampling": true,
+  "analysis_exactly_regenerated": true,
+  "diagnostics_disabled_plan_proof": {
+    "same-binary": {
+      "metal_processes": 100,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "smoke-same-binary": {
+      "metal_processes": 20,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    }
+  },
+  "archive_sha256": "724bc95db0c783e655ad242ac57020d57a9022672d98eb24ea8efafe944199d1"
+}

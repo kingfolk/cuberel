@@ -230,3 +230,27 @@ F6 is implemented within this fixed two-request scope. P1/F7 is still unmet.
 Next investigate current Windowed checked-completion/runtime waits and input
 encoding, preserving caps/lifetimes; observed scope medians cannot be subtracted
 into guaranteed savings or called pure GPU/driver time.
+
+
+## 2026-12-06 F6 final diagnostic integration confirmation
+
+Already-merged source-function/UI main0402f4b is integrated; frozen source116d17f
+adapts F6 trace APIs with actual file/function/operation assertions. Seven core
+kernel/ABI/bitmap/input files match prior F6 byte-for-byte. The [final confirmation](benchmarks/sql-f6-integration.md)
+adds125formal processes/3875samples,25smoke/75samples and10CLIchecks, preserving
+all three original cohorts. Total coverage500formal/15500samples,100smoke/300,
+20CLI; timings are never pooled or selected.
+
+Latest same-binary Windowed paired warm p50 improves6.2%/3.9% at1M/8M,
+but candidate3.613/23.888ms versus CPU3.640/22.964ms is0.993x/1.040x.
+Primary is faster CPU only3/5;8M is slower all5. Both stable CPU gate components
+fail for both fixtures. Earlier0.96x/0.97x medians remain source-versioned evidence.
+No controls/outliers are removed; source-file identity does not prove timing equality.
+
+Prior full257release/41suites and50Python checks are retained; latest149affected
+release/15suites and strict feature/static checks pass.82source/40test and binary
+hashes, all120disabled-capture/timeline plans and relocated tables/analysis verify.
+Window accounting/defaults/caps remain unchanged. F6's fixed two-request delivery
+is complete within that scope; P1/F7 stable CPU acceptance is still unmet. Current
+Windowed checked completion/runtime waits and input encoding require attribution
+before further changes, rather than relying on read-call counts alone.
