@@ -211,6 +211,13 @@ def build_command(binary, job, warm_samples):
         if input_validity_mode not in ("dense", "compact"):
             raise ValueError("input_validity_mode must be dense or compact")
         command.extend(["--input-validity", input_validity_mode])
+    aggregate_reduction_mode = job.get("aggregate_reduction_mode")
+    if aggregate_reduction_mode is not None:
+        if job["path"] != "sql" or job["backend"] == "datafusion":
+            raise ValueError("aggregate_reduction_mode applies only to SQL device jobs")
+        if aggregate_reduction_mode not in ("pairwise", "multirow"):
+            raise ValueError("aggregate_reduction_mode must be pairwise or multirow")
+        command.extend(["--aggregate-reduction", aggregate_reduction_mode])
     if job.get("manifest"):
         command.extend(["--shared-host-bytes", str(job["shared_host_bytes"]),
                         "--shared-device-bytes", str(job["shared_device_bytes"])])
@@ -220,6 +227,12 @@ def build_command(binary, job, warm_samples):
 def validate_output(rows, job, warm_samples):
     """Validate CSV contents against the requested job before accepting samples."""
     name = job["name"]
+    requested_reduction_mode = job.get("aggregate_reduction_mode")
+    if requested_reduction_mode is not None:
+        if job["path"] != "sql" or job["backend"] == "datafusion":
+            raise ValueError("aggregate_reduction_mode applies only to SQL device jobs")
+        if requested_reduction_mode not in ("pairwise", "multirow"):
+            raise ValueError("aggregate_reduction_mode must be pairwise or multirow")
     if not rows or len(rows) != warm_samples + 1:
         raise RuntimeError(f"incomplete samples: {name}")
     expected = dict(zip(CSV_IDENTITY, (job["backend"], job["path"], *job["case"],
@@ -230,6 +243,8 @@ def validate_output(rows, job, warm_samples):
         if (requested_validity_mode is not None and
                 row.get("input_validity_mode") != requested_validity_mode):
             raise RuntimeError(f"unexpected input_validity_mode at sample {index}: {name}")
+        if requested_reduction_mode is not None and row.get("aggregate_reduction_mode") != requested_reduction_mode:
+            raise RuntimeError(f"unexpected aggregate_reduction_mode at sample {index}: {name}")
         requested_upload_mode = job.get("input_upload_mode")
         if requested_upload_mode is not None:
             if row.get("input_upload_mode") != requested_upload_mode:
