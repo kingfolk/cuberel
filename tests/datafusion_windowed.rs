@@ -686,7 +686,7 @@ async fn diagnostics(executor: Executor) {
                 prepare["source"]["function"]
                     .as_str()
                     .unwrap()
-                    .contains("submit_window_batch")
+                    .contains("stage_window_batch")
             );
             assert!(prepare["source"]["line"].as_u64().unwrap() > 0);
             let merge = spans

@@ -5,7 +5,9 @@ use crate::datafusion::{
     observation::Observation,
     resources::RequestLease,
 };
-use crate::{AggregateValue, DevicePipeline, Executor, arrow::ArrowBatch};
+use crate::{
+    AggregateValue, DevicePipeline, Executor, arrow::ArrowBatch, pipeline::StagedPipeline,
+};
 use ::datafusion::{common::Result, physical_plan::SendableRecordBatchStream};
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use futures::TryStreamExt;
@@ -15,13 +17,14 @@ use std::sync::{
 };
 
 impl GlobalPlan {
-    fn submit_window_batch(
+    /// Admit and upload one request without launching it.
+    fn stage_window_batch(
         &self,
         executor: &Executor,
         batch: &RecordBatch,
         lease: &mut RequestLease,
         observation: &Observation,
-    ) -> Result<DevicePipeline> {
+    ) -> Result<StagedPipeline> {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
         let adapt = observation.arrow_adapt.timer();
@@ -52,12 +55,28 @@ impl GlobalPlan {
         drop(preflight);
         drop(prepare);
         let _execute = observation.execute_export.timer();
-        let _submit_trace = crate::trace::scope!("窗口上传与提交");
+        let _upload_trace = crate::trace::scope!("窗口上传");
+        let _upload = observation.upload_submit.timer();
+        executor
+            .stage_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .map_err(execution)
+    }
+
+    /// Launch one staged request after every request in the window is uploaded.
+    fn submit_window_batch(
+        &self,
+        executor: &Executor,
+        staged: StagedPipeline,
+        rows: usize,
+        observation: &Observation,
+    ) -> Result<DevicePipeline> {
+        let _execute = observation.execute_export.timer();
+        let _submit_trace = crate::trace::scope!("窗口提交");
         let _submit = observation.upload_submit.timer();
         let result = executor
-            .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .submit_staged_pipeline(&self.pipeline, staged, &self.parameters)
             .map_err(execution)?;
-        observation.fusion(result.graph(), batch.num_rows());
+        observation.fusion(result.graph(), rows);
         Ok(result)
     }
 
@@ -80,7 +99,10 @@ impl GlobalPlan {
             )
         };
         let _execute_trace = crate::trace::scope!("有界聚合窗口");
-        let mut pending = Vec::with_capacity(requests.len());
+        // Upload every request before the first launch. CubeCL's write flushes
+        // and waits for all queued stream work, so uploading B after launching A
+        // would wait for A's kernels. Launches still follow source order.
+        let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
             if canceled.load(Ordering::Acquire) {
@@ -90,7 +112,19 @@ impl GlobalPlan {
                 ));
                 break;
             }
-            match self.submit_window_batch(executor, batch, lease, observation) {
+            match self.stage_window_batch(executor, batch, lease, observation) {
+                Ok(request) => staged.push((request, batch.num_rows())),
+                Err(error) => {
+                    deferred = Some(context(error, offset));
+                    break;
+                }
+            }
+        }
+        // An earlier request's launch error precedes a later staging error;
+        // staged requests after a failed launch are released unlaunched.
+        let mut pending = Vec::with_capacity(staged.len());
+        for (offset, (request, rows)) in staged.into_iter().enumerate() {
+            match self.submit_window_batch(executor, request, rows, observation) {
                 Ok(result) => pending.push(result),
                 Err(error) => {
                     deferred = Some(context(error, offset));
