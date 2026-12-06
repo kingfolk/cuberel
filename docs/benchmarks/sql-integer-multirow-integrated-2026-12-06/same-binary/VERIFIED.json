@@ -1,0 +1,10 @@
+{
+  "processes": 125,
+  "samples": 3875,
+  "cases": 5,
+  "baseline_sha256": "6ec0c6224fed2ba7c271f91334cf7a9c62290de3f6525b79de6d4c451c9edc8b",
+  "candidate_sha256": "6ec0c6224fed2ba7c271f91334cf7a9c62290de3f6525b79de6d4c451c9edc8b",
+  "candidate_reduction_mode": "multirow",
+  "validator_sha256": "0624d440d3fe4985b466701b30a8fdc252f39ab745bbd120f4eb5eb99e359e42",
+  "tables_exactly_regenerated": true
+}

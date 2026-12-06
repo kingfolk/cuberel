@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F4 implemented and evaluated; F5–F7 planned. CPU-win gate unmet. Baseline is
+Status: F1–F5 implemented and evaluated; F6–F7 planned. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -141,3 +141,67 @@ warm/first/p95 regression are retained. Nullable payload falls 16→8.25 MiB /
 and Separate upload remain defaults; Compact/Batched is explicit. F4 is accepted
 within this scope; F5 integer multi-row/SIMD reduction is next, with 44/352
 launches and 12/96 readback calls remaining. P1 F7/CPU-win is still unmet.
+
+
+## 2026-12-05 F5 implementation and evaluation
+
+Implementation `5c26c3e`, frozen build `7b226ae`, sampling harness `bf062eb`.
+The [F5 evaluation](benchmarks/sql-integer-multirow.md) retains 375 formal
+processes / 11,625 samples, 75 accepted smoke processes / 225 samples and a
+separate five-process / 15-sample rejected harness-diagnostic cohort. Eight rows
+per lane, shared validity counts and grouped merges reduce 256K-batch partial
+state 183,084→12,312 bytes and kernel launches 11→2 (1M44→8; 8M352→64).
+F4-to-MultiRow paired warm p50 improves 20.9%/22.8%; same-binary improves
+18.3%/22.2%. Candidate still takes 1.14x/1.24x CPU time in the F4 comparison,
+1.18x/1.22x in same-binary. Both CPU-win gates remain unmet. Projection/dormant
+controls show no stable gain; first/p95 regressions are retained.
+
+225 release tests, 42 Python tests and feature/static checks pass. Pairwise,
+Dense and Separate remain defaults; MultiRow is explicit for eligible fused
+integer-state plans. F32 reduction trees stay unchanged; no subgroup/native I64
+capability is required. F5's portable multi-row implementation is accepted;
+F6 should target bounded completion/state/read scheduling and measured input
+encoding costs, retaining 256 MiB/64 MiB caps, exact accounting and cancellation.
+Readback is still 12/96 calls for 144/1,152 bytes at 1M/8M. P1 F7 remains unmet.
+
+
+## 2026-12-06 F5 final integration replication
+
+Remote main advanced to visualization `ca94276` before publication. F5 integrated
+it at `047f2a3`; frozen combined source is `e2abc6a`, against an independently
+rebuilt `ca94276` baseline. The [final replication](benchmarks/sql-integer-multirow-integrated.md)
+keeps all original evidence and adds 375 processes / 11,625 samples plus 75 smoke
+processes / 225 samples. Aggregate paired warm p50 improves 21.9%/26.9% against
+new main and 22.7%/25.8% same-binary at 1M/8M. Candidate remains 1.17x/1.22x CPU
+against main, 1.14x/1.23x same-binary; both candidate-faster gates remain unmet.
+The dormant projection control's +2.5% paired p50 and all first/p95 regressions
+are retained. No original and replication timings are pooled.
+
+233 release tests across 40 suites, 42 Python tests and strict feature/static
+checks pass on the combined tree. MultiRow capture/export is tested against
+disabled capture with identical results/device counters; all 360 recorded Metal
+plans in performance studies/smokes report capture limit zero. Both binaries and
+all baseline/candidate source and test hashes match after sampling and relocation.
+Defaults stay Pairwise/Dense/Separate. F6 should first test bulk bitmap encoding
+and bounded completion/state/read scheduling: 8M still spends observed Host
+scopes of ~4.84 ms encoding bitmaps and ~3.92 ms in 96 tiny readback calls, while
+checked completion remains a mixed queue/work scope. P1 F7 is still unmet.
+
+
+## 2026-12-06 F5 timeline confirmation and stack completion
+
+F5 integrates already-merged timeline main `6920ce4`; frozen confirmation source
+`aa21ffb` preserves seven core kernel/ABI/encoding files byte-for-byte from the
+prior capture cohort. The [final same-binary confirmation](benchmarks/sql-integer-multirow-timeline.md)
+adds 125 formal processes / 3,875 samples and 25 smoke / 75 samples. At 1M/8M,
+paired warm p50 improves 19.7%/24.1%, but candidate takes 1.17x/1.26x CPU time.
+Both CPU checks remain false. Projection paired p95 +20.6% and all regressions
+remain visible. Three cohorts stay versioned and are never pooled.
+
+Prior full 233-release/40-suite and 42-Python validation is retained; latest
+timeline integration passes 103 affected release tests/ten suites and strict
+feature/static checks. All 79 source/39 integration-test hashes, identical-binary
+identity and all 120 capture/timeline-disabled Metal plans verify after sampling
+and archive relocation. Pairwise/Dense/Separate stay default. F1–F5 implementation
+is complete; F6 bulk bitmap encoding and bounded completion/read scheduling is
+next. P1/F7 CPU acceptance remains unmet.

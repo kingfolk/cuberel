@@ -1,0 +1,14 @@
+{
+  "reason": "Remote main advanced with execution visualization before F5 publication; integrated and replicated against that exact main, preserving original cohort.",
+  "baseline_revision": "ca94276af71d40f3cadddc454b538045dbb21954",
+  "candidate_revision": "e2abc6a6c83d1296fbcba3fe968c2a20fca0538e",
+  "original_archive": "../sql-integer-multirow-2026-12-05/evidence.tar.gz",
+  "original_archive_sha256": "d9e921e31a93cdb42b34d63c2cf8b370dddf60996efb249a0f7dde657a11c4f6",
+  "original_formal_processes": 375,
+  "original_formal_samples": 11625,
+  "original_smoke_processes": 75,
+  "original_smoke_samples": 225,
+  "original_harness_rejected_processes": 5,
+  "original_harness_rejected_samples": 15,
+  "capture_limit_in_new_performance_studies": 0
+}

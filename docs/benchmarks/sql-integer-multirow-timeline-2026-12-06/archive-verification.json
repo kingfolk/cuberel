@@ -1,0 +1,53 @@
+{
+  "relocated_verification": {
+    "same-binary": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_reduction_mode": "multirow",
+      "validator_sha256": "0624d440d3fe4985b466701b30a8fdc252f39ab745bbd120f4eb5eb99e359e42",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-same-binary": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_reduction_mode": "multirow",
+      "validator_sha256": "0624d440d3fe4985b466701b30a8fdc252f39ab745bbd120f4eb5eb99e359e42",
+      "tables_exactly_regenerated": true
+    }
+  },
+  "source_files": 79,
+  "integration_test_files": 39,
+  "all_source_test_hashes_match": true,
+  "binary_hash_matches_after_sampling": true,
+  "analysis_exactly_regenerated": true,
+  "unchanged_core_files": {
+    "src/aggregate/integer.rs": "6b60aef09c292a5ea1405a43bf1c4cbfcfb6436550b211eab5cec68a4b1e5816",
+    "src/aggregate/fused.rs": "269dd96a209e9ee4b4ce26f8547ff8ec124039af075c54a51f591178fa043c3c",
+    "src/reduction_kernel.rs": "adb29d973c5cee7b8a193dc2a804c0bba8834c98ca67a71135173088e73b689b",
+    "src/validity.rs": "f0ac13926fa1a8e600834324c5724c2daf74b033b20fb69830165661babd3d65",
+    "src/input_bytes.rs": "c46b4c18f20e33d3d7f8ece49b041e6d652da3aa2eaf7e1074f6a2f062d58d98",
+    "src/abi.rs": "84d33c6e1c0f5796b9f70785a3424d7c01f1650f2495041d28133cac9b508a2b",
+    "src/emitter.rs": "3f741bfb3de0050167a503661c5d471ab577379877e7698e872a09075d061656"
+  },
+  "candidate_revision": "aa21ffb939e18bb5231511f23f0623399c9586dd",
+  "integration_main_revision": "6920ce4e0db931cb5d26a06d5e7927c3c4d65e0c",
+  "diagnostics_disabled_plan_proof": {
+    "same-binary": {
+      "metal_processes": 100,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "smoke-same-binary": {
+      "metal_processes": 20,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    }
+  },
+  "archive_sha256": "449ddcde2cee398248d5746372a2f404b56790a6da0e19bafe6c6513c45372d9"
+}
