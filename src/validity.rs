@@ -206,7 +206,31 @@ impl HostValidity<'_> {
         // extension over 256 words for shifted bitmaps and dense flag packing.
         let mut block = [0u8; 1024];
         let mut used = 0;
-        for start in (0..rows).step_by(32) {
+        let mut first = 0;
+        // Shifted bitmaps on little-endian hosts: a full logical word is the
+        // eight source bytes at its first bit shifted right, as `word` computes
+        // it. Load them as one u64 while all eight lie inside the source; the
+        // remaining full words and the masked tail go through `word` below.
+        if let Self::Bitmap(view) = self
+            && cfg!(target_endian = "little")
+        {
+            let shift = view.offset % 8;
+            let base = view.offset / 8;
+            let full = rows / 32;
+            // Word `w` reads bytes `base + 4w .. base + 4w + 8`.
+            let fast = full.min((view.bytes.len().saturating_sub(base + 4)) / 4);
+            for chunk in (0..fast).step_by(block.len() / 4) {
+                let words = (fast - chunk).min(block.len() / 4);
+                for (w, out) in block[..words * 4].chunks_exact_mut(4).enumerate() {
+                    let at = base + (chunk + w) * 4;
+                    let bits = u64::from_le_bytes(view.bytes[at..at + 8].try_into().unwrap());
+                    out.copy_from_slice(&((bits >> shift) as u32).to_ne_bytes());
+                }
+                b.extend_from_byte_slice(&block[..words * 4]);
+            }
+            first = fast * 32;
+        }
+        for start in (first..rows).step_by(32) {
             let count = (rows - start).min(32);
             let word = match self {
                 Self::Bitmap(v) => v.word(start, count),
