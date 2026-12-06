@@ -137,10 +137,15 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertEqual(job["case"][1], 1048576)
         self.assertEqual(job["batch_size"], 65536)
 
-    def test_rejects_projection_and_unknown_fixtures(self):
-        for case in ("project-output", "missing"):
-            with self.assertRaises(ValueError):
-                screen.select_case(case)
+    def test_selects_projection_fixture_with_project_workload(self):
+        screen.select_case("project-output")
+        self.assertEqual(screen.job_spec("x", "/bin/echo")["case"][:2], ("project", 65536))
+        self.assertEqual(screen.job_spec("x", "/bin/echo", "cpu")["case"][:2], ("project", 65536))
+        screen.select_case("scale8m")
+
+    def test_rejects_unknown_fixture(self):
+        with self.assertRaises(ValueError):
+            screen.select_case("missing")
 
 
 if __name__ == "__main__":

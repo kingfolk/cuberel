@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded A/B screening runner: parent vs candidate, one aggregate F6 fixture, Windowed, profiling off."""
+"""Bounded A/B screening runner: parent vs candidate, one F6 fixture, Windowed, profiling off."""
 import argparse
 import csv
 import datetime as dt
@@ -25,11 +25,11 @@ MANIFEST = HERE.parents[1] / "benchmarks" / "sql-f6.json"
 
 
 def select_case(case_id):
-    """Use one aggregate fixture from the frozen F6 manifest (default scale8m)."""
+    """Use one single-batch-size fixture from the frozen F6 manifest (default scale8m)."""
     global CASE
     cases = {c["id"]: c for c in json.loads(MANIFEST.read_text())["cases"]}
     case = cases.get(case_id)
-    if case is None or case["workload"] != "aggregate" or len(case["batch_sizes"]) != 1:
+    if case is None or case["workload"] not in ("aggregate", "project") or len(case["batch_sizes"]) != 1:
         raise ValueError(f"unsupported screening case: {case_id}")
     run.CASE = CASE = case
     return case
@@ -39,7 +39,7 @@ def job_spec(label, binary, backend="metal"):
     if backend == "cpu":
         # Matched one-partition DataFusion plan, built exactly as the F6 study did.
         return {"name": label, "backend": "datafusion", "path": "sql",
-                "case": ("aggregate", CASE["rows"], CASE["pass_percent"], CASE["null_percent"],
+                "case": (CASE["workload"], CASE["rows"], CASE["pass_percent"], CASE["null_percent"],
                          CASE["batches"], CASE["partitions"]),
                 "batch_size": CASE["batch_sizes"][0], "readback_mode": None,
                 "profiling_mode": None, "manifest": True,
@@ -47,6 +47,7 @@ def job_spec(label, binary, backend="metal"):
                 "shared_device_bytes": CASE["shared_device_bytes"],
                 "binary": str(Path(binary).resolve())}
     job, _ = run.job_spec(label, binary, "off", False)
+    job["case"] = (CASE["workload"],) + tuple(job["case"][1:])
     return job
 
 
@@ -181,7 +182,7 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true", help="execute exactly the printed sequential plan")
     parser.add_argument("--processes", type=int, default=3)
     parser.add_argument("--warm", type=int, default=10)
-    parser.add_argument("--case", default="scale8m", help="aggregate fixture id from benchmarks/sql-f6.json")
+    parser.add_argument("--case", default="scale8m", help="fixture id from benchmarks/sql-f6.json")
     parser.add_argument("--parent-backend", choices=("metal", "cpu"), default="metal",
                         help="cpu: parent is the matched DataFusion CPU plan of the --parent binary")
     args = parser.parse_args(argv)
@@ -236,7 +237,8 @@ def main(argv=None):
         if status != 0 or after != item["sha256"]:
             break
         try:
-            if spec["backend"] != "datafusion":
+            # CubeAggregateExec plan lines only exist for aggregate workloads.
+            if spec["backend"] != "datafusion" and CASE["workload"] == "aggregate":
                 run._check_stderr(stderr, name)
             rows = list(csv.DictReader(stdout.splitlines()))
             validate_rows(rows, spec, args.warm)
