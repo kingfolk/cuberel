@@ -3,7 +3,7 @@
     any(feature = "cpu", all(feature = "metal", target_os = "macos"))
 ))]
 
-//! Batches at or above the parallel-encode threshold (65_536 rows) must give
+//! Batches at or above the parallel-encode threshold (131_072 rows) must give
 //! the same results and profiling byte counts as the serial path. Expected
 //! values are computed directly from the generated vectors.
 

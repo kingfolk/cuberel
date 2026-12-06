@@ -333,7 +333,9 @@ impl DeviceResult {
 
 /// Below this many rows, column encoding stays on the calling thread: a
 /// scoped thread costs tens of microseconds, comparable to encoding 64K rows.
-const PARALLEL_ENCODE_MIN_ROWS: usize = 65_536;
+/// Screening measured parallel encoding 10% slower on 64K-row aggregate
+/// batches and faster on 256K-row batches, so 64K batches stay serial.
+const PARALLEL_ENCODE_MIN_ROWS: usize = 131_072;
 
 type EncodedColumn = (Bytes, Option<Bytes>);
 
