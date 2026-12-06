@@ -1,6 +1,6 @@
 # Integer multi-row reduction evaluation: 2026-12-06 integration cohort
 
-F5's final integrated source confirms a warm aggregate-query gain, while
+This frozen capture-integrated source confirms a warm aggregate-query gain, while
 **both predeclared candidate-Off versus CPU gates remain unmet**.
 Against visualization-enabled main, primary paired warm p50 changes are **-21.9% / -26.9%**; candidate takes **1.17x / 1.22x matched DataFusion CPU time**.
 Within the same executable, primary paired warm p50 changes are **-22.7% / -25.8%**; candidate takes **1.14x / 1.23x matched DataFusion CPU time**.
@@ -11,6 +11,8 @@ filter/global aggregate. F32 MIN/MAX/SUM and mixed F32 reduction plans preserve
 the historical tree/identities; unfused and selection paths are unchanged.
 COUNT may still use Bool/F32 argument validity. No native bridge, dependency version
 upgrade, new SQL capability, automatic placement or general GPU/CPU claim.
+
+> Later timeline integration has a separately frozen [final same-binary confirmation](sql-integer-multirow-timeline.md). The measurements below retain their original source identity.
 
 ## Frozen source, study and interpretation
 

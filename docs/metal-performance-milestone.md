@@ -186,3 +186,22 @@ Defaults stay Pairwise/Dense/Separate. F6 should first test bulk bitmap encoding
 and bounded completion/state/read scheduling: 8M still spends observed Host
 scopes of ~4.84 ms encoding bitmaps and ~3.92 ms in 96 tiny readback calls, while
 checked completion remains a mixed queue/work scope. P1 F7 is still unmet.
+
+
+## 2026-12-06 F5 timeline confirmation and stack completion
+
+F5 integrates already-merged timeline main `6920ce4`; frozen confirmation source
+`aa21ffb` preserves seven core kernel/ABI/encoding files byte-for-byte from the
+prior capture cohort. The [final same-binary confirmation](benchmarks/sql-integer-multirow-timeline.md)
+adds 125 formal processes / 3,875 samples and 25 smoke / 75 samples. At 1M/8M,
+paired warm p50 improves 19.7%/24.1%, but candidate takes 1.17x/1.26x CPU time.
+Both CPU checks remain false. Projection paired p95 +20.6% and all regressions
+remain visible. Three cohorts stay versioned and are never pooled.
+
+Prior full 233-release/40-suite and 42-Python validation is retained; latest
+timeline integration passes 103 affected release tests/ten suites and strict
+feature/static checks. All 79 source/39 integration-test hashes, identical-binary
+identity and all 120 capture/timeline-disabled Metal plans verify after sampling
+and archive relocation. Pairwise/Dense/Separate stay default. F1–F5 implementation
+is complete; F6 bulk bitmap encoding and bounded completion/read scheduling is
+next. P1/F7 CPU acceptance remains unmet.
