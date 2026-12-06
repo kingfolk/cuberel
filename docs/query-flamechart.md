@@ -167,3 +167,12 @@ python3 -B -m unittest scripts/test_query_flamechart.py -v
 Native Metal checks require the normal host device permissions. Source, raw runs,
 preview, summary and final verification results for this delivery are retained
 under `artifacts/execution-viewer/query-flamechart/` in the independent worktree.
+
+## Recorded release example
+
+The [December 6 evidence](benchmarks/query-flamechart-2026-12-06/README.md)
+contains a directly renderable selected query, static preview and all raw runs.
+The actual selected Metal warm query is 5.609 ms (248 spans); across three paired
+process p50s, enabling capture adds a median 8.85% (range 5.76–10.08%). This is
+observable diagnostic perturbation, not exact uninstrumented phase cost. Native
+CPU/Metal results, work counters and drain checks pass.
