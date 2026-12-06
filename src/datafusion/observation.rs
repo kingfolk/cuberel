@@ -22,6 +22,7 @@ pub(crate) type ObservationCache = Mutex<BTreeMap<usize, Arc<Observation>>>;
 #[derive(Debug)]
 pub(crate) struct Observation {
     profiling_mode: super::ProfilingMode,
+    pub(crate) capture: super::capture::Capture,
     counts: BTreeMap<&'static str, Count>,
     pub(crate) queue: Time,
     pub(crate) prepare: Time,
@@ -48,18 +49,20 @@ impl Observation {
         set: &ExecutionPlanMetricsSet,
         partition: usize,
         profiling_mode: super::ProfilingMode,
+        stage_graph_limit: usize,
     ) -> Arc<Self> {
         cache
             .lock()
             .unwrap()
             .entry(partition)
-            .or_insert_with(|| Self::new(set, partition, profiling_mode))
+            .or_insert_with(|| Self::new(set, partition, profiling_mode, stage_graph_limit))
             .clone()
     }
     pub(crate) fn new(
         set: &ExecutionPlanMetricsSet,
         partition: usize,
         profiling_mode: super::ProfilingMode,
+        stage_graph_limit: usize,
     ) -> Arc<Self> {
         let names = [
             "input_rows",
@@ -111,6 +114,7 @@ impl Observation {
         }
         Arc::new(Self {
             profiling_mode,
+            capture: super::capture::Capture::new(stage_graph_limit),
             counts,
             queue: MetricBuilder::new(set).subset_time("queue_wait", partition),
             prepare: MetricBuilder::new(set).subset_time("prepare", partition),
@@ -150,7 +154,8 @@ impl Observation {
         self.stages.set_max(e.stages as usize);
         self.output_capacity.set_max(e.output_rows as usize);
     }
-    pub(crate) fn fusion(&self, graph: &StageGraph) {
+    pub(crate) fn fusion(&self, graph: &StageGraph, input_rows: usize) {
+        self.capture.record(graph, input_rows);
         if self.profiling_mode != super::ProfilingMode::Off {
             for stage in graph.stages() {
                 use crate::StageKind;
@@ -355,7 +360,7 @@ mod tests {
     #[tokio::test]
     async fn pending_drop_and_terminal_error_are_observed_once() {
         let set = ExecutionPlanMetricsSet::new();
-        let o = Observation::new(&set, 0, super::super::ProfilingMode::Off);
+        let o = Observation::new(&set, 0, super::super::ProfilingMode::Off, 0);
         let mut stream = o.stream(Box::pin(RecordBatchStreamAdapter::new(
             Arc::new(arrow_schema::Schema::empty()),
             futures::stream::pending(),
@@ -365,7 +370,7 @@ mod tests {
         drop(stream);
         assert_eq!(o.counts["streams_canceled"].value(), 1);
         assert_eq!(o.active.value(), 0);
-        let o = Observation::new(&set, 1, super::super::ProfilingMode::Off);
+        let o = Observation::new(&set, 1, super::super::ProfilingMode::Off, 0);
         let mut stream = o.stream(Box::pin(RecordBatchStreamAdapter::new(
             Arc::new(arrow_schema::Schema::empty()),
             futures::stream::once(async { Err(DataFusionError::Execution("safe failure".into())) }),

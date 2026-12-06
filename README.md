@@ -349,6 +349,11 @@ submission. `estimate_pipeline` reports the selected plan; `execute_pipeline_hos
 validates upload and execution atomically. See [resource accounting and limits](docs/resource-budgets.md)
 and [the reproducible M2 acceptance report](docs/benchmarks/milestone-03-acceptance.md).
 
+The [offline SQL execution viewer](docs/execution-visualization.md) links actual
+physical fragments to captured submission DAGs, fusion and node metrics.
+Use `datafusion::execution_snapshot` to export an application plan; the viewer
+provides stage inspection and fit/zoom controls.
+
 The [detailed SQL profiler](docs/sql-detailed-profiling.md) separates host encoding, runtime calls and explicit device-window diagnostics.
 
 See the [profiling attribution and overhead report](docs/benchmarks/sql-profile-attribution.md) for measured host components, device spans and limitations.
