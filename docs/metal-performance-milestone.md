@@ -163,3 +163,26 @@ capability is required. F5's portable multi-row implementation is accepted;
 F6 should target bounded completion/state/read scheduling and measured input
 encoding costs, retaining 256 MiB/64 MiB caps, exact accounting and cancellation.
 Readback is still 12/96 calls for 144/1,152 bytes at 1M/8M. P1 F7 remains unmet.
+
+
+## 2026-12-06 F5 final integration replication
+
+Remote main advanced to visualization `ca94276` before publication. F5 integrated
+it at `047f2a3`; frozen combined source is `e2abc6a`, against an independently
+rebuilt `ca94276` baseline. The [final replication](benchmarks/sql-integer-multirow-integrated.md)
+keeps all original evidence and adds 375 processes / 11,625 samples plus 75 smoke
+processes / 225 samples. Aggregate paired warm p50 improves 21.9%/26.9% against
+new main and 22.7%/25.8% same-binary at 1M/8M. Candidate remains 1.17x/1.22x CPU
+against main, 1.14x/1.23x same-binary; both candidate-faster gates remain unmet.
+The dormant projection control's +2.5% paired p50 and all first/p95 regressions
+are retained. No original and replication timings are pooled.
+
+233 release tests across 40 suites, 42 Python tests and strict feature/static
+checks pass on the combined tree. MultiRow capture/export is tested against
+disabled capture with identical results/device counters; all 360 recorded Metal
+plans in performance studies/smokes report capture limit zero. Both binaries and
+all baseline/candidate source and test hashes match after sampling and relocation.
+Defaults stay Pairwise/Dense/Separate. F6 should first test bulk bitmap encoding
+and bounded completion/state/read scheduling: 8M still spends observed Host
+scopes of ~4.84 ms encoding bitmaps and ~3.92 ms in 96 tiny readback calls, while
+checked completion remains a mixed queue/work scope. P1 F7 is still unmet.

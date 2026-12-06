@@ -1,0 +1,26 @@
+{
+  "pairwise": {
+    "metal_processes": 100,
+    "all_recorded_capture_limits_zero": true
+  },
+  "multirow": {
+    "metal_processes": 100,
+    "all_recorded_capture_limits_zero": true
+  },
+  "same-binary": {
+    "metal_processes": 100,
+    "all_recorded_capture_limits_zero": true
+  },
+  "smoke-pairwise": {
+    "metal_processes": 20,
+    "all_recorded_capture_limits_zero": true
+  },
+  "smoke-multirow": {
+    "metal_processes": 20,
+    "all_recorded_capture_limits_zero": true
+  },
+  "smoke-same-binary": {
+    "metal_processes": 20,
+    "all_recorded_capture_limits_zero": true
+  }
+}

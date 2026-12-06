@@ -1,5 +1,9 @@
 # Integer multi-row reduction evaluation: 2026-12-05 cohort
 
+This historical pre-integration cohort is retained unchanged below. See the
+[final integrated evaluation](sql-integer-multirow-integrated.md) for the source
+merged with execution visualization and its new matched baseline.
+
 P1-F5 provides a repeatable warm aggregate-query improvement, but **P1's
 CPU-win gate remains unmet in both independent MultiRow studies**.
 Against immutable F4, primary paired warm p50 changes are **-20.9% / -22.8%**; candidate takes **1.14x / 1.24x matched DataFusion CPU time**.
