@@ -295,14 +295,14 @@ impl Executor {
         parameters: &Parameters,
     ) -> Result<DevicePipeline, ExecutionError> {
         let plan = {
-            let _profile = crate::profiling::span(crate::profiling::Metric::PipelinePrepareNs);
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelinePrepareNs);
             let descriptor = DeviceBatch::describe(self, batch)?;
             let plan = self.prepare_pipeline(pipeline, &descriptor, parameters)?;
             self.enforce(plan.estimate)?;
             plan
         };
         let uploaded = self.without_budget().upload(batch)?;
-        let _profile = crate::profiling::span(crate::profiling::Metric::PipelineSubmitNs);
+        let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelineSubmitNs);
         self.submit_pipeline(pipeline, &uploaded, parameters, plan, true)
     }
     fn prepare_pipeline(

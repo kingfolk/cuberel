@@ -96,6 +96,7 @@ impl Engine {
             context.request(
                 observation.as_ref().map(|o| o.partition),
                 observation.as_ref().map(|o| o.fragment.as_str()),
+                crate::trace_source!(),
             )
         });
         let request_context = request.as_ref().map(|span| span.context());
@@ -114,7 +115,9 @@ impl Engine {
                 .map_err(|e| failure(DataFusionError::External(Box::new(e))))?;
         }
         let mut lease = self.resources.request(&batch, scratch).map_err(failure)?;
-        let queue_trace = request_context.as_ref().map(|c| c.span("设备准入排队"));
+        let queue_trace = request_context
+            .as_ref()
+            .map(|c| c.span_with_source("设备准入排队", crate::trace_source!()));
         let queue_timer = observation.as_ref().map(|o| o.queue.timer());
         let permit = self
             .gate
@@ -131,7 +134,7 @@ impl Engine {
             let _request = request; // worker retains request lineage after caller cancellation
             let worker_trace = request_context
                 .as_ref()
-                .map(|c| c.thread_span("阻塞执行工作线程"));
+                .map(|c| c.thread_span("阻塞执行工作线程", crate::trace_source!()));
             let _trace_entered = worker_trace.as_ref().map(|s| s.context().enter());
             let _permit = permit;
             let outcome = (|| {
@@ -149,7 +152,7 @@ impl Engine {
                 if result.is_err() {
                     // Retain admission/reservations until submitted backend work is
                     // drained, including errors/panics during upload or submission.
-                    let _drain_trace = crate::trace::scoped("错误路径排空");
+                    let _drain_trace = crate::trace::scope!("错误路径排空");
                     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         cubecl::future::block_on(engine.executor.client.sync())
                     }));
@@ -200,10 +203,13 @@ impl Engine {
             context.request(
                 Some(observation.partition),
                 Some(observation.fragment.as_str()),
+                crate::trace_source!(),
             )
         });
         let context = request.as_ref().map(|s| s.context());
-        let queue_trace = context.as_ref().map(|c| c.span("窗口设备准入排队"));
+        let queue_trace = context
+            .as_ref()
+            .map(|c| c.span_with_source("窗口设备准入排队", crate::trace_source!()));
         let queue_timer = observation.queue.timer();
         let permit = self.gate.clone().acquire_owned().await.map_err(execution)?;
         drop(queue_timer);
@@ -213,7 +219,7 @@ impl Engine {
             let _request = request;
             let worker = context
                 .as_ref()
-                .map(|c| c.thread_span("有界聚合窗口工作线程"));
+                .map(|c| c.thread_span("有界聚合窗口工作线程", crate::trace_source!()));
             let _entered = worker.as_ref().map(|s| s.context().enter());
             let _permit = permit;
             let outcome = (|| {
@@ -227,7 +233,7 @@ impl Engine {
                 }))
                 .unwrap_or_else(|_| Err(execution("blocking window worker panicked")));
                 if result.is_err() {
-                    let _drain = crate::trace::scoped("窗口错误路径排空");
+                    let _drain = crate::trace::scope!("窗口错误路径排空");
                     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         cubecl::future::block_on(engine.executor.client.sync())
                     }));

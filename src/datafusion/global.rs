@@ -436,9 +436,9 @@ impl GlobalPlan {
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
     ) -> Result<Vec<AggregateValue>> {
-        let prepare_timer_trace = crate::trace::scoped("批次准备");
+        let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
-        let adapt_timer_trace = crate::trace::scoped("Arrow 适配");
+        let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let input = RecordBatch::try_new_with_options(
             self.input_schema.clone(),
@@ -458,7 +458,7 @@ impl GlobalPlan {
         let host = arrow.as_batch().map_err(execution)?;
         drop(adapt_timer);
         drop(adapt_timer_trace);
-        let preflight_timer_trace = crate::trace::scoped("资源预检");
+        let preflight_timer_trace = crate::trace::scope!("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
         let estimate = executor
             .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -472,9 +472,12 @@ impl GlobalPlan {
         drop(prepare_timer_trace);
         let device_window =
             crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
-        let _execute_timer_trace = crate::trace::scoped("批次执行与导出");
+        let _execute_timer_trace = crate::trace::scope!("批次执行与导出");
         let _execute_timer = observation.execute_export.timer();
-        let submit_timer_trace = crate::trace::scoped("上传与提交（host）");
+        let submit_timer_trace = crate::trace::scope!(
+            "上传与提交（host）",
+            "cuberel::Executor::execute_pipeline_host"
+        );
         let submit_timer = observation.upload_submit.timer();
         let result = executor
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -482,7 +485,10 @@ impl GlobalPlan {
         drop(submit_timer);
         drop(submit_timer_trace);
         observation.fusion(result.graph(), batch.num_rows());
-        let complete_timer_trace = crate::trace::scoped("完成同步与导出（host）");
+        let complete_timer_trace = crate::trace::scope!(
+            "完成同步与导出（host）",
+            "cuberel::DevicePipeline::materialize"
+        );
         let complete_timer = observation.complete_export.timer();
         let values = result
             .materialize()
@@ -754,10 +760,13 @@ impl ExecutionPlan for CubeAggregateExec {
                                     Box::new(e),
                                 )
                             })?;
-                        let merge_trace = engine
-                            .trace
-                            .as_ref()
-                            .map(|c| c.thread_span("主机全局聚合合并"));
+                        let merge_trace = engine.trace.as_ref().map(|c| {
+                            c.thread_span(
+                                "主机全局聚合合并",
+                                crate::trace_source!()
+                                    .with_operation("cuberel::datafusion::global::merge"),
+                            )
+                        });
                         let merge_start = (engine.profiling_mode != super::ProfilingMode::Off)
                             .then(std::time::Instant::now);
                         let merged = merge(&plan.kinds, &mut states, values);
@@ -772,10 +781,13 @@ impl ExecutionPlan for CubeAggregateExec {
                         ordinal += 1;
                     }
                 }
-                let output_trace = engine
-                    .trace
-                    .as_ref()
-                    .map(|c| c.thread_span("最终 Arrow 输出"));
+                let output_trace = engine.trace.as_ref().map(|c| {
+                    c.thread_span(
+                        "最终 Arrow 输出",
+                        crate::trace_source!()
+                            .with_operation("cuberel::datafusion::global::GlobalPlan::output"),
+                    )
+                });
                 let output_start = (engine.profiling_mode != super::ProfilingMode::Off)
                     .then(std::time::Instant::now);
                 let output = plan

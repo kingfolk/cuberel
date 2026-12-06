@@ -123,10 +123,31 @@ impl Drop for Span {
         }
     }
 }
+#[cfg(test)]
 pub(crate) fn span(metric: Metric) -> Option<Span> {
+    span_at(
+        metric,
+        #[cfg(feature = "datafusion")]
+        None,
+    )
+}
+macro_rules! scope {
+    ($metric:expr) => {
+        $crate::profiling::span_at(
+            $metric,
+            #[cfg(feature = "datafusion")]
+            Some($crate::trace_source!()),
+        )
+    };
+}
+pub(crate) use scope;
+pub(crate) fn span_at(
+    metric: Metric,
+    #[cfg(feature = "datafusion")] source: Option<crate::trace::SourceLocation>,
+) -> Option<Span> {
     let state = CURRENT.with(|c| c.borrow().clone());
     #[cfg(feature = "datafusion")]
-    let trace = crate::trace::scoped(NAMES[metric as usize]);
+    let trace = crate::trace::scoped_at(NAMES[metric as usize], source);
     let active = state.is_some();
     #[cfg(feature = "datafusion")]
     let active = active || trace.is_some();
@@ -164,7 +185,7 @@ impl DeviceWindow {
             state.add(Metric::DeviceUnavailable, 1);
             return None;
         }
-        let _timer = span(Metric::DeviceBoundaryNs);
+        let _timer = scope!(Metric::DeviceBoundaryNs);
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.profile_start())) {
             Ok(Ok(token)) => Some(Self {
                 client: client.clone(),
@@ -178,7 +199,7 @@ impl DeviceWindow {
         }
     }
     pub(crate) fn finish(mut self) {
-        let _timer = span(Metric::DeviceBoundaryNs);
+        let _timer = scope!(Metric::DeviceBoundaryNs);
         let token = self.token.take().expect("open profile window");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let duration = self.client.profile_end(token).ok()?;
@@ -209,7 +230,7 @@ impl DeviceWindow {
 impl Drop for DeviceWindow {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
-            let _timer = span(Metric::DeviceBoundaryNs);
+            let _timer = scope!(Metric::DeviceBoundaryNs);
             self.state.add(Metric::DeviceFailed, 1);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.client.profile_abandon(token)
