@@ -222,3 +222,21 @@ Choose **原始线程** to restore physical thread grouping and original ThreadI
 the inspector/tooltips. Switching views preserves folding, selected source
 details and zoom/scroll state. Default labels/tooltips avoid raw thread numbers,
 while request/partition/fragment and source-function details remain available.
+
+## Span explanations
+
+The inspector includes a plain-language summary, included work and timing
+interpretation for each known Cuberel span. The versioned source convention is
+maintained in `scripts/query_flamechart_help.json`; it is embedded into generated
+HTML, requiring no fetch, server or package at view time. Keep this JSON file
+beside the Python renderer and HTML template when copying the generation tools.
+Unknown/custom names receive an explicit fallback rather than inferred behavior.
+The explanation is documentation of instrumentation boundaries, not extra trace
+telemetry or a sampled call stack. Existing raw traces and timings are unchanged.
+
+The [Chinese reading guide](query-span-guide.zh-CN.md) explains submission,
+completion waits and read APIs in detail. In particular, a host submit is not
+complete GPU execution, synchronization can include runtime/queue/scheduling wait,
+and a read API duration is not pure copy time. Parent/child intervals overlap and
+must not be added. Descriptions should be checked against the captured build's
+source when interpreting old or custom traces.

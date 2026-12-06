@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -15,6 +16,10 @@ MAX_SPANS = 12000
 MAX_TOTAL_SPANS = 30000
 MAX_INT = 2**53 - 1
 TEMPLATE = Path(__file__).with_name("query_flamechart.html")
+HELP_CATALOG = Path(__file__).with_name("query_flamechart_help.json")
+MAX_HELP_ENTRIES = 1000
+MAX_HELP_NAME = 256
+MAX_HELP_TEXT = 8000
 
 
 def _obj(value, keys, where):
@@ -46,6 +51,50 @@ def _unique_json_object(pairs):
             raise ValueError(f"duplicate JSON key: {key}")
         result[key] = value
     return result
+
+
+def validate_help_catalog(data):
+    """Validate the locally maintained, plain-text span explanations."""
+    if not isinstance(data, dict):
+        raise ValueError("span help catalog must be an object")
+    if len(data) > MAX_HELP_ENTRIES:
+        raise ValueError(f"span help catalog exceeds {MAX_HELP_ENTRIES} entries")
+    for name, entry in data.items():
+        if not isinstance(name, str) or not name.strip() or len(name) > MAX_HELP_NAME:
+            raise ValueError("span help catalog keys must be nonempty span names within the text limit")
+        _obj(entry, ("summary", "includes", "meaning"), f"span help catalog[{name!r}]")
+        for field in ("summary", "includes", "meaning"):
+            value = entry[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"span help catalog[{name!r}].{field} must be a nonempty string")
+            if len(value) > MAX_HELP_TEXT:
+                raise ValueError(f"span help catalog[{name!r}].{field} exceeds text limit of {MAX_HELP_TEXT}")
+    return data
+
+
+def load_help_catalog(path=None):
+    if path is None:
+        path = HELP_CATALOG
+    try:
+        with Path(path).open("rb") as source:
+            raw = source.read(MAX_FILE_BYTES + 1)
+    except FileNotFoundError as error:
+        raise ValueError(f"span help catalog is missing: {path}") from error
+    if len(raw) > MAX_FILE_BYTES:
+        raise ValueError(f"span help catalog exceeds size limit of {MAX_FILE_BYTES} bytes")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object,
+                          parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"invalid number: {value}")))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid span help catalog JSON: {error}") from error
+    return validate_help_catalog(data)
+
+
+def _safe_json_block(data):
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return (encoded.replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026").replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029"))
 
 
 def validate_timeline(data):
@@ -222,13 +271,18 @@ def load_timeline(path):
     return validate_timeline(data)
 
 
-def render_html(data):
-    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    encoded = (encoded.replace("<", "\\u003c").replace(">", "\\u003e")
-               .replace("&", "\\u0026").replace("\u2028", "\\u2028")
-               .replace("\u2029", "\\u2029"))
+def render_html(data, help_catalog=None):
+    if help_catalog is None:
+        help_catalog = load_help_catalog()
+    else:
+        help_catalog = validate_help_catalog(help_catalog)
     template = TEMPLATE.read_text(encoding="utf-8")
-    return template.replace("__TIMELINE_JSON__", encoded)
+    blocks = {"__TIMELINE_JSON__": _safe_json_block(data),
+              "__SPAN_HELP_JSON__": _safe_json_block(help_catalog)}
+    if any(template.count(token) != 1 for token in blocks):
+        raise ValueError("flamechart template must contain each JSON placeholder exactly once")
+    # Substitute the template once: input strings may themselves contain tokens.
+    return re.sub(r"__(?:TIMELINE|SPAN_HELP)_JSON__", lambda match: blocks[match.group()], template)
 
 
 def main(argv=None):
