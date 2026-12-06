@@ -1,0 +1,13 @@
+{
+  "stock": {
+    "sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+    "note": "Frozen F6 integration executable (source 116d17f). Product src/examples/tests/Cargo files are identical at 1b50bb1. Rebuilt bit-identically on 2026-12-06 from the 1b50bb1 checkout after the diagnostic build had overwritten the shared target directory.",
+    "build_command": "CARGO_TARGET_DIR=/private/tmp/cuberel-runtime-stock cargo build --release --all-features --locked --offline --example sql_acceptance",
+    "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)"
+  },
+  "diagnostic": {
+    "sha256": "69fc401ac71904ce1e428ab21b0fae5fd06bf8ed2ff968e16eb289aa944f11d6",
+    "source": "scripts/post_f6_attribution/prepare.py applied to 1b50bb1 + CubeCL 5037c063 (see identity.json, runtime.patch, harness.patch in evidence.tar.gz)",
+    "build_target_dir_observed": "/private/tmp/cuberel-runtime-stock (shared with stock; future diagnostic builds must use a separate CARGO_TARGET_DIR)"
+  }
+}
