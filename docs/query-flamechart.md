@@ -39,9 +39,13 @@ Open the HTML directly; it contains all data/style/script and makes no network
 requests. No browser extension, server, package or CDN is required. Expand/collapse
 with click, Enter or Space. Fit, zoom, horizontal scrolling and arrow keys expose
 short stages; hover/focus shows exact endpoints, duration, request, partition,
-fragment and thread. First/warm and On/Off samples remain selectable. Async
-logical intervals and actual synchronous thread tracks share one clock but retain
-separate lanes, including overlapping siblings. Zero/open scopes use markers;
+fragment and display role (or the original thread in thread mode). First/warm
+and On/Off samples remain selectable. The default view groups query flow, request
+execution and other host processing
+without splitting serial work merely because the thread pool chose another
+worker. The original-thread view remains selectable. Both views share one clock
+and retain separate lanes for overlapping intervals, including overlapping
+siblings. Zero/open scopes use markers;
 unobserved ends are never extended to query completion.
 
 `cpu` selects the actual CubeCL CPU backend; Metal never falls back to CPU. CLI:
@@ -203,3 +207,18 @@ them as unrecorded. Null means unavailable. Use the updated viewer for new
 source-bearing captures; older strict viewers reject the added optional field.
 The execution graph snapshot format remains unchanged. All source strings render
 as text, including caller-supplied names.
+
+## Display tracks without thread-pool noise
+
+The default **执行角色（合并线程）** view groups `async` spans as 查询流程,
+synchronous spans carrying a request ID as 请求执行（主机）, and remaining
+synchronous spans as 主机处理. These are presentation groups derived from the
+existing metadata, not additional runtime observations or proof of one CPU core.
+Successive intervals at the same depth share a lane despite different ThreadIds;
+overlapping intervals still occupy separate lanes. No timestamps, span IDs,
+lineage, durations or raw input are changed.
+
+Choose **原始线程** to restore physical thread grouping and original ThreadIds in
+the inspector/tooltips. Switching views preserves folding, selected source
+details and zoom/scroll state. Default labels/tooltips avoid raw thread numbers,
+while request/partition/fragment and source-function details remain available.

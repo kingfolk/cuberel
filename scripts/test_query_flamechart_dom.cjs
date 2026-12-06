@@ -4,9 +4,16 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM, VirtualConsole } = require("jsdom");
 
-function page(path) {
+function page(path, transformData) {
   const errors = [];
-  const dom = new JSDOM(fs.readFileSync(path, "utf8"), {
+  let html=fs.readFileSync(path,"utf8");
+  if(transformData){
+    const opening='<script type="application/json" id="timeline">';
+    const start=html.indexOf(opening)+opening.length,end=html.indexOf('</script>',start);
+    const data=JSON.parse(html.slice(start,end));transformData(data);
+    html=html.slice(0,start)+JSON.stringify(data).replace(/</g,'\\u003c')+html.slice(end);
+  }
+  const dom = new JSDOM(html, {
     runScripts: "dangerously", pretendToBeVisual: true,
     virtualConsole: new VirtualConsole().on("jsdomError", error => errors.push(error.message)),
   });
@@ -30,7 +37,7 @@ function checkNormal(path) {
   assert.ok(document.getElementById("context").textContent.includes('"backend": "metal"'));
   assert.ok([...document.querySelectorAll(".tick")].some(x=>x.textContent==="200.000 ms"),"real relative ms axis ticks");
   const sibA=document.querySelector('[data-span-id="5"]'),sibB=document.querySelector('[data-span-id="6"]');
-  assert.notEqual(sibA.parentElement.parentElement,sibB.parentElement.parentElement,"overlapping same-thread siblings occupy separate lanes");
+  assert.notEqual(sibA.parentElement.parentElement,sibB.parentElement.parentElement,"overlapping role intervals from different workers occupy separate lanes");
   assert.equal(sibA.style.width,"31.25%");
   assert.equal(sibB.style.width,"25%");
   assert.equal(document.querySelector('[data-span-id="5"]').textContent,"编码 NULL");
@@ -74,8 +81,20 @@ function checkNormal(path) {
   assert.equal(document.getElementById("detail-source-location").textContent,"<svg onload=alert(1)>:7");
   assert.equal(document.getElementById("detail-operation").textContent,"<script>bad()</script>");
   assert.equal(document.querySelectorAll("#detail-function img, #detail-source-location svg, #detail-operation script").length,0,"source strings are rendered as text");
-  assert.ok([...document.querySelectorAll('.row .track-label')].some(x=>x.textContent.includes("async")));
-  assert.ok([...document.querySelectorAll('.track-label')].some(x=>x.textContent.includes("ThreadId(42)")));
+  assert.equal(document.getElementById("track-mode").value,"role");
+  assert.ok([...document.querySelectorAll('.row .track-label')].some(x=>x.textContent.includes("查询流程")));
+  assert.ok([...document.querySelectorAll('.row .track-label')].some(x=>x.textContent.includes("请求执行（主机）")));
+  assert.ok([...document.querySelectorAll('.row .track-label')].every(x=>!x.textContent.includes("ThreadId")));
+  assert.ok([...document.querySelectorAll('.bar')].every(x=>!x.title.includes("ThreadId")));
+  const mode=document.getElementById("track-mode"),initialCount=document.querySelectorAll('.bar').length;
+  mode.value="threads";mode.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(document.getElementById("detail-thread-label").textContent,"原始线程");
+  assert.equal(document.getElementById("detail-thread").textContent,"ThreadId(42)");
+  assert.ok([...document.querySelectorAll('.row .track-label')].some(x=>x.textContent.includes("ThreadId(43)")));
+  assert.equal(document.querySelectorAll('.bar').length,initialCount);
+  mode.value="role";mode.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(document.getElementById("detail-thread-label").textContent,"执行角色");
+  assert.equal(document.getElementById("detail-thread").textContent,"请求执行（主机）");
   const before=Number.parseFloat(document.getElementById("chart").style.width);
   document.getElementById("zoom-in").click();
   assert.ok(Number.parseFloat(document.getElementById("chart").style.width)>before);
@@ -96,6 +115,27 @@ function checkNormal(path) {
   assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
   assert.equal(document.getElementById("zoom-in").disabled,true);
   assert.match(document.querySelector(".legend").textContent,/不是 GPU 时间/);
+  dom.window.close();
+}
+
+function checkSerialGrouping(path) {
+  const {dom,document}=page(path,data=>{
+    for(const sample of data.samples){
+      if(!sample.trace?.spans?.length)continue;
+      // Same role/depth, successive work, but different worker IDs.
+      sample.trace.spans[5].end_ns=350_000_000;
+      sample.trace.spans[6].thread="ThreadId(43)";
+    }
+  });
+  const row=id=>document.querySelector(`[data-span-id="${id}"]`).parentElement.parentElement;
+  assert.equal(row(5),row(6),"successive intervals share one role lane despite thread migration");
+  const mode=document.getElementById("track-mode");mode.value="threads";mode.dispatchEvent(new dom.window.Event("change"));
+  assert.notEqual(row(5),row(6),"raw mode restores physical thread separation");
+  document.querySelector('[data-span-id="2"]').click();
+  const folded=document.querySelectorAll('.bar').length;
+  mode.value="role";mode.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(document.querySelectorAll('.bar').length,folded,"grouping toggle preserves folding");
+  assert.equal(document.querySelector('[data-span-id="2"]').getAttribute("aria-expanded"),"false");
   dom.window.close();
 }
 
@@ -158,8 +198,19 @@ function checkReal(path) {
   assert.equal(document.activeElement.dataset.spanId,"0");
   root.focus();key(root,dom.window,"Enter");
   assert.equal(document.querySelectorAll(".bar").length,spans.length,"real tree expands");
+  const expectedGeometry=spans.map(s=>{
+    const bar=document.querySelector(`[data-span-id="${s.id}"]`);
+    return [bar.style.left,bar.style.width];
+  });
   const nonAsync=spans.find(s=>s.thread!=="async");
+  assert.ok([...document.querySelectorAll(".row .track-label")].every(e=>!e.textContent.includes("ThreadId")));
+  const mode=document.getElementById("track-mode");mode.value="threads";mode.dispatchEvent(new dom.window.Event("change"));
   if(nonAsync)assert.ok([...document.querySelectorAll(".row .track-label")].some(e=>e.textContent.includes(nonAsync.thread)));
+  assert.equal(document.querySelectorAll(".bar").length,spans.length);
+  assert.deepEqual(spans.map(s=>{
+    const bar=document.querySelector(`[data-span-id="${s.id}"]`);
+    return [bar.style.left,bar.style.width];
+  }),expectedGeometry,"role/thread switching preserves every true interval position and duration");
   dom.window.close();
 }
 
@@ -170,7 +221,7 @@ if(args[0]==="--real"){
 }else{
   const [normal,partial,...realPaths]=args;
   assert(normal && partial,"expected generated normal and partial HTML paths");
-  checkNormal(normal);checkWarnings(partial);
+  checkNormal(normal);checkSerialGrouping(normal);checkWarnings(partial);
   for(const path of realPaths)checkReal(path);
 }
 console.log("DOM query flamechart checks passed");
