@@ -104,6 +104,8 @@ R0 不要求先跑完整昂贵验收矩阵，也不从单次 trace 宣布性能�
 - 不变量：kernel/ABI、launch 数、预算与 device 保留量、资源生命周期都不变。错误顺序保持：B 的准备/上传/admission 错误不能掩盖已上传 A 的 SQL 错误，所以 A 仍要 submit 并先完成；取消只停止尚未开始的上传。
 - 只改 cuberel，不改 CubeCL fork。评估使用 §6 的单项筛选预算（6 进程 / 66 样本），需要时加一个诊断 trace 进程，以确认 command buffer 数量。
 
+**CPU 差距检查（2026-12-06）**：当前候选（R1a + 并行编码）在小样本中，候选/CPU 比值在 1M 为 0.837–0.857，在 8M 为 0.794–0.802，两项门槛检查都满足。这只是差距估计，下一步应冻结该组合，按原协议做 F7 最终验收。
+
 **筛选结果（2026-12-06，[报告](benchmarks/sql-r1a-screen.md)）**：R1a 的配对 p50 中位数在 8M / 256K 为 −22.2%，1M / 256K 为 −12.6%，1M / 64K 为 −22.5%，9 个配对进程全部改善，工作计数不变。没有同轮 CPU，所以不构成 CPU 胜出结论。
 trace 已确认 R1a 的机制：work command buffer 由 32 个降到 16 个，写入前等待由约 4.5 ms 降到约 0.4 ms。R2a（16 字节对齐的 Arrow value 零拷贝）在 F6 fixture 上从未生效：fixture 的 3 行切片偏移导致每次都回退为复制，所以其筛选结果不能用来判断零拷贝。
 R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms 完全串行，另有 48 个 signal-only flush。R4 的字面形式（等待期间编码下一窗口）与窗口契约冲突：不能在持有 permit 时轮询子流，8M 的 host cap 也只够多留 1 个请求；而且 CubeCL 的 write 会等待整个 stream，把上传与 GPU 交叠会重新引入一次往返。所以先实现不改契约的并行列编码：8M −8.3%，1M −4.6%，no-null −1.4%（跨零）。跨窗口重叠需要先修改契约（在 permit 之外保留已暂存请求、显式模式、单独的 host 上界）。其余候选：runtime 侧在没有待完成工作时跳过 signal-only flush/wait；如实报告对齐的零拷贝 controller。

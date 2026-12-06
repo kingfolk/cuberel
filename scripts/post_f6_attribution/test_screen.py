@@ -145,3 +145,25 @@ class CaseSelectionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CpuParentTest(unittest.TestCase):
+    def test_cpu_parent_argv_is_matched_datafusion_plan(self):
+        job = screen.job_spec("p0-parent", "/bin/echo", "cpu")
+        argv = screen.build_argv(job, "/bin/echo", 10)
+        self.assertEqual(argv[1:3], ["datafusion", "sql"])
+        self.assertNotIn("--aggregate-completion", argv)
+        self.assertNotIn("--profiling", argv)
+        self.assertIn("--shared-host-bytes", argv)
+
+    def test_cpu_gate_requires_every_pair_and_disjoint_ranges(self):
+        def summary(parent, candidate):
+            proc = lambda values: {str(i): {"warm_p50_ms": v} for i, v in enumerate(values)}
+            return {"variants": {"parent": {"per_process": proc(parent)},
+                                 "candidate": {"per_process": proc(candidate)}}}
+        passing = screen.cpu_gate(summary([10.0, 10.2, 10.1], [8.9, 9.0, 8.8]))
+        self.assertTrue(passing["every_pair_at_most_0_90"])
+        self.assertTrue(passing["disjoint_faster_ranges"])
+        failing = screen.cpu_gate(summary([10.0, 10.2, 10.1], [8.9, 9.5, 8.8]))
+        self.assertFalse(failing["every_pair_at_most_0_90"])
+        self.assertTrue(failing["disjoint_faster_ranges"])

@@ -35,14 +35,38 @@ def select_case(case_id):
     return case
 
 
-def job_spec(label, binary):
+def job_spec(label, binary, backend="metal"):
+    if backend == "cpu":
+        # Matched one-partition DataFusion plan, built exactly as the F6 study did.
+        return {"name": label, "backend": "datafusion", "path": "sql",
+                "case": ("aggregate", CASE["rows"], CASE["pass_percent"], CASE["null_percent"],
+                         CASE["batches"], CASE["partitions"]),
+                "batch_size": CASE["batch_sizes"][0], "readback_mode": None,
+                "profiling_mode": None, "manifest": True,
+                "shared_host_bytes": CASE["shared_host_bytes"],
+                "shared_device_bytes": CASE["shared_device_bytes"],
+                "binary": str(Path(binary).resolve())}
     job, _ = run.job_spec(label, binary, "off", False)
     return job
 
 
 def build_argv(job, binary, warm):
     argv = acceptance.build_command(binary, job, warm)
+    if job["backend"] == "datafusion":
+        return argv
     return argv + ["--aggregate-completion", "windowed"]
+
+
+def cpu_gate(summary):
+    """F7 CPU-win checks for one fixture: every paired candidate/CPU <= 0.90 and
+    max(candidate process p50) < min(CPU process p50)."""
+    parent = summary["variants"]["parent"]["per_process"]
+    candidate = summary["variants"]["candidate"]["per_process"]
+    ratios = {k: candidate[k]["warm_p50_ms"] / parent[k]["warm_p50_ms"] for k in candidate if k in parent}
+    return {"paired_ratios": ratios,
+            "every_pair_at_most_0_90": bool(ratios) and all(r <= 0.90 for r in ratios.values()),
+            "disjoint_faster_ranges": max(c["warm_p50_ms"] for c in candidate.values())
+            < min(c["warm_p50_ms"] for c in parent.values())}
 
 
 def prepare(args, env):
@@ -63,7 +87,8 @@ def prepare(args, env):
         order = VARIANTS if process % 2 == 0 else VARIANTS[::-1]
         for variant in order:
             name = f"p{process}-{variant}"
-            spec = job_spec(name, binaries[variant])
+            backend = getattr(args, "parent_backend", "metal") if variant == "parent" else "metal"
+            spec = job_spec(name, binaries[variant], backend)
             jobs.append({"job": spec, "variant": variant, "process": process,
                          "argv": build_argv(spec, binaries[variant], args.warm),
                          "sha256": hashes[variant]})
@@ -78,6 +103,8 @@ def prepare(args, env):
 
 def validate_rows(rows, job, warm):
     acceptance.validate_output(rows, job, warm)
+    if job["backend"] == "datafusion":
+        return
     for index, row in enumerate(rows):
         where = f"{job['name']} sample {index}"
         if row.get("aggregate_completion_mode") != "windowed":
@@ -155,6 +182,8 @@ def main(argv=None):
     parser.add_argument("--processes", type=int, default=3)
     parser.add_argument("--warm", type=int, default=10)
     parser.add_argument("--case", default="scale8m", help="aggregate fixture id from benchmarks/sql-f6.json")
+    parser.add_argument("--parent-backend", choices=("metal", "cpu"), default="metal",
+                        help="cpu: parent is the matched DataFusion CPU plan of the --parent binary")
     args = parser.parse_args(argv)
     try:
         select_case(args.case)
@@ -176,7 +205,9 @@ def main(argv=None):
         record = {"name": name, "variant": item["variant"], "process": item["process"],
                   "argv": command, "binary": spec["binary"], "sha256": item["sha256"],
                   "start_time_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-                  "profiling_mode": "off", "aggregate_completion_mode": "windowed"}
+                  "backend": spec["backend"],
+                  "profiling_mode": "off" if spec["backend"] != "datafusion" else None,
+                  "aggregate_completion_mode": "windowed" if spec["backend"] != "datafusion" else None}
         before = run.sha256(spec["binary"])
         record["sha256_before"] = before
         records.append(record)
@@ -205,7 +236,8 @@ def main(argv=None):
         if status != 0 or after != item["sha256"]:
             break
         try:
-            run._check_stderr(stderr, name)
+            if spec["backend"] != "datafusion":
+                run._check_stderr(stderr, name)
             rows = list(csv.DictReader(stdout.splitlines()))
             validate_rows(rows, spec, args.warm)
         except Exception as error:
@@ -225,8 +257,13 @@ def main(argv=None):
     (out / "run.json").write_text(json.dumps(data, indent=2) + "\n")
     summary = summarize(results)
     summary["complete"] = complete
+    summary["parent_backend"] = args.parent_backend
+    if args.parent_backend == "cpu" and complete:
+        summary["cpu_gate"] = cpu_gate(summary)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(format_table(summary))
+    if "cpu_gate" in summary:
+        print("cpu gate: " + json.dumps(summary["cpu_gate"]))
     return 0 if complete else 1
 
 
