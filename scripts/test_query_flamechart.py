@@ -1,0 +1,128 @@
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import query_flamechart as viewer
+
+
+NODE = shutil.which("node") or str(Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node")
+DOM_TEST = Path(__file__).with_name("test_query_flamechart_dom.cjs")
+
+
+def sample(sample_id="warm-1", *, phase="warm", mode="on", wall=1_000_000_000, warning=False):
+    trace = None
+    if mode == "on":
+        trace = {
+            "query_id": 17, "clock": "monotonic_host_ns", "dropped": 1 if warning else 0,
+            "open_spans": 1 if warning else 0, "sealed": not warning,
+            "spans": [
+                {"id": 0, "parent_id": None, "name": "完整查询：准备＋执行", "start_ns": 100_000_000, "end_ns": 900_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": None},
+                {"id": 1, "parent_id": 0, "name": "准备", "start_ns": 120_000_000, "end_ns": 200_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": "prepare"},
+                {"id": 2, "parent_id": 0, "name": "执行", "start_ns": 200_000_000, "end_ns": 850_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": None},
+                {"id": 3, "parent_id": 2, "name": "请求（含排队）", "start_ns": 220_000_000, "end_ns": 820_000_000, "thread": "async", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 4, "parent_id": 3, "name": "profile_runtime_upload_ns", "start_ns": 250_000_000, "end_ns": 800_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 5, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 300_000_000, "end_ns": 550_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 6, "parent_id": 2, "name": "profile_validity_expand_ns", "start_ns": 400_000_000, "end_ns": 600_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 7, "parent_id": 2, "name": "zero duration", "start_ns": 700_000_000, "end_ns": 700_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+            ],
+        }
+        if warning:
+            trace["containment_violations"] = 2
+            trace["spans"][0]["end_ns"] = 700_000_000
+            trace["spans"][4]["end_ns"] = None
+    value = {"id": sample_id, "phase": phase, "mode": mode, "wall_ns": wall, "trace": trace}
+    value.update({"work": {"backend": "metal", "rows": 123}, "result": "success", "repeat": 0, "source_file": "sample.json"})
+    return value
+
+
+def timeline():
+    empty = {"query_id": 18, "clock": "monotonic_host_ns", "spans": [], "dropped": 0,
+             "open_spans": 0, "sealed": True, "containment_violations": 0}
+    empty_sample = {"id": "empty", "phase": "first", "mode": "on", "wall_ns": 1_000_000_000, "trace": empty}
+    return {"format": viewer.FORMAT, "metadata": {"suite": "synthetic fixture", "backend": "metal", "rows": 123, "source_batch_rows": 64, "sql": "select sum(x) from t"},
+            "samples": [sample("first", phase="first"), sample("warm-1", wall=900_000_000), sample("warm-2", wall=1_100_000_000), sample("trace-off", mode="off"), empty_sample]}
+
+
+class QueryFlamechartTests(unittest.TestCase):
+    def test_validates_schema_and_complete_containment(self):
+        self.assertIs(viewer.validate_timeline(timeline())["samples"][0]["phase"], "first")
+        bad = timeline()
+        bad["samples"][1]["trace"]["spans"][0]["end_ns"] = 250_000_000
+        with self.assertRaisesRegex(ValueError, "containment_violations does not match"):
+            viewer.validate_timeline(bad)
+        bad = timeline()
+        bad["samples"][1]["trace"]["spans"][1]["parent_id"] = 1
+        with self.assertRaisesRegex(ValueError, "earlier span"):
+            viewer.validate_timeline(bad)
+
+    def test_allows_real_parent_child_violation_and_unfinished_span(self):
+        value = {"format": viewer.FORMAT, "metadata": {}, "samples": [sample("partial", warning=True)]}
+        viewer.validate_timeline(value)
+        html = viewer.render_html(value)
+        self.assertIn("parent ended before child; cancellation/early close", html)
+        self.assertIn("GPU kernel：不可用", html)
+        self.assertIn("未结束", html)
+
+    def test_rejects_bad_values_and_safe_embedding(self):
+        attack = timeline()
+        attack["metadata"]["note"] = "</script><img src=x>\u2028\u2029"
+        html = viewer.render_html(viewer.validate_timeline(attack))
+        payload = html.split('<script type="application/json" id="timeline">', 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("</script", payload.lower())
+        self.assertIn("\\u003c/script", payload)
+        self.assertIn("\\u2028", payload)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("https://", html)
+        bads = []
+        bad = timeline(); bad["samples"][0]["wall_ns"] = True; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["spans"][1]["id"] = 9; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["clock"] = "gpu"; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["spans"][1]["end_ns"] = -1; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["unexpected"] = "unknown"; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["open_spans"] = 1; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["containment_violations"] = 1; bads.append(bad)
+        bad = timeline(); bad["samples"][0]["trace"]["spans"][4]["request_id"] = 2; bads.append(bad)
+        for bad in bads:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                viewer.validate_timeline(bad)
+
+    def test_cli_writes_offline_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            inp, out = Path(directory) / "input.json", Path(directory) / "out.html"
+            inp.write_text(json.dumps(timeline()), encoding="utf-8")
+            command = [sys.executable, str(Path(viewer.__file__)), str(inp), "--out", str(out)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("<!doctype html>", out.read_text(encoding="utf-8").lower())
+            original = out.read_bytes()
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(original, out.read_bytes())
+
+    def test_dom_interactions(self):
+        if not Path(NODE).exists():
+            self.skipTest(f"bundled Node runtime missing: {NODE}")
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("normal.html", "partial.html")]
+            fixtures = [timeline(), {"format": viewer.FORMAT, "metadata": {}, "samples": [sample("partial", warning=True), sample("off", mode="off")]}]
+            for path, value in zip(paths, fixtures):
+                path.write_text(viewer.render_html(viewer.validate_timeline(value)), encoding="utf-8")
+            environment = os.environ.copy()
+            environment["NODE_PATH"] = os.pathsep.join(filter(None, [environment.get("NODE_PATH"), str(Path(__file__).parents[1] / "target/viewer-dom/node_modules")]))
+            dependency = subprocess.run([str(NODE), "-e", "require.resolve('jsdom')"], env=environment, capture_output=True)
+            if dependency.returncode:
+                self.skipTest("optional DOM checks require jsdom")
+            result = subprocess.run([str(NODE), str(DOM_TEST), *(str(p) for p in paths)], capture_output=True, text=True, timeout=90, env=environment)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("DOM query flamechart checks passed", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

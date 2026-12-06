@@ -1,0 +1,58 @@
+{
+  "process_warm_p50_ns": {
+    "on": [
+      5608500,
+      5507750,
+      5695333
+    ],
+    "off": [
+      5152333,
+      5207916,
+      5173916
+    ]
+  },
+  "process_warm_p95_ns": {
+    "on": [
+      5937000,
+      5870125,
+      5763583
+    ],
+    "off": [
+      5414375,
+      6058417,
+      5622625
+    ]
+  },
+  "first_query_ns": {
+    "on": [
+      136268500,
+      164893875,
+      147636750
+    ],
+    "off": [
+      191589250,
+      141863792,
+      148649625
+    ]
+  },
+  "paired_p50_percent_change": [
+    8.853600883328006,
+    5.7572741188606,
+    10.077801804281329
+  ],
+  "paired_p50_percent_change_median": 8.853600883328006,
+  "default_sample_id": "r0-metal-on-10",
+  "checked_work": {
+    "allocation_bytes": 9383088,
+    "allocation_calls": 136,
+    "count_reads": 0,
+    "launches": 44,
+    "readback_buffers": 36,
+    "readback_bytes": 144,
+    "readback_calls": 12,
+    "upload_buffers": 16,
+    "upload_bytes": 8650752,
+    "upload_calls": 4
+  },
+  "limits": "diagnostic perturbation only, no speedup claim; desktop load/clocks uncontrolled; first does not imply cold OS/driver caches"
+}
