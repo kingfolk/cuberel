@@ -104,3 +104,34 @@ than relabeled as successful samples.
 `evidence.tar.gz` includes the two studies, the initial failure, build/check logs,
 raw preview generator and the acquisition sources at the measured revision.
 `SHA256SUMS` binds this directory's files; each study also has its own raw hashes.
+
+## Source-function inspector follow-up
+
+`source-functions-selected-query.json` is a fresh source-bearing Metal sample
+captured at `ed8152f` (based on merged PR #67). Render it with the updated viewer:
+
+```sh
+python3 -B scripts/query_flamechart.py \
+  docs/benchmarks/query-flamechart-2026-12-06/source-functions-selected-query.json \
+  --out source-functions.html
+```
+
+Select `完成同步与导出（host）`: the inspector shows the recorded enclosing
+`cuberel::datafusion::global::GlobalPlan::run`, its timing site at
+`src/datafusion/global.rs:486`, and the main covered call
+`cuberel::DevicePipeline::materialize`. These are distinct source roles, not
+separate measured timers or a sampled call stack. Other phases keep their own
+recorded sites, even when human-readable phase names match.
+
+All 11 fresh Metal queries matched the typed host oracle, schema, stable work
+counts and resource drain; all 2,728 spans have source identities. Three trace
+unit tests, six CPU/native Metal profiling/trace integration tests, six Python
+viewer checks and real Metal DOM source/geometry checks passed, as did strict
+scoped Clippy and the no-feature library check. A fresh optional CPU demo process
+was interrupted to avoid contending with concurrent external builds; the CPU
+regressions already passed. This follow-up validates source mapping and makes
+no new timing/perturbation comparison.
+
+`source-functions-evidence.tar.gz` retains raw capture, binary/source identity,
+query plans, validation logs and that interrupted CPU attempt. Original earlier
+samples and their timings have not been changed or annotated with guessed names.

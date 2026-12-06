@@ -13,14 +13,15 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 #notice{margin:14px 24px 0;padding:10px 12px;border:1px solid #8a5e29;background:#382919;color:#ffe0b4;border-radius:7px;white-space:pre-line}#notice[hidden]{display:none}
 .legend{padding:12px 24px;color:var(--muted);font-size:12px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;padding:0 24px 24px;align-items:start}
 .chart-shell,.inspector{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}.chart-shell{overflow:hidden}.chart-top{height:34px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 12px;color:var(--muted);font-size:12px}.chart-scroll{overflow:auto;max-height:70vh;position:relative}.chart{position:relative;min-width:100%;padding:10px 0 18px}.row{height:38px;position:relative;border-bottom:1px solid rgba(139,157,177,.12)}.track-label{position:absolute;left:0;top:0;width:150px;height:100%;padding:10px 8px 0 12px;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:linear-gradient(90deg,var(--panel) 85%,transparent);z-index:2;pointer-events:none}.bar-area{position:absolute;left:150px;right:0;top:0;height:100%}.bar{position:absolute;top:5px;height:27px;min-width:0;border:0;border-radius:4px;padding:3px 0;text-indent:6px;color:#10151c;font-weight:650;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;box-shadow:0 1px 2px #0006}.bar:focus{outline:2px solid white;outline-offset:1px;z-index:4}.bar.collapsed:before{content:"＋ ";font-weight:800}.bar.expanded:before{content:"− ";font-weight:800}.bar.ended{background:#75c2a4}.bar.zero{width:10px!important;height:10px;top:13px;padding:0;border-radius:0;transform:rotate(45deg);background:#f5df74}.bar.open{width:12px!important;height:18px;top:9px;padding:0;border-radius:2px 10px 10px 2px;background:#ffc26f}.bar:hover{filter:brightness(1.15)}.axis{height:29px;position:relative;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px}.axis .track-label{padding-top:7px}.axis-area{position:absolute;left:150px;right:0;height:100%}.tick{position:absolute;top:0;height:100%;border-left:1px solid #526171;padding:5px 0 0 4px;white-space:nowrap}.tick:last-child{transform:translateX(-100%);border-left:0;border-right:1px solid #526171}.empty{padding:26px;color:var(--muted)}
-.inspector{padding:14px;position:sticky;top:12px}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
-@media(max-width:900px){.workspace{grid-template-columns:1fr}.inspector{position:static}}
+.inspector{padding:14px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector dd code{white-space:pre-wrap;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.help-lead{padding:9px;background:#202d39;border-radius:6px}.span-help{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}.span-help h3{font-size:13px;margin:0 0 9px}.help-field{margin:0 0 10px}.help-field h4{font-size:11px;color:var(--muted);margin:0 0 3px}.help-field p{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
+@media(max-width:900px){.workspace{grid-template-columns:1fr}.inspector{position:static;max-height:none;overflow-y:visible}}
 </style>
 </head>
 <body>
 <header><h1>Cuberel 查询 Flamechart</h1><div class="subtle">真实 host wall 时间轴；每个区间按采集到的 start/end 绘制，不排序聚合。</div></header>
 <div class="toolbar">
  <label>样本 <select id="sample"></select></label>
+ <label>轨道 <select id="track-mode" aria-label="轨道显示方式"><option value="role">执行角色（合并线程）</option><option value="threads">原始线程</option></select></label>
  <button id="fit" type="button">适配宽度</button><button id="zoom-out" type="button" aria-label="缩小">−</button><button id="zoom-in" type="button" aria-label="放大">＋</button>
  <span id="zoom-label" class="subtle">适配</span><span class="spacer"></span><span class="subtle">方向键：缩放/平移；Enter 或 Space：折叠/展开</span>
 </div>
@@ -30,17 +31,26 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 <details class="legend"><summary>Benchmark 上下文（metadata 与样本 work）</summary><pre id="context"></pre></details>
 <main class="workspace">
  <section class="chart-shell" aria-label="查询时间图"><div class="chart-top"><span id="sample-title">—</span><span id="duration-label">—</span></div><div id="scroll" class="chart-scroll"><div id="chart" class="chart"></div></div></section>
- <aside class="inspector"><h2 id="detail-name">选择一个区间</h2><dl>
-  <dt>起点</dt><dd id="detail-start" class="value">—</dd><dt>终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt>线程</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
- </dl><div class="tip">async 表示跨 await 的逻辑区间；其他线程按各自 ThreadId 轨道显示。折叠只隐藏子区间。</div></aside>
+ <aside class="inspector"><h2 id="detail-name">选择一个区间</h2>
+  <div class="help-field help-lead"><h4>这个区间在做什么</h4><p id="help-summary">—</p></div><dl>
+  <dt>所在函数</dt><dd><code id="detail-function">—</code></dd><dt>主要调用</dt><dd id="detail-operation">—</dd><dt>源码位置</dt><dd id="detail-source-location">—</dd>
+  <dt>起点</dt><dd id="detail-start" class="value">—</dd><dt>终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt id="detail-thread-label">执行角色</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
+ </dl><section class="span-help" aria-live="polite" aria-label="区间说明"><h3>区间说明</h3>
+  <div class="help-field"><h4>包含的工作</h4><p id="help-includes">—</p></div>
+  <div class="help-field"><h4>耗时怎么理解</h4><p id="help-meaning">—</p></div>
+  <p class="subtle" style="font-size:11px;margin:8px 0 0">父区间包含子区间时，区间耗时有嵌套关系，不能相加。说明描述当前版本的打点边界；它不是运行时额外测量。</p>
+ </section><div class="tip">默认按执行角色合并线程；重叠区间仍独立分轨。可切换“原始线程”查看 ThreadId，async 表示跨 await 的逻辑区间。折叠只隐藏子区间。所在函数是计时打点所属函数；主要调用不是独立计时，也不是完整调用栈。</div></aside>
 </main>
 <script type="application/json" id="timeline">__TIMELINE_JSON__</script>
+<script type="application/json" id="span-help">__SPAN_HELP_JSON__</script>
 <script>
 (() => {
  'use strict';
  const data = JSON.parse(document.getElementById('timeline').textContent);
+ const helpCatalog = JSON.parse(document.getElementById('span-help').textContent);
+ const helpFor = name => Object.hasOwn(helpCatalog, name) ? helpCatalog[name] : null;
  const select = document.getElementById('sample'), chart = document.getElementById('chart');
- const scroller = document.getElementById('scroll');
+ const scroller = document.getElementById('scroll'), trackMode = document.getElementById('track-mode');
  const ns = n => n == null ? '未结束' : `${n.toLocaleString()} ns (${(n/1e6).toFixed(3)} ms)`;
  const spanDuration = s => s.end_ns == null ? '未结束' : ns(s.end_ns-s.start_ns);
  const fmt = (v) => v == null ? '—' : String(v);
@@ -52,8 +62,11 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    profile_completion_sync_ns:'完成同步等待（host）', profile_readback_api_ns:'读回 API（含等待）',
    profile_scalar_decode_ns:'标量解码', profile_arrow_export_ns:'Arrow 导出'
  };
- const displayName = name => friendlyNames[name] || name;
+ const displayName = name => Object.hasOwn(friendlyNames, name) ? friendlyNames[name] : name;
  const displayThread = thread => thread === 'async' ? 'async' : (/^ThreadId\(.+\)$/.test(thread) ? thread : `ThreadId(${thread})`);
+ // Group presentation only: retain every captured interval and identity.
+ const roleFor = s => s.thread === 'async' ? '查询流程' : (s.request_id != null ? '请求执行（主机）' : '主机处理');
+ const groupFor = s => trackMode.value === 'threads' ? displayThread(s.thread) : roleFor(s);
  let zoom = 1, selected = null, collapsed = new Set(), current = null;
  function nearestRankP50(items) {
    const ordered = [...items].sort((a,b) => a.wall_ns-b.wall_ns);
@@ -82,14 +95,25 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  function showDetail(s) {
    if (!s) return;
    selected = s;
-   for (const [id,value] of [['detail-name',displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',s.thread==='async'?'async（跨 await 逻辑轨）':displayThread(s.thread)],['detail-request',fmt(s.request_id)],['detail-partition',fmt(s.partition)],['detail-fragment',fmt(s.fragment)]])
+   document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
+   const source = s.source;
+   document.getElementById('detail-function').textContent = source ? source.function : (source === null ? '—' : '未记录（旧 trace）');
+   document.getElementById('detail-operation').textContent = source?.operation ?? '—';
+   document.getElementById('detail-source-location').textContent = source ? `${source.file}:${source.line}` : '—';
+   for (const [id,value] of [['detail-name',displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',groupFor(s)],['detail-request',fmt(s.request_id)],['detail-partition',fmt(s.partition)],['detail-fragment',fmt(s.fragment)]])
      document.getElementById(id).textContent = value;
-   document.getElementById('detail-name').title = s.name;
+   const help = helpFor(s.name);
+   document.getElementById('help-summary').textContent = help?.summary ?? '尚无专门说明，请结合记录的函数和源码位置确认边界';
+   document.getElementById('help-includes').textContent = help?.includes ?? '尚无专门说明；请依据记录的函数、主要调用和源码位置确认包含的工作，不根据区间名称猜测。';
+   document.getElementById('help-meaning').textContent = help?.meaning ?? '尚无可验证的专门说明；父子区间存在嵌套时不能相加，也不要仅凭区间名称推断耗时含义。';
+   document.getElementById('detail-name').title = `${s.name}${source ? ` · ${source.function}` : ''}${help ? ` · ${help.summary}` : ''}`;
  }
  function resetDetail() {
    selected=null;
-   for(const id of ['detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment'])document.getElementById(id).textContent='—';
+   document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
+   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment'])document.getElementById(id).textContent='—';
    document.getElementById('detail-name').textContent='选择一个区间';document.getElementById('detail-name').removeAttribute('title');
+   for(const id of ['help-summary','help-includes','help-meaning'])document.getElementById(id).textContent='—';
  }
  function visibleIds(spans) {
    const hidden = new Set();
@@ -126,17 +150,17 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    if(warnings.length){notice.hidden=false;notice.textContent=warnings.join('\n');}
    if(!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'Trace 存在但没有采集到 span。'}));updateZoom();return;}
    const origin=Math.min(...spans.map(s=>s.start_ns)),terminal=Math.max(...spans.map(s=>s.end_ns??s.start_ns)),range=terminal-origin,duration=range||1;
-   const threadOrder=[],threadSeen=new Set();for(const s of spans){const t=s.thread==='async'?'async':displayThread(s.thread);if(!threadSeen.has(t)){threadSeen.add(t);threadOrder.push(t);}}
+   const threadOrder=[],threadSeen=new Set();for(const s of spans){const t=groupFor(s);if(!threadSeen.has(t)){threadSeen.add(t);threadOrder.push(t);}}
    const threadRank=new Map(threadOrder.map((thread,index)=>[thread,index]));
    const depth=new Array(spans.length).fill(0);for(const s of spans)if(s.parent_id!=null)depth[s.id]=depth[s.parent_id]+1;
    const groups=new Map(),laneFor=[];
-   for(const s of spans){const thread=s.thread==='async'?'async':displayThread(s.thread),key=`${thread}\u0000${depth[s.id]}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(s);}
+   for(const s of spans){const thread=groupFor(s),key=`${thread}\u0000${depth[s.id]}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(s);}
    for(const group of groups.values()){
      const laneEnds=[];group.sort((a,b)=>a.start_ns-b.start_ns||a.id-b.id);
      for(const s of group){const visualEnd=s.end_ns??Number.POSITIVE_INFINITY;let lane=laneEnds.findIndex(end=>end<=s.start_ns);if(lane<0)lane=laneEnds.length;laneEnds[lane]=visualEnd;laneFor[s.id]=lane;}
    }
    const rowKeys=[],rowSeen=new Set(),keyFor=[],childIds=new Set();
-   for(const s of spans){const thread=s.thread==='async'?'async':displayThread(s.thread),key=`${thread}\u0000${depth[s.id]}\u0000${laneFor[s.id]}`;if(!rowSeen.has(key)){rowSeen.add(key);rowKeys.push(key);}keyFor[s.id]=key;if(s.parent_id!=null)childIds.add(s.parent_id);}
+   for(const s of spans){const thread=groupFor(s),key=`${thread}\u0000${depth[s.id]}\u0000${laneFor[s.id]}`;if(!rowSeen.has(key)){rowSeen.add(key);rowKeys.push(key);}keyFor[s.id]=key;if(s.parent_id!=null)childIds.add(s.parent_id);}
    rowKeys.sort((a,b)=>{const[ta,da,la]=a.split('\u0000'),[tb,db,lb]=b.split('\u0000');return Number(da)-Number(db)||threadRank.get(ta)-threadRank.get(tb)||Number(la)-Number(lb);});
    const rowIndex=new Map(rowKeys.map((k,i)=>[k,i])),width=Math.max(700,Math.ceil(scroller.clientWidth-152));chart.style.width=`${width}px`;
    const axis=document.createElement('div');axis.className='axis';const axisLabel=document.createElement('div');axisLabel.className='track-label';axisLabel.textContent='相对查询起点';axis.append(axisLabel);const axisArea=document.createElement('div');axisArea.className='axis-area';axis.append(axisArea);
@@ -147,7 +171,8 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
      if(hidden.has(s.id))continue;
      const rowNumber=rowIndex.get(keyFor[s.id]);usedRows.add(rowNumber);
      const bar=document.createElement('button');bar.type='button';bar.className=`bar ${s.end_ns==null?'open':(s.end_ns===s.start_ns?'zero':'ended')} ${childIds.has(s.id)?(collapsed.has(s.id)?'collapsed':'expanded'):''}`;
-     bar.dataset.spanId=String(s.id);bar.textContent=displayName(s.name);bar.title=`${s.name} · ${ns(s.start_ns)} → ${ns(s.end_ns)} · ${spanDuration(s)} · ${s.thread==='async'?'async':displayThread(s.thread)}`;
+     const help=helpFor(s.name);
+     bar.dataset.spanId=String(s.id);bar.textContent=displayName(s.name);bar.title=`${s.name} · ${ns(s.start_ns)} → ${ns(s.end_ns)} · ${spanDuration(s)} · ${groupFor(s)}${s.source?` · ${s.source.function}`:''}${help?` · ${help.summary}`:''}`;
      bar.setAttribute('aria-label',`${displayName(s.name)}, ${spanDuration(s)}; Enter or Space to collapse or expand children`);
      if(childIds.has(s.id))bar.setAttribute('aria-expanded',String(!collapsed.has(s.id)));
      const left=(s.start_ns-origin)/duration*100;bar.style.left=`${left}%`;if(s.end_ns!=null&&s.end_ns>s.start_ns)bar.style.width=`${(s.end_ns-s.start_ns)/duration*100}%`;
@@ -170,6 +195,13 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  document.getElementById('zoom-in').addEventListener('click',()=>zoomBy(1.25));
  document.getElementById('zoom-out').addEventListener('click',()=>zoomBy(.8));
  document.addEventListener('keydown',e=>{if(e.target.matches('select,input,textarea')||document.getElementById('fit').disabled)return;if(e.key==='ArrowRight'){if(e.ctrlKey||e.metaKey)zoomBy(1.2);else scroller.scrollLeft+=80;}else if(e.key==='ArrowLeft'){if(e.ctrlKey||e.metaKey)zoomBy(.83);else scroller.scrollLeft-=80;}else if(e.key==='ArrowUp')zoomBy(1.2);else if(e.key==='ArrowDown')zoomBy(.83);});
+ trackMode.addEventListener('change',()=>{
+   const selectedId=selected?.id, scrollLeft=scroller.scrollLeft, scrollTop=scroller.scrollTop;
+   render(true);
+   const span=current?.trace?.spans?.[selectedId];
+   if(span)showDetail(span);
+   scroller.scrollLeft=scrollLeft;scroller.scrollTop=scrollTop;
+ });
  select.addEventListener('change',()=>render());
  window.addEventListener('resize',()=>{if(zoom===1)render();else updateZoom();});
  fillSelect(initialSample()); render();

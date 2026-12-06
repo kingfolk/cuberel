@@ -7,7 +7,7 @@ use cuberel::{AggregateReadbackMode, InputUploadMode, InputValidityMode};
 use cuberel::{
     Executor,
     datafusion::{AdapterOptions, CubeAggregateExec, SharedResources, register},
-    trace::{QueryTrace, TraceContext},
+    trace::QueryTrace,
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
@@ -21,8 +21,12 @@ use support::{Case, Fixture, Workload, compare};
 fn has_aggregate(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<CubeAggregateExec>() || plan.children().into_iter().any(has_aggregate)
 }
-fn span(context: &Option<TraceContext>, name: &str) -> Option<cuberel::trace::TraceSpan> {
-    context.as_ref().map(|c| c.span(name))
+macro_rules! span {
+    ($context:expr, $name:expr) => {
+        $context
+            .as_ref()
+            .map(|c| c.span_with_source($name, cuberel::trace_source!()))
+    };
 }
 #[cfg(any(feature = "cpu", feature = "metal"))]
 fn executor(backend: &str) -> support::Result<Executor> {
@@ -101,31 +105,32 @@ async fn main() -> support::Result<()> {
         let reads_before = executor.readback_buffers();
         // Fixture/oracle/runtime initialization and trace allocation are excluded.
         let start = Instant::now();
-        let root = trace
-            .as_ref()
-            .map(|t| t.context().span("完整查询：准备＋执行"));
+        let root = trace.as_ref().map(|t| {
+            t.context()
+                .span_with_source("完整查询：准备＋执行", cuberel::trace_source!())
+        });
         let root_context = root.as_ref().map(|s| s.context());
-        let prepare = span(&root_context, "准备");
+        let prepare = span!(&root_context, "准备");
         let prepare_context = prepare.as_ref().map(|s| s.context());
-        let session = span(&prepare_context, "Session 与数据源注册");
+        let session = span!(&prepare_context, "Session 与数据源注册");
         let config = SessionConfig::new()
             .with_target_partitions(partitions)
             .with_batch_size(batch);
         let ctx = SessionContext::new_with_config(config.clone());
         fixture.register(&ctx)?;
         drop(session);
-        let sql_span = span(&prepare_context, "SQL 与逻辑计划");
+        let sql_span = span!(&prepare_context, "SQL 与逻辑计划");
         let dataframe = ctx.sql(&sql).await?;
         drop(sql_span);
-        let physical = span(&prepare_context, "物理计划与优化");
+        let physical = span!(&prepare_context, "物理计划与优化");
         let mut plan = dataframe.create_physical_plan().await?;
         drop(physical);
         drop(prepare);
-        let execute = span(&root_context, "执行");
+        let execute = span!(&root_context, "执行");
         let execute_context = execute.as_ref().map(|s| s.context());
         // Placement is deliberately inside execution setup because the execution
         // parent starts after CPU planning; this interval is measured, not shifted.
-        let placement = span(&execute_context, "设备计划放置与 lowering");
+        let placement = span!(&execute_context, "设备计划放置与 lowering");
         let mut options = AdapterOptions::with_resources(executor.clone(), resources.clone());
         if let Some(context) = &execute_context {
             options = options.with_trace_context(context.clone());
