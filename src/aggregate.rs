@@ -541,6 +541,30 @@ impl ReductionPlan {
         state_words: u64,
         max_state_words: usize,
     ) -> Result<Self, ExecutionError> {
+        Self::with_rows_per_lane(
+            client,
+            rows,
+            (tile, 1),
+            expressions,
+            state_words,
+            max_state_words,
+        )
+    }
+    pub(crate) fn with_rows_per_lane(
+        client: &Client,
+        rows: u32,
+        geometry: (u32, u32),
+        expressions: usize,
+        state_words: u64,
+        max_state_words: usize,
+    ) -> Result<Self, ExecutionError> {
+        let (tile, rows_per_lane) = geometry;
+        let coverage = tile
+            .checked_mul(rows_per_lane)
+            .filter(|&n| n >= 2 || rows == 0 || expressions == 0)
+            .ok_or(ExecutionError::UnsupportedDevice {
+                reason: "invalid reduction block coverage",
+            })?;
         let mut levels = Vec::new();
         let mut bytes = 0u64;
         if rows != 0 && expressions != 0 {
@@ -558,7 +582,7 @@ impl ReductionPlan {
             }
             let mut len = rows;
             loop {
-                let blocks = len.div_ceil(tile);
+                let blocks = len.div_ceil(coverage);
                 if blocks > hw.max_cube_count.0
                     || hw.max_cube_count.1 == 0
                     || hw.max_cube_count.2 == 0
@@ -568,7 +592,7 @@ impl ReductionPlan {
                         max: hw.max_cube_count.0,
                     });
                 }
-                let padded = u64::from(blocks) * u64::from(tile);
+                let padded = u64::from(blocks) * u64::from(coverage);
                 if padded > u64::from(u32::MAX) {
                     return Err(crate::abi::BindingError::AddressOverflow {
                         field: "reduction_padded_grid",

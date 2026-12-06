@@ -1,9 +1,9 @@
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 
-use arrow_array::{Array, Int32Array, RecordBatch};
+use arrow_array::{Array, Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
-    Executor,
+    AggregateReductionMode, Executor,
     datafusion::{AdapterOptions, SharedResources, register},
     trace::QueryTrace,
 };
@@ -57,6 +57,38 @@ fn session(
     ctx.register_table(
         "t",
         Arc::new(MemTable::try_new(schema, partitions).unwrap()),
+    )
+    .unwrap();
+    ctx
+}
+
+fn large_aggregate_session(
+    executor: Executor,
+    resources: SharedResources,
+    trace: Option<cuberel::trace::TraceContext>,
+) -> SessionContext {
+    let mut options = AdapterOptions::with_resources(executor, resources);
+    if let Some(trace) = trace {
+        options = options.with_trace_context(trace);
+    }
+    let state = register(
+        SessionStateBuilder::new_with_default_features().with_config(
+            SessionConfig::new()
+                .with_target_partitions(1)
+                .with_batch_size(1024),
+        ),
+        options,
+    )
+    .build();
+    let ctx = SessionContext::new_with_state(state);
+    let schema = schema();
+    let values = (0..513)
+        .map(|row| (row % 17 != 0).then_some(row - 256))
+        .collect::<Vec<_>>();
+    let input = batch(&schema, values);
+    ctx.register_table(
+        "large_t",
+        Arc::new(MemTable::try_new(schema, vec![vec![input]]).unwrap()),
     )
     .unwrap();
     ctx
@@ -348,11 +380,132 @@ async fn check_error_endpoints(executor: Executor) {
     }
 }
 
+fn aggregate_values(batch: &RecordBatch) -> (Option<i64>, i64, i64, Option<i32>, Option<i32>) {
+    assert_eq!(batch.num_rows(), 1);
+    (
+        batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap(),
+        batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        batch
+            .column(3)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap(),
+        batch
+            .column(4)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap(),
+    )
+}
+
+async fn check_large_aggregate_trace(executor: Executor) {
+    let executor = executor.with_aggregate_reduction_mode(AggregateReductionMode::MultiRow);
+    let resources = SharedResources::default();
+    let mut outputs = Vec::new();
+    let mut deltas = Vec::new();
+
+    for enable_trace in [false, true] {
+        let trace = enable_trace.then(|| QueryTrace::new(512));
+        let root = trace
+            .as_ref()
+            .map(|trace| trace.context().span("aggregate query"));
+        let ctx = large_aggregate_session(
+            executor.clone(),
+            resources.clone(),
+            root.as_ref().map(|root| root.context()),
+        );
+        let plan = ctx
+            .sql(
+                "SELECT SUM(x) AS total, COUNT(*) AS row_count, COUNT(x) AS valid, MIN(x) AS lo, MAX(x) AS hi FROM large_t WHERE x >= 0",
+            )
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let before = executor.stats();
+        let result = collect(plan, ctx.task_ctx()).await.unwrap();
+        deltas.push(execution_delta(executor.stats(), before));
+        assert_eq!(result.len(), 1);
+        outputs.push(aggregate_values(&result[0]));
+        drop(result);
+        assert_drained(&resources);
+
+        if let (Some(trace), Some(root)) = (trace, root) {
+            drop(root);
+            trace.seal();
+            let snapshot = trace.snapshot();
+            assert_eq!(snapshot["sealed"], true);
+            assert_eq!(snapshot["open_spans"], 0);
+            assert_eq!(snapshot["containment_violations"], 0);
+            assert!(spans(&snapshot).len() <= 512, "{snapshot}");
+            assert_eq!(spans(&snapshot)[0]["name"], "aggregate query");
+            assert!(
+                spans(&snapshot)
+                    .iter()
+                    .any(|span| span["name"] == "请求（含排队）"),
+                "{snapshot}"
+            );
+        }
+    }
+
+    assert_eq!(deltas[0], deltas[1]);
+    assert_eq!(deltas[1].kernel_launches, 2);
+    assert_eq!(outputs[0], outputs[1]);
+    let expected = (0..513)
+        .filter_map(|row| (row % 17 != 0).then_some(row - 256))
+        .filter(|&value| value >= 0)
+        .collect::<Vec<_>>();
+    let expected_sum = expected.iter().map(|&value| i64::from(value)).sum::<i64>();
+    assert_eq!(
+        outputs[0],
+        (
+            Some(expected_sum),
+            expected.len() as i64,
+            expected.len() as i64,
+            expected.iter().copied().min(),
+            expected.iter().copied().max(),
+        )
+    );
+}
+
 async fn exercise(executor: Executor) {
-    check_observational_trace(executor.clone()).await;
-    check_empty_and_limits(executor.clone()).await;
-    check_concurrent_query_isolation(executor.clone()).await;
-    check_error_endpoints(executor).await;
+    for mode in [
+        AggregateReductionMode::Pairwise,
+        AggregateReductionMode::MultiRow,
+    ] {
+        let executor = executor.clone().with_aggregate_reduction_mode(mode);
+        // Each check owns its baselines so assertions do not mix mode deltas.
+        check_observational_trace(executor.clone()).await;
+        check_empty_and_limits(executor.clone()).await;
+        check_concurrent_query_isolation(executor.clone()).await;
+        check_error_endpoints(executor.clone()).await;
+    }
+    check_large_aggregate_trace(executor).await;
 }
 
 #[cfg(feature = "cpu")]

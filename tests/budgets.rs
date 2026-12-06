@@ -6,7 +6,18 @@ use cuberel::{
     StageKind, col, param, prepare,
 };
 fn exercise(device: Device) {
-    let e = Executor::new(device.client()).unwrap();
+    for reduction in [
+        cuberel::AggregateReductionMode::Pairwise,
+        cuberel::AggregateReductionMode::MultiRow,
+    ] {
+        exercise_mode(
+            Executor::new(device.client())
+                .unwrap()
+                .with_aggregate_reduction_mode(reduction),
+        );
+    }
+}
+fn exercise_mode(e: Executor) {
     let schema = Schema::from_fields(
         &[Field::new("x", DataType::I32).with_nullable(true)],
         &[

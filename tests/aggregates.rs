@@ -212,7 +212,12 @@ fn floats(device: Device) {
             cuberel::InputUploadMode::Separate,
             cuberel::InputUploadMode::Batched,
         ] {
-            floats_mode(device.client(), validity, upload);
+            for reduction in [
+                cuberel::AggregateReductionMode::Pairwise,
+                cuberel::AggregateReductionMode::MultiRow,
+            ] {
+                floats_mode(device.client(), validity, upload, reduction);
+            }
         }
     }
 }
@@ -220,11 +225,13 @@ fn floats_mode(
     client: cubecl::prelude::Client,
     validity: cuberel::InputValidityMode,
     upload: cuberel::InputUploadMode,
+    reduction: cuberel::AggregateReductionMode,
 ) {
     let e = Executor::new(client)
         .unwrap()
         .with_input_validity_mode(validity)
-        .with_input_upload_mode(upload);
+        .with_input_upload_mode(upload)
+        .with_aggregate_reduction_mode(reduction);
     let schema =
         Schema::from_fields(&[Field::new("f", DataType::F32).with_nullable(true)], &[]).unwrap();
     let f = prepare(&col("f"), &schema).unwrap();

@@ -243,13 +243,19 @@ mod runtime {
                 cuberel::InputValidityMode::Dense,
                 cuberel::InputValidityMode::Compact,
             ] {
-                exercise_mode(
-                    executor
-                        .clone()
-                        .with_input_upload_mode(mode)
-                        .with_input_validity_mode(validity),
-                )
-                .await;
+                for reduction in [
+                    cuberel::AggregateReductionMode::Pairwise,
+                    cuberel::AggregateReductionMode::MultiRow,
+                ] {
+                    exercise_mode(
+                        executor
+                            .clone()
+                            .with_input_upload_mode(mode)
+                            .with_input_validity_mode(validity)
+                            .with_aggregate_reduction_mode(reduction),
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -476,13 +482,19 @@ mod runtime {
                 cuberel::InputValidityMode::Dense,
                 cuberel::InputValidityMode::Compact,
             ] {
-                sums_mode(
-                    executor
-                        .clone()
-                        .with_input_upload_mode(mode)
-                        .with_input_validity_mode(validity),
-                )
-                .await;
+                for reduction in [
+                    cuberel::AggregateReductionMode::Pairwise,
+                    cuberel::AggregateReductionMode::MultiRow,
+                ] {
+                    sums_mode(
+                        executor
+                            .clone()
+                            .with_input_upload_mode(mode)
+                            .with_input_validity_mode(validity)
+                            .with_aggregate_reduction_mode(reduction),
+                    )
+                    .await;
+                }
             }
         }
     }

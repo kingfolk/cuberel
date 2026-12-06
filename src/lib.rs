@@ -64,6 +64,7 @@ mod ir_support;
 mod pipeline;
 mod profiling;
 mod reduction_kernel;
+mod reduction_mode;
 mod resident;
 mod schema;
 mod selected;
@@ -87,6 +88,7 @@ pub use input::{Batch, ColumnData, Parameters, ScalarValue};
 pub use pipeline::{
     DevicePipeline, FusionMode, Pipeline, PipelineResult, PipelineStage, StageGraph, StageKind,
 };
+pub use reduction_mode::AggregateReductionMode;
 pub use resident::{DeviceBatch, DeviceResult, ExecutionStats, HostColumn};
 pub use schema::{ColumnId, DataType, Field, ParameterId, Schema};
 pub use selected::{DeviceProjection, SelectedColumn};

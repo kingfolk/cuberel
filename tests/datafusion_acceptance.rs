@@ -295,3 +295,34 @@ fn input_validity_cli_modes_are_explicit_and_checked() {
         assert!(limits::input_validity_mode(&args(&values)).is_err());
     }
 }
+
+#[test]
+fn aggregate_reduction_cli_modes_are_explicit_and_checked() {
+    use cuberel::AggregateReductionMode;
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        limits::aggregate_reduction_mode(&[]).unwrap(),
+        AggregateReductionMode::Pairwise
+    );
+    for (value, expected) in [
+        ("pairwise", AggregateReductionMode::Pairwise),
+        ("multirow", AggregateReductionMode::MultiRow),
+    ] {
+        assert_eq!(
+            limits::aggregate_reduction_mode(&args(&["--aggregate-reduction", value])).unwrap(),
+            expected
+        );
+    }
+    for values in [
+        vec!["--aggregate-reduction"],
+        vec!["--aggregate-reduction", "auto"],
+        vec![
+            "--aggregate-reduction",
+            "multirow",
+            "--aggregate-reduction",
+            "pairwise",
+        ],
+    ] {
+        assert!(limits::aggregate_reduction_mode(&args(&values)).is_err());
+    }
+}

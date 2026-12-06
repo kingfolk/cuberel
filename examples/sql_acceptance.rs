@@ -4,7 +4,8 @@ mod limits;
 #[path = "support/sql_acceptance.rs"]
 mod support;
 use cuberel::{
-    AggregateReadbackMode, ExecutionStats, Executor, InputUploadMode, InputValidityMode,
+    AggregateReadbackMode, AggregateReductionMode, ExecutionStats, Executor, InputUploadMode,
+    InputValidityMode,
     datafusion::{
         AdapterOptions, CubeAggregateExec, CubeExec, ProfilingMode, SharedResources, register,
     },
@@ -269,7 +270,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
@@ -277,6 +278,8 @@ async fn main() -> Result<()> {
     let input_upload_requested = flags.iter().any(|flag| flag == "--input-upload");
     let input_validity_mode = limits::input_validity_mode(flags)?;
     let input_validity_requested = flags.iter().any(|flag| flag == "--input-validity");
+    let aggregate_reduction_mode = limits::aggregate_reduction_mode(flags)?;
+    let aggregate_reduction_requested = flags.iter().any(|flag| flag == "--aggregate-reduction");
     let backend = &args[0];
     let path = &args[1];
     let workload = Workload::parse(&args[2])?;
@@ -291,6 +294,9 @@ async fn main() -> Result<()> {
     }
     if input_validity_requested && (path != "sql" || backend == "datafusion") {
         return Err("input-validity requires a SQL device backend".into());
+    }
+    if aggregate_reduction_requested && (path != "sql" || backend == "datafusion") {
+        return Err("aggregate-reduction requires a SQL device backend".into());
     }
     if profiling_mode != ProfilingMode::Off && (path != "sql" || backend == "datafusion") {
         return Err("profiling requires a SQL device backend".into());
@@ -339,7 +345,8 @@ async fn main() -> Result<()> {
     let e = executor(backend)?.map(|executor| {
         let executor = executor
             .with_input_upload_mode(input_upload_mode)
-            .with_input_validity_mode(input_validity_mode);
+            .with_input_validity_mode(input_validity_mode)
+            .with_aggregate_reduction_mode(aggregate_reduction_mode);
         match requested_readback_mode {
             Some(mode) => executor.with_aggregate_readback_mode(mode),
             None => executor,
@@ -349,7 +356,7 @@ async fn main() -> Result<()> {
     let sql = workload.sql(case.pass);
     eprintln!("sql={sql}\ncase={case:?}\nbackend={backend} path={path} init_ms={init_ms:.6}");
     println!(
-        "backend,path,workload,rows,pass_percent,null_percent,batches,partitions,session_batch_size,phase,sample,init_ms,prepare_ms,execute_ms,total_ms,output_rows,upload_calls,upload_bytes,readback_calls,readback_bytes,launches,count_reads,allocation_calls,allocation_bytes,define_calls,queue_wait_ns,adapter_prepare_ns,execute_export_ns,worker_ns,peak_device_bytes,peak_host_bytes,max_request_device_bytes,input_batches,completed_requests,actual_fused_requests,actual_unfused_requests,arrow_adapt_ns,resource_preflight_ns,upload_submit_ns,complete_export_ns,aggregate_readback_mode,readback_buffers,shared_host_limit_bytes,shared_device_limit_bytes,peak_requests,profiling_mode,profile_validity_expand_ns,profile_validity_expand_bytes,profile_value_encode_ns,profile_value_encode_bytes,profile_validity_encode_ns,profile_validity_encode_bytes,profile_runtime_upload_ns,profile_runtime_allocate_ns,profile_pipeline_prepare_ns,profile_pipeline_submit_ns,profile_completion_sync_ns,profile_readback_api_ns,profile_scalar_decode_ns,profile_arrow_export_ns,profile_device_window_ns,profile_device_windows,profile_device_unavailable,profile_device_failed,profile_device_boundary_ns,profile_graph_aggregate_partial,profile_graph_aggregate_merge,profile_graph_other_kernels,profile_global_merge_ns,profile_global_output_ns,input_upload_mode,upload_buffers,input_validity_mode"
+        "backend,path,workload,rows,pass_percent,null_percent,batches,partitions,session_batch_size,phase,sample,init_ms,prepare_ms,execute_ms,total_ms,output_rows,upload_calls,upload_bytes,readback_calls,readback_bytes,launches,count_reads,allocation_calls,allocation_bytes,define_calls,queue_wait_ns,adapter_prepare_ns,execute_export_ns,worker_ns,peak_device_bytes,peak_host_bytes,max_request_device_bytes,input_batches,completed_requests,actual_fused_requests,actual_unfused_requests,arrow_adapt_ns,resource_preflight_ns,upload_submit_ns,complete_export_ns,aggregate_readback_mode,readback_buffers,shared_host_limit_bytes,shared_device_limit_bytes,peak_requests,profiling_mode,profile_validity_expand_ns,profile_validity_expand_bytes,profile_value_encode_ns,profile_value_encode_bytes,profile_validity_encode_ns,profile_validity_encode_bytes,profile_runtime_upload_ns,profile_runtime_allocate_ns,profile_pipeline_prepare_ns,profile_pipeline_submit_ns,profile_completion_sync_ns,profile_readback_api_ns,profile_scalar_decode_ns,profile_arrow_export_ns,profile_device_window_ns,profile_device_windows,profile_device_unavailable,profile_device_failed,profile_device_boundary_ns,profile_graph_aggregate_partial,profile_graph_aggregate_merge,profile_graph_other_kernels,profile_global_merge_ns,profile_global_output_ns,input_upload_mode,upload_buffers,input_validity_mode,aggregate_reduction_mode"
     );
     for sample in 0..=samples {
         let before = e.as_ref().map(Executor::stats).unwrap_or_default();
@@ -653,6 +660,14 @@ async fn main() -> Result<()> {
             csv_row.push_str(match executor.input_validity_mode() {
                 InputValidityMode::Dense => "dense",
                 InputValidityMode::Compact => "compact",
+            });
+        }
+        csv_row.push(',');
+        if backend != "datafusion" {
+            csv_row.push_str(match e.as_ref().map(Executor::aggregate_reduction_mode) {
+                Some(AggregateReductionMode::Pairwise) => "pairwise",
+                Some(AggregateReductionMode::MultiRow) => "multirow",
+                None => "",
             });
         }
         println!("{csv_row}");
