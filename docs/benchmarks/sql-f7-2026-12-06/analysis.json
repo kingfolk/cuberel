@@ -1,0 +1,289 @@
+{
+  "format": "post-f6-f7-analysis-v1",
+  "repeats": 5,
+  "fixtures": {
+    "primary": {
+      "variants": {
+        "cpu": {
+          "processes": 5,
+          "median_of_p50_ms": 3.668876,
+          "min_p50_ms": 3.552167,
+          "max_p50_ms": 3.707458,
+          "median_of_p95_ms": 4.016833,
+          "median_first_ms": 5.044959
+        },
+        "parent": {
+          "processes": 5,
+          "median_of_p50_ms": 3.628208,
+          "min_p50_ms": 3.568917,
+          "max_p50_ms": 3.964875,
+          "median_of_p95_ms": 4.401251,
+          "median_first_ms": 117.470918
+        },
+        "candidate": {
+          "processes": 5,
+          "median_of_p50_ms": 3.155833,
+          "min_p50_ms": 3.039083,
+          "max_p50_ms": 3.219207,
+          "median_of_p95_ms": 3.738417,
+          "median_first_ms": 116.951125
+        }
+      },
+      "paired": {
+        "candidate_over_cpu": {
+          "per_repeat": {
+            "1": 0.837143582939298,
+            "2": 0.888424727778846,
+            "3": 0.8197214911133182,
+            "4": 0.8806349557522123,
+            "5": 0.8714790476773152
+          },
+          "median": 0.8714790476773152,
+          "min": 0.8197214911133182,
+          "max": 0.888424727778846
+        },
+        "candidate_over_parent": {
+          "per_repeat": {
+            "1": 0.7746463633784166,
+            "2": 0.8785826898358249,
+            "3": 0.8515420784512502,
+            "4": 0.8693355173355174,
+            "5": 0.8872718984137624
+          },
+          "median": 0.8693355173355174,
+          "min": 0.7746463633784166,
+          "max": 0.8872718984137624
+        }
+      }
+    },
+    "scale8m": {
+      "variants": {
+        "cpu": {
+          "processes": 5,
+          "median_of_p50_ms": 22.926042,
+          "min_p50_ms": 22.531667,
+          "max_p50_ms": 23.073,
+          "median_of_p95_ms": 23.832249,
+          "median_first_ms": 24.648958
+        },
+        "parent": {
+          "processes": 5,
+          "median_of_p50_ms": 23.523208,
+          "min_p50_ms": 23.41975,
+          "max_p50_ms": 23.926583,
+          "median_of_p95_ms": 24.66675,
+          "median_first_ms": 137.245792
+        },
+        "candidate": {
+          "processes": 5,
+          "median_of_p50_ms": 18.306459,
+          "min_p50_ms": 17.718584,
+          "max_p50_ms": 18.635833,
+          "median_of_p95_ms": 19.072126,
+          "median_first_ms": 131.977209
+        }
+      },
+      "paired": {
+        "candidate_over_cpu": {
+          "per_repeat": {
+            "1": 0.8002144024685989,
+            "2": 0.7934147705109869,
+            "3": 0.7777292511633294,
+            "4": 0.8078987244180995,
+            "5": 0.7928711177916841
+          },
+          "median": 0.7934147705109869,
+          "min": 0.7777292511633294,
+          "max": 0.8078987244180995
+        },
+        "candidate_over_parent": {
+          "per_repeat": {
+            "1": 0.766751733835124,
+            "2": 0.7701186561299441,
+            "3": 0.7543072598595242,
+            "4": 0.7922317823317296,
+            "5": 0.7628052391677964
+          },
+          "median": 0.766751733835124,
+          "min": 0.7543072598595242,
+          "max": 0.7922317823317296
+        }
+      }
+    },
+    "batch64k": {
+      "variants": {
+        "cpu": {
+          "processes": 5,
+          "median_of_p50_ms": 3.318667,
+          "min_p50_ms": 3.307375,
+          "max_p50_ms": 3.4775,
+          "median_of_p95_ms": 3.698209,
+          "median_first_ms": 4.911792
+        },
+        "parent": {
+          "processes": 5,
+          "median_of_p50_ms": 7.678374,
+          "min_p50_ms": 7.386125,
+          "max_p50_ms": 7.741958,
+          "median_of_p95_ms": 8.253125,
+          "median_first_ms": 120.301917
+        },
+        "candidate": {
+          "processes": 5,
+          "median_of_p50_ms": 6.681875,
+          "min_p50_ms": 6.572416,
+          "max_p50_ms": 6.729167,
+          "median_of_p95_ms": 7.370291,
+          "median_first_ms": 118.136126
+        }
+      },
+      "paired": {
+        "candidate_over_cpu": {
+          "per_repeat": {
+            "1": 1.935058806613947,
+            "2": 1.9247610161579491,
+            "3": 2.0202955516081484,
+            "4": 2.001581659142059,
+            "5": 2.026884294088955
+          },
+          "median": 2.001581659142059,
+          "min": 1.9247610161579491,
+          "max": 2.026884294088955
+        },
+        "candidate_over_parent": {
+          "per_repeat": {
+            "1": 0.9013183378971851,
+            "2": 0.8528774421836433,
+            "3": 0.8630730107293271,
+            "4": 0.899332599976307,
+            "5": 0.8734759468606245
+          },
+          "median": 0.8734759468606245,
+          "min": 0.8528774421836433,
+          "max": 0.9013183378971851
+        }
+      }
+    },
+    "no-null": {
+      "variants": {
+        "cpu": {
+          "processes": 5,
+          "median_of_p50_ms": 2.258209,
+          "min_p50_ms": 2.050333,
+          "max_p50_ms": 2.258792,
+          "median_of_p95_ms": 2.649792,
+          "median_first_ms": 3.625916
+        },
+        "parent": {
+          "processes": 5,
+          "median_of_p50_ms": 3.274375,
+          "min_p50_ms": 3.251459,
+          "max_p50_ms": 3.331208,
+          "median_of_p95_ms": 3.846916,
+          "median_first_ms": 109.386042
+        },
+        "candidate": {
+          "processes": 5,
+          "median_of_p50_ms": 2.890582,
+          "min_p50_ms": 2.766042,
+          "max_p50_ms": 2.938292,
+          "median_of_p95_ms": 3.306916,
+          "median_first_ms": 108.82
+        }
+      },
+      "paired": {
+        "candidate_over_cpu": {
+          "per_repeat": {
+            "1": 1.34887120156964,
+            "2": 1.2801158043848204,
+            "3": 1.2248830821239312,
+            "4": 1.279702602098821,
+            "5": 1.4048732571733469
+          },
+          "median": 1.2801158043848204,
+          "min": 1.2248830821239312,
+          "max": 1.4048732571733469
+        },
+        "candidate_over_parent": {
+          "per_repeat": {
+            "1": 0.9036841614795081,
+            "2": 0.867815519175026,
+            "3": 0.8460675889458635,
+            "4": 0.8773296911753548,
+            "5": 0.8796970414201183
+          },
+          "median": 0.8773296911753548,
+          "min": 0.8460675889458635,
+          "max": 0.9036841614795081
+        }
+      }
+    },
+    "project-output": {
+      "variants": {
+        "cpu": {
+          "processes": 5,
+          "median_of_p50_ms": 0.544041,
+          "min_p50_ms": 0.540251,
+          "max_p50_ms": 0.546166,
+          "median_of_p95_ms": 0.622458,
+          "median_first_ms": 1.820043
+        },
+        "parent": {
+          "processes": 5,
+          "median_of_p50_ms": 1.497333,
+          "min_p50_ms": 1.492583,
+          "max_p50_ms": 1.505125,
+          "median_of_p95_ms": 1.97925,
+          "median_first_ms": 90.25025
+        },
+        "candidate": {
+          "processes": 5,
+          "median_of_p50_ms": 1.568583,
+          "min_p50_ms": 1.554958,
+          "max_p50_ms": 1.631251,
+          "median_of_p95_ms": 1.783209,
+          "median_first_ms": 87.228667
+        }
+      },
+      "paired": {
+        "candidate_over_cpu": {
+          "per_repeat": {
+            "1": 2.8782140153373152,
+            "2": 2.8832073318003606,
+            "3": 2.8536351953125716,
+            "4": 2.9153893825876205,
+            "5": 2.9867311403492707
+          },
+          "median": 2.8832073318003606,
+          "min": 2.8536351953125716,
+          "max": 2.9867311403492707
+        },
+        "candidate_over_parent": {
+          "per_repeat": {
+            "1": 1.033108878000166,
+            "2": 1.0509184413865091,
+            "3": 1.0381549407937125,
+            "4": 1.0573626557404465,
+            "5": 1.0894376868739284
+          },
+          "median": 1.0509184413865091,
+          "min": 1.033108878000166,
+          "max": 1.0894376868739284
+        }
+      }
+    }
+  },
+  "gate": {
+    "primary": {
+      "every_repeat_candidate_le_0_90_cpu": true,
+      "max_candidate_p50_lt_min_cpu_p50": true
+    },
+    "scale8m": {
+      "every_repeat_candidate_le_0_90_cpu": true,
+      "max_candidate_p50_lt_min_cpu_p50": true
+    }
+  },
+  "gate_passed": true,
+  "controls_note": "batch64k, no-null, project-output reported but not part of the gate",
+  "complete": true
+}

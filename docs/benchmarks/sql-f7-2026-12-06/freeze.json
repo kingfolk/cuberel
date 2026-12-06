@@ -1,0 +1,32 @@
+{
+  "frozen_utc": "2026-12-06T22:49:45Z",
+  "parent": {
+    "binary_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+    "source": "116d17f (F6 frozen; product files identical to 1b50bb1)",
+    "mode": "Windowed"
+  },
+  "candidate": {
+    "binary_sha256": "d9502e398bbf058323e3d78c91093a0b36ee873f601f2942f934d8f4359d20f9",
+    "source_commit": "455798b517c08c371eb9c51daf6da549291b8ae3",
+    "product_tree": {
+      "src": "eea03c12a9b19ab50e71eeb0cf5f24ce4edad668",
+      "examples": "6b3fd1bdaf1669bf6d3df049ca3e327b88c95182",
+      "Cargo.toml": "2a33e71e31f65ebe8e5d354469edc26a27406c56",
+      "Cargo.lock": "64ba7c60cab8d5142878ab5cc4a212bc643d76e3"
+    },
+    "build": "cargo build --release --all-features --locked --offline --example sql_acceptance (target ./target)",
+    "mode": "Windowed"
+  },
+  "cpu": "matched one-partition DataFusion plan executed by the parent binary (datafusion backend)",
+  "fixtures": "benchmarks/sql-f6.json: primary, scale8m, batch64k, no-null, project-output",
+  "modes": "MultiRow / Compact / Batched input / Batched readback; profiling Off; 256 MiB host / 64 MiB device caps",
+  "repeats": 5,
+  "warm": 30,
+  "processes": 75,
+  "samples": 2325,
+  "gate": "both primary fixtures: candidate warm p50 <= 0.90 x CPU in every paired repeat AND max(candidate process p50) < min(CPU process p50)",
+  "main_note": "origin/main gained #77 after this stack's base; not included in the frozen candidate",
+  "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "macos": "15.5",
+  "machine": "Apple M1"
+}
