@@ -5,6 +5,10 @@ Updated 2026-12-05: reusable library export, stage inspection and bounded long-g
 Evaluated 2026-12-01, initially at Cuberel `96e7f9e`; integrated and revalidated
 on the subsequently merged main `f854efb` (PRs #58–#61),
 CubeCL `5037c0639ce3b1205392bdbe43dcf25e2ea09e29`, DataFusion 55.2.0.
+PR preparation rebased this feature onto `main` at `7c64dc0` (through PR #65)
+and repeated the focused Rust, Python, Clippy and runtime-free checks. Both
+input-validity diagnostics and stage-capture-limit reporting are preserved.
+
 Development is isolated on `feat/execution-visualization`. The user's primary
 checkout and its uncommitted work were never modified; only committed main
 changes were incorporated in this worktree.
@@ -210,8 +214,10 @@ features need separate correctness, concurrency and perturbation validation.
 The 2026-12-05 completion checks are archived under ignored
 `artifacts/execution-viewer/continuation/`. The original December 1 evidence
 remains available in its existing artifact paths. This continuation stays on the
-same isolated worktree and committed `f854efb` baseline; it does not modify or
-switch the user's primary checkout.
+same isolated worktree. Its original completion baseline was `f854efb`;
+PR integration checks against `7c64dc0` are archived separately in
+`artifacts/execution-viewer/pr-validation/`. It does not modify or switch the
+user's primary checkout.
 
 - Thirteen focused Rust integration tests passed, including CPU and native Metal
   capture, export, ordinary execution, diagnostics and profiling. Two new unit
