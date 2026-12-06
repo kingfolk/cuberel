@@ -386,7 +386,9 @@ impl Fragment {
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
     ) -> Result<RecordBatch> {
+        let prepare_timer_trace = crate::trace::scoped("批次准备");
         let prepare_timer = observation.prepare.timer();
+        let adapt_timer_trace = crate::trace::scoped("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let error = |e| super::exec::execution(e);
         let columns = self
@@ -408,6 +410,8 @@ impl Fragment {
         .map_err(super::exec::execution)?;
         let host = adapter.as_batch().map_err(super::exec::execution)?;
         drop(adapt_timer);
+        drop(adapt_timer_trace);
+        let preflight_timer_trace = crate::trace::scoped("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
         let estimate = executor
             .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -419,16 +423,22 @@ impl Fragment {
             .map_err(super::exec::execution)?;
         lease.device(estimate.device_bytes)?;
         drop(preflight_timer);
+        drop(preflight_timer_trace);
         drop(prepare_timer);
+        drop(prepare_timer_trace);
         let device_window =
             crate::profiling::DeviceWindow::begin(&executor.client, input.num_rows() != 0);
+        let _execute_timer_trace = crate::trace::scoped("批次执行与导出");
         let _execute_timer = observation.execute_export.timer();
+        let submit_timer_trace = crate::trace::scoped("上传与提交（host）");
         let submit_timer = observation.upload_submit.timer();
         let result = executor
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
             .map_err(super::exec::execution)?;
         drop(submit_timer);
+        drop(submit_timer_trace);
         observation.fusion(result.graph(), input.num_rows());
+        let complete_timer_trace = crate::trace::scoped("完成同步与导出（host）");
         let complete_timer = observation.complete_export.timer();
         let materialized = result
             .materialize_arrow()
@@ -440,7 +450,9 @@ impl Fragment {
                 .map_err(super::exec::execution)?;
         let result = lease.output(result)?;
         drop(complete_timer);
+        drop(complete_timer_trace);
         drop(_execute_timer);
+        drop(_execute_timer_trace);
         if let Some(window) = device_window {
             window.finish();
         }
