@@ -124,6 +124,16 @@ impl<'a> BitmapView<'a> {
         let bit = self.offset + start;
         let byte = bit / 8;
         let shift = bit % 8;
+        if count == 32 {
+            // A full logical word guarantees these four bytes, and guarantees
+            // the fifth byte exactly when the source starts between bits.
+            let low = u32::from_le_bytes(self.bytes[byte..byte + 4].try_into().unwrap());
+            return if shift == 0 {
+                low
+            } else {
+                (low >> shift) | (u32::from(self.bytes[byte + 4]) << (32 - shift))
+            };
+        }
         let end = (bit + count).div_ceil(8);
         let mut bits = 0u64;
         for (i, b) in self.bytes[byte..end].iter().enumerate() {
@@ -176,6 +186,26 @@ impl HostValidity<'_> {
             });
         }
         let mut b = crate::input_bytes::capacity(rows.div_ceil(32) * 4);
+        // Arrow bitmaps are little-bit-endian. Whole byte-aligned words already
+        // have the native U32 ABI on little-endian hosts; copy only full words.
+        // The masked tail is always encoded separately, never borrowed or padded
+        // with bytes beyond the validated logical view.
+        if let Self::Bitmap(view) = self
+            && cfg!(target_endian = "little")
+            && view.offset.is_multiple_of(8)
+        {
+            let bytes = rows / 32 * 4;
+            let start = view.offset / 8;
+            b.extend_from_byte_slice(&view.bytes[start..start + bytes]);
+            if !rows.is_multiple_of(32) {
+                b.extend_from_byte_slice(&view.word(rows / 32 * 32, rows % 32).to_ne_bytes());
+            }
+            return Some(b);
+        }
+        // Keep scratch bounded independently of input size and amortize Bytes
+        // extension over 256 words for shifted bitmaps and dense flag packing.
+        let mut block = [0u8; 1024];
+        let mut used = 0;
         for start in (0..rows).step_by(32) {
             let count = (rows - start).min(32);
             let word = match self {
@@ -192,8 +222,14 @@ impl HostValidity<'_> {
                     }
                 }
             };
-            b.extend_from_byte_slice(&word.to_ne_bytes());
+            block[used..used + 4].copy_from_slice(&word.to_ne_bytes());
+            used += 4;
+            if used == block.len() {
+                b.extend_from_byte_slice(&block);
+                used = 0;
+            }
         }
+        b.extend_from_byte_slice(&block[..used]);
         Some(b)
     }
 }

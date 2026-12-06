@@ -211,3 +211,159 @@ fn encoded_bitmap_bytes_are_owned_and_survive_source_mutation_and_drop() {
     };
     assert_eq!(words(encoded.0.as_ref()), encoded.1);
 }
+
+#[test]
+fn long_bitmap_views_match_row_oracle_at_every_bit_offset() {
+    // Include sizes just below, at, and above the 256-word staging boundary,
+    // plus a longer multi-block tail. Each input has only the bytes required
+    // for its logical end; unused bits in its last byte remain deliberately set.
+    for rows in [8191usize, 8192, 8193, 16385] {
+        for offset in 0..=63 {
+            let end = offset + rows;
+            let mut source = vec![u8::MAX; end.div_ceil(8)];
+            let logical = (0..rows)
+                .map(|row| (row.wrapping_mul(37) + row / 11 + offset) % 17 < 9)
+                .collect::<Vec<_>>();
+            for (row, valid) in logical.iter().copied().enumerate() {
+                let bit = offset + row;
+                let mask = 1 << (bit % 8);
+                if valid {
+                    source[bit / 8] |= mask;
+                } else {
+                    source[bit / 8] &= !mask;
+                }
+            }
+
+            assert_eq!(
+                source.len(),
+                end.div_ceil(8),
+                "rows={rows}, offset={offset}"
+            );
+            let view = BitmapView::new(&source, offset, rows).unwrap();
+            let encoded = HostValidity::Bitmap(view)
+                .encode(rows, InputValidity::Bitmap)
+                .unwrap();
+            let expected = (0..rows.div_ceil(32))
+                .map(|word| {
+                    let start = word * 32;
+                    oracle_word(&logical, start, (rows - start).min(32))
+                })
+                .collect::<Vec<_>>();
+
+            assert_eq!(
+                encoded.len(),
+                rows.div_ceil(32) * 4,
+                "rows={rows}, offset={offset}"
+            );
+            assert_eq!(
+                encoded.as_ptr() as usize % 16,
+                0,
+                "rows={rows}, offset={offset}"
+            );
+            assert_eq!(
+                words(encoded.as_ref()),
+                expected,
+                "rows={rows}, offset={offset}"
+            );
+            if rows % 32 != 0 {
+                assert_eq!(
+                    expected.last().copied().unwrap() >> (rows % 32),
+                    0,
+                    "rows={rows}, offset={offset}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bitmap_dense_and_packed_forms_agree_for_long_views() {
+    for &(rows, offset) in &[(8191usize, 0usize), (8192, 8), (8193, 31), (16385, 56)] {
+        let end = offset + rows;
+        let mut source = vec![u8::MAX; end.div_ceil(8)];
+        let dense = (0..rows)
+            .map(|row| u32::from((row * 19 + row / 13 + offset) % 23 < 10))
+            .collect::<Vec<_>>();
+        for (row, valid) in dense.iter().copied().enumerate() {
+            let bit = offset + row;
+            if valid != 0 {
+                source[bit / 8] |= 1 << (bit % 8);
+            } else {
+                source[bit / 8] &= !(1 << (bit % 8));
+            }
+        }
+
+        let bitmap = BitmapView::new(&source, offset, rows).unwrap();
+        let logical = dense.iter().map(|value| *value != 0).collect::<Vec<_>>();
+        let expected = (0..rows.div_ceil(32))
+            .map(|word| {
+                let start = word * 32;
+                oracle_word(&logical, start, (rows - start).min(32))
+            })
+            .collect::<Vec<_>>();
+        let packed = HostValidity::Bitmap(bitmap)
+            .encode(rows, InputValidity::Bitmap)
+            .unwrap();
+        let packed_dense = HostValidity::Dense(&dense)
+            .encode(rows, InputValidity::Bitmap)
+            .unwrap();
+        assert_eq!(
+            words(packed.as_ref()),
+            expected,
+            "rows={rows}, offset={offset}"
+        );
+        assert_eq!(
+            words(packed_dense.as_ref()),
+            expected,
+            "rows={rows}, offset={offset}"
+        );
+        assert_eq!(packed.len(), packed_dense.len());
+    }
+}
+
+#[test]
+fn aligned_bitmap_encoding_owns_bytes_after_source_mutation_and_drop() {
+    let rows = 8193usize;
+    let offset = 24;
+    let (encoded, expected) = {
+        let mut source = vec![u8::MAX; (offset + rows).div_ceil(8)];
+        let logical = (0..rows)
+            .map(|row| (row * 29 + row / 5) % 19 < 8)
+            .collect::<Vec<_>>();
+        for (row, valid) in logical.iter().copied().enumerate() {
+            let bit = offset + row;
+            if valid {
+                source[bit / 8] |= 1 << (bit % 8);
+            } else {
+                source[bit / 8] &= !(1 << (bit % 8));
+            }
+        }
+        let expected = (0..rows.div_ceil(32))
+            .map(|word| {
+                let start = word * 32;
+                oracle_word(&logical, start, (rows - start).min(32))
+            })
+            .collect::<Vec<_>>();
+        let encoded = HostValidity::Bitmap(BitmapView::new(&source, offset, rows).unwrap())
+            .encode(rows, InputValidity::Bitmap)
+            .unwrap();
+        source.fill(0);
+        (encoded, expected)
+    };
+
+    assert_eq!(encoded.len(), rows.div_ceil(32) * 4);
+    assert_eq!(encoded.as_ptr() as usize % 16, 0);
+    assert_eq!(words(encoded.as_ref()), expected);
+}
+
+#[test]
+fn zero_length_bitmap_views_at_source_ends_encode_empty_owned_bytes() {
+    for source in [&[][..], &[0x5a][..]] {
+        let end = source.len() * 8;
+        let encoded = HostValidity::Bitmap(BitmapView::new(source, end, 0).unwrap())
+            .encode(0, InputValidity::Bitmap)
+            .unwrap();
+        assert_eq!(encoded.len(), 0);
+        assert_eq!(words(encoded.as_ref()), Vec::<u32>::new());
+    }
+}
