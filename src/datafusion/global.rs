@@ -470,7 +470,7 @@ impl GlobalPlan {
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
             .map_err(execution)?;
         drop(submit_timer);
-        observation.fusion(result.graph());
+        observation.fusion(result.graph(), batch.num_rows());
         let complete_timer = observation.complete_export.timer();
         let values = result
             .materialize()
@@ -553,6 +553,15 @@ pub struct CubeAggregateExec {
     observations: super::observation::ObservationCache,
 }
 impl CubeAggregateExec {
+    /// Diagnostic copies accumulated by this physical plan, across executions.
+    pub fn captured_stage_graphs(&self) -> Vec<super::CapturedPartition> {
+        super::capture::snapshot(&self.observations)
+    }
+    /// Original DataFusion region, including its input subtree.
+    pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.plan.nodes[0].clone()
+    }
+
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         Ok(Self {
             plan: Arc::new(GlobalPlan::compile(root)?),
@@ -567,7 +576,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, stage_graph_capture_limit={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -578,7 +587,8 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.aggregate_readback_mode(),
             self.engine.executor.input_upload_mode(),
             self.engine.executor.input_validity_mode(),
-            self.engine.profiling_mode
+            self.engine.profiling_mode,
+            self.engine.stage_graph_limit
         )
     }
 }
@@ -654,6 +664,7 @@ impl ExecutionPlan for CubeAggregateExec {
             &self.metrics,
             0,
             self.engine.profiling_mode,
+            self.engine.stage_graph_limit,
         );
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
