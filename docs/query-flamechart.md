@@ -1,0 +1,169 @@
+# Query host flamechart
+
+The query flamechart expands **完整查询：准备＋执行** into measured preparation,
+execution, request/queue, worker, Arrow adaptation, resource preflight, encoding,
+pipeline preparation/submission, checked completion, read API, host scalar merge
+and final Arrow output scopes. Every rectangle uses endpoints from the **same
+query's monotonic host clock**. It preserves chronological position rather than
+sorting aggregated stacks. Parent scopes overlap their children; concurrent
+intervals are not added or made serial. No self-time calculation is presented.
+
+This complements the [execution graph viewer](execution-visualization.md): the
+StageGraph describes device submission dependencies and fusion, whereas this
+view describes observed host intervals. Neither supplies per-kernel GPU time.
+
+## Capture and reproduce
+
+Run in the isolated feature worktree. The example reuses the acceptance fixture
+and independent typed host oracle: default 1,048,576 rows, one partition,
+262,144-row source batches, filter threshold 50%, requested NULL density 20%,
+integer SUM/COUNT/MIN/MAX, Batched input/readback and Compact validity. The source
+also contains an explicit empty batch. Runtime/fixture/oracle construction,
+verification, trace serialization and output destruction are outside query time.
+Session registration, SQL/logical/physical planning, device placement/lowering,
+and completed collect/merge/Arrow construction are timed.
+
+```sh
+cargo build --locked --offline --release --all-features \
+  --example query_timeline --target-dir target/visualization
+mkdir -p artifacts/execution-viewer/query-flamechart
+# Single process: first plus ten warm queries. Refuses an existing output file.
+target/visualization/release/examples/query_timeline \
+  metal on artifacts/execution-viewer/query-flamechart/example.json
+python3 -B scripts/query_flamechart.py \
+  artifacts/execution-viewer/query-flamechart/example.json \
+  --out artifacts/execution-viewer/query-flamechart/example.html
+```
+
+Open the HTML directly; it contains all data/style/script and makes no network
+requests. No browser extension, server, package or CDN is required. Expand/collapse
+with click, Enter or Space. Fit, zoom, horizontal scrolling and arrow keys expose
+short stages; hover/focus shows exact endpoints, duration, request, partition,
+fragment and thread. First/warm and On/Off samples remain selectable. Async
+logical intervals and actual synchronous thread tracks share one clock but retain
+separate lanes, including overlapping siblings. Zero/open scopes use markers;
+unobserved ends are never extended to query completion.
+
+`cpu` selects the actual CubeCL CPU backend; Metal never falls back to CPU. CLI:
+`query_timeline BACKEND on|off OUTPUT [ROWS WARM PARTITIONS BATCH_ROWS]`.
+This aggregate benchmark deliberately accepts one partition; separate tests
+cover multi-partition filter/project and concurrent query isolation.
+
+A bounded same-binary perturbation check runs sequential fresh processes in
+rotating Off/On order, retaining first and every warm sample, commands, logs,
+source/lock/binary identities, work counters and failed process exit statuses:
+
+```sh
+python3 -B scripts/query_timeline_benchmark.py \
+  --binary target/visualization/release/examples/query_timeline \
+  --out artifacts/execution-viewer/query-flamechart/metal-study \
+  --backend metal --repeats 3 --warm 10
+python3 -B scripts/query_flamechart.py \
+  artifacts/execution-viewer/query-flamechart/metal-study/timeline.json \
+  --out artifacts/execution-viewer/query-flamechart/metal-study/flamechart.html
+```
+
+Run after builds/tests, with no other device work. A study output directory must
+be new. Per-process nearest-rank warm p50/p95 and paired On/Off p50 changes are
+reported without pooling processes. The default graph is the **actual On warm
+query** at the median of the process warm p50s; all its scopes come from that
+query. First means first query in a fresh process, not cleared driver/disk caches.
+Desktop load, CPU/GPU frequency and OS scheduling are uncontrolled. Perturbation
+is diagnostic and never evidence of an optimization or a universal overhead.
+
+## Library lifecycle and bounds
+
+The `datafusion` feature exposes `cuberel::trace::{QueryTrace, TraceContext,
+TraceSpan}` and `AdapterOptions::with_trace_context(context)`. Existing
+`execution_snapshot` v1, graph capture, profiling modes and SQL eligibility remain
+unchanged. Trace is independently opt-in; Host/Device profiling is not required,
+and no Device window is opened by the timeline. No Cargo dependency/cache/backend
+patch, kernel identity, ABI, extra wait/read/launch or device callback is added.
+
+Create a new `QueryTrace` and physical plan per query. Explicit contexts preserve
+lineage across async/task boundaries. Start the execution span before binding its
+context into adapter options; keep it alive through collect and any worker drain,
+then drop parent/root spans, seal and export. The example first prepares the
+ordinary DataFusion physical plan, then performs the adapter rewrite **inside
+execution setup**, in a measured `设备计划放置与 lowering` span. It does not shift
+that work backwards into preparation for visual convenience.
+
+```rust,ignore
+let trace = cuberel::trace::QueryTrace::new(20_000);
+let query = trace.context().span("完整查询：准备＋执行");
+// Use explicit child spans around the caller's preparation work.
+let execution = query.context().span("执行");
+let options = AdapterOptions::with_executor(executor)
+    .with_trace_context(execution.context());
+// Rewrite/execute a fresh plan with these options; await collect/drain normally.
+drop(execution);
+drop(query);
+trace.seal();
+let raw_json = trace.snapshot();
+```
+
+The generic library permits arbitrary root/phase names. The benchmark viewer's
+`cuberel-timeline-v1` envelope expects the Chinese query root and preparation /
+execution names shown above (partial/error captures can omit unentered phases).
+The envelope stores samples plus metadata; each trace stores query identity,
+`clock=monotonic_host_ns`, nanosecond endpoints, index-based span/parent IDs,
+thread, optional request ID/partition/fragment, dropped count, open count,
+containment violations and seal state. Query IDs are unique within a process;
+merged studies namespace samples by process/repeat.
+
+The collector clamps to 100,000 spans per query (zero retains none), allocates as
+scopes start and bounds names/fragments to 256 characters. It retains scalar/text
+metadata only, never device buffers. A rejected scope disables its descendant
+subtree; `dropped` counts rejected **enabled scope roots**, not every skipped
+low-level hook. Sealing prevents new scopes but does not end or wait for admitted
+ones. Snapshot is a read-only copy taken under the query journal's mutex. Export
+outside query timers; live snapshots may contain open intervals.
+
+TLS attachment is solely for synchronous worker hooks and restores its predecessor
+on error/unwind. Its guard is deliberately not Send and must not cross await.
+Async callers must use explicit contexts, not ambient TLS. Engines/plans retain
+contexts, so reused plans do not automatically become a new query. Closing a
+parent early (e.g. caller cancellation while an admitted worker continues) is
+reported as a containment violation with actual endpoints preserved. Keep the
+root alive through drain for a complete trace. Missing ends remain null; errors
+are not reclassified as successful queries.
+
+The viewer also bounds input size, sample count, per-query/total spans, text and
+exact integers; it rejects duplicate keys, malformed lineage/counts, unsafe
+numbers and overwriting output. It safely embeds data and uses textContent.
+Very large journals may need smaller capture limits/fewer samples to fit the
+viewer budget; truncation is visible rather than silently dropping captured data.
+
+## Interpretation limits
+
+- All scopes are **host wall time**. Checked completion/readback can include GPU
+  progress, server queue work, driver waits and host scheduling. They are not
+  measured shader time or pure bus transfer.
+- Pipeline prepare/submit include the existing descriptor/budget/runtime calls.
+  They do not isolate per-kernel compilation or individual GPU execution. Fine
+  scopes are only those already instrumented; uninstrumented gaps stay gaps.
+- This change does not hook the CubeCL server thread. Such work may run during
+  a visible submit/sync interval, without its own captured span.
+- Native Metal command-buffer timestamps use a separate clock domain. They are
+  not imported or fabricated into this common host axis. Per-kernel GPU timing
+  remains unavailable.
+- The external `wall_ns` includes the tiny root-scope opening/closing boundary;
+  the root rectangle uses its own actual endpoints. Neither is adjusted to make
+  them numerically identical. Capture allocation/checks/serialization are excluded.
+- The prior browser file-URL policy denial is respected. DOM behavior can be
+  tested with jsdom, and a static preview can be rendered from raw spans; neither
+  constitutes a browser screenshot or validates browser layout.
+
+Focused checks:
+
+```sh
+cargo test --locked --all-features --lib trace::tests
+cargo test --locked --all-features --test datafusion_trace \
+  --test datafusion_profiling --test datafusion_stage_capture \
+  --test datafusion_snapshot -- --test-threads=1
+python3 -B -m unittest scripts/test_query_flamechart.py -v
+```
+
+Native Metal checks require the normal host device permissions. Source, raw runs,
+preview, summary and final verification results for this delivery are retained
+under `artifacts/execution-viewer/query-flamechart/` in the independent worktree.

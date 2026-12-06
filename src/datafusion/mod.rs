@@ -104,6 +104,15 @@ impl AdapterOptions {
         }
         self
     }
+    /// Attach a query-local host timeline to newly rewritten plans. Default is
+    /// None. Use a fresh context/plan per query, keep its execution parent alive
+    /// through collect/drain, then seal/export the trace. No extra device calls.
+    pub fn with_trace_context(mut self, context: crate::trace::TraceContext) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).trace = Some(context);
+        }
+        self
+    }
     pub fn with_placement_mode(mut self, mode: PlacementMode) -> Self {
         self.placement_mode = mode;
         self

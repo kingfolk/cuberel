@@ -42,6 +42,10 @@ pub mod arrow;
 #[cfg(feature = "datafusion")]
 pub mod datafusion;
 
+/// Bounded opt-in host timelines, available with SQL integration.
+#[cfg(feature = "datafusion")]
+pub mod trace;
+
 pub mod abi;
 #[path = "device_abi.rs"]
 pub mod cubecl_abi;

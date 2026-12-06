@@ -434,7 +434,9 @@ impl GlobalPlan {
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
     ) -> Result<Vec<AggregateValue>> {
+        let prepare_timer_trace = crate::trace::scoped("批次准备");
         let prepare_timer = observation.prepare.timer();
+        let adapt_timer_trace = crate::trace::scoped("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let input = RecordBatch::try_new_with_options(
             self.input_schema.clone(),
@@ -453,6 +455,8 @@ impl GlobalPlan {
         .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
         drop(adapt_timer);
+        drop(adapt_timer_trace);
+        let preflight_timer_trace = crate::trace::scoped("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
         let estimate = executor
             .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
@@ -461,16 +465,22 @@ impl GlobalPlan {
         executor.budget().check(&estimate).map_err(execution)?;
         lease.device(estimate.device_bytes)?;
         drop(preflight_timer);
+        drop(preflight_timer_trace);
         drop(prepare_timer);
+        drop(prepare_timer_trace);
         let device_window =
             crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
+        let _execute_timer_trace = crate::trace::scoped("批次执行与导出");
         let _execute_timer = observation.execute_export.timer();
+        let submit_timer_trace = crate::trace::scoped("上传与提交（host）");
         let submit_timer = observation.upload_submit.timer();
         let result = executor
             .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
             .map_err(execution)?;
         drop(submit_timer);
+        drop(submit_timer_trace);
         observation.fusion(result.graph(), batch.num_rows());
+        let complete_timer_trace = crate::trace::scoped("完成同步与导出（host）");
         let complete_timer = observation.complete_export.timer();
         let values = result
             .materialize()
@@ -480,7 +490,9 @@ impl GlobalPlan {
             .map(|r| r.value)
             .collect();
         drop(complete_timer);
+        drop(complete_timer_trace);
         drop(_execute_timer);
+        drop(_execute_timer_trace);
         if let Some(window) = device_window {
             window.finish();
         }
@@ -576,7 +588,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, stage_graph_capture_limit={}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -588,7 +600,8 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.input_upload_mode(),
             self.engine.executor.input_validity_mode(),
             self.engine.profiling_mode,
-            self.engine.stage_graph_limit
+            self.engine.stage_graph_limit,
+            self.engine.trace.is_some()
         )
     }
 }
@@ -665,6 +678,7 @@ impl ExecutionPlan for CubeAggregateExec {
             0,
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
+            &self.id,
         );
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
@@ -722,6 +736,10 @@ impl ExecutionPlan for CubeAggregateExec {
                                 Box::new(e),
                             )
                         })?;
+                    let merge_trace = engine
+                        .trace
+                        .as_ref()
+                        .map(|c| c.thread_span("主机全局聚合合并"));
                     let merge_start = (engine.profiling_mode != super::ProfilingMode::Off)
                         .then(std::time::Instant::now);
                     let merged = merge(&plan.kinds, &mut states, values);
@@ -731,9 +749,14 @@ impl ExecutionPlan for CubeAggregateExec {
                             start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
                         );
                     }
+                    drop(merge_trace);
                     merged?;
                     ordinal += 1;
                 }
+                let output_trace = engine
+                    .trace
+                    .as_ref()
+                    .map(|c| c.thread_span("最终 Arrow 输出"));
                 let output_start = (engine.profiling_mode != super::ProfilingMode::Off)
                     .then(std::time::Instant::now);
                 let output = plan
@@ -745,6 +768,7 @@ impl ExecutionPlan for CubeAggregateExec {
                         start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
                     );
                 }
+                drop(output_trace);
                 output
             }
             .await;
