@@ -21,12 +21,13 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 <header><h1>Cuberel 查询 Flamechart</h1><div class="subtle">真实 host wall 时间轴；每个区间按采集到的 start/end 绘制，不排序聚合。</div></header>
 <div class="toolbar">
  <label>样本 <select id="sample"></select></label>
+ <label>观测层 <select id="observation-layer" aria-label="观测层"><option value="application">应用阶段</option><option value="runtime">运行时明细</option><option value="gpu">GPU 命令缓冲区</option></select></label>
  <label>轨道 <select id="track-mode" aria-label="轨道显示方式"><option value="role">执行角色（合并线程）</option><option value="threads">原始线程</option></select></label>
  <button id="fit" type="button">适配宽度</button><button id="zoom-out" type="button" aria-label="缩小">−</button><button id="zoom-in" type="button" aria-label="放大">＋</button>
  <span id="zoom-label" class="subtle">适配</span><span class="spacer"></span><span class="subtle">方向键：缩放/平移；Enter 或 Space：折叠/展开</span>
 </div>
 <div id="notice" role="status" hidden></div>
-<div class="legend">全部数值都是主机 wall-clock 时间（monotonic_host_ns），不是 GPU 时间；此采集没有 GPU kernel 时间，GPU kernel：不可用。◆ 0 ns 区间；◇ 未结束区间（位置标记，不代表时长）。</div>
+<div class="legend" id="layer-legend">应用与运行时按 query_host_ns 主机 wall-clock 绘制；不是 GPU 时间。◆ 0 ns 区间；◇ 未结束区间（位置标记，不代表时长）。</div>
 <div id="selection-rule" class="legend"></div>
 <details class="legend"><summary>Benchmark 上下文（metadata 与样本 work）</summary><pre id="context"></pre></details>
 <main class="workspace">
@@ -35,11 +36,12 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
   <div class="help-field help-lead"><h4>这个区间在做什么</h4><p id="help-summary">—</p></div><dl>
   <dt>所在函数</dt><dd><code id="detail-function">—</code></dd><dt>主要调用</dt><dd id="detail-operation">—</dd><dt>源码位置</dt><dd id="detail-source-location">—</dd>
   <dt>起点</dt><dd id="detail-start" class="value">—</dd><dt>终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt id="detail-thread-label">执行角色</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
+  <dt>Query ID</dt><dd id="detail-query">—</dd><dt>Host span</dt><dd id="detail-host-span">—</dd><dt>Runtime event</dt><dd id="detail-event">—</dd><dt>因果事件</dt><dd id="detail-related">—</dd><dt>结束线程</dt><dd id="detail-end-thread">—</dd><dt id="detail-detail-label" hidden>计算程序标识</dt><dd id="detail-event-detail" hidden>—</dd><dt>Bytes</dt><dd id="detail-bytes">—</dd><dt>Command buffer</dt><dd id="detail-command">—</dd><dt>Ops</dt><dd id="detail-ops">—</dd><dt>Callback</dt><dd id="detail-callback">—</dd><dt>Callback drain</dt><dd id="detail-callback-drain">—</dd><dt>CPU 驱动调度</dt><dd id="detail-cpu-schedule">—</dd>
  </dl><section class="span-help" aria-live="polite" aria-label="区间说明"><h3>区间说明</h3>
   <div class="help-field"><h4>包含的工作</h4><p id="help-includes">—</p></div>
   <div class="help-field"><h4>耗时怎么理解</h4><p id="help-meaning">—</p></div>
   <p class="subtle" style="font-size:11px;margin:8px 0 0">父区间包含子区间时，区间耗时有嵌套关系，不能相加。说明描述当前版本的打点边界；它不是运行时额外测量。</p>
- </section><div class="tip">默认按执行角色合并线程；重叠区间仍独立分轨。可切换“原始线程”查看 ThreadId，async 表示跨 await 的逻辑区间。折叠只隐藏子区间。所在函数是计时打点所属函数；主要调用不是独立计时，也不是完整调用栈。</div></aside>
+ </section><button id="show-application" type="button" disabled>查看关联应用区间</button><div class="tip">默认按执行角色合并线程；重叠区间仍独立分轨。可切换“原始线程”查看 ThreadId，async 表示跨 await 的逻辑区间。运行时队列区间表示跨线程排队等待。GPU command buffer wall 时间不是 shader busy 时间；CPU 驱动调度时长也不是 GPU kernel 时间。</div></aside>
 </main>
 <script type="application/json" id="timeline">__TIMELINE_JSON__</script>
 <script type="application/json" id="span-help">__SPAN_HELP_JSON__</script>
@@ -49,7 +51,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  const data = JSON.parse(document.getElementById('timeline').textContent);
  const helpCatalog = JSON.parse(document.getElementById('span-help').textContent);
  const helpFor = name => Object.hasOwn(helpCatalog, name) ? helpCatalog[name] : null;
- const select = document.getElementById('sample'), chart = document.getElementById('chart');
+ const select = document.getElementById('sample'), layerSelect=document.getElementById('observation-layer'), chart = document.getElementById('chart');
  const scroller = document.getElementById('scroll'), trackMode = document.getElementById('track-mode');
  const ns = n => n == null ? '未结束' : `${n.toLocaleString()} ns (${(n/1e6).toFixed(3)} ms)`;
  const spanDuration = s => s.end_ns == null ? '未结束' : ns(s.end_ns-s.start_ns);
@@ -66,8 +68,9 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  const displayThread = thread => thread === 'async' ? 'async' : (/^ThreadId\(.+\)$/.test(thread) ? thread : `ThreadId(${thread})`);
  // Group presentation only: retain every captured interval and identity.
  const roleFor = s => s.thread === 'async' ? '查询流程' : (s.request_id != null ? '请求执行（主机）' : '主机处理');
- const groupFor = s => trackMode.value === 'threads' ? displayThread(s.thread) : roleFor(s);
- let zoom = 1, selected = null, collapsed = new Set(), current = null;
+ let currentLayer='application';
+ const groupFor = s => trackMode.value === 'threads' ? displayThread(s.thread) : (currentLayer==='runtime' ? (s.kind==='queue'?'队列等待':'运行时处理') : (currentLayer==='gpu'?'GPU command buffer':roleFor(s)));
+ let zoom = 1, selected = null, collapsed = new Set(), current = null, activeItems=[];
  function nearestRankP50(items) {
    const ordered = [...items].sort((a,b) => a.wall_ns-b.wall_ns);
    return ordered.length ? ordered[Math.ceil(ordered.length*.5)-1] : null;
@@ -95,24 +98,33 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  function showDetail(s) {
    if (!s) return;
    selected = s;
+   const runtime=currentLayer==='runtime', gpu=currentLayer==='gpu', context=s.context||{};
    document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
-   const source = s.source;
+   const source = currentLayer==='application' ? s.source : null;
+   document.getElementById('detail-detail-label').hidden=!runtime||s.detail==null;
+   document.getElementById('detail-event-detail').hidden=!runtime||s.detail==null;
+   document.getElementById('detail-event-detail').textContent=runtime&&s.detail!=null?s.detail:'—';
    document.getElementById('detail-function').textContent = source ? source.function : (source === null ? '—' : '未记录（旧 trace）');
    document.getElementById('detail-operation').textContent = source?.operation ?? '—';
    document.getElementById('detail-source-location').textContent = source ? `${source.file}:${source.line}` : '—';
-   for (const [id,value] of [['detail-name',displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',groupFor(s)],['detail-request',fmt(s.request_id)],['detail-partition',fmt(s.partition)],['detail-fragment',fmt(s.fragment)]])
+   for (const [id,value] of [['detail-name',s.display_label||displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',groupFor(s)],['detail-request',fmt(s.request_id??context.request_id)],['detail-partition',fmt(s.partition??context.partition)],['detail-fragment',fmt(s.fragment)],['detail-query',fmt(s.query_id??current?.runtime?.query_id??current?.trace?.query_id)],['detail-host-span',fmt(s.host_span_id??context.host_span_id)],['detail-event',runtime?fmt(s.id):'—'],['detail-related',runtime?fmt(s.related_event_id):(gpu?fmt(s.cause?.event_id):'—')],['detail-end-thread',runtime?fmt(s.end_thread):'—'],['detail-bytes',runtime?fmt(s.bytes):'—'],['detail-command',gpu?('CB#'+s.id):'—'],['detail-ops',gpu?(String(s.ops)+(s.ops===0?'（signal）':'')):'—'],['detail-callback',gpu?ns(s.callback_ns):'—'],['detail-callback-drain',runtime?ns(current.runtime.callback_drain_ns):'—'],['detail-cpu-schedule',gpu?ns(s.cpu_schedule_duration_ns):'—']])
      document.getElementById(id).textContent = value;
    const help = helpFor(s.name);
    document.getElementById('help-summary').textContent = help?.summary ?? '尚无专门说明，请结合记录的函数和源码位置确认边界';
    document.getElementById('help-includes').textContent = help?.includes ?? '尚无专门说明；请依据记录的函数、主要调用和源码位置确认包含的工作，不根据区间名称猜测。';
    document.getElementById('help-meaning').textContent = help?.meaning ?? '尚无可验证的专门说明；父子区间存在嵌套时不能相加，也不要仅凭区间名称推断耗时含义。';
+   const jump=document.getElementById('show-application');
+   jump.disabled=currentLayer==='application'||(context.host_span_id==null&&s.host_span_id==null&&context.request_id==null&&s.request_id==null&&!s.cause?.context?.host_span_id&&!s.cause?.context?.request_id);
+   jump.hidden=currentLayer==='application';
    document.getElementById('detail-name').title = `${s.name}${source ? ` · ${source.function}` : ''}${help ? ` · ${help.summary}` : ''}`;
  }
  function resetDetail() {
    selected=null;
    document.getElementById('detail-thread-label').textContent = trackMode.value === 'threads' ? '原始线程' : '执行角色';
-   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment'])document.getElementById(id).textContent='—';
+   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment','detail-query','detail-host-span','detail-event','detail-related','detail-end-thread','detail-event-detail','detail-bytes','detail-command','detail-ops','detail-callback','detail-callback-drain','detail-cpu-schedule'])document.getElementById(id).textContent='—';
+   document.getElementById('detail-detail-label').hidden=true;document.getElementById('detail-event-detail').hidden=true;
    document.getElementById('detail-name').textContent='选择一个区间';document.getElementById('detail-name').removeAttribute('title');
+   document.getElementById('show-application').disabled=true;document.getElementById('show-application').hidden=currentLayer==='application';
    for(const id of ['help-summary','help-includes','help-meaning'])document.getElementById(id).textContent='—';
  }
  function visibleIds(spans) {
@@ -132,7 +144,8 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    current=samples.find(s=>s.id===select.value)||null;chart.replaceChildren();if(!preserveState)collapsed.clear();resetDetail();
    document.getElementById('sample-title').textContent='—';document.getElementById('duration-label').textContent='—';document.getElementById('context').textContent='';
    const notice=document.getElementById('notice');notice.hidden=true;notice.textContent='';
-   for(const id of ['fit','zoom-in','zoom-out'])document.getElementById(id).disabled=!(current?.trace?.spans?.length);
+   currentLayer=layerSelect.value;
+   for(const id of ['fit','zoom-in','zoom-out'])document.getElementById(id).disabled=!(current?.trace?.spans?.length||current?.runtime?.events?.length||current?.runtime?.commands?.length);
    const rule=data.metadata.selection || (data.metadata.default_sample_id
      ? `metadata.default_sample_id 指定默认样本 ${data.metadata.default_sample_id}。`
      : '默认选择 warm 且 mode=on 样本的 nearest-rank p50（rank=ceil(n×0.5)）；无此类样本时退回 warm 样本，再退回首个样本。');
@@ -141,15 +154,34 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    document.getElementById('sample-title').textContent=`${current.phase} / ${current.mode} · ${current.id}`;
    document.getElementById('duration-label').textContent=`实际查询 wall ${ns(current.wall_ns)}`;
    document.getElementById('context').textContent=JSON.stringify({metadata:data.metadata,work:current.work??undefined,result:current.result??undefined,repeat:current.repeat??undefined,source_file:current.source_file??undefined},null,2);
-   if(!current.trace){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'该样本关闭了 trace（mode=off），没有区间可显示。'}));notice.hidden=false;notice.textContent='Trace 未采集；wall_ns 是实际查询 wall 时间，不能从中推断阶段区间。';updateZoom();return;}
-   const trace=current.trace,spans=trace.spans,warnings=[];
+   const runtime=current.runtime||null;
+   layerSelect.querySelector('[value="runtime"]').disabled=!runtime;
+   layerSelect.querySelector('[value="gpu"]').disabled=!runtime;
+   if(layerSelect.value!=='application'&&!runtime){layerSelect.value='application';currentLayer='application';}
+   if(!current.trace){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'该样本关闭了 trace（mode=off），没有区间可显示。'}));notice.hidden=false;notice.textContent='Trace 未采集；wall_ns 是实际查询 wall 时间，不能从中推断阶段区间。Deep capture 未启用，运行时与 GPU 层不可用。';updateZoom();return;}
+   const trace=current.trace,appSpans=trace.spans,warnings=[];
    if(trace.dropped)warnings.push(`已丢弃 ${trace.dropped} 个 span；当前图可能不完整。`);
    if(trace.open_spans)warnings.push(`${trace.open_spans} 个 span 仍未结束；终点和耗时显示为未结束，不补造终点。`);
    if(!trace.sealed)warnings.push('Trace 尚未封存，样本可能仍不完整。');
    if((trace.containment_violations||0)>0)warnings.push(`${trace.containment_violations} 个父区间早于子区间结束（parent ended before child; cancellation/early close）；保留实际区间，不隐藏工作。`);
+   if(!runtime)warnings.push('Deep capture 未启用；该样本没有运行时/GPU 明细。');
+   if(runtime&&(runtime.dropped||runtime.active||runtime.pending))warnings.push('Runtime capture 部分数据：dropped='+runtime.dropped+'，active='+runtime.active+'，pending='+runtime.pending+'。');
    if(warnings.length){notice.hidden=false;notice.textContent=warnings.join('\n');}
-   if(!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'Trace 存在但没有采集到 span。'}));updateZoom();return;}
-   const origin=Math.min(...spans.map(s=>s.start_ns)),terminal=Math.max(...spans.map(s=>s.end_ns??s.start_ns)),range=terminal-origin,duration=range||1;
+   const runtimeEvents=runtime?.events||[];
+   let spans=appSpans;
+   if(currentLayer==='runtime')spans=runtimeEvents;
+   if(currentLayer==='gpu')spans=(runtime?.commands||[]).filter(c=>c.gpu_start_ns!=null&&c.gpu_end_ns!=null).map(c=>Object.assign({},c,{start_ns:c.gpu_start_ns,end_ns:c.gpu_end_ns,parent_id:null,thread:'GPU command buffer',request_id:c.cause?.context?.request_id??null,host_span_id:c.cause?.context?.host_span_id??null,partition:c.cause?.context?.partition??null,name:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),display_label:'CB#'+c.id+' · '+(c.ops===0?'signal':c.ops+' dispatches'),context:c.cause?.context||{}}));
+   if(currentLayer==='gpu'&&runtime.commands.some(c=>c.gpu_start_ns==null||c.gpu_end_ns==null)){
+     notice.hidden=false;notice.textContent=(notice.textContent?notice.textContent+'\n':'')+'有 command buffer 缺少 GPU timestamp 或未完成；缺失端点不绘制 GPU bar。';
+   }
+   activeItems=spans;
+   if(!appSpans.length&&!runtimeEvents.length&&!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'Trace 存在但没有采集到 span。'}));updateZoom();return;}
+   if(currentLayer==='gpu'&&!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'没有同时采集到 GPU command buffer 起止时间；缺失或未完成的端点不绘制 GPU bar。'}));document.getElementById('layer-legend').textContent='GPU 时间为独立相对坐标，与 host 时钟未校准；缺失端点无 GPU bar。Command buffer wall 时间不是 shader busy 时间。';notice.hidden=false;notice.textContent=(notice.textContent?notice.textContent+'\n':'')+'GPU timestamp 未采集或 command buffer 未完成；不能从 CPU 注册/回调时间推算 GPU 时间。';updateZoom();return;}
+   if(!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:currentLayer==='runtime'?'运行时 trace 存在但没有采集到 event。':'Trace 存在但没有采集到 span。'}));updateZoom();return;}
+   let origin,terminal;
+   if(currentLayer==='gpu'){origin=Math.min(...spans.map(s=>s.start_ns));terminal=Math.max(...spans.map(s=>s.end_ns));document.getElementById('layer-legend').textContent='GPU command buffer 时间是独立相对坐标，未与 host 校准；command buffer wall 时间不是 shader busy 时间。';}
+   else {const all=[...appSpans,...runtimeEvents],points=all.flatMap(s=>[s.start_ns,s.end_ns].filter(v=>v!=null));origin=Math.min(...points);terminal=Math.max(...points);document.getElementById('layer-legend').textContent='应用与运行时共用同一个 query_host_ns extent；不是 GPU 时间。runtime queue 表示跨线程排队等待。此采集没有 GPU kernel 时间，GPU kernel：不可用。◆ 0 ns 区间；◇ 未结束区间。';}
+   const range=terminal-origin,duration=range||1;
    const threadOrder=[],threadSeen=new Set();for(const s of spans){const t=groupFor(s);if(!threadSeen.has(t)){threadSeen.add(t);threadOrder.push(t);}}
    const threadRank=new Map(threadOrder.map((thread,index)=>[thread,index]));
    const depth=new Array(spans.length).fill(0);for(const s of spans)if(s.parent_id!=null)depth[s.id]=depth[s.parent_id]+1;
@@ -186,7 +218,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    function renderBars(id){render(true,String(id));const focused=chart.querySelector(`[data-span-id="${id}"]`);if(focused)focused.focus();}
  }
  function updateZoom(){
-   if(!current?.trace?.spans?.length){document.getElementById('zoom-label').textContent='—';return;}
+   if(!activeItems.length){document.getElementById('zoom-label').textContent='—';return;}
    const base=Math.max(700,scroller.clientWidth-152); chart.style.width=`${Math.max(250,base*zoom)}px`;
    document.getElementById('zoom-label').textContent=zoom===1?'适配':`${Math.round(zoom*100)}%`;
  }
@@ -198,9 +230,21 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  trackMode.addEventListener('change',()=>{
    const selectedId=selected?.id, scrollLeft=scroller.scrollLeft, scrollTop=scroller.scrollTop;
    render(true);
-   const span=current?.trace?.spans?.[selectedId];
+   const span=activeItems[selectedId];
    if(span)showDetail(span);
    scroller.scrollLeft=scrollLeft;scroller.scrollTop=scrollTop;
+ });
+ layerSelect.addEventListener('change',()=>{zoom=1;collapsed.clear();render();scroller.scrollLeft=0;});
+ document.getElementById('show-application').addEventListener('click',()=>{
+   if(!current?.trace?.spans?.length||!selected)return;
+   const context=selected.context||selected.cause?.context||{};
+   const targetId=selected.host_span_id??context.host_span_id??selected.request_id??context.request_id;
+   if(targetId==null)return;
+   const spans=current.trace.spans,target=spans[targetId];
+   if(!target)return;
+   let parent=target.parent_id;while(parent!=null){collapsed.delete(parent);parent=spans[parent].parent_id;}
+   layerSelect.value='application';currentLayer='application';render(true);
+   const bar=chart.querySelector('[data-span-id="'+targetId+'"]');if(bar){bar.focus();showDetail(target);}
  });
  select.addEventListener('change',()=>render());
  window.addEventListener('resize',()=>{if(zoom===1)render();else updateZoom();});

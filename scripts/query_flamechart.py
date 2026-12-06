@@ -118,7 +118,7 @@ def validate_timeline(data):
     for index, raw in enumerate(samples):
         where = f"samples[{index}]"
         required_sample_keys = {"id", "phase", "mode", "wall_ns", "trace"}
-        optional_sample_keys = {"work", "result", "repeat", "source_file"}
+        optional_sample_keys = {"work", "result", "repeat", "source_file", "runtime"}
         if (not isinstance(raw, dict) or not required_sample_keys.issubset(raw)
                 or set(raw) - required_sample_keys - optional_sample_keys):
             raise ValueError(f"{where} must contain required fields and only supported optional fields")
@@ -146,6 +146,8 @@ def validate_timeline(data):
         if sample["mode"] == "on" and trace is None:
             raise ValueError(f"{where} mode on must include trace")
         if trace is None:
+            if sample.get("runtime") is not None:
+                raise ValueError(f"{where}.runtime requires an application trace")
             continue
         if not isinstance(trace, dict):
             raise ValueError(f"{where}.trace must be an object")
@@ -252,10 +254,153 @@ def validate_timeline(data):
                     child_span = spans[child_id]
                     if not (parent_span["start_ns"] <= child_span["start_ns"] <= child_span["end_ns"] <= parent_span["end_ns"]):
                         raise ValueError(f"parent span {parent_id} must contain child span {child_id}")
+        if "runtime" in sample:
+            _validate_runtime(sample["runtime"], trace, spans, where)
     default_id = data["metadata"].get("default_sample_id")
     if default_id is not None and default_id not in ids:
         raise ValueError("metadata.default_sample_id must identify a sample")
     return data
+
+
+def _optional_uint(value, where):
+    return None if value is None else _uint(value, where)
+
+
+def _validate_runtime(runtime, trace, app_spans, where):
+    """Validate the normalized runtime observation contract without coercion."""
+    if runtime is None:
+        return
+    rw = f"{where}.runtime"
+    _obj(runtime, ("version", "sample", "query_id", "clock", "dropped", "active", "pending",
+                  "callback_drain_ns", "native_clock", "events", "commands"), rw)
+    if _uint(runtime["version"], f"{rw}.version") != 1:
+        raise ValueError(f"{rw}.version must be 1")
+    _uint(runtime["sample"], f"{rw}.sample")
+    query_id = _uint(runtime["query_id"], f"{rw}.query_id")
+    if query_id != trace["query_id"]:
+        raise ValueError(f"{rw}.query_id must match trace.query_id")
+    if runtime["clock"] != "query_host_ns":
+        raise ValueError(f"{rw}.clock must be 'query_host_ns'")
+    for field in ("dropped", "active", "pending", "callback_drain_ns"):
+        _uint(runtime[field], f"{rw}.{field}")
+    native = runtime["native_clock"]
+    if native is not None:
+        _obj(native, ("origin_ns", "alignment"), f"{rw}.native_clock")
+        origin = _str(native["origin_ns"], f"{rw}.native_clock.origin_ns", nonempty=True)
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)", origin):
+            raise ValueError(f"{rw}.native_clock.origin_ns must be a decimal nonnegative integer string")
+        if native["alignment"] != "unavailable":
+            raise ValueError(f"{rw}.native_clock.alignment must be 'unavailable'")
+    events = runtime["events"]
+    commands = runtime["commands"]
+    if not isinstance(events, list) or len(events) > MAX_SPANS:
+        raise ValueError(f"{rw}.events must be an array with at most {MAX_SPANS} entries")
+    if not isinstance(commands, list) or len(commands) > MAX_SPANS:
+        raise ValueError(f"{rw}.commands must be an array with at most {MAX_SPANS} entries")
+    app_by_id = {span["id"]: span for span in app_spans}
+
+    def context_ok(context, cw):
+        _obj(context, ("query_id", "request_id", "host_span_id", "partition"), cw)
+        if _uint(context["query_id"], f"{cw}.query_id") != query_id:
+            raise ValueError(f"{cw}.query_id must match runtime.query_id")
+        for field in ("request_id", "host_span_id", "partition"):
+            _optional_uint(context[field], f"{cw}.{field}")
+        host_id, req_id, partition = context["host_span_id"], context["request_id"], context["partition"]
+        for ref_id, field in ((host_id, "host_span_id"), (req_id, "request_id")):
+            if ref_id is not None and ref_id not in app_by_id:
+                raise ValueError(f"{cw}.{field} must reference an application span")
+        if host_id is not None:
+            host = app_by_id[host_id]
+            if host["partition"] != partition or host["request_id"] != req_id:
+                raise ValueError(f"{cw}.host_span_id context must match application span query/request/partition")
+        if req_id is not None:
+            request = app_by_id[req_id]
+            if request["request_id"] != req_id or request["partition"] != partition:
+                raise ValueError(f"{cw}.request_id must identify a matching application request span")
+
+    def link_ok(link, lw):
+        _obj(link, ("context", "event_id"), lw)
+        context_ok(link["context"], f"{lw}.context")
+        event_id = _optional_uint(link["event_id"], f"{lw}.event_id")
+        if event_id is not None:
+            if event_id >= len(events):
+                raise ValueError(f"{lw}.event_id must reference a runtime event")
+            event = events[event_id]
+            for field in ("query_id", "request_id", "host_span_id", "partition"):
+                if link["context"][field] != event[field]:
+                    raise ValueError(f"{lw}.context.{field} must match referenced runtime event")
+        return event_id
+
+    for index, event in enumerate(events):
+        ew = f"{rw}.events[{index}]"
+        event_fields = ("id", "parent_id", "related_event_id", "name", "kind", "start_ns", "end_ns", "thread",
+                        "end_thread", "bytes", "query_id", "request_id", "host_span_id", "partition")
+        if isinstance(event, dict) and "detail" in event:
+            _obj(event, (*event_fields, "detail"), ew)
+            if event["detail"] is not None:
+                _str(event["detail"], f"{ew}.detail")
+                if len(event["detail"]) > 1024:
+                    raise ValueError(f"{ew}.detail exceeds 1024 characters")
+        else:
+            _obj(event, event_fields, ew)
+        if _uint(event["id"], f"{ew}.id") != index:
+            raise ValueError(f"{ew}.id must equal its zero-based index")
+        parent = _optional_uint(event["parent_id"], f"{ew}.parent_id")
+        related = _optional_uint(event["related_event_id"], f"{ew}.related_event_id")
+        for field, ref in (("parent_id", parent), ("related_event_id", related)):
+            if ref is not None and ref >= index:
+                raise ValueError(f"{ew}.{field} must reference an earlier event")
+        _str(event["name"], f"{ew}.name", nonempty=True)
+        if event["kind"] not in ("scope", "queue"):
+            raise ValueError(f"{ew}.kind must be 'scope' or 'queue'")
+        start = _uint(event["start_ns"], f"{ew}.start_ns")
+        end = _optional_uint(event["end_ns"], f"{ew}.end_ns")
+        if end is not None and end < start:
+            raise ValueError(f"{ew}.end_ns must not precede start_ns")
+        _str(event["thread"], f"{ew}.thread", nonempty=True)
+        if event["end_thread"] is not None:
+            _str(event["end_thread"], f"{ew}.end_thread", nonempty=True)
+        _uint(event["bytes"], f"{ew}.bytes")
+        if _uint(event["query_id"], f"{ew}.query_id") != query_id:
+            raise ValueError(f"{ew}.query_id must match runtime.query_id")
+        for field in ("request_id", "host_span_id", "partition"):
+            _optional_uint(event[field], f"{ew}.{field}")
+        context_ok({"query_id": event["query_id"], "request_id": event["request_id"],
+                    "host_span_id": event["host_span_id"], "partition": event["partition"]}, ew)
+        if parent is not None and events[parent]["thread"] != event["thread"]:
+            raise ValueError(f"{ew}.parent_id must identify a same-thread synchronous parent")
+        if parent is not None and events[parent]["kind"] != "scope":
+            raise ValueError(f"{ew}.parent_id must identify a synchronous scope event")
+        if event["kind"] == "queue" and parent is not None:
+            raise ValueError(f"{ew}.kind queue must have parent_id null")
+
+    for index, command in enumerate(commands):
+        cw = f"{rw}.commands[{index}]"
+        _obj(command, ("id", "ops", "cause", "dispatches", "registered_ns", "callback_ns", "completed",
+                       "gpu_start_ns", "gpu_end_ns", "cpu_schedule_duration_ns"), cw)
+        if _uint(command["id"], f"{cw}.id") != index:
+            raise ValueError(f"{cw}.id must equal its zero-based index")
+        ops = _uint(command["ops"], f"{cw}.ops")
+        cause = None if command["cause"] is None else link_ok(command["cause"], f"{cw}.cause")
+        dispatches = command["dispatches"]
+        if not isinstance(dispatches, list) or len(dispatches) != ops:
+            raise ValueError(f"{cw}.dispatches length must equal ops")
+        for dispatch_index, dispatch in enumerate(dispatches):
+            event_id = link_ok(dispatch, f"{cw}.dispatches[{dispatch_index}]")
+            if event_id is None:
+                raise ValueError(f"{cw}.dispatches[{dispatch_index}].event_id must reference a runtime event")
+            event = events[event_id]
+            if event["name"] != "metal_launch" or event["kind"] != "scope" or event["query_id"] != query_id:
+                raise ValueError(f"{cw}.dispatches[{dispatch_index}] must reference an actual metal_launch event in this query")
+        _uint(command["registered_ns"], f"{cw}.registered_ns")
+        _optional_uint(command["callback_ns"], f"{cw}.callback_ns")
+        if type(command["completed"]) is not bool:
+            raise ValueError(f"{cw}.completed must be boolean")
+        gpu_start = _optional_uint(command["gpu_start_ns"], f"{cw}.gpu_start_ns")
+        gpu_end = _optional_uint(command["gpu_end_ns"], f"{cw}.gpu_end_ns")
+        if gpu_start is not None and gpu_end is not None and gpu_end < gpu_start:
+            raise ValueError(f"{cw}.gpu_end_ns must not precede gpu_start_ns")
+        _optional_uint(command["cpu_schedule_duration_ns"], f"{cw}.cpu_schedule_duration_ns")
 
 
 def load_timeline(path):

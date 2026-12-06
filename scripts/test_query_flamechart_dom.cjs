@@ -191,6 +191,59 @@ function checkWarnings(path) {
   assert.equal(document.querySelector('[data-span-id="4"]').title.includes("未结束"),true);
   const selector=document.getElementById("sample"); selector.value="off"; selector.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
   assert.match(document.querySelector(".empty").textContent,/关闭了 trace/);
+  assert.equal(document.getElementById("observation-layer").querySelector('[value="runtime"]').disabled,true,"deep capture layers are disabled when runtime is absent");
+  assert.match(document.getElementById("notice").textContent,/Deep capture 未启用/);
+  dom.window.close();
+}
+
+function checkRuntime(path) {
+  const {dom,document}=page(path);
+  const layer=document.getElementById("observation-layer");
+  assert.equal(layer.value,"application","application remains default layer");
+  const appExtentBar=document.querySelector('[data-span-id="0"]');
+  assert.equal(appExtentBar.style.left,"0%","shared host extent starts at earliest app/runtime endpoint");
+  layer.value="runtime";layer.dispatchEvent(new dom.window.Event("change"));
+  const queue=document.querySelector('[data-span-id="0"]');
+  assert.ok(queue,"runtime events are drawn without a synthetic query root");
+  assert.equal(queue.textContent,"metal_queue_wait");
+  assert.match(queue.parentElement.parentElement.querySelector(".track-label").textContent,/队列等待/);
+  assert.equal(queue.style.left,"87.8049%","runtime endpoint uses shared app/runtime host extent");
+  queue.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(document.getElementById("detail-event").textContent,"0");
+  assert.equal(document.getElementById("detail-related").textContent,"—");
+  assert.equal(document.getElementById("detail-callback-drain").textContent.includes("700 ns"),true);
+  assert.equal(document.getElementById("detail-function").textContent,"—","runtime event does not borrow application source");
+  const launch=document.querySelector('[data-span-id="1"]');launch.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(document.getElementById("detail-detail-label").hidden,false);
+  assert.equal(document.getElementById("detail-event-detail").textContent,"sum_kernel#42","kernel identity is plain runtime annotation, not a source function");
+  assert.equal(document.getElementById("detail-function").textContent,"—");
+  assert.equal(document.getElementById("show-application").disabled,false);
+  document.getElementById("track-mode").value="threads";
+  document.getElementById("track-mode").dispatchEvent(new dom.window.Event("change"));
+  assert.ok([...document.querySelectorAll(".row .track-label")].some(x=>x.textContent.includes("ThreadId(90)")),"raw thread IDs can be restored");
+  document.getElementById("show-application").click();
+  assert.equal(layer.value,"application");
+  assert.equal(document.activeElement.dataset.spanId,"4","linked application span is selected");
+  layer.value="gpu";layer.dispatchEvent(new dom.window.Event("change"));
+  const gpu=document.querySelector('[data-span-id="0"]');
+  assert.ok(gpu,"command buffer uses actual independent GPU timestamps");
+  assert.equal(gpu.style.left,"0%","GPU timestamp zero is valid on its own axis");
+  assert.equal(gpu.textContent,"CB#0 · 1 dispatches");
+  assert.match(document.getElementById("layer-legend").textContent,/未与 host 校准/);
+  gpu.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.match(document.getElementById("detail-cpu-schedule").textContent,/55,000 ns/);
+  assert.match(document.getElementById("detail-ops").textContent,/1/);
+  dom.window.close();
+}
+
+function checkRuntimeMissing(path) {
+  const {dom,document}=page(path);
+  const layer=document.getElementById("observation-layer");
+  layer.value="gpu";layer.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(document.querySelectorAll(".bar").length,0,"missing GPU timestamps never create a fake GPU bar");
+  assert.match(document.querySelector(".empty").textContent,/缺失或未完成/);
+  assert.match(document.getElementById("notice").textContent,/不能从 CPU 注册\/回调时间推算 GPU 时间/);
+  assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
   dom.window.close();
 }
 
@@ -263,9 +316,9 @@ if(args[0]==="--real"){
   assert(args.length>1,"expected at least one real rendered timeline");
   for(const path of args.slice(1))checkReal(path);
 }else{
-  const [normal,partial,help,...realPaths]=args;
+  const [normal,partial,help,runtime,runtimeMissing,...realPaths]=args;
   assert(normal && partial && help,"expected generated normal, partial, and help HTML paths");
-  checkNormal(normal);checkSerialGrouping(normal);checkWarnings(partial);checkHelp(help);
+  checkNormal(normal);checkSerialGrouping(normal);checkWarnings(partial);checkHelp(help);checkRuntime(runtime);checkRuntimeMissing(runtimeMissing);
   for(const path of realPaths)checkReal(path);
 }
 console.log("DOM query flamechart checks passed");
