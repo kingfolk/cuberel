@@ -84,10 +84,6 @@ impl<'a> ColumnData<'a> {
     }
 }
 
-/// CubeCL's shared-bytes controller reports this alignment for its memory.
-#[cfg(feature = "arrow")]
-const SHARED_VALUE_ALIGN: usize = 16;
-
 /// Explicit row count also permits parameter-only programs and empty batches.
 #[derive(Clone, Debug)]
 pub struct Batch<'a> {
@@ -110,17 +106,20 @@ impl<'a> Batch<'a> {
             shared_values: BTreeMap::new(),
         }
     }
-    /// Owned upload bytes for one column's values. Shares a registered
-    /// immutable owner when it is exactly this payload and meets CubeCL's
-    /// 16-byte host alignment; otherwise copies into aligned owned storage.
+    /// Upload bytes for one column's values. Shares a registered immutable
+    /// owner when it covers exactly this payload; otherwise copies into
+    /// aligned owned storage.
+    ///
+    /// A shared owner needs no particular alignment: CubeCL reads it in place
+    /// as `&[u8]` (the Metal and CPU writes are byte copies), and only a
+    /// mutable access would copy it into `MAX_ALIGN` storage first. Arrow
+    /// slices are only element-aligned, so a 16-byte rule would never share
+    /// an offset slice.
     pub(crate) fn value_bytes(&self, name: &str, data: ColumnData<'_>) -> cubecl::bytes::Bytes {
         #[cfg(feature = "arrow")]
         if let Some(owner) = self.shared_values.get(name) {
             let (address, length) = data.value_extent();
-            if owner.as_ptr() as usize == address
-                && owner.len() == length
-                && address % SHARED_VALUE_ALIGN == 0
-            {
+            if owner.as_ptr() as usize == address && owner.len() == length {
                 return cubecl_common::bytes::Bytes::from_shared(
                     owner.clone(),
                     cubecl_common::bytes::AllocationProperty::Native,

@@ -582,9 +582,9 @@ mod shared_value_tests {
     }
 
     #[test]
-    fn misaligned_or_mismatched_owner_falls_back_to_a_copy() {
+    fn offset_slices_share_and_mismatched_owners_copy() {
         let base = Int32Array::from_iter_values(0..1000);
-        // Offset 1 row: 4-byte aligned only, below CubeCL's 16-byte host alignment.
+        // Offset 1 row: only 4-byte aligned, as the F6 fixtures' slices are.
         let sliced = base.slice(1, 997);
         let values = sliced.values().as_ref();
         assert_ne!(values.as_ptr() as usize % 16, 0);
@@ -593,7 +593,7 @@ mod shared_value_tests {
             .unwrap();
         shared(&mut batch, &sliced);
         let bytes = batch.value_bytes("x", ColumnData::I32(values));
-        assert_ne!(bytes.as_ptr(), values.as_ptr().cast::<u8>());
+        assert_eq!(bytes.as_ptr(), values.as_ptr().cast::<u8>());
         assert_eq!(&bytes[..], expected(values).as_slice());
 
         // An owner covering a different extent is never shared.

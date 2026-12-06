@@ -345,7 +345,9 @@ type EncodedColumn = (Bytes, Option<Bytes>);
 /// unchanged. Profiling state is thread-local, so durations and byte counts are
 /// recorded on the caller in column order; a worker panic is resumed here.
 fn parallel_encode(
+    batch: &Batch<'_>,
     columns: Vec<(
+        &str,
         crate::ColumnData<'_>,
         crate::validity::HostValidity<'_>,
         crate::abi::InputValidity,
@@ -353,13 +355,14 @@ fn parallel_encode(
     rows: usize,
 ) -> Vec<EncodedColumn> {
     use std::time::Instant;
-    let encode = |(data, validity, kind): (
+    let encode = |(name, data, validity, kind): (
+        &str,
         crate::ColumnData<'_>,
         crate::validity::HostValidity<'_>,
         crate::abi::InputValidity,
     )| {
         let start = Instant::now();
-        let values = data.to_bytes();
+        let values = batch.value_bytes(name, data);
         let value_ns = start.elapsed();
         let start = Instant::now();
         let flags = validity.encode(rows, kind);
@@ -629,10 +632,12 @@ impl Executor {
         let parallel = rows >= PARALLEL_ENCODE_MIN_ROWS && batch.columns().count() > 1;
         let mut encoded = if parallel {
             parallel_encode(
+                batch,
                 batch
                     .columns()
                     .map(|(name, data)| {
                         (
+                            name,
                             data,
                             batch.validity(name, data),
                             self.input_kind(batch, name, data),
