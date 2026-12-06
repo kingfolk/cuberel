@@ -13,7 +13,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 #notice{margin:14px 24px 0;padding:10px 12px;border:1px solid #8a5e29;background:#382919;color:#ffe0b4;border-radius:7px;white-space:pre-line}#notice[hidden]{display:none}
 .legend{padding:12px 24px;color:var(--muted);font-size:12px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;padding:0 24px 24px;align-items:start}
 .chart-shell,.inspector{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}.chart-shell{overflow:hidden}.chart-top{height:34px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 12px;color:var(--muted);font-size:12px}.chart-scroll{overflow:auto;max-height:70vh;position:relative}.chart{position:relative;min-width:100%;padding:10px 0 18px}.row{height:38px;position:relative;border-bottom:1px solid rgba(139,157,177,.12)}.track-label{position:absolute;left:0;top:0;width:150px;height:100%;padding:10px 8px 0 12px;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:linear-gradient(90deg,var(--panel) 85%,transparent);z-index:2;pointer-events:none}.bar-area{position:absolute;left:150px;right:0;top:0;height:100%}.bar{position:absolute;top:5px;height:27px;min-width:0;border:0;border-radius:4px;padding:3px 0;text-indent:6px;color:#10151c;font-weight:650;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;box-shadow:0 1px 2px #0006}.bar:focus{outline:2px solid white;outline-offset:1px;z-index:4}.bar.collapsed:before{content:"＋ ";font-weight:800}.bar.expanded:before{content:"− ";font-weight:800}.bar.ended{background:#75c2a4}.bar.zero{width:10px!important;height:10px;top:13px;padding:0;border-radius:0;transform:rotate(45deg);background:#f5df74}.bar.open{width:12px!important;height:18px;top:9px;padding:0;border-radius:2px 10px 10px 2px;background:#ffc26f}.bar:hover{filter:brightness(1.15)}.axis{height:29px;position:relative;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px}.axis .track-label{padding-top:7px}.axis-area{position:absolute;left:150px;right:0;height:100%}.tick{position:absolute;top:0;height:100%;border-left:1px solid #526171;padding:5px 0 0 4px;white-space:nowrap}.tick:last-child{transform:translateX(-100%);border-left:0;border-right:1px solid #526171}.empty{padding:26px;color:var(--muted)}
-.inspector{padding:14px;position:sticky;top:12px}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
+.inspector{padding:14px;position:sticky;top:12px}.inspector h2{font-size:15px;margin:0 0 12px}.inspector dl{margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px 8px;font-size:12px}.inspector dt{color:var(--muted)}.inspector dd{margin:0;overflow-wrap:anywhere}.inspector dd code{white-space:pre-wrap;overflow-wrap:anywhere}.inspector .value{font-variant-numeric:tabular-nums}.tip{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:12px}
 @media(max-width:900px){.workspace{grid-template-columns:1fr}.inspector{position:static}}
 </style>
 </head>
@@ -31,8 +31,9 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
 <main class="workspace">
  <section class="chart-shell" aria-label="查询时间图"><div class="chart-top"><span id="sample-title">—</span><span id="duration-label">—</span></div><div id="scroll" class="chart-scroll"><div id="chart" class="chart"></div></div></section>
  <aside class="inspector"><h2 id="detail-name">选择一个区间</h2><dl>
+  <dt>所在函数</dt><dd><code id="detail-function">—</code></dd><dt>主要调用</dt><dd id="detail-operation">—</dd><dt>源码位置</dt><dd id="detail-source-location">—</dd>
   <dt>起点</dt><dd id="detail-start" class="value">—</dd><dt>终点</dt><dd id="detail-end" class="value">—</dd><dt>耗时</dt><dd id="detail-duration" class="value">—</dd><dt>线程</dt><dd id="detail-thread">—</dd><dt>请求</dt><dd id="detail-request">—</dd><dt>分区</dt><dd id="detail-partition">—</dd><dt>片段</dt><dd id="detail-fragment">—</dd>
- </dl><div class="tip">async 表示跨 await 的逻辑区间；其他线程按各自 ThreadId 轨道显示。折叠只隐藏子区间。</div></aside>
+ </dl><div class="tip">async 表示跨 await 的逻辑区间；其他线程按各自 ThreadId 轨道显示。折叠只隐藏子区间。所在函数是计时打点所属函数；主要调用不是独立计时，也不是完整调用栈。</div></aside>
 </main>
 <script type="application/json" id="timeline">__TIMELINE_JSON__</script>
 <script>
@@ -82,13 +83,17 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
  function showDetail(s) {
    if (!s) return;
    selected = s;
+   const source = s.source;
+   document.getElementById('detail-function').textContent = source ? source.function : (source === null ? '—' : '未记录（旧 trace）');
+   document.getElementById('detail-operation').textContent = source?.operation ?? '—';
+   document.getElementById('detail-source-location').textContent = source ? `${source.file}:${source.line}` : '—';
    for (const [id,value] of [['detail-name',displayName(s.name)],['detail-start',ns(s.start_ns)],['detail-end',ns(s.end_ns)],['detail-duration',spanDuration(s)],['detail-thread',s.thread==='async'?'async（跨 await 逻辑轨）':displayThread(s.thread)],['detail-request',fmt(s.request_id)],['detail-partition',fmt(s.partition)],['detail-fragment',fmt(s.fragment)]])
      document.getElementById(id).textContent = value;
-   document.getElementById('detail-name').title = s.name;
+   document.getElementById('detail-name').title = source ? `${s.name} · ${source.function}` : s.name;
  }
  function resetDetail() {
    selected=null;
-   for(const id of ['detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment'])document.getElementById(id).textContent='—';
+   for(const id of ['detail-function','detail-operation','detail-source-location','detail-start','detail-end','detail-duration','detail-thread','detail-request','detail-partition','detail-fragment'])document.getElementById(id).textContent='—';
    document.getElementById('detail-name').textContent='选择一个区间';document.getElementById('detail-name').removeAttribute('title');
  }
  function visibleIds(spans) {
@@ -147,7 +152,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
      if(hidden.has(s.id))continue;
      const rowNumber=rowIndex.get(keyFor[s.id]);usedRows.add(rowNumber);
      const bar=document.createElement('button');bar.type='button';bar.className=`bar ${s.end_ns==null?'open':(s.end_ns===s.start_ns?'zero':'ended')} ${childIds.has(s.id)?(collapsed.has(s.id)?'collapsed':'expanded'):''}`;
-     bar.dataset.spanId=String(s.id);bar.textContent=displayName(s.name);bar.title=`${s.name} · ${ns(s.start_ns)} → ${ns(s.end_ns)} · ${spanDuration(s)} · ${s.thread==='async'?'async':displayThread(s.thread)}`;
+     bar.dataset.spanId=String(s.id);bar.textContent=displayName(s.name);bar.title=`${s.name} · ${ns(s.start_ns)} → ${ns(s.end_ns)} · ${spanDuration(s)} · ${s.thread==='async'?'async':displayThread(s.thread)}${s.source?` · ${s.source.function}`:''}`;
      bar.setAttribute('aria-label',`${displayName(s.name)}, ${spanDuration(s)}; Enter or Space to collapse or expand children`);
      if(childIds.has(s.id))bar.setAttribute('aria-expanded',String(!collapsed.has(s.id)));
      const left=(s.start_ns-origin)/duration*100;bar.style.left=`${left}%`;if(s.end_ns!=null&&s.end_ns>s.start_ns)bar.style.width=`${(s.end_ns-s.start_ns)/duration*100}%`;

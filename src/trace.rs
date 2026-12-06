@@ -18,6 +18,61 @@ static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
 const MAX_SPANS: usize = 100_000;
 const MAX_SAFE: u64 = (1_u64 << 53) - 1;
 
+/// Static source identity of a timing site; this is not a sampled call stack.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceLocation {
+    function: &'static str,
+    file: &'static str,
+    line: u32,
+    operation: Option<&'static str>,
+}
+impl SourceLocation {
+    #[doc(hidden)]
+    pub const fn new(function: &'static str, file: &'static str, line: u32) -> Self {
+        Self {
+            function,
+            file,
+            line,
+            operation: None,
+        }
+    }
+    /// Name a main call covered by the scope, not a separately timed function.
+    pub const fn with_operation(mut self, operation: &'static str) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+    fn json(self) -> Value {
+        let bounded = |text: &str| text.chars().take(1024).collect::<String>();
+        json!({"function": bounded(self.function.strip_suffix("::__cuberel_trace_site").unwrap_or(self.function)),
+            "file": bounded(self.file), "line": self.line, "operation": self.operation.map(bounded)})
+    }
+}
+/// Capture the enclosing Rust function and the exact instrumentation file/line.
+/// Compiler type identity supplies the function name, including closure scopes.
+#[macro_export]
+macro_rules! trace_source {
+    () => {{
+        fn __cuberel_trace_site() {}
+        $crate::trace::SourceLocation::new(
+            ::std::any::type_name_of_val(&__cuberel_trace_site),
+            file!(),
+            line!(),
+        )
+    }};
+}
+macro_rules! scope {
+    ($name:expr) => {
+        $crate::trace::scoped_at($name, Some($crate::trace_source!()))
+    };
+    ($name:expr, $operation:expr) => {
+        $crate::trace::scoped_at(
+            $name,
+            Some($crate::trace_source!().with_operation($operation)),
+        )
+    };
+}
+pub(crate) use scope;
+
 #[derive(Debug)]
 struct Record {
     parent: Option<usize>,
@@ -28,6 +83,7 @@ struct Record {
     request: Option<usize>,
     partition: Option<usize>,
     fragment: Option<String>,
+    source: Option<SourceLocation>,
 }
 #[derive(Debug, Default)]
 struct Journal {
@@ -95,7 +151,7 @@ impl QueryTrace {
         json!({"query_id": self.state.id, "clock": "monotonic_host_ns", "sealed": journal.sealed,
             "dropped": journal.dropped, "open_spans": journal.records.iter().filter(|r| r.end.is_none()).count(),
             "containment_violations": violations,
-            "spans": journal.records.iter().enumerate().map(|(id,r)| json!({"id":id,"parent_id":r.parent,"name":r.name,"start_ns":r.start,"end_ns":r.end,"thread":r.thread,"request_id":r.request,"partition":r.partition,"fragment":r.fragment})).collect::<Vec<_>>()})
+            "spans": journal.records.iter().enumerate().map(|(id,r)| json!({"id":id,"parent_id":r.parent,"name":r.name,"start_ns":r.start,"end_ns":r.end,"thread":r.thread,"request_id":r.request,"partition":r.partition,"fragment":r.fragment,"source":r.source.map(SourceLocation::json)})).collect::<Vec<_>>()})
     }
     /// Stop new scopes. Existing scopes still record their actual ends. This does
     /// not wait for workers, cancel work or synchronize a device.
@@ -120,12 +176,27 @@ pub struct TraceContext {
 impl TraceContext {
     /// A logical interval which may cross awaits/threads. Does not attach TLS.
     pub fn span(&self, name: &str) -> TraceSpan {
-        self.start(name, "async".into(), false)
+        self.start(name, "async".into(), false, None)
     }
-    pub(crate) fn thread_span(&self, name: &str) -> TraceSpan {
-        self.start(name, format!("{:?}", std::thread::current().id()), false)
+    /// Start a logical interval with a source identity from `trace_source!()`.
+    pub fn span_with_source(&self, name: &str, source: SourceLocation) -> TraceSpan {
+        self.start(name, "async".into(), false, Some(source))
     }
-    fn start(&self, name: &str, thread: String, request: bool) -> TraceSpan {
+    pub(crate) fn thread_span(&self, name: &str, source: SourceLocation) -> TraceSpan {
+        self.start(
+            name,
+            format!("{:?}", std::thread::current().id()),
+            false,
+            Some(source),
+        )
+    }
+    fn start(
+        &self,
+        name: &str,
+        thread: String,
+        request: bool,
+        source: Option<SourceLocation>,
+    ) -> TraceSpan {
         let mut child = self.clone();
         let mut journal = self.state.journal.lock().unwrap_or_else(|e| e.into_inner());
         if !self.enabled
@@ -157,6 +228,7 @@ impl TraceContext {
             request: child.request,
             partition: child.partition,
             fragment: child.fragment.clone(),
+            source,
         });
         child.parent = Some(id);
         TraceSpan {
@@ -164,11 +236,16 @@ impl TraceContext {
             id: Some(id),
         }
     }
-    pub(crate) fn request(&self, partition: Option<usize>, fragment: Option<&str>) -> TraceSpan {
+    pub(crate) fn request(
+        &self,
+        partition: Option<usize>,
+        fragment: Option<&str>,
+        source: SourceLocation,
+    ) -> TraceSpan {
         let mut context = self.clone();
         context.partition = partition;
         context.fragment = fragment.map(|s| s.chars().take(256).collect());
-        context.start("请求（含排队）", "async".into(), true)
+        context.start("请求（含排队）", "async".into(), true, Some(source))
     }
     /// Attach only while executing synchronous code on this thread. Nested scopes
     /// restore their predecessor on error/unwind. The guard is deliberately !Send.
@@ -223,9 +300,18 @@ pub(crate) struct LocalSpan {
     _span: TraceSpan,
 }
 /// Low-level hooks inherit an explicitly attached synchronous worker context.
+#[cfg(test)]
 pub(crate) fn scoped(name: &str) -> Option<LocalSpan> {
+    scoped_at(name, None)
+}
+pub(crate) fn scoped_at(name: &str, source: Option<SourceLocation>) -> Option<LocalSpan> {
     let context = CURRENT.with(|c| c.borrow().clone())?;
-    let span = context.start(name, format!("{:?}", std::thread::current().id()), false);
+    let span = context.start(
+        name,
+        format!("{:?}", std::thread::current().id()),
+        false,
+        source,
+    );
     let entered = span.context.enter();
     Some(LocalSpan {
         _entered: entered,
@@ -236,6 +322,36 @@ pub(crate) fn scoped(name: &str) -> Option<LocalSpan> {
 #[cfg(test)]
 mod tests {
     use super::{QueryTrace, scoped};
+    #[test]
+    fn source_identity_records_function_and_exact_callsite() {
+        let trace = QueryTrace::new(8);
+        let site = crate::trace_source!();
+        let expected_line = line!() - 1;
+        let root = trace.context().span_with_source("same label", site);
+        {
+            let _entered = root.context().enter();
+            let _child = super::scope!("same label", "cuberel::DevicePipeline::materialize");
+        }
+        drop(root);
+        let data = trace.snapshot();
+        let source = &data["spans"][0]["source"];
+        assert_eq!(
+            source["function"],
+            "cuberel::trace::tests::source_identity_records_function_and_exact_callsite"
+        );
+        assert_eq!(source["file"], "src/trace.rs");
+        assert_eq!(source["line"], expected_line);
+        assert_eq!(
+            data["spans"][1]["source"]["operation"],
+            "cuberel::DevicePipeline::materialize"
+        );
+        assert!(source["operation"].is_null());
+        // Existing callers have no fabricated source identity.
+        let legacy = QueryTrace::new(1);
+        drop(legacy.context().span("no source"));
+        assert!(legacy.snapshot()["spans"][0]["source"].is_null());
+    }
+
     #[test]
     fn bounded_unwind_and_thread_isolation() {
         assert!(scoped("off").is_none());

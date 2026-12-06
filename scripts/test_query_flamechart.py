@@ -27,10 +27,10 @@ def sample(sample_id="warm-1", *, phase="warm", mode="on", wall=1_000_000_000, w
                 {"id": 1, "parent_id": 0, "name": "准备", "start_ns": 120_000_000, "end_ns": 200_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": "prepare"},
                 {"id": 2, "parent_id": 0, "name": "执行", "start_ns": 200_000_000, "end_ns": 850_000_000, "thread": "async", "partition": None, "request_id": None, "fragment": None},
                 {"id": 3, "parent_id": 2, "name": "请求（含排队）", "start_ns": 220_000_000, "end_ns": 820_000_000, "thread": "async", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 4, "parent_id": 3, "name": "profile_runtime_upload_ns", "start_ns": 250_000_000, "end_ns": 800_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 5, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 300_000_000, "end_ns": 550_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 6, "parent_id": 2, "name": "profile_validity_expand_ns", "start_ns": 400_000_000, "end_ns": 600_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
-                {"id": 7, "parent_id": 2, "name": "zero duration", "start_ns": 700_000_000, "end_ns": 700_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute"},
+                {"id": 4, "parent_id": 3, "name": "profile_runtime_upload_ns", "start_ns": 250_000_000, "end_ns": 800_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": None},
+                {"id": 5, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 300_000_000, "end_ns": 550_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "cuberel::encode::ValidityEncoder::encode", "file": "src/encode/validity.rs", "line": 87, "operation": "Bitmap::from_iter"}},
+                {"id": 6, "parent_id": 2, "name": "profile_validity_encode_ns", "start_ns": 400_000_000, "end_ns": 600_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "cuberel::expand::ValidityExpander::expand", "file": "src/expand/validity.rs", "line": 142, "operation": None}},
+                {"id": 7, "parent_id": 2, "name": "zero duration", "start_ns": 700_000_000, "end_ns": 700_000_000, "thread": "ThreadId(42)", "partition": 2, "request_id": 3, "fragment": "execute", "source": {"function": "</code><img src=x>", "file": "<svg onload=alert(1)>", "line": 7, "operation": "<script>bad()</script>"}},
             ],
         }
         if warning:
@@ -92,6 +92,30 @@ class QueryFlamechartTests(unittest.TestCase):
         for bad in bads:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 viewer.validate_timeline(bad)
+
+    def test_validates_optional_source_schema_and_legacy_spans(self):
+        value = timeline()
+        spans = value["samples"][0]["trace"]["spans"]
+        spans[0]["source"] = None
+        viewer.validate_timeline(value)
+        for source in (
+            {"function": "f", "file": "x.rs", "line": 1},
+            {"function": "f", "file": "x.rs", "line": 1, "operation": None, "extra": 1},
+            {"function": 3, "file": "x.rs", "line": 1, "operation": None},
+            {"function": "f", "file": "x.rs", "line": True, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 0, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 2**53, "operation": None},
+            {"function": "x" * (viewer.MAX_TEXT + 1), "file": "x.rs", "line": 1, "operation": None},
+            {"function": "f", "file": "x.rs", "line": 1, "operation": 4},
+        ):
+            bad = timeline()
+            bad["samples"][0]["trace"]["spans"][0]["source"] = source
+            with self.subTest(source=str(source)[:80]), self.assertRaises(ValueError):
+                viewer.validate_timeline(bad)
+        legacy = timeline()
+        for span in legacy["samples"][0]["trace"]["spans"]:
+            span.pop("source", None)
+        viewer.validate_timeline(legacy)
 
     def test_cli_writes_offline_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
