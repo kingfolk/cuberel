@@ -1,0 +1,4275 @@
+{
+  "format": "cuberel-timeline-v1",
+  "metadata": {
+    "backend": "metal",
+    "clock": "one process-local Instant, nanoseconds since query capture creation",
+    "first_semantics": "first query in fresh process; driver/disk caches not cleared",
+    "gpu_kernel_timing": "unavailable",
+    "input_validity": "Compact",
+    "null_percent": 20,
+    "partitions": 1,
+    "pass_percent": 50,
+    "profiling": "Off (timeline independently enabled)",
+    "readback": "Batched",
+    "rows": 1048576,
+    "source_batch_rows": 262144,
+    "sql": "SELECT sum(y) AS total,count(*) AS n,count(y) AS valid,min(y) AS lo,max(y) AS hi FROM t WHERE x < CAST(50 AS INT)",
+    "timed_boundary": "session/SQL/CPU plan preparation + device placement/lowering + completed collect/merge/Arrow output; excludes runtime/fixture/oracle construction, checks and serialization",
+    "upload": "Batched",
+    "source_revision": "ed8152f209e15d3afdf1c5c72d03f5b56d90c096",
+    "binary_sha256": "921c97cfc979c91e0ecfdf72d8c5f8f594eb4186478ef01c11300e258f762817",
+    "raw_trace_sha256": "acb77cb85ea3d5495bf8db12b8e463a7f4926594284413b3e37876fe45ea805c",
+    "metal_command": "target/visualization/release/examples/query_timeline metal on metal.json 1048576 10 1 262144",
+    "cpu_example": "optional fresh CPU fixture interrupted to avoid competing with external builds; CPU/native Metal focused regressions passed",
+    "purpose": "source-function mapping validation; no new timing or overhead comparison; concurrent external builds observed",
+    "default_sample_id": "metal-on-8",
+    "selection": "actual single-process On warm nearest-rank p50; function/source inspector demonstration, not a performance comparison"
+  },
+  "samples": [
+    {
+      "id": "metal-on-8",
+      "mode": "on",
+      "phase": "warm",
+      "result": "typed host oracle matched; resources drained",
+      "trace": {
+        "clock": "monotonic_host_ns",
+        "containment_violations": 0,
+        "dropped": 0,
+        "open_spans": 0,
+        "query_id": 9,
+        "sealed": true,
+        "spans": [
+          {
+            "end_ns": 35522333,
+            "fragment": null,
+            "id": 0,
+            "name": "完整查询：准备＋执行",
+            "parent_id": null,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 110,
+              "operation": null
+            },
+            "start_ns": 6500,
+            "thread": "async"
+          },
+          {
+            "end_ns": 2218375,
+            "fragment": null,
+            "id": 1,
+            "name": "准备",
+            "parent_id": 0,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 113,
+              "operation": null
+            },
+            "start_ns": 7666,
+            "thread": "async"
+          },
+          {
+            "end_ns": 208583,
+            "fragment": null,
+            "id": 2,
+            "name": "Session 与数据源注册",
+            "parent_id": 1,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 115,
+              "operation": null
+            },
+            "start_ns": 8458,
+            "thread": "async"
+          },
+          {
+            "end_ns": 955416,
+            "fragment": null,
+            "id": 3,
+            "name": "SQL 与逻辑计划",
+            "parent_id": 1,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 122,
+              "operation": null
+            },
+            "start_ns": 209791,
+            "thread": "async"
+          },
+          {
+            "end_ns": 2218208,
+            "fragment": null,
+            "id": 4,
+            "name": "物理计划与优化",
+            "parent_id": 1,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 125,
+              "operation": null
+            },
+            "start_ns": 957166,
+            "thread": "async"
+          },
+          {
+            "end_ns": 35522125,
+            "fragment": null,
+            "id": 5,
+            "name": "执行",
+            "parent_id": 0,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 129,
+              "operation": null
+            },
+            "start_ns": 2219458,
+            "thread": "async"
+          },
+          {
+            "end_ns": 2361916,
+            "fragment": null,
+            "id": 6,
+            "name": "设备计划放置与 lowering",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "examples/query_timeline.rs",
+              "function": "query_timeline::main::{{closure}}::{{closure}}",
+              "line": 133,
+              "operation": null
+            },
+            "start_ns": 2220208,
+            "thread": "async"
+          },
+          {
+            "end_ns": 11301541,
+            "fragment": "root.0",
+            "id": 7,
+            "name": "请求（含排队）",
+            "parent_id": 5,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 97,
+              "operation": null
+            },
+            "start_ns": 2407666,
+            "thread": "async"
+          },
+          {
+            "end_ns": 2412958,
+            "fragment": "root.0",
+            "id": 8,
+            "name": "设备准入排队",
+            "parent_id": 7,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 118,
+              "operation": null
+            },
+            "start_ns": 2411375,
+            "thread": "async"
+          },
+          {
+            "end_ns": 11301166,
+            "fragment": "root.0",
+            "id": 9,
+            "name": "阻塞执行工作线程",
+            "parent_id": 7,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}::{{closure}}",
+              "line": 135,
+              "operation": null
+            },
+            "start_ns": 2435291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2523125,
+            "fragment": "root.0",
+            "id": 10,
+            "name": "批次准备",
+            "parent_id": 9,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 437,
+              "operation": null
+            },
+            "start_ns": 2440791,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2458916,
+            "fragment": "root.0",
+            "id": 11,
+            "name": "Arrow 适配",
+            "parent_id": 10,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 439,
+              "operation": null
+            },
+            "start_ns": 2442250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2522625,
+            "fragment": "root.0",
+            "id": 12,
+            "name": "资源预检",
+            "parent_id": 10,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 459,
+              "operation": null
+            },
+            "start_ns": 2459750,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11283916,
+            "fragment": "root.0",
+            "id": 13,
+            "name": "批次执行与导出",
+            "parent_id": 9,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 473,
+              "operation": null
+            },
+            "start_ns": 2524625,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4674625,
+            "fragment": "root.0",
+            "id": 14,
+            "name": "上传与提交（host）",
+            "parent_id": 13,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 475,
+              "operation": "cuberel::Executor::execute_pipeline_host"
+            },
+            "start_ns": 2525958,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2564041,
+            "fragment": "root.0",
+            "id": 15,
+            "name": "profile_pipeline_prepare_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 269,
+              "operation": null
+            },
+            "start_ns": 2527833,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2628000,
+            "fragment": "root.0",
+            "id": 16,
+            "name": "profile_value_encode_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 2566041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2870041,
+            "fragment": "root.0",
+            "id": 17,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 2629666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 2930291,
+            "fragment": "root.0",
+            "id": 18,
+            "name": "profile_value_encode_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 2872166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3170625,
+            "fragment": "root.0",
+            "id": 19,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 2931208,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3182416,
+            "fragment": "root.0",
+            "id": 20,
+            "name": "profile_runtime_upload_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 610,
+              "operation": null
+            },
+            "start_ns": 3173000,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4672416,
+            "fragment": "root.0",
+            "id": 21,
+            "name": "profile_pipeline_submit_ns",
+            "parent_id": 14,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 276,
+              "operation": null
+            },
+            "start_ns": 3185708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3194416,
+            "fragment": "root.0",
+            "id": 22,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3191666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3197125,
+            "fragment": "root.0",
+            "id": 23,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3195333,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3199875,
+            "fragment": "root.0",
+            "id": 24,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3198083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3203791,
+            "fragment": "root.0",
+            "id": 25,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3201958,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3206333,
+            "fragment": "root.0",
+            "id": 26,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3204666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3209500,
+            "fragment": "root.0",
+            "id": 27,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3207708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3212000,
+            "fragment": "root.0",
+            "id": 28,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3210500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3214750,
+            "fragment": "root.0",
+            "id": 29,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3213041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3217333,
+            "fragment": "root.0",
+            "id": 30,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3215666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3220125,
+            "fragment": "root.0",
+            "id": 31,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3218416,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3223416,
+            "fragment": "root.0",
+            "id": 32,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3221041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3239458,
+            "fragment": "root.0",
+            "id": 33,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3237708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3242208,
+            "fragment": "root.0",
+            "id": 34,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3240458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3244625,
+            "fragment": "root.0",
+            "id": 35,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3243083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3252000,
+            "fragment": "root.0",
+            "id": 36,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3250333,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3254583,
+            "fragment": "root.0",
+            "id": 37,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3252916,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3259625,
+            "fragment": "root.0",
+            "id": 38,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3257833,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3262125,
+            "fragment": "root.0",
+            "id": 39,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3260500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3266666,
+            "fragment": "root.0",
+            "id": 40,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3264916,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3269250,
+            "fragment": "root.0",
+            "id": 41,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3267500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3274250,
+            "fragment": "root.0",
+            "id": 42,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3272416,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3276875,
+            "fragment": "root.0",
+            "id": 43,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3275166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3281458,
+            "fragment": "root.0",
+            "id": 44,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3279750,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3284166,
+            "fragment": "root.0",
+            "id": 45,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3282333,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 3291208,
+            "fragment": "root.0",
+            "id": 46,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 3285083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4636875,
+            "fragment": "root.0",
+            "id": 47,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4635000,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4639625,
+            "fragment": "root.0",
+            "id": 48,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4637750,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4645250,
+            "fragment": "root.0",
+            "id": 49,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4643625,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4647875,
+            "fragment": "root.0",
+            "id": 50,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4646208,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4653083,
+            "fragment": "root.0",
+            "id": 51,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4651083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4655791,
+            "fragment": "root.0",
+            "id": 52,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4654000,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4660375,
+            "fragment": "root.0",
+            "id": 53,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4658666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 4662833,
+            "fragment": "root.0",
+            "id": 54,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 21,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 4661250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11283000,
+            "fragment": "root.0",
+            "id": 55,
+            "name": "完成同步与导出（host）",
+            "parent_id": 13,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 486,
+              "operation": "cuberel::DevicePipeline::materialize"
+            },
+            "start_ns": 4677041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 5863958,
+            "fragment": "root.0",
+            "id": 56,
+            "name": "profile_completion_sync_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/completion.rs",
+              "function": "cuberel::completion::synchronize",
+              "line": 15,
+              "operation": null
+            },
+            "start_ns": 4680250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11124416,
+            "fragment": "root.0",
+            "id": 57,
+            "name": "profile_readback_api_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/executor.rs",
+              "function": "cuberel::executor::read_plane",
+              "line": 571,
+              "operation": null
+            },
+            "start_ns": 5872041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11132458,
+            "fragment": "root.0",
+            "id": 58,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/aggregate.rs",
+              "function": "cuberel::aggregate::DeviceAggregates::read_word",
+              "line": 317,
+              "operation": null
+            },
+            "start_ns": 11131166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11209958,
+            "fragment": "root.0",
+            "id": 59,
+            "name": "profile_readback_api_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 11140083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11214000,
+            "fragment": "root.0",
+            "id": 60,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 11212958,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11275166,
+            "fragment": "root.0",
+            "id": 61,
+            "name": "profile_readback_api_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 11217875,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11277708,
+            "fragment": "root.0",
+            "id": 62,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 55,
+            "partition": 0,
+            "request_id": 7,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 11277041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 11330833,
+            "fragment": null,
+            "id": 63,
+            "name": "主机全局聚合合并",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 748,
+              "operation": "cuberel::datafusion::global::merge"
+            },
+            "start_ns": 11330125,
+            "thread": "ThreadId(1)"
+          },
+          {
+            "end_ns": 17893916,
+            "fragment": "root.0",
+            "id": 64,
+            "name": "请求（含排队）",
+            "parent_id": 5,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 97,
+              "operation": null
+            },
+            "start_ns": 11341375,
+            "thread": "async"
+          },
+          {
+            "end_ns": 11353708,
+            "fragment": "root.0",
+            "id": 65,
+            "name": "设备准入排队",
+            "parent_id": 64,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 118,
+              "operation": null
+            },
+            "start_ns": 11352083,
+            "thread": "async"
+          },
+          {
+            "end_ns": 17893541,
+            "fragment": "root.0",
+            "id": 66,
+            "name": "阻塞执行工作线程",
+            "parent_id": 64,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}::{{closure}}",
+              "line": 135,
+              "operation": null
+            },
+            "start_ns": 11368166,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11455708,
+            "fragment": "root.0",
+            "id": 67,
+            "name": "批次准备",
+            "parent_id": 66,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 437,
+              "operation": null
+            },
+            "start_ns": 11370916,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11389333,
+            "fragment": "root.0",
+            "id": 68,
+            "name": "Arrow 适配",
+            "parent_id": 67,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 439,
+              "operation": null
+            },
+            "start_ns": 11372000,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11455166,
+            "fragment": "root.0",
+            "id": 69,
+            "name": "资源预检",
+            "parent_id": 67,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 459,
+              "operation": null
+            },
+            "start_ns": 11390208,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17878041,
+            "fragment": "root.0",
+            "id": 70,
+            "name": "批次执行与导出",
+            "parent_id": 66,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 473,
+              "operation": null
+            },
+            "start_ns": 11457166,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13694625,
+            "fragment": "root.0",
+            "id": 71,
+            "name": "上传与提交（host）",
+            "parent_id": 70,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 475,
+              "operation": "cuberel::Executor::execute_pipeline_host"
+            },
+            "start_ns": 11458458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11498916,
+            "fragment": "root.0",
+            "id": 72,
+            "name": "profile_pipeline_prepare_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 269,
+              "operation": null
+            },
+            "start_ns": 11460083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11650791,
+            "fragment": "root.0",
+            "id": 73,
+            "name": "profile_value_encode_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 11500958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 11923958,
+            "fragment": "root.0",
+            "id": 74,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 11652416,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12013333,
+            "fragment": "root.0",
+            "id": 75,
+            "name": "profile_value_encode_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 11928666,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12356416,
+            "fragment": "root.0",
+            "id": 76,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 12014666,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12372333,
+            "fragment": "root.0",
+            "id": 77,
+            "name": "profile_runtime_upload_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 610,
+              "operation": null
+            },
+            "start_ns": 12361916,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13690625,
+            "fragment": "root.0",
+            "id": 78,
+            "name": "profile_pipeline_submit_ns",
+            "parent_id": 71,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 276,
+              "operation": null
+            },
+            "start_ns": 12376750,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12388708,
+            "fragment": "root.0",
+            "id": 79,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12385458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12391791,
+            "fragment": "root.0",
+            "id": 80,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12389833,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12394916,
+            "fragment": "root.0",
+            "id": 81,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12392833,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12399125,
+            "fragment": "root.0",
+            "id": 82,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12397500,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12402041,
+            "fragment": "root.0",
+            "id": 83,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12400166,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12406000,
+            "fragment": "root.0",
+            "id": 84,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12404125,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12408791,
+            "fragment": "root.0",
+            "id": 85,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12407083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12411875,
+            "fragment": "root.0",
+            "id": 86,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12410041,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12414583,
+            "fragment": "root.0",
+            "id": 87,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12412875,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12417583,
+            "fragment": "root.0",
+            "id": 88,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12415791,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12420166,
+            "fragment": "root.0",
+            "id": 89,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12418583,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12438416,
+            "fragment": "root.0",
+            "id": 90,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12436458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12441375,
+            "fragment": "root.0",
+            "id": 91,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12439500,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12444041,
+            "fragment": "root.0",
+            "id": 92,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12442375,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12451208,
+            "fragment": "root.0",
+            "id": 93,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12449500,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12453916,
+            "fragment": "root.0",
+            "id": 94,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12452125,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12458791,
+            "fragment": "root.0",
+            "id": 95,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12456875,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12461541,
+            "fragment": "root.0",
+            "id": 96,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12459791,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12467083,
+            "fragment": "root.0",
+            "id": 97,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12465333,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12469541,
+            "fragment": "root.0",
+            "id": 98,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12467958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12474041,
+            "fragment": "root.0",
+            "id": 99,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12472416,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12476708,
+            "fragment": "root.0",
+            "id": 100,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12475000,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12481333,
+            "fragment": "root.0",
+            "id": 101,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12479750,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12483833,
+            "fragment": "root.0",
+            "id": 102,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12482250,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 12489958,
+            "fragment": "root.0",
+            "id": 103,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 12484708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13645875,
+            "fragment": "root.0",
+            "id": 104,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13640500,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13649000,
+            "fragment": "root.0",
+            "id": 105,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13646958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13660416,
+            "fragment": "root.0",
+            "id": 106,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13658416,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13663041,
+            "fragment": "root.0",
+            "id": 107,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13661375,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13668000,
+            "fragment": "root.0",
+            "id": 108,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13666208,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13670750,
+            "fragment": "root.0",
+            "id": 109,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13668875,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13675458,
+            "fragment": "root.0",
+            "id": 110,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13673708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 13678125,
+            "fragment": "root.0",
+            "id": 111,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 78,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 13676416,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17877583,
+            "fragment": "root.0",
+            "id": 112,
+            "name": "完成同步与导出（host）",
+            "parent_id": 70,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 486,
+              "operation": "cuberel::DevicePipeline::materialize"
+            },
+            "start_ns": 13697333,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17633958,
+            "fragment": "root.0",
+            "id": 113,
+            "name": "profile_completion_sync_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/completion.rs",
+              "function": "cuberel::completion::synchronize",
+              "line": 15,
+              "operation": null
+            },
+            "start_ns": 13700958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17737833,
+            "fragment": "root.0",
+            "id": 114,
+            "name": "profile_readback_api_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/executor.rs",
+              "function": "cuberel::executor::read_plane",
+              "line": 571,
+              "operation": null
+            },
+            "start_ns": 17642833,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17741333,
+            "fragment": "root.0",
+            "id": 115,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/aggregate.rs",
+              "function": "cuberel::aggregate::DeviceAggregates::read_word",
+              "line": 317,
+              "operation": null
+            },
+            "start_ns": 17740458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17808166,
+            "fragment": "root.0",
+            "id": 116,
+            "name": "profile_readback_api_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 17748708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17810958,
+            "fragment": "root.0",
+            "id": 117,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 17810000,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17870541,
+            "fragment": "root.0",
+            "id": 118,
+            "name": "profile_readback_api_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 17814458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17872958,
+            "fragment": "root.0",
+            "id": 119,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 112,
+            "partition": 0,
+            "request_id": 64,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 17872208,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 17921416,
+            "fragment": null,
+            "id": 120,
+            "name": "主机全局聚合合并",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 748,
+              "operation": "cuberel::datafusion::global::merge"
+            },
+            "start_ns": 17920583,
+            "thread": "ThreadId(1)"
+          },
+          {
+            "end_ns": 25127541,
+            "fragment": "root.0",
+            "id": 121,
+            "name": "请求（含排队）",
+            "parent_id": 5,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 97,
+              "operation": null
+            },
+            "start_ns": 17931625,
+            "thread": "async"
+          },
+          {
+            "end_ns": 17940125,
+            "fragment": "root.0",
+            "id": 122,
+            "name": "设备准入排队",
+            "parent_id": 121,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 118,
+              "operation": null
+            },
+            "start_ns": 17938875,
+            "thread": "async"
+          },
+          {
+            "end_ns": 25127250,
+            "fragment": "root.0",
+            "id": 123,
+            "name": "阻塞执行工作线程",
+            "parent_id": 121,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}::{{closure}}",
+              "line": 135,
+              "operation": null
+            },
+            "start_ns": 17954000,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18040041,
+            "fragment": "root.0",
+            "id": 124,
+            "name": "批次准备",
+            "parent_id": 123,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 437,
+              "operation": null
+            },
+            "start_ns": 17957041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 17975208,
+            "fragment": "root.0",
+            "id": 125,
+            "name": "Arrow 适配",
+            "parent_id": 124,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 439,
+              "operation": null
+            },
+            "start_ns": 17958291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18039625,
+            "fragment": "root.0",
+            "id": 126,
+            "name": "资源预检",
+            "parent_id": 124,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 459,
+              "operation": null
+            },
+            "start_ns": 17976125,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25112291,
+            "fragment": "root.0",
+            "id": 127,
+            "name": "批次执行与导出",
+            "parent_id": 123,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 473,
+              "operation": null
+            },
+            "start_ns": 18041458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23589166,
+            "fragment": "root.0",
+            "id": 128,
+            "name": "上传与提交（host）",
+            "parent_id": 127,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 475,
+              "operation": "cuberel::Executor::execute_pipeline_host"
+            },
+            "start_ns": 18042708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18085666,
+            "fragment": "root.0",
+            "id": 129,
+            "name": "profile_pipeline_prepare_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 269,
+              "operation": null
+            },
+            "start_ns": 18048291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18147833,
+            "fragment": "root.0",
+            "id": 130,
+            "name": "profile_value_encode_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 18087958,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18389458,
+            "fragment": "root.0",
+            "id": 131,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 18149375,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18526458,
+            "fragment": "root.0",
+            "id": 132,
+            "name": "profile_value_encode_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 18391708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18767000,
+            "fragment": "root.0",
+            "id": 133,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 18527458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18777375,
+            "fragment": "root.0",
+            "id": 134,
+            "name": "profile_runtime_upload_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 610,
+              "operation": null
+            },
+            "start_ns": 18769208,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23586541,
+            "fragment": "root.0",
+            "id": 135,
+            "name": "profile_pipeline_submit_ns",
+            "parent_id": 128,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 276,
+              "operation": null
+            },
+            "start_ns": 18781125,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18791291,
+            "fragment": "root.0",
+            "id": 136,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18788375,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18794041,
+            "fragment": "root.0",
+            "id": 137,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18792208,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18797041,
+            "fragment": "root.0",
+            "id": 138,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18795000,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18800916,
+            "fragment": "root.0",
+            "id": 139,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18799208,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18803625,
+            "fragment": "root.0",
+            "id": 140,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18801791,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18806916,
+            "fragment": "root.0",
+            "id": 141,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18805291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18809500,
+            "fragment": "root.0",
+            "id": 142,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18807875,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18812208,
+            "fragment": "root.0",
+            "id": 143,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18810541,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18814750,
+            "fragment": "root.0",
+            "id": 144,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18813083,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18817291,
+            "fragment": "root.0",
+            "id": 145,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18815791,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18819791,
+            "fragment": "root.0",
+            "id": 146,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18818291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18834958,
+            "fragment": "root.0",
+            "id": 147,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18833125,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18837583,
+            "fragment": "root.0",
+            "id": 148,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18835916,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18840083,
+            "fragment": "root.0",
+            "id": 149,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18838458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18847916,
+            "fragment": "root.0",
+            "id": 150,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18846166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18850500,
+            "fragment": "root.0",
+            "id": 151,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18848791,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18855333,
+            "fragment": "root.0",
+            "id": 152,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18853708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18857833,
+            "fragment": "root.0",
+            "id": 153,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18856291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18862416,
+            "fragment": "root.0",
+            "id": 154,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18860791,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18865000,
+            "fragment": "root.0",
+            "id": 155,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18863291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18869666,
+            "fragment": "root.0",
+            "id": 156,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18867666,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18872125,
+            "fragment": "root.0",
+            "id": 157,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18870541,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18876666,
+            "fragment": "root.0",
+            "id": 158,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18875041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18879375,
+            "fragment": "root.0",
+            "id": 159,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18877541,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 18881875,
+            "fragment": "root.0",
+            "id": 160,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 18880291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23534791,
+            "fragment": "root.0",
+            "id": 161,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23533250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23537416,
+            "fragment": "root.0",
+            "id": 162,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23535708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23556625,
+            "fragment": "root.0",
+            "id": 163,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23553458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23559625,
+            "fragment": "root.0",
+            "id": 164,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23557875,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23565625,
+            "fragment": "root.0",
+            "id": 165,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23563750,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23568375,
+            "fragment": "root.0",
+            "id": 166,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23566500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23572958,
+            "fragment": "root.0",
+            "id": 167,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23571250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 23575458,
+            "fragment": "root.0",
+            "id": 168,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 135,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 23573875,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25111583,
+            "fragment": "root.0",
+            "id": 169,
+            "name": "完成同步与导出（host）",
+            "parent_id": 127,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 486,
+              "operation": "cuberel::DevicePipeline::materialize"
+            },
+            "start_ns": 23592041,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 24791375,
+            "fragment": "root.0",
+            "id": 170,
+            "name": "profile_completion_sync_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/completion.rs",
+              "function": "cuberel::completion::synchronize",
+              "line": 15,
+              "operation": null
+            },
+            "start_ns": 23600125,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 24916041,
+            "fragment": "root.0",
+            "id": 171,
+            "name": "profile_readback_api_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/executor.rs",
+              "function": "cuberel::executor::read_plane",
+              "line": 571,
+              "operation": null
+            },
+            "start_ns": 24800541,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 24919166,
+            "fragment": "root.0",
+            "id": 172,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/aggregate.rs",
+              "function": "cuberel::aggregate::DeviceAggregates::read_word",
+              "line": 317,
+              "operation": null
+            },
+            "start_ns": 24918458,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25006208,
+            "fragment": "root.0",
+            "id": 173,
+            "name": "profile_readback_api_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 24924875,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25016375,
+            "fragment": "root.0",
+            "id": 174,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 25015250,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25103958,
+            "fragment": "root.0",
+            "id": 175,
+            "name": "profile_readback_api_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 25019500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25106958,
+            "fragment": "root.0",
+            "id": 176,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 169,
+            "partition": 0,
+            "request_id": 121,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 25106166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 25184333,
+            "fragment": null,
+            "id": 177,
+            "name": "主机全局聚合合并",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 748,
+              "operation": "cuberel::datafusion::global::merge"
+            },
+            "start_ns": 25183458,
+            "thread": "ThreadId(1)"
+          },
+          {
+            "end_ns": 35238500,
+            "fragment": "root.0",
+            "id": 178,
+            "name": "请求（含排队）",
+            "parent_id": 5,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 97,
+              "operation": null
+            },
+            "start_ns": 25211916,
+            "thread": "async"
+          },
+          {
+            "end_ns": 25222250,
+            "fragment": "root.0",
+            "id": 179,
+            "name": "设备准入排队",
+            "parent_id": 178,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 118,
+              "operation": null
+            },
+            "start_ns": 25220833,
+            "thread": "async"
+          },
+          {
+            "end_ns": 35238041,
+            "fragment": "root.0",
+            "id": 180,
+            "name": "阻塞执行工作线程",
+            "parent_id": 178,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}::{{closure}}",
+              "line": 135,
+              "operation": null
+            },
+            "start_ns": 25238250,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25323416,
+            "fragment": "root.0",
+            "id": 181,
+            "name": "批次准备",
+            "parent_id": 180,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 437,
+              "operation": null
+            },
+            "start_ns": 25241541,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25258958,
+            "fragment": "root.0",
+            "id": 182,
+            "name": "Arrow 适配",
+            "parent_id": 181,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 439,
+              "operation": null
+            },
+            "start_ns": 25242708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25323000,
+            "fragment": "root.0",
+            "id": 183,
+            "name": "资源预检",
+            "parent_id": 181,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 459,
+              "operation": null
+            },
+            "start_ns": 25259791,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35222208,
+            "fragment": "root.0",
+            "id": 184,
+            "name": "批次执行与导出",
+            "parent_id": 180,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 473,
+              "operation": null
+            },
+            "start_ns": 25324833,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33683333,
+            "fragment": "root.0",
+            "id": 185,
+            "name": "上传与提交（host）",
+            "parent_id": 184,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 475,
+              "operation": "cuberel::Executor::execute_pipeline_host"
+            },
+            "start_ns": 25326125,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25363875,
+            "fragment": "root.0",
+            "id": 186,
+            "name": "profile_pipeline_prepare_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 269,
+              "operation": null
+            },
+            "start_ns": 25327708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25429291,
+            "fragment": "root.0",
+            "id": 187,
+            "name": "profile_value_encode_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 25366166,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25671125,
+            "fragment": "root.0",
+            "id": 188,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 25430958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 25804666,
+            "fragment": "root.0",
+            "id": 189,
+            "name": "profile_value_encode_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 569,
+              "operation": null
+            },
+            "start_ns": 25673083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26045166,
+            "fragment": "root.0",
+            "id": 190,
+            "name": "profile_validity_encode_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 578,
+              "operation": null
+            },
+            "start_ns": 25805708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26056208,
+            "fragment": "root.0",
+            "id": 191,
+            "name": "profile_runtime_upload_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::upload_compact",
+              "line": 610,
+              "operation": null
+            },
+            "start_ns": 26047291,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33679750,
+            "fragment": "root.0",
+            "id": 192,
+            "name": "profile_pipeline_submit_ns",
+            "parent_id": 185,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 276,
+              "operation": null
+            },
+            "start_ns": 26059375,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26068500,
+            "fragment": "root.0",
+            "id": 193,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26065958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26071333,
+            "fragment": "root.0",
+            "id": 194,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26069500,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26074041,
+            "fragment": "root.0",
+            "id": 195,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26072291,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26077916,
+            "fragment": "root.0",
+            "id": 196,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26076291,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26080416,
+            "fragment": "root.0",
+            "id": 197,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26078791,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26083791,
+            "fragment": "root.0",
+            "id": 198,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26082125,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26086291,
+            "fragment": "root.0",
+            "id": 199,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26084750,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26089125,
+            "fragment": "root.0",
+            "id": 200,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26087375,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26091583,
+            "fragment": "root.0",
+            "id": 201,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26090083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26094083,
+            "fragment": "root.0",
+            "id": 202,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26092541,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26096500,
+            "fragment": "root.0",
+            "id": 203,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26095000,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26113125,
+            "fragment": "root.0",
+            "id": 204,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26111458,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26115708,
+            "fragment": "root.0",
+            "id": 205,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26114041,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26118333,
+            "fragment": "root.0",
+            "id": 206,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26116625,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26125291,
+            "fragment": "root.0",
+            "id": 207,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26123666,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26127875,
+            "fragment": "root.0",
+            "id": 208,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26126208,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26132750,
+            "fragment": "root.0",
+            "id": 209,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26130916,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26135416,
+            "fragment": "root.0",
+            "id": 210,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26133750,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26140000,
+            "fragment": "root.0",
+            "id": 211,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26138291,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26142500,
+            "fragment": "root.0",
+            "id": 212,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26140875,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26147375,
+            "fragment": "root.0",
+            "id": 213,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26145666,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26149875,
+            "fragment": "root.0",
+            "id": 214,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26148291,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26154708,
+            "fragment": "root.0",
+            "id": 215,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26152791,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26157208,
+            "fragment": "root.0",
+            "id": 216,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26155625,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 26159708,
+            "fragment": "root.0",
+            "id": 217,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 26158125,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33622666,
+            "fragment": "root.0",
+            "id": 218,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33613625,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33626291,
+            "fragment": "root.0",
+            "id": 219,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33624083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33644291,
+            "fragment": "root.0",
+            "id": 220,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33642208,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33647291,
+            "fragment": "root.0",
+            "id": 221,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33645333,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33652916,
+            "fragment": "root.0",
+            "id": 222,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33651083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33655833,
+            "fragment": "root.0",
+            "id": 223,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33654166,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33661333,
+            "fragment": "root.0",
+            "id": 224,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33659083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 33664416,
+            "fragment": "root.0",
+            "id": 225,
+            "name": "profile_runtime_allocate_ns",
+            "parent_id": 192,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::<impl cuberel::executor::Executor>::allocate",
+              "line": 352,
+              "operation": null
+            },
+            "start_ns": 33662708,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35221291,
+            "fragment": "root.0",
+            "id": 226,
+            "name": "完成同步与导出（host）",
+            "parent_id": 184,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 486,
+              "operation": "cuberel::DevicePipeline::materialize"
+            },
+            "start_ns": 33686541,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 34941541,
+            "fragment": "root.0",
+            "id": 227,
+            "name": "profile_completion_sync_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/completion.rs",
+              "function": "cuberel::completion::synchronize",
+              "line": 15,
+              "operation": null
+            },
+            "start_ns": 33691041,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35058416,
+            "fragment": "root.0",
+            "id": 228,
+            "name": "profile_readback_api_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/executor.rs",
+              "function": "cuberel::executor::read_plane",
+              "line": 571,
+              "operation": null
+            },
+            "start_ns": 34949666,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35061916,
+            "fragment": "root.0",
+            "id": 229,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/aggregate.rs",
+              "function": "cuberel::aggregate::DeviceAggregates::read_word",
+              "line": 317,
+              "operation": null
+            },
+            "start_ns": 35061083,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35150458,
+            "fragment": "root.0",
+            "id": 230,
+            "name": "profile_readback_api_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 35068958,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35153916,
+            "fragment": "root.0",
+            "id": 231,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 35152875,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35213666,
+            "fragment": "root.0",
+            "id": 232,
+            "name": "profile_readback_api_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 81,
+              "operation": null
+            },
+            "start_ns": 35157625,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35216541,
+            "fragment": "root.0",
+            "id": 233,
+            "name": "profile_scalar_decode_ns",
+            "parent_id": 226,
+            "partition": 0,
+            "request_id": 178,
+            "source": {
+              "file": "src/resident.rs",
+              "function": "cuberel::resident::ExecutionCounters::read_words",
+              "line": 84,
+              "operation": null
+            },
+            "start_ns": 35215750,
+            "thread": "ThreadId(12)"
+          },
+          {
+            "end_ns": 35264708,
+            "fragment": null,
+            "id": 234,
+            "name": "主机全局聚合合并",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 748,
+              "operation": "cuberel::datafusion::global::merge"
+            },
+            "start_ns": 35263875,
+            "thread": "ThreadId(1)"
+          },
+          {
+            "end_ns": 35453541,
+            "fragment": "root.0",
+            "id": 235,
+            "name": "请求（含排队）",
+            "parent_id": 5,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 97,
+              "operation": null
+            },
+            "start_ns": 35273166,
+            "thread": "async"
+          },
+          {
+            "end_ns": 35282833,
+            "fragment": "root.0",
+            "id": 236,
+            "name": "设备准入排队",
+            "parent_id": 235,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}",
+              "line": 118,
+              "operation": null
+            },
+            "start_ns": 35281500,
+            "thread": "async"
+          },
+          {
+            "end_ns": 35453375,
+            "fragment": "root.0",
+            "id": 237,
+            "name": "阻塞执行工作线程",
+            "parent_id": 235,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/exec.rs",
+              "function": "cuberel::datafusion::exec::Engine::run_observed::{{closure}}::{{closure}}::{{closure}}",
+              "line": 135,
+              "operation": null
+            },
+            "start_ns": 35297416,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35381833,
+            "fragment": "root.0",
+            "id": 238,
+            "name": "批次准备",
+            "parent_id": 237,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 437,
+              "operation": null
+            },
+            "start_ns": 35300291,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35317583,
+            "fragment": "root.0",
+            "id": 239,
+            "name": "Arrow 适配",
+            "parent_id": 238,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 439,
+              "operation": null
+            },
+            "start_ns": 35301500,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35381333,
+            "fragment": "root.0",
+            "id": 240,
+            "name": "资源预检",
+            "parent_id": 238,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 459,
+              "operation": null
+            },
+            "start_ns": 35318375,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35447583,
+            "fragment": "root.0",
+            "id": 241,
+            "name": "批次执行与导出",
+            "parent_id": 237,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 473,
+              "operation": null
+            },
+            "start_ns": 35383416,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35441708,
+            "fragment": "root.0",
+            "id": 242,
+            "name": "上传与提交（host）",
+            "parent_id": 241,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 475,
+              "operation": "cuberel::Executor::execute_pipeline_host"
+            },
+            "start_ns": 35384625,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35423541,
+            "fragment": "root.0",
+            "id": 243,
+            "name": "profile_pipeline_prepare_ns",
+            "parent_id": 242,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 269,
+              "operation": null
+            },
+            "start_ns": 35386166,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35440375,
+            "fragment": "root.0",
+            "id": 244,
+            "name": "profile_pipeline_submit_ns",
+            "parent_id": 242,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/pipeline.rs",
+              "function": "cuberel::pipeline::<impl cuberel::executor::Executor>::execute_pipeline_host",
+              "line": 276,
+              "operation": null
+            },
+            "start_ns": 35428708,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35447250,
+            "fragment": "root.0",
+            "id": 245,
+            "name": "完成同步与导出（host）",
+            "parent_id": 241,
+            "partition": 0,
+            "request_id": 235,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "cuberel::datafusion::global::GlobalPlan::run",
+              "line": 486,
+              "operation": "cuberel::DevicePipeline::materialize"
+            },
+            "start_ns": 35443625,
+            "thread": "ThreadId(13)"
+          },
+          {
+            "end_ns": 35480250,
+            "fragment": null,
+            "id": 246,
+            "name": "主机全局聚合合并",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 748,
+              "operation": "cuberel::datafusion::global::merge"
+            },
+            "start_ns": 35479708,
+            "thread": "ThreadId(1)"
+          },
+          {
+            "end_ns": 35506500,
+            "fragment": null,
+            "id": 247,
+            "name": "最终 Arrow 输出",
+            "parent_id": 5,
+            "partition": null,
+            "request_id": null,
+            "source": {
+              "file": "src/datafusion/global.rs",
+              "function": "<cuberel::datafusion::global::CubeAggregateExec as datafusion_physical_plan::execution_plan::ExecutionPlan>::execute::{{closure}}::{{closure}}::{{closure}}",
+              "line": 768,
+              "operation": "cuberel::datafusion::global::GlobalPlan::output"
+            },
+            "start_ns": 35483166,
+            "thread": "ThreadId(1)"
+          }
+        ]
+      },
+      "wall_ns": 35520541,
+      "work": {
+        "allocation_bytes": 9383088,
+        "allocation_calls": 136,
+        "count_reads": 0,
+        "launches": 44,
+        "readback_buffers": 36,
+        "readback_bytes": 144,
+        "readback_calls": 12,
+        "upload_buffers": 16,
+        "upload_bytes": 8650752,
+        "upload_calls": 4
+      }
+    }
+  ]
+}

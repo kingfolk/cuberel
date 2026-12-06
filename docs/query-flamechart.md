@@ -176,3 +176,30 @@ The actual selected Metal warm query is 5.609 ms (248 spans); across three paire
 process p50s, enabling capture adds a median 8.85% (range 5.76–10.08%). This is
 observable diagnostic perturbation, not exact uninstrumented phase cost. Native
 CPU/Metal results, work counters and drain checks pass.
+
+## Source function inspector
+
+New captures optionally store `source: { function, file, line, operation }` on
+each span. The right inspector displays the recorded enclosing Rust function,
+its instrumentation file/line and an optional main call covered by the scope.
+These are source identities, not sampled stacks or separate function timers.
+For example, aggregate `完成同步与导出（host）` is a scope inside
+`cuberel::datafusion::global::GlobalPlan::run`, primarily calling
+`cuberel::DevicePipeline::materialize`; the projection scope instead calls
+`DevicePipeline::materialize_arrow`. Identical phase labels do not select a
+guessed function. File/line refers to the captured build's source revision.
+
+The `trace_source!()` macro obtains the enclosing function identity from the
+compiler and file/line from the call site. Existing low-level profiling hooks
+record their own sites, preserving names through closures and worker boundaries.
+Explicit callers can use
+`context.span_with_source("phase", cuberel::trace_source!())`. Static references
+are retained during capture; source text serialization occurs during export.
+Source strings are bounded to 1024 characters. No symbolizer, stack walk or
+additional device operation is introduced.
+
+The updated v1 reader still accepts old traces without source fields and labels
+them as unrecorded. Null means unavailable. Use the updated viewer for new
+source-bearing captures; older strict viewers reject the added optional field.
+The execution graph snapshot format remains unchanged. All source strings render
+as text, including caller-supplied names.

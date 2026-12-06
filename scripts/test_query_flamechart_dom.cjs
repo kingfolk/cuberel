@@ -144,6 +144,13 @@ function checkReal(path) {
                       `overlapping spans ${a.id} and ${b.id} get separate lanes`);
     }
   }
+  const recorded=spans.find(s=>s.source?.operation) || spans.find(s=>s.source);
+  if(recorded){
+    document.querySelector(`[data-span-id="${recorded.id}"]`).dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+    assert.equal(document.getElementById("detail-function").textContent,recorded.source.function);
+    assert.equal(document.getElementById("detail-operation").textContent,recorded.source.operation??"—");
+    assert.equal(document.getElementById("detail-source-location").textContent,`${recorded.source.file}:${recorded.source.line}`);
+  }
   const root=document.querySelector('[data-span-id="0"]');
   root.click();
   assert.equal(document.querySelectorAll(".bar").length,1,"real root collapse hides descendants");
