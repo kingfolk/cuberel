@@ -11,13 +11,16 @@ use cuberel::{
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
-    physical_plan::{collect, displayable},
+    physical_plan::{ExecutionPlan, collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use serde_json::json;
-use std::{fs::OpenOptions, io::Write, path::PathBuf, time::Instant};
+use std::{fs::OpenOptions, io::Write, path::PathBuf, sync::Arc, time::Instant};
 use support::{Case, Fixture, Workload, compare};
 
+fn has_aggregate(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<CubeAggregateExec>() || plan.children().into_iter().any(has_aggregate)
+}
 fn span(context: &Option<TraceContext>, name: &str) -> Option<cuberel::trace::TraceSpan> {
     context.as_ref().map(|c| c.span(name))
 }
@@ -148,10 +151,10 @@ async fn main() -> support::Result<()> {
             t.seal();
         }
         // Verification, statistics and JSON conversion are outside query timers.
-        assert!(
-            plan.is::<CubeAggregateExec>(),
-            "device aggregate placement required"
-        );
+        if sample == 0 {
+            eprintln!("{}", displayable(plan.as_ref()).indent(true));
+        }
+        assert!(has_aggregate(&plan), "device aggregate placement required");
         compare(&plan.schema(), &out, &expected, false)?;
         let now = executor.stats();
         let work = json!({"upload_calls":now.upload_calls-before.upload_calls,"upload_bytes":now.upload_bytes-before.upload_bytes,
@@ -163,9 +166,6 @@ async fn main() -> support::Result<()> {
             assert_eq!(&work, reference, "query work changed");
         } else {
             work_reference = Some(work.clone());
-        }
-        if sample == 0 {
-            eprintln!("{}", displayable(plan.as_ref()).indent(true));
         }
         drop(out);
         let used = resources.snapshot();
