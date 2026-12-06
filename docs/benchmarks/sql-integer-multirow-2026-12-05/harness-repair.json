@@ -1,0 +1,10 @@
+{
+  "frozen_build_revision": "7b226aee9eda0bf1ce75e44147e42dd40334d485",
+  "sampling_revision": "bf062eb1ac46f39b115343c18824aec47548998d",
+  "rust_and_test_hashes_unchanged": true,
+  "reason": "Initial smoke incorrectly required Host-only graph metrics in profiling Off. Off fields remain unavailable; Host exact checks remain strict.",
+  "rejected_smoke": "smoke-pairwise-harness-rejected",
+  "rejected_processes": 5,
+  "rejected_samples": 15,
+  "formal_sampling_started": false
+}

@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F4 implemented and evaluated; F5–F7 planned. CPU-win gate unmet. Baseline is
+Status: F1–F5 implemented and evaluated; F6–F7 planned. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -141,3 +141,25 @@ warm/first/p95 regression are retained. Nullable payload falls 16→8.25 MiB /
 and Separate upload remain defaults; Compact/Batched is explicit. F4 is accepted
 within this scope; F5 integer multi-row/SIMD reduction is next, with 44/352
 launches and 12/96 readback calls remaining. P1 F7/CPU-win is still unmet.
+
+
+## 2026-12-05 F5 implementation and evaluation
+
+Implementation `5c26c3e`, frozen build `7b226ae`, sampling harness `bf062eb`.
+The [F5 evaluation](benchmarks/sql-integer-multirow.md) retains 375 formal
+processes / 11,625 samples, 75 accepted smoke processes / 225 samples and a
+separate five-process / 15-sample rejected harness-diagnostic cohort. Eight rows
+per lane, shared validity counts and grouped merges reduce 256K-batch partial
+state 183,084→12,312 bytes and kernel launches 11→2 (1M44→8; 8M352→64).
+F4-to-MultiRow paired warm p50 improves 20.9%/22.8%; same-binary improves
+18.3%/22.2%. Candidate still takes 1.14x/1.24x CPU time in the F4 comparison,
+1.18x/1.22x in same-binary. Both CPU-win gates remain unmet. Projection/dormant
+controls show no stable gain; first/p95 regressions are retained.
+
+225 release tests, 42 Python tests and feature/static checks pass. Pairwise,
+Dense and Separate remain defaults; MultiRow is explicit for eligible fused
+integer-state plans. F32 reduction trees stay unchanged; no subgroup/native I64
+capability is required. F5's portable multi-row implementation is accepted;
+F6 should target bounded completion/state/read scheduling and measured input
+encoding costs, retaining 256 MiB/64 MiB caps, exact accounting and cancellation.
+Readback is still 12/96 calls for 144/1,152 bytes at 1M/8M. P1 F7 remains unmet.
