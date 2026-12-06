@@ -1,0 +1,12 @@
+{
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "harness_revision": "1b50bb1f188af8c571b4914e9f0c03b09fb82b7c",
+  "prepare_sha256": "c08e926e066eb99b705b8f45cd384c250b4f04684b4f1afb9a2b14513a894e33",
+  "legacy_prepare_sha256": "492d77aa67af08d0d7e27ae42f0a4e72240f81fcffb05e6f1f0d6af6d9451867",
+  "native_collector_sha256": "d84283e61ca5a7427d96f8e6f19852ebb23013481a33f8de8159a92987a08bba",
+  "runtime_patch_sha256": "2d54aca599df8271c3f26e6900404e74abc99bfc0749fe0f61fc14222c690974",
+  "harness_patch_sha256": "53ed3ab9f5607c1e92d4d5b7a372adf5688baa82a91f21569144a98dfb2b2e83",
+  "runtime_source_sha256": "c75a025991805298ec0e205a1218c80b4ae4c7fee64f99b0c41e75f0d62f7176",
+  "harness_source_sha256": "3980207fcb5c85f90529db632ea06cfd1b41b03d4b2daba744e5dbbcdb604547",
+  "diagnostic_lock_sha256": "99ac1e25f6001c80973d30d1d6a259698f4826360db734087ec0f82c80d5a44e"
+}

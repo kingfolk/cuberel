@@ -1,0 +1,44 @@
+{
+  "declared_utc": "2026-12-06T20:48:20.353278+00:00",
+  "goal": "Attribute current Windowed runtime boundaries and repeated input work; not an optimization or CPU-win study",
+  "source_revision": "1b50bb1f188af8c571b4914e9f0c03b09fb82b7c",
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "case": {
+    "rows": 8388608,
+    "batch_rows": 262144,
+    "null_percent": 20,
+    "pass_percent": 50,
+    "partitions": 1,
+    "host_cap": 268435456,
+    "device_cap": 67108864
+  },
+  "modes": {
+    "reduction": "multirow",
+    "validity": "compact",
+    "upload": "batched",
+    "readback": "batched",
+    "completion": "windowed"
+  },
+  "jobs": [
+    "stock-off",
+    "stock-host",
+    "diagnostic-host"
+  ],
+  "processes": 3,
+  "first_per_process": 1,
+  "warm_per_process": 2,
+  "total_samples": 9,
+  "order": "stock-off, stock-host, diagnostic-host; exploratory sequential observation, no counterbalanced speedup inference",
+  "extra_cpu_or_fixture_or_retry": false,
+  "selected_visual_sample": 1,
+  "selection_rule": "first warm query, predeclared; retain sample0 and sample2",
+  "diagnostic_hooks": "host clock bounded journal + existing native completion handler metadata; no added submit/read/sync; native finish drains only journal outside query timers",
+  "unmeasured": "No dormant-patch comparator; no independently isolated patch/Host overhead; no hardware busy/spill/DRAM counters",
+  "limits": [
+    "Two warm queries do not establish stable p50/p95 or CPU advantage",
+    "Native GPU and process-local Host clocks are different; never align their absolute values",
+    "Nested scope times cannot be summed; command-buffer intervals are not shader busy",
+    "First query does not clear driver/disk caches",
+    "Build failures before sampling are retained separately; no performance sample is discarded"
+  ]
+}

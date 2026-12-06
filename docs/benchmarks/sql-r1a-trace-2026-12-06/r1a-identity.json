@@ -1,0 +1,23 @@
+{
+  "harness": "/private/tmp/cuberel-trace-r1a/cuberel",
+  "runtime": "/private/tmp/cuberel-trace-r1a/cubecl",
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "harness_revision": "54f488074f049220e5f85f46cb362a0a0ae0a418",
+  "prepare_sha256": "492d77aa67af08d0d7e27ae42f0a4e72240f81fcffb05e6f1f0d6af6d9451867",
+  "collector_sha256": "620c4decbf9a98e64ca3c986991348196249044407af2278b1db715633d9ed62",
+  "runtime_patch_sha256": "7e4476ee3c8dd17c23e4979ae6b58654742c67d22398059977cdd86a9302272c",
+  "runtime_source_sha256": "1e90bd189a3396279eff999caf683866c1071593170a1549c309bc12b55cc903",
+  "harness_source_sha256": "ebbd025fbe8a6dffed075424e7ea792523a8721bda6a26fcd813f7853d8a8030"
+}
+{
+  "runtime_revision": "5037c0639ce3b1205392bdbe43dcf25e2ea09e29",
+  "harness_revision": "54f488074f049220e5f85f46cb362a0a0ae0a418",
+  "prepare_sha256": "47bad7634e11875af37c2c49ed15b858c623e3558587318c550a40069f4793e7",
+  "legacy_prepare_sha256": "492d77aa67af08d0d7e27ae42f0a4e72240f81fcffb05e6f1f0d6af6d9451867",
+  "native_collector_sha256": "d84283e61ca5a7427d96f8e6f19852ebb23013481a33f8de8159a92987a08bba",
+  "runtime_patch_sha256": "15538c3392676e8a1c85f290066c51d89b8deae3d3903951a72f126969c25657",
+  "harness_patch_sha256": "32ce8f163611d45c441a738ec31c57a7d1da9c6345052ff11a1a1f476328ad88",
+  "runtime_source_sha256": "797fae5bc3bab71a1e0f8d44f5464464a86f4a69bda5720a5a593ccd187e0df7",
+  "harness_source_sha256": "c9ac6d5945e925b367c852f995d32345129b19bd6620b62f063061e631a364ac",
+  "diagnostic_lock_sha256": "99ac1e25f6001c80973d30d1d6a259698f4826360db734087ec0f82c80d5a44e"
+}

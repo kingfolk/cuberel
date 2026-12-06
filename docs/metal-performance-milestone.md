@@ -1,8 +1,13 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F6 implemented and evaluated; F7 CPU acceptance unmet. CPU-win gate unmet. Baseline is
-merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
-follow-up to M4; it does not renumber or replace the separate M5 relational plan.
+Status: F1–F6 merged; F7 CPU acceptance unmet. Current product baseline is
+merged main `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c`; latest matched results
+are in the [F6 final confirmation](benchmarks/sql-f6-integration.md).
+The [consolidated diagnosis and next-stage plan](metal-performance-next-stage.md)
+starts with current Windowed attribution (R0), then evidence-gated runtime/input,
+reduction and bounded-pipeline candidates (R1–R4). These are plans, not delivered
+features or measured gains. F7 and the original CPU-win gate remain unchanged.
+This follows M4 and does not renumber the separate M5 relational plan.
 
 ## Objective and evidence
 
@@ -13,7 +18,8 @@ contracts. Use the [M1 feasibility study](benchmarks/metal-ceiling-2026-12-01/RE
 as evidence that a faster algorithm/execution path exists, not as product
 acceptance: its native bridge bypasses production admission and cancellation.
 
-Current same-study stock/CPU times are 8.337/3.412 ms at 1M and 56.451/22.306 ms
+At the original feasibility baseline (`5947c40`, product Rust matches
+`ffabee4`), same-study stock/CPU times were 8.337/3.412 ms at 1M and 56.451/22.306 ms
 at 8M. The <=1M-block feasibility prototype reaches 1.470/5.763 ms, including
 per-query input copies and SQL planning. Four-thread NEON still wins the raw
 simple-aggregate comparison; GPU superiority over optimized CPU is not assumed.
@@ -48,8 +54,12 @@ device 64 MiB logical caps; default placement/batch policy/readback are unchange
 Use the existing v1 manifest/harness/oracle and profiling Off for recommendations.
 
 Before each A/B freeze a scoped contract, exact source and locked binary hashes.
-Run five fresh-process repeats and thirty warm plus first; counterbalance order
-with the existing runner and execute jobs sequentially after all builds/tests.
+For final F7 acceptance, run five fresh-process repeats and thirty warm plus first;
+counterbalance order and execute jobs sequentially after all builds/tests.
+Routine attribution and optimization screening use the
+[reduced benchmark policy](metal-performance-next-stage.md#6-精简-benchmark-的默认规则):
+one 8M fixture first, then only affected cases; no full matrix per task or PR.
+This scopes future exploration without changing the frozen F2–F6 protocols or F7 gate.
 Retain all regressions/outliers/failures. Report per-process nearest-rank p50/p95,
 then process summaries, paired p50 changes and ranges. Host/Device diagnostics
 are separate observations, not faster implementation variants.

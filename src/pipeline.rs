@@ -255,6 +255,11 @@ struct PreparedPipeline {
     reduction: Option<crate::aggregate::ReductionPlan>,
     estimate: ResourceEstimate,
 }
+/// A budget-checked, uploaded request that has not been launched.
+pub(crate) struct StagedPipeline {
+    plan: PreparedPipeline,
+    uploaded: DeviceBatch,
+}
 impl Executor {
     /// Allocation-free validated estimate of the selected device plan. Does not
     /// enforce this executor's budget, allowing callers to inspect a rejection.
@@ -302,6 +307,38 @@ impl Executor {
             plan
         };
         let uploaded = self.without_budget().upload(batch)?;
+        let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelineSubmitNs);
+        self.submit_pipeline(pipeline, &uploaded, parameters, plan, true)
+    }
+    /// Budget-check and upload one request without launching it. Lets a
+    /// bounded window upload every request before the first launch, so a later
+    /// upload does not flush and wait for an earlier request's queued kernels.
+    /// Submit with the same pipeline and parameters via [`Self::submit_staged_pipeline`].
+    pub(crate) fn stage_pipeline_host(
+        &self,
+        pipeline: &Pipeline,
+        batch: &Batch<'_>,
+        parameters: &Parameters,
+    ) -> Result<StagedPipeline, ExecutionError> {
+        let plan = {
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelinePrepareNs);
+            let descriptor = DeviceBatch::describe(self, batch)?;
+            let plan = self.prepare_pipeline(pipeline, &descriptor, parameters)?;
+            self.enforce(plan.estimate)?;
+            plan
+        };
+        let uploaded = self.without_budget().upload(batch)?;
+        Ok(StagedPipeline { plan, uploaded })
+    }
+    /// Launch a request staged by [`Self::stage_pipeline_host`] with the same
+    /// pipeline and parameters. Dropping a staged request releases its upload.
+    pub(crate) fn submit_staged_pipeline(
+        &self,
+        pipeline: &Pipeline,
+        staged: StagedPipeline,
+        parameters: &Parameters,
+    ) -> Result<DevicePipeline, ExecutionError> {
+        let StagedPipeline { plan, uploaded } = staged;
         let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelineSubmitNs);
         self.submit_pipeline(pipeline, &uploaded, parameters, plan, true)
     }

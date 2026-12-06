@@ -331,6 +331,68 @@ impl DeviceResult {
     }
 }
 
+/// Below this many rows, column encoding stays on the calling thread: a
+/// scoped thread costs tens of microseconds, comparable to encoding 64K rows.
+const PARALLEL_ENCODE_MIN_ROWS: usize = 65_536;
+
+type EncodedColumn = (Bytes, Option<Bytes>);
+
+/// Encode each column's value and validity planes on its own scoped thread
+/// (the first on the caller). Pure host work: no runtime call, allocation
+/// accounting or upload happens here, so upload order and admission are
+/// unchanged. Profiling state is thread-local, so durations and byte counts are
+/// recorded on the caller in column order; a worker panic is resumed here.
+fn parallel_encode(
+    columns: Vec<(
+        crate::ColumnData<'_>,
+        crate::validity::HostValidity<'_>,
+        crate::abi::InputValidity,
+    )>,
+    rows: usize,
+) -> Vec<EncodedColumn> {
+    use std::time::Instant;
+    let encode = |(data, validity, kind): (
+        crate::ColumnData<'_>,
+        crate::validity::HostValidity<'_>,
+        crate::abi::InputValidity,
+    )| {
+        let start = Instant::now();
+        let values = data.to_bytes();
+        let value_ns = start.elapsed();
+        let start = Instant::now();
+        let flags = validity.encode(rows, kind);
+        (values, flags, value_ns, start.elapsed())
+    };
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let mut columns = columns.into_iter();
+        let first = columns.next();
+        let workers: Vec<_> = columns.map(|c| scope.spawn(move || encode(c))).collect();
+        let first = first.map(encode);
+        first
+            .into_iter()
+            .chain(workers.into_iter().map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }))
+            .collect()
+    });
+    let nanos = |d: std::time::Duration| d.as_nanos().min(u64::MAX as u128) as u64;
+    results
+        .into_iter()
+        .map(|(values, flags, value_ns, validity_ns)| {
+            use crate::profiling::{Metric, add};
+            add(Metric::ValueEncodeNs, nanos(value_ns));
+            add(Metric::ValueEncodeBytes, values.len() as u64);
+            add(Metric::ValidityEncodeNs, nanos(validity_ns));
+            if let Some(flags) = &flags {
+                add(Metric::ValidityEncodeBytes, flags.len() as u64);
+            }
+            (values, flags)
+        })
+        .collect()
+}
+
 impl Executor {
     pub fn stats(&self) -> ExecutionStats {
         self.counters.snapshot()
@@ -561,10 +623,34 @@ impl Executor {
         use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
         let mut columns = BTreeMap::new();
         let mut planes = Vec::new();
+        let rows = batch.row_count();
+        let parallel = rows >= PARALLEL_ENCODE_MIN_ROWS && batch.columns().count() > 1;
+        let mut encoded = if parallel {
+            parallel_encode(
+                batch
+                    .columns()
+                    .map(|(name, data)| {
+                        (
+                            data,
+                            batch.validity(name, data),
+                            self.input_kind(batch, name, data),
+                        )
+                    })
+                    .collect(),
+                rows,
+            )
+            .into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
         for (name, data) in batch.columns() {
             let validity = batch.validity(name, data);
             let kind = self.input_kind(batch, name, data);
-            if batch.row_count() != 0 {
+            if parallel {
+                let (values, flags) = encoded.next().expect("one encoding per column");
+                planes.push(values);
+                planes.extend(flags);
+            } else if rows != 0 {
                 let values = {
                     let _span = crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
                     let bytes = data.to_bytes();
@@ -576,7 +662,7 @@ impl Executor {
                 };
                 planes.push(values);
                 let _span = crate::profiling::scope!(crate::profiling::Metric::ValidityEncodeNs);
-                if let Some(bytes) = validity.encode(batch.row_count(), kind) {
+                if let Some(bytes) = validity.encode(rows, kind) {
                     crate::profiling::add(
                         crate::profiling::Metric::ValidityEncodeBytes,
                         bytes.len() as u64,
