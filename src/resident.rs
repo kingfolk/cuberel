@@ -478,7 +478,7 @@ impl Executor {
                 let bytes = {
                     let _profile =
                         crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
-                    let bytes = data.to_bytes();
+                    let bytes = batch.value_bytes(name, data);
                     crate::profiling::add(
                         crate::profiling::Metric::ValueEncodeBytes,
                         bytes.len() as u64,
@@ -538,7 +538,7 @@ impl Executor {
             let validity = data.validity();
             let values = {
                 let _span = crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
-                let bytes = data.to_bytes();
+                let bytes = batch.value_bytes(name, data);
                 crate::profiling::add(
                     crate::profiling::Metric::ValueEncodeBytes,
                     bytes.len() as u64,
@@ -655,7 +655,7 @@ impl Executor {
             } else if rows != 0 {
                 let values = {
                     let _span = crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
-                    let bytes = data.to_bytes();
+                    let bytes = batch.value_bytes(name, data);
                     crate::profiling::add(
                         crate::profiling::Metric::ValueEncodeBytes,
                         bytes.len() as u64,

@@ -54,6 +54,17 @@ impl<'a> ColumnData<'a> {
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
         crate::input_bytes::copy(bytes)
     }
+    /// Start address and byte length of the value payload.
+    pub(crate) fn value_extent(self) -> (usize, usize) {
+        match self {
+            Self::F32(v) | Self::NullableF32 { values: v, .. } => {
+                (v.as_ptr() as usize, size_of_val(v))
+            }
+            Self::I32(v) | Self::NullableI32 { values: v, .. } => {
+                (v.as_ptr() as usize, size_of_val(v))
+            }
+        }
+    }
 
     pub fn data_type(self) -> DataType {
         match self {
@@ -73,12 +84,20 @@ impl<'a> ColumnData<'a> {
     }
 }
 
+/// CubeCL's shared-bytes controller reports this alignment for its memory.
+#[cfg(feature = "arrow")]
+const SHARED_VALUE_ALIGN: usize = 16;
+
 /// Explicit row count also permits parameter-only programs and empty batches.
 #[derive(Clone, Debug)]
 pub struct Batch<'a> {
     row_count: usize,
     columns: BTreeMap<String, ColumnData<'a>>,
     pub(crate) bitmaps: BTreeMap<String, crate::validity::BitmapView<'a>>,
+    /// Immutable owners of value payloads (Arrow buffers), keyed by column.
+    /// Used only when they cover exactly the borrowed values; see `value_bytes`.
+    #[cfg(feature = "arrow")]
+    pub(crate) shared_values: BTreeMap<String, bytes::Bytes>,
 }
 
 impl<'a> Batch<'a> {
@@ -87,7 +106,28 @@ impl<'a> Batch<'a> {
             row_count,
             columns: BTreeMap::new(),
             bitmaps: BTreeMap::new(),
+            #[cfg(feature = "arrow")]
+            shared_values: BTreeMap::new(),
         }
+    }
+    /// Owned upload bytes for one column's values. Shares a registered
+    /// immutable owner when it is exactly this payload and meets CubeCL's
+    /// 16-byte host alignment; otherwise copies into aligned owned storage.
+    pub(crate) fn value_bytes(&self, name: &str, data: ColumnData<'_>) -> cubecl::bytes::Bytes {
+        #[cfg(feature = "arrow")]
+        if let Some(owner) = self.shared_values.get(name) {
+            let (address, length) = data.value_extent();
+            if owner.as_ptr() as usize == address
+                && owner.len() == length
+                && address % SHARED_VALUE_ALIGN == 0
+            {
+                return cubecl_common::bytes::Bytes::from_shared(
+                    owner.clone(),
+                    cubecl_common::bytes::AllocationProperty::Native,
+                );
+            }
+        }
+        data.to_bytes()
     }
     pub fn row_count(&self) -> usize {
         self.row_count

@@ -691,6 +691,9 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "cc"
@@ -1156,6 +1159,7 @@ dependencies = [
  "async-channel",
  "backtrace",
  "bytemuck",
+ "bytes",
  "cfg-if",
  "cfg_aliases",
  "ciborium",
@@ -1500,7 +1504,9 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "bytes",
  "cubecl",
+ "cubecl-common",
  "datafusion",
  "futures",
  "serde_json",
