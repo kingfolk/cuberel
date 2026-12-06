@@ -1,6 +1,6 @@
 # P1: bounded Metal integer-aggregate performance closure
 
-Status: F1–F5 implemented and evaluated; F6–F7 planned. CPU-win gate unmet. Baseline is
+Status: F1–F6 implemented and evaluated; F7 CPU acceptance unmet. CPU-win gate unmet. Baseline is
 merged main `5947c40` (product Rust matches `ffabee4`). This is a performance
 follow-up to M4; it does not renumber or replace the separate M5 relational plan.
 
@@ -205,3 +205,28 @@ identity and all 120 capture/timeline-disabled Metal plans verify after sampling
 and archive relocation. Pairwise/Dense/Separate stay default. F1–F5 implementation
 is complete; F6 bulk bitmap encoding and bounded completion/read scheduling is
 next. P1/F7 CPU acceptance remains unmet.
+
+
+## 2026-12-06 F6 implementation and evaluation
+
+Bitmap `f3b26b2` → two-request completion `5518577` → frozen studies `6c1e674`.
+The [F6 evaluation](benchmarks/sql-f6.md) retains three independent studies:
+375 formal processes / 11,625 samples and 75 smoke / 225, plus ten CLI checks.
+Bitmap paired warm p50 improves 8.2%/11.4% at 1M/8M; completion against frozen
+bitmap improves 6.1%/7.6%, and same-binary PerBatch/Windowed improves 7.0%/8.0%.
+Do not add gains across cohorts. Final same-binary medians are 3.554/22.680 ms,
+CPU3.708/23.278 (0.96x/0.97x). Primary1M is faster in all five repeats but below
+10% guard; 8M is faster only3/5 and has overlapping ranges. CPU acceptance is unmet.
+
+Read calls12→2/96→16, descriptors/bytes and 8/64launches unchanged. Two original
+requests are conservatively admitted; device peak2,175,000→4,350,000 B; host
+peak126,118,680/186,673,944 B remains within original256MiB/64MiB caps. Default
+PerBatch/Pairwise/Dense/Separate and Scalar readback stay. Bitmap242release/40suites,
+final257release/41suites,50Python and strict feature/static checks pass; totals
+overlap. CPU/nativeMetal error/lifetime/cap/trace tests and all frozen identities,
+raw work/modes and relocated tables verify. Every regression/outlier is retained.
+
+F6 is implemented within this fixed two-request scope. P1/F7 is still unmet.
+Next investigate current Windowed checked-completion/runtime waits and input
+encoding, preserving caps/lifetimes; observed scope medians cannot be subtracted
+into guaranteed savings or called pure GPU/driver time.

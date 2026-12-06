@@ -1,0 +1,32 @@
+{
+  "bitmap": {
+    "metal_processes": 100,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  },
+  "smoke-bitmap": {
+    "metal_processes": 20,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  },
+  "completion": {
+    "metal_processes": 100,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  },
+  "smoke-completion": {
+    "metal_processes": 20,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  },
+  "same-binary": {
+    "metal_processes": 100,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  },
+  "smoke-same-binary": {
+    "metal_processes": 20,
+    "all_capture_limits_zero": true,
+    "all_host_timelines_disabled": true
+  }
+}

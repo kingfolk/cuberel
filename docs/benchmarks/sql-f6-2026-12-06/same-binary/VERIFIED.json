@@ -1,0 +1,11 @@
+{
+  "processes": 125,
+  "samples": 3875,
+  "cases": 5,
+  "baseline_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+  "candidate_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+  "study": "same-binary",
+  "candidate_aggregate_completion_mode": "windowed",
+  "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+  "tables_exactly_regenerated": true
+}

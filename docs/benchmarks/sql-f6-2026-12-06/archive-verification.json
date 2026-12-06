@@ -1,0 +1,123 @@
+{
+  "relocated_verification": {
+    "bitmap": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_sha256": "630eb36fc7f3ee19a7b6fcbeecf8bb37cbdee4814955669d749708da8570b909",
+      "study": "bitmap",
+      "candidate_aggregate_completion_mode": "per-batch",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-bitmap": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "d3ea44dac5a01da489a6bf0f623c8c28a37ab96f7bd9658f460ae37d57bd7b3c",
+      "candidate_sha256": "630eb36fc7f3ee19a7b6fcbeecf8bb37cbdee4814955669d749708da8570b909",
+      "study": "bitmap",
+      "candidate_aggregate_completion_mode": "per-batch",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "completion": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "630eb36fc7f3ee19a7b6fcbeecf8bb37cbdee4814955669d749708da8570b909",
+      "candidate_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "study": "completion",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-completion": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "630eb36fc7f3ee19a7b6fcbeecf8bb37cbdee4814955669d749708da8570b909",
+      "candidate_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "study": "completion",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "same-binary": {
+      "processes": 125,
+      "samples": 3875,
+      "cases": 5,
+      "baseline_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "candidate_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "study": "same-binary",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    },
+    "smoke-same-binary": {
+      "processes": 25,
+      "samples": 75,
+      "cases": 5,
+      "baseline_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "candidate_sha256": "e29641d22ff208bf02b9ea154b449c589fe4687dc8511eb6d77ef98399e953c8",
+      "study": "same-binary",
+      "candidate_aggregate_completion_mode": "windowed",
+      "validator_sha256": "ca1345416f6269433b944fb4e2ca811daf4ee92682de6aa0abfa4714a1a1cd3d",
+      "tables_exactly_regenerated": true
+    }
+  },
+  "source_hash_counts": {
+    "f5": {
+      "revision": "aa21ffb939e18bb5231511f23f0623399c9586dd",
+      "source_files": 79,
+      "integration_test_files": 39
+    },
+    "bitmap": {
+      "revision": "f3b26b24463bfae504ba75c38736a9f3c8c8e547",
+      "source_files": 79,
+      "integration_test_files": 39
+    },
+    "window": {
+      "revision": "6c1e674a18af62029d76f1c64abdc1ac59a4b5fd",
+      "source_files": 82,
+      "integration_test_files": 40
+    }
+  },
+  "all_source_test_hashes_match": true,
+  "all_binary_hashes_match_after_sampling": true,
+  "analysis_exactly_regenerated": true,
+  "diagnostics_disabled_plan_proof": {
+    "bitmap": {
+      "metal_processes": 100,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "smoke-bitmap": {
+      "metal_processes": 20,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "completion": {
+      "metal_processes": 100,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "smoke-completion": {
+      "metal_processes": 20,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "same-binary": {
+      "metal_processes": 100,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    },
+    "smoke-same-binary": {
+      "metal_processes": 20,
+      "all_capture_limits_zero": true,
+      "all_host_timelines_disabled": true
+    }
+  },
+  "archive_sha256": "55e75a34258baefebdd8fa6b2ea4045faa581126abe5cabc818d2d620bbc0d53"
+}
