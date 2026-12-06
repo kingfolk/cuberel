@@ -312,6 +312,101 @@ impl DeviceAggregates {
             })
             .collect())
     }
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn window_readable(&self) -> bool {
+        self.readback_mode == AggregateReadbackMode::Batched
+            && self.selection.is_none()
+            && self.predicate_checks.is_empty()
+            && self.dependencies.is_empty()
+            && self.entries.iter().all(|e| {
+                !matches!(
+                    e.kind,
+                    Some(ReductionKind::MinF32 | ReductionKind::MaxF32 | ReductionKind::SumF32)
+                )
+            })
+    }
+    /// Same-executor, already synchronized, immutable integer states only.
+    /// All payload words (including neutral empty states) are initialized by
+    /// their kernels. Reading them together does not expose invalid payloads:
+    /// counts are validated before producing any result, and NULL still wins.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn read_window(
+        results: &[&Self],
+    ) -> Result<Vec<Vec<AggregateValue>>, ExecutionError> {
+        debug_assert!(results.len() <= 2 && results.iter().all(|a| a.window_readable()));
+        let Some(first) = results.first() else {
+            return Ok(Vec::new());
+        };
+        let mut handles = Vec::new();
+        for a in results {
+            handles.extend(a.row_count_state.iter().cloned());
+            for entry in a.entries.iter() {
+                if let Some(state) = &entry.state {
+                    handles.push(state.count.clone());
+                    if entry.kind != Some(ReductionKind::Count) {
+                        handles.push(state.low.clone());
+                        handles.extend(state.high.iter().cloned());
+                    }
+                }
+            }
+        }
+        let mut words = first
+            .counters
+            .read_words(&first.client, handles)?
+            .into_iter();
+        results
+            .iter()
+            .map(|a| {
+                let rows = if a.row_count_state.is_some() {
+                    words.next().expect("validated row plane")
+                } else {
+                    a.rows
+                };
+                if rows > a.rows {
+                    return Err(ExecutionError::InvalidAggregateCount {
+                        count: rows,
+                        rows: a.rows,
+                    });
+                }
+                a.entries
+                    .iter()
+                    .map(|entry| {
+                        let (count, low, high) = if entry.state.is_some() {
+                            let count = words.next().expect("validated count plane");
+                            let low = if entry.kind != Some(ReductionKind::Count) {
+                                words.next().expect("validated low plane")
+                            } else {
+                                0
+                            };
+                            let high = if entry.kind.is_some_and(ReductionKind::needs_high) {
+                                words.next().expect("validated high plane")
+                            } else {
+                                0
+                            };
+                            (count, low, high)
+                        } else {
+                            (0, 0, 0)
+                        };
+                        if count > rows {
+                            return Err(ExecutionError::InvalidAggregateCount { count, rows });
+                        }
+                        Ok(match entry.kind {
+                            None => AggregateValue::Count(u64::from(rows)),
+                            Some(ReductionKind::Count) => AggregateValue::Count(u64::from(count)),
+                            Some(ReductionKind::MinI32 | ReductionKind::MaxI32) => {
+                                AggregateValue::I32((count != 0).then_some(low as i32))
+                            }
+                            Some(ReductionKind::SumI64) => AggregateValue::I64(
+                                (count != 0)
+                                    .then_some(((u64::from(high) << 32) | u64::from(low)) as i64),
+                            ),
+                            _ => unreachable!("window integer-state eligibility"),
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
     fn read_word(&self, handle: &Handle) -> Result<u32, ExecutionError> {
         let bytes = self.counters.read(&self.client, handle.clone(), 4)?;
         let _profile = crate::profiling::span(crate::profiling::Metric::ScalarDecodeNs);
@@ -831,3 +926,139 @@ mod sum_completion_tests {
 
 #[path = "aggregate/fused.rs"]
 pub(crate) mod fused;
+
+#[cfg(all(test, feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+mod window_tests {
+    use super::{Aggregate, AggregateValue, DeviceAggregates};
+    use crate::{
+        AggregateReadbackMode, AggregateReductionMode, Batch, ColumnData, DataType, ExecutionError,
+        Executor, Parameters, Schema, col, prepare,
+    };
+    use std::sync::Arc;
+
+    fn check(executor: Executor) {
+        let executor = executor
+            .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow)
+            .with_aggregate_readback_mode(AggregateReadbackMode::Batched);
+        let program = prepare(
+            &col("x"),
+            &Schema::from_fields(
+                &[crate::Field::new("x", DataType::I32).with_nullable(true)],
+                &[],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let values = [i32::MAX; 3];
+        let flags = [0; 3];
+        let valid = executor
+            .upload(
+                &Batch::new(3)
+                    .with_column("x", ColumnData::I32(&values))
+                    .unwrap(),
+            )
+            .unwrap();
+        let null = executor
+            .upload(
+                &Batch::new(3)
+                    .with_column(
+                        "x",
+                        ColumnData::NullableI32 {
+                            values: &values,
+                            validity: &flags,
+                        },
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+        let specs = [
+            ("count", Aggregate::Count(program.clone())),
+            ("sum", Aggregate::Sum(program)),
+        ];
+        let mut a =
+            super::fused::FusedPlan::prepare(&executor, &valid, None, &specs, &Parameters::new())
+                .unwrap()
+                .submit(&executor, &valid, &specs, &Parameters::new())
+                .unwrap();
+        let b =
+            super::fused::FusedPlan::prepare(&executor, &null, None, &specs, &Parameters::new())
+                .unwrap()
+                .submit(&executor, &null, &specs, &Parameters::new())
+                .unwrap();
+        assert!(a.window_readable() && b.window_readable());
+        let handles = a
+            .handles()
+            .into_iter()
+            .chain(b.handles())
+            .collect::<Vec<_>>();
+        crate::completion::synchronize(&executor.client, &handles).unwrap();
+        let before = executor.stats();
+        assert_eq!(
+            DeviceAggregates::read_window(&[&a, &b]).unwrap(),
+            vec![
+                vec![
+                    AggregateValue::Count(3),
+                    AggregateValue::I64(Some(i64::from(i32::MAX) * 3))
+                ],
+                vec![AggregateValue::Count(0), AggregateValue::I64(None)],
+            ]
+        );
+        assert_eq!(executor.stats().readback_calls - before.readback_calls, 1);
+        assert_eq!(executor.stats().readback_bytes - before.readback_bytes, 32);
+        // Replace only an initialized scalar counter. Invalid counts must not
+        // manufacture a value even though payload words were read together.
+        let count = executor.client.create_from_slice(&4u32.to_ne_bytes());
+        Arc::get_mut(&mut a.entries).unwrap()[0]
+            .state
+            .as_mut()
+            .unwrap()
+            .count = count.clone();
+        Arc::get_mut(&mut a.retained).unwrap().push(count);
+        crate::completion::synchronize(&executor.client, &a.handles()).unwrap();
+        assert!(matches!(
+            DeviceAggregates::read_window(&[&a]),
+            Err(ExecutionError::InvalidAggregateCount { count: 4, rows: 3 })
+        ));
+        let high = b.entries[1]
+            .state
+            .as_ref()
+            .unwrap()
+            .high
+            .as_ref()
+            .unwrap()
+            .clone();
+        crate::selection::completion_tests::reject_output(
+            &executor.client,
+            executor.settings(),
+            high,
+        );
+        let before = executor.stats();
+        for _ in 0..2 {
+            assert!(matches!(
+                crate::completion::synchronize(&executor.client, &b.handles()),
+                Err(ExecutionError::Backend(_))
+            ));
+        }
+        assert_eq!(
+            executor.stats(),
+            before,
+            "failed backing check precedes scalar reads, including repeated exits"
+        );
+    }
+    #[cfg(feature = "cpu")]
+    #[test]
+    fn cpu_window_scalar_checks_counts_null_high_and_retained_fault() {
+        check(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap());
+    }
+    #[cfg(feature = "metal")]
+    #[test]
+    fn metal_window_scalar_checks_counts_null_high_and_retained_fault() {
+        check(
+            Executor::with_cube_size(
+                cubecl::Device::metal(Default::default()).unwrap().client(),
+                64,
+            )
+            .unwrap(),
+        );
+    }
+}

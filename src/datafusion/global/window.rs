@@ -1,0 +1,239 @@
+//! Fixed two-request staging. No shared device permit is held while polling input.
+use super::{GlobalPlan, merge};
+use crate::datafusion::{
+    exec::{Engine, execution},
+    observation::Observation,
+    resources::RequestLease,
+};
+use crate::{AggregateValue, DevicePipeline, Executor, arrow::ArrowBatch};
+use ::datafusion::{common::Result, physical_plan::SendableRecordBatchStream};
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use futures::TryStreamExt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+impl GlobalPlan {
+    fn submit_window_batch(
+        &self,
+        executor: &Executor,
+        batch: &RecordBatch,
+        lease: &mut RequestLease,
+        observation: &Observation,
+    ) -> Result<DevicePipeline> {
+        let _prepare_trace = crate::trace::scoped("窗口批次准备");
+        let prepare = observation.prepare.timer();
+        let adapt = observation.arrow_adapt.timer();
+        let input = RecordBatch::try_new_with_options(
+            self.input_schema.clone(),
+            self.columns
+                .iter()
+                .map(|&i| batch.column(i).clone())
+                .collect(),
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)?;
+        let arrow = ArrowBatch::try_new_with_mode(
+            &self.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .map_err(execution)?;
+        let host = arrow.as_batch().map_err(execution)?;
+        drop(adapt);
+        let preflight = observation.resource_preflight.timer();
+        let estimate = executor
+            .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .map_err(execution)?;
+        observation.estimate(&estimate);
+        executor.budget().check(&estimate).map_err(execution)?;
+        lease.device(estimate.device_bytes)?;
+        drop(preflight);
+        drop(prepare);
+        let _execute = observation.execute_export.timer();
+        let _submit_trace = crate::trace::scoped("窗口上传与提交");
+        let _submit = observation.upload_submit.timer();
+        let result = executor
+            .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .map_err(execution)?;
+        observation.fusion(result.graph(), batch.num_rows());
+        Ok(result)
+    }
+
+    fn run_window(
+        &self,
+        executor: &Executor,
+        requests: &mut [(RecordBatch, RequestLease)],
+        observation: &Observation,
+        canceled: &AtomicBool,
+        ordinal: usize,
+        fragment: &str,
+    ) -> Result<Vec<Vec<AggregateValue>>> {
+        let context = |error, offset| {
+            ::datafusion::common::DataFusionError::Context(
+                format!(
+                    "Cuberel fragment={fragment} partition=0 batch={}",
+                    ordinal + offset
+                ),
+                Box::new(error),
+            )
+        };
+        let _execute_trace = crate::trace::scoped("有界聚合窗口");
+        let mut pending = Vec::with_capacity(requests.len());
+        let mut deferred = None;
+        for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
+            if canceled.load(Ordering::Acquire) {
+                deferred = Some(context(
+                    execution("cancelled before next window submission"),
+                    offset,
+                ));
+                break;
+            }
+            match self.submit_window_batch(executor, batch, lease, observation) {
+                Ok(result) => pending.push(result),
+                Err(error) => {
+                    deferred = Some(context(error, offset));
+                    break;
+                }
+            }
+        }
+        // A later admission/preparation error cannot hide an earlier batch's
+        // checked SQL error. Complete earlier submitted requests in source order.
+        let _execute = observation.execute_export.timer();
+        let _complete_trace = crate::trace::scoped("窗口完成与标量回读");
+        let _complete = observation.complete_export.timer();
+        let values = if pending.iter().all(DevicePipeline::window_readable) {
+            DevicePipeline::materialize_aggregate_window(&pending).map_err(execution)?
+        } else {
+            pending
+                .iter()
+                .enumerate()
+                .map(|(offset, result)| {
+                    result
+                        .materialize()
+                        .map(|r| r.aggregates.into_iter().map(|a| a.value).collect())
+                        .map_err(|e| context(execution(e), offset))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        if let Some(error) = deferred {
+            return Err(error);
+        }
+        Ok(values)
+    }
+}
+
+pub(super) async fn consume(
+    input: &mut SendableRecordBatchStream,
+    plan: Arc<GlobalPlan>,
+    engine: Arc<Engine>,
+    observation: Arc<Observation>,
+    canceled: Arc<AtomicBool>,
+    fragment: &str,
+    states: &mut [AggregateValue],
+) -> Result<()> {
+    let mut seen = 0u64;
+    let mut ordinal = 0;
+    let mut eof = false;
+    while !eof {
+        let mut requests = Vec::with_capacity(2);
+        let mut deferred = None;
+        // Admit each original batch before retaining it across another child
+        // poll. No device permit or blocking worker exists during these polls.
+        while requests.len() < 2 {
+            if canceled.load(Ordering::Acquire) {
+                return Err(execution("cancelled while staging window"));
+            }
+            let batch = match input.try_next().await {
+                Ok(Some(batch)) => batch,
+                Ok(None) => {
+                    eof = true;
+                    break;
+                }
+                Err(error) => {
+                    deferred = Some(error);
+                    break;
+                }
+            };
+            observation.input(batch.num_rows());
+            let admit = (|| {
+                seen = seen
+                    .checked_add(batch.num_rows() as u64)
+                    .ok_or_else(|| execution("input count overflow"))?;
+                if seen > plan.inspection.input_upper_bound {
+                    return Err(execution("input violated proven aggregate row bound"));
+                }
+                if let Some(policy) = engine.batch_policy {
+                    policy.check(batch.num_rows()).map_err(|e| {
+                        ::datafusion::common::DataFusionError::External(Box::new(e))
+                    })?;
+                }
+                let scratch = super::super::resources::workspace(
+                    batch.num_rows(),
+                    plan.columns.len(),
+                    plan.kinds.len(),
+                )?;
+                observation.workspace(scratch);
+                engine.resources.request(&batch, scratch)
+            })();
+            match admit {
+                Ok(lease) => requests.push((batch, lease)),
+                Err(error) => {
+                    deferred = Some(error);
+                    break;
+                }
+            }
+        }
+        if !requests.is_empty() {
+            let count = requests.len();
+            let worker_plan = plan.clone();
+            let worker_observation = observation.clone();
+            let worker_cancel = canceled.clone();
+            let worker_fragment = fragment.to_owned();
+            let batches = engine
+                .run_window(
+                    requests,
+                    canceled.clone(),
+                    observation.clone(),
+                    move |executor, requests| {
+                        worker_plan.run_window(
+                            executor,
+                            requests,
+                            &worker_observation,
+                            &worker_cancel,
+                            ordinal,
+                            &worker_fragment,
+                        )
+                    },
+                )
+                .await?;
+            let _trace = engine
+                .trace
+                .as_ref()
+                .map(|c| c.thread_span("主机窗口全局聚合合并"));
+            let start = (engine.profiling_mode != super::super::ProfilingMode::Off)
+                .then(std::time::Instant::now);
+            for values in batches {
+                merge(&plan.kinds, states, values)?;
+            }
+            if let Some(start) = start {
+                observation.add(
+                    "profile_global_merge_ns",
+                    start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                );
+            }
+            ordinal += count;
+        }
+        // EOF and child/admission errors never publish an intermediate SQL row.
+        // Earlier device/checked errors have already taken precedence above.
+        if let Some(error) = deferred {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, any(feature = "cpu", feature = "metal")))]
+#[path = "window_tests.rs"]
+mod tests;

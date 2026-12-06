@@ -151,6 +151,35 @@ impl DevicePipeline {
         }
         handles
     }
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn window_readable(&self) -> bool {
+        self.selection.is_none()
+            && self.dense.is_none()
+            && self.selected.is_none()
+            && self
+                .aggregates
+                .as_ref()
+                .is_some_and(DeviceAggregates::window_readable)
+    }
+    /// Internal SQL windows are made by one engine and retain at most two
+    /// original requests. Synchronize/check all backing resources before reading.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn materialize_aggregate_window(
+        results: &[Self],
+    ) -> Result<Vec<Vec<crate::AggregateValue>>, ExecutionError> {
+        debug_assert!(results.len() <= 2 && results.iter().all(Self::window_readable));
+        let Some(first) = results.first() else {
+            return Ok(Vec::new());
+        };
+        let handles = results.iter().flat_map(Self::handles).collect::<Vec<_>>();
+        synchronize(&first.client, &handles)?;
+        DeviceAggregates::read_window(
+            &results
+                .iter()
+                .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
+                .collect::<Vec<_>>(),
+        )
+    }
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.
     pub fn residency_bytes(&self) -> u64 {

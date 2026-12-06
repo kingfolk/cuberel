@@ -6,6 +6,7 @@
 mod batch_policy;
 mod capability;
 mod capture;
+mod completion_mode;
 mod diagnostics;
 mod exec;
 mod fragment;
@@ -17,6 +18,7 @@ pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
 pub use capture::{CapturedPartition, SubmittedStageGraph};
+pub use completion_mode::AggregateCompletionMode;
 pub use diagnostics::{
     Placement, PlacementDecision, PlacementMode, PlacementReport, placement_report,
 };
@@ -80,6 +82,15 @@ impl AdapterOptions {
         self.batch_policy = Some(policy);
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).batch_policy = Some(policy);
+        }
+        self
+    }
+    /// Queue at most two original global-aggregate input batches before checked
+    /// completion. Explicit opt-in; shared caps, admission and final EOF output
+    /// remain enforced. Device profiling retains its per-batch windows.
+    pub fn with_aggregate_completion_mode(mut self, mode: AggregateCompletionMode) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).aggregate_completion = mode;
         }
         self
     }
