@@ -167,7 +167,10 @@ impl DevicePipeline {
     pub(crate) fn materialize_aggregate_window(
         results: &[Self],
     ) -> Result<Vec<Vec<crate::AggregateValue>>, ExecutionError> {
-        debug_assert!(results.len() <= 2 && results.iter().all(Self::window_readable));
+        debug_assert!(
+            results.len() <= crate::datafusion::MAX_WINDOW_REQUESTS
+                && results.iter().all(Self::window_readable)
+        );
         let Some(first) = results.first() else {
             return Ok(Vec::new());
         };

@@ -596,7 +596,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, aggregate_completion={:?}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, aggregate_completion={:?}, aggregate_window_requests={}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -609,6 +609,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.input_validity_mode(),
             self.engine.executor.aggregate_reduction_mode(),
             self.engine.aggregate_completion,
+            self.engine.aggregate_window_requests,
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()

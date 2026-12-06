@@ -35,6 +35,12 @@ pub fn aggregate_completion_mode(args: &[String]) -> Result<AggregateCompletionM
     Ok(parse_measurement_flags(args)?.5)
 }
 
+/// Parse the optional Windowed request bound (`--aggregate-window-requests`).
+pub fn aggregate_window_requests(args: &[String]) -> Result<Option<usize>> {
+    Ok(parse_measurement_flags(args)?.6)
+}
+
+#[allow(clippy::type_complexity)]
 fn parse_measurement_flags(
     args: &[String],
 ) -> Result<(
@@ -44,6 +50,7 @@ fn parse_measurement_flags(
     InputValidityMode,
     AggregateReductionMode,
     AggregateCompletionMode,
+    Option<usize>,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -53,6 +60,7 @@ fn parse_measurement_flags(
     let mut input_validity = None;
     let mut aggregate_reduction = None;
     let mut aggregate_completion = None;
+    let mut window_requests = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -136,6 +144,22 @@ fn parse_measurement_flags(
                     }
                 });
             }
+            "--aggregate-window-requests" => {
+                if window_requests.is_some() {
+                    return Err("duplicate measurement flag: --aggregate-window-requests".into());
+                }
+                let requests: usize = value.parse().map_err(|_| {
+                    format!("aggregate-window-requests must be an integer, got {value}")
+                })?;
+                if !(2..=cuberel::datafusion::MAX_WINDOW_REQUESTS).contains(&requests) {
+                    return Err(format!(
+                        "aggregate-window-requests must be in 2..={}, got {requests}",
+                        cuberel::datafusion::MAX_WINDOW_REQUESTS
+                    )
+                    .into());
+                }
+                window_requests = Some(requests);
+            }
             "--profiling" => {
                 if profiling.is_some() {
                     return Err("duplicate measurement flag: --profiling".into());
@@ -162,5 +186,6 @@ fn parse_measurement_flags(
         input_validity.unwrap_or(InputValidityMode::Dense),
         aggregate_reduction.unwrap_or(AggregateReductionMode::Pairwise),
         aggregate_completion.unwrap_or(AggregateCompletionMode::PerBatch),
+        window_requests,
     ))
 }

@@ -54,3 +54,33 @@ physical/resource counters, all unfavorable observations and hashes. Run
 sequentially after validation; keep cohorts separate. CPU-win still requires
 both primary Off fixtures >=10% faster in every paired repeat and faster,
 disjoint process-p50 ranges. No crossover or gain is assumed in advance.
+
+## Extended window (explicit opt-in, 2026-12-06)
+
+`AdapterOptions::with_aggregate_window_requests(n)` (clamped to `2..=16`, default
+2; `sql_acceptance --aggregate-window-requests n`) lets one Windowed completion
+retain up to `n` original batches. With the default every count above is
+unchanged and no extra estimate runs. Beyond two requests the stream only polls
+its next child batch while the shared limits still have room for:
+
+- host bytes of one more request as large as the largest this stream admitted
+  (exact bytes added at admission: newly retained buffers plus workspace);
+- device bytes for every request of the grown window at the largest per-request
+  device estimate seen (before any window ran, the first held batch's host-only,
+  allocation-free estimate); and
+- one more request slot.
+
+The prediction only gates the next child poll. Every batch is still admitted
+before it is retained across another poll, all retained requests are counted
+simultaneously, caps are never enlarged, and nothing is held unadmitted. A later
+batch larger than predicted is rejected by admission exactly as an explicit
+window under tight caps is: no fallback, retry or consumed-input replay. The
+device permit is still never held while polling; one blocking worker still owns
+the window through checked completion or drain; uploads still precede launches
+and launches follow source order; earlier checked SQL errors keep precedence
+over later child/admission/preparation errors.
+
+Window size changes launch-to-sync batching, read API calls (one per window) and
+host/device peaks (bounded by the caps); input, launch, allocation counts and
+scalar descriptors per batch are unchanged. It is a separate explicit
+configuration: measurements must state it and compare against the same caps.

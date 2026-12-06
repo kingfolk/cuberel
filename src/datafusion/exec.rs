@@ -36,6 +36,7 @@ use crate::Executor;
 #[derive(Clone)]
 pub(crate) struct Engine {
     pub(crate) aggregate_completion: super::AggregateCompletionMode,
+    pub(crate) aggregate_window_requests: usize,
     pub(crate) batch_policy: Option<super::BatchPolicy>,
     pub(crate) profiling_mode: super::ProfilingMode,
     pub(crate) stage_graph_limit: usize,
@@ -52,6 +53,7 @@ impl Engine {
     pub(crate) fn with_resources(executor: Executor, resources: SharedResources) -> Self {
         Self {
             aggregate_completion: super::AggregateCompletionMode::PerBatch,
+            aggregate_window_requests: super::completion_mode::DEFAULT_WINDOW_REQUESTS,
             batch_policy: None,
             profiling_mode: super::ProfilingMode::Off,
             stage_graph_limit: 0,

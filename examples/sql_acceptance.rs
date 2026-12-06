@@ -283,6 +283,7 @@ async fn main() -> Result<()> {
     let aggregate_reduction_requested = flags.iter().any(|flag| flag == "--aggregate-reduction");
     let aggregate_completion_mode = limits::aggregate_completion_mode(flags)?;
     let aggregate_completion_requested = flags.iter().any(|flag| flag == "--aggregate-completion");
+    let aggregate_window_requests = limits::aggregate_window_requests(flags)?;
     let backend = &args[0];
     let path = &args[1];
     let workload = Workload::parse(&args[2])?;
@@ -303,6 +304,11 @@ async fn main() -> Result<()> {
     }
     if aggregate_completion_requested && (path != "sql" || backend == "datafusion") {
         return Err("aggregate-completion requires a SQL device backend".into());
+    }
+    if aggregate_window_requests.is_some()
+        && aggregate_completion_mode != AggregateCompletionMode::Windowed
+    {
+        return Err("aggregate-window-requests requires --aggregate-completion windowed".into());
     }
     if profiling_mode != ProfilingMode::Off && (path != "sql" || backend == "datafusion") {
         return Err("profiling requires a SQL device backend".into());
@@ -387,6 +393,7 @@ async fn main() -> Result<()> {
                     AdapterOptions::with_resources(e.clone(), resources.clone())
                         .with_profiling_mode(profiling_mode)
                         .with_aggregate_completion_mode(aggregate_completion_mode)
+                        .with_aggregate_window_requests(aggregate_window_requests.unwrap_or(2))
                 })
                 .unwrap_or_default();
             let start = Instant::now();

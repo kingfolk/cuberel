@@ -368,3 +368,32 @@ fn aggregate_completion_cli_modes_are_explicit_and_checked() {
         assert!(limits::aggregate_completion_mode(&args(&flags)).is_err());
     }
 }
+
+#[test]
+fn aggregate_window_requests_cli_is_bounded_and_checked() {
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(limits::aggregate_window_requests(&[]).unwrap(), None);
+    for requests in [2, 8, cuberel::datafusion::MAX_WINDOW_REQUESTS] {
+        let value = requests.to_string();
+        assert_eq!(
+            limits::aggregate_window_requests(&args(&["--aggregate-window-requests", &value]))
+                .unwrap(),
+            Some(requests)
+        );
+    }
+    let over = (cuberel::datafusion::MAX_WINDOW_REQUESTS + 1).to_string();
+    for flags in [
+        vec!["--aggregate-window-requests"],
+        vec!["--aggregate-window-requests", "1"],
+        vec!["--aggregate-window-requests", over.as_str()],
+        vec!["--aggregate-window-requests", "many"],
+        vec![
+            "--aggregate-window-requests",
+            "4",
+            "--aggregate-window-requests",
+            "8",
+        ],
+    ] {
+        assert!(limits::aggregate_window_requests(&args(&flags)).is_err());
+    }
+}
