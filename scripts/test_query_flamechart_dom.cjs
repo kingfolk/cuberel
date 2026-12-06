@@ -62,6 +62,7 @@ function checkNormal(path) {
   assert.match(document.getElementById("detail-duration").textContent,/80,000,000 ns/);
   assert.equal(document.getElementById("detail-request").textContent,"—");
   assert.equal(document.getElementById("detail-fragment").textContent,"prepare");
+  assert.notEqual(document.getElementById("help-summary").textContent,"—","selecting a span shows its help");
   const encode=document.querySelector('[data-span-id="5"]'),expand=document.querySelector('[data-span-id="6"]');
   encode.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
   assert.equal(document.getElementById("detail-function").textContent,"cuberel::encode::ValidityEncoder::encode");
@@ -105,16 +106,59 @@ function checkNormal(path) {
   assert.match(document.querySelector(".empty").textContent,/关闭了 trace/);
   assert.match(document.getElementById("notice").textContent,/不能从中推断/);
   assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
+  assert.equal(document.getElementById("help-summary").textContent,"—","empty sample clears span help");
   assert.equal(document.getElementById("detail-function").textContent,"—","off sample clears source details");
   assert.equal(document.getElementById("detail-operation").textContent,"—");
   assert.equal(document.getElementById("detail-source-location").textContent,"—");
   assert.equal(document.getElementById("detail-request").textContent,"—");
+  assert.equal(document.getElementById("help-summary").textContent,"—","off sample clears span help");
+  assert.equal(document.getElementById("help-includes").textContent,"—");
+  assert.equal(document.getElementById("help-meaning").textContent,"—");
   assert.equal(document.getElementById("fit").disabled,true);
   selector.value="empty"; selector.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
   assert.match(document.querySelector(".empty").textContent,/没有采集到 span/);
   assert.equal(document.getElementById("detail-name").textContent,"选择一个区间");
   assert.equal(document.getElementById("zoom-in").disabled,true);
   assert.match(document.querySelector(".legend").textContent,/不是 GPU 时间/);
+  dom.window.close();
+}
+
+function checkHelp(path) {
+  const {dom,document}=page(path);
+  const catalog=JSON.parse(document.getElementById("span-help").textContent);
+  const cases=[
+    [8,"profile_pipeline_submit_ns"],
+    [9,"profile_completion_sync_ns"],
+    [10,"profile_readback_api_ns"],
+  ];
+  const rendered=[];
+  for(const [id,name] of cases){
+    const bar=document.querySelector(`[data-span-id="${id}"]`);
+    assert.equal(bar.title.includes(catalog[name].summary),true,"tooltip may surface catalog summary");
+    bar.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+    const value={
+      summary:document.getElementById("help-summary").textContent,
+      includes:document.getElementById("help-includes").textContent,
+      meaning:document.getElementById("help-meaning").textContent,
+    };
+    assert.deepEqual(value,catalog[name],`${name} renders its own catalog entry`);
+    rendered.push(value);
+  }
+  for(const field of ["summary","includes","meaning"]){
+    assert.equal(new Set(rendered.map(entry=>entry[field])).size,3,`${field} explanations differ for all three phases`);
+  }
+  const unknown=document.querySelector('[data-span-id="11"]');
+  unknown.focus();
+  assert.equal(document.getElementById("help-summary").textContent,"尚无专门说明，请结合记录的函数和源码位置确认边界");
+  assert.match(document.getElementById("help-includes").textContent,/源码位置/);
+  assert.equal(document.getElementById("detail-function").textContent,"test::recorded_function","source function remains available for unknown spans");
+  assert.equal(document.getElementById("detail-name").textContent,"constructor","prototype names use the unknown-span fallback");
+  const mode=document.getElementById("track-mode");mode.value="threads";mode.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(document.getElementById("help-summary").textContent,"尚无专门说明，请结合记录的函数和源码位置确认边界","track switching preserves selected help");
+  const caveat=document.querySelector(".span-help").textContent;
+  assert.match(caveat,/不能相加/);
+  assert.match(caveat,/当前版本的打点边界/);
+  assert.match(caveat,/不是运行时额外测量/);
   dom.window.close();
 }
 
@@ -219,9 +263,9 @@ if(args[0]==="--real"){
   assert(args.length>1,"expected at least one real rendered timeline");
   for(const path of args.slice(1))checkReal(path);
 }else{
-  const [normal,partial,...realPaths]=args;
-  assert(normal && partial,"expected generated normal and partial HTML paths");
-  checkNormal(normal);checkSerialGrouping(normal);checkWarnings(partial);
+  const [normal,partial,help,...realPaths]=args;
+  assert(normal && partial && help,"expected generated normal, partial, and help HTML paths");
+  checkNormal(normal);checkSerialGrouping(normal);checkWarnings(partial);checkHelp(help);
   for(const path of realPaths)checkReal(path);
 }
 console.log("DOM query flamechart checks passed");
