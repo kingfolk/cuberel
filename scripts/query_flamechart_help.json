@@ -153,5 +153,200 @@
     "summary": "管理额外 Device profiling 窗口的主机开销。",
     "includes": "Device 模式下现有窗口开启、结束/解析或放弃操作，以及这些操作引入的边界同步。",
     "meaning": "这是诊断窗口管理的主机时间，不是窗口内部的 GPU 时间，更不是单个 kernel 的执行时间。Host/Off 模式不应凭空补造此区间。"
+  },
+  "client_layout": {
+    "summary": "计算输入内存布局",
+    "includes": "在运行时客户端计算句柄、字节范围和布局。",
+    "meaning": "这是主机布局计算，不是 GPU 分配或传输。"
+  },
+  "client_create_enqueue": {
+    "summary": "把输入创建/写入任务交给服务端",
+    "includes": "布局准备后，将已有输入字节和描述符放入服务端任务队列。",
+    "meaning": "可在服务端真正写入之前返回；关联 queue 和 server_create_task 可显示后续工作。"
+  },
+  "client_create_queue": {
+    "summary": "输入任务排队至服务端接手",
+    "includes": "从客户端发送前到服务端开始处理该任务。",
+    "meaning": "包含队列与调度交接，不是 CPU 忙碌时间，也不能全部叫 OS 调度延迟。"
+  },
+  "server_create_task": {
+    "summary": "服务端初始化并写入输入",
+    "includes": "为输入建立存储，然后执行现有 Metal 写入路径。",
+    "meaning": "服务端的实际主机区间，可能晚于输入创建 API 返回，不能硬塞进该 API 的时间子区间。"
+  },
+  "client_empty_enqueue": {
+    "summary": "提交逻辑缓冲区申请",
+    "includes": "把显式空缓冲区初始化请求交给服务端。",
+    "meaning": "这是提交的主机时间，不代表每次都新建物理 GPU 内存。"
+  },
+  "client_empty_queue": {
+    "summary": "缓冲区申请排队",
+    "includes": "等待服务端接手逻辑内存初始化。",
+    "meaning": "被动等待区间；与服务端处理通过关联 ID 连接。"
+  },
+  "server_empty_task": {
+    "summary": "服务端处理缓冲区初始化",
+    "includes": "解析并初始化显式请求的存储，可能使用内存池。",
+    "meaning": "用 metal_storage_alloc 可区分是否发生了实际新存储分配；不把逻辑申请数当物理分配数。"
+  },
+  "client_launch_enqueue": {
+    "summary": "将一个计算提交任务入队",
+    "includes": "在普通非逐 kernel profiling 路径发送该次 launch。",
+    "meaning": "这里只观察原有提交，不添加额外的 GPU profiling 窗口或同步。"
+  },
+  "client_launch_queue": {
+    "summary": "计算提交在服务端队列中等待",
+    "includes": "从客户端发送到对应服务端 launch 任务开始。",
+    "meaning": "可以与前面的写入、编译或其他服务端任务重叠；不是 GPU 执行时间。"
+  },
+  "server_launch_task": {
+    "summary": "服务端接手一次计算提交",
+    "includes": "执行原有 server.launch 调用和其提交记录。",
+    "meaning": "与实际 metal_launch 事件及命令缓冲区关联，不能凭客户端调用顺序伪造 GPU 起止。"
+  },
+  "metal_launch": {
+    "summary": "Metal 准备并编码一次 dispatch",
+    "includes": "加载计算程序，设置资源与参数，把实际 dispatch 编码到命令缓冲区；必要时触发原有 flush。",
+    "meaning": "这是服务端主机区间，不是 GPU kernel 时间。计算程序标识来自真实 kernel name/id；其 dispatch 会关联到承载它的命令缓冲区。"
+  },
+  "metal_kernel_load": {
+    "summary": "获得可用的 Metal 计算 pipeline",
+    "includes": "检查已加载缓存，必要时通过已有的存储/编译路径加载。",
+    "meaning": "查看缓存命中、lowering 和驱动构建事件区分走过的路径，不把这个父区间全部称作编译。"
+  },
+  "kernel_loaded_cache_hit": {
+    "summary": "确认命中已加载的 kernel 缓存",
+    "includes": "缓存查找成功后克隆并返回已加载结果。",
+    "meaning": "这是命中路径的观测标记，只覆盖返回路径；完整查找时间仍在 metal_kernel_load 内。"
+  },
+  "kernel_load_missing_or_queued": {
+    "summary": "进入需要加载或处理编译队列的路径",
+    "includes": "未走已加载缓存直接返回路径，处理存储、编译队列和加载。",
+    "meaning": "不必然代表重新编译 shader：持久化存储也可能提供已有产物。"
+  },
+  "metal_lower_to_msl": {
+    "summary": "将计算程序降低为 MSL",
+    "includes": "执行原有 kernel lowering、MSL 生成及相关验证/日志路径。",
+    "meaning": "这是编译主机区间，不是 GPU 执行；编译线程通过关联上下文连接，不伪装同步时间子节点。"
+  },
+  "metal_driver_pipeline_build": {
+    "summary": "构建 Metal 库与计算 pipeline",
+    "includes": "由原有构建入口创建库、函数和 pipeline state。",
+    "meaning": "是主机调用驱动的经过时间；其库编译和 pipeline state 子区间不能与父区间相加。"
+  },
+  "metal_driver_library_compile": {
+    "summary": "调用 Metal 创建/编译程序库",
+    "includes": "对原有 newLibraryWithSource 调用计时。",
+    "meaning": "不包含完整主机 lowering，也不是执行查询数据的 GPU 时间。"
+  },
+  "metal_driver_pipeline_state": {
+    "summary": "调用 Metal 创建计算 pipeline state",
+    "includes": "对原有 newComputePipelineState 调用计时。",
+    "meaning": "是该驱动 API 的主机延迟，不表示 shader 已运行。"
+  },
+  "client_sync_dispatch": {
+    "summary": "把完成检查交给服务端并取得等待对象",
+    "includes": "包含完成检查请求的入队、服务端接手与返回 future 的过程。",
+    "meaning": "其中 queue 是嵌套等待，不能与整个 dispatch 相加；下一段 client_sync_await 单独观察 future 等待。"
+  },
+  "client_sync_queue": {
+    "summary": "完成检查请求在服务端队列中等待",
+    "includes": "记录从发出同步请求到服务端接手的真实间隔。",
+    "meaning": "可与输入写入、拷贝或提交重叠；同一 host 时钟可以量化这种重叠，但不是唯一根因证明。"
+  },
+  "metal_sync": {
+    "summary": "服务端处理完成检查",
+    "includes": "检查缓冲区状态，执行原有 flush 并建立等待 fence。",
+    "meaning": "这是服务端建立等待对象的时间；future 真正等待在客户端等待区间内。"
+  },
+  "client_sync_await": {
+    "summary": "等待服务端返回的完成 future",
+    "includes": "从 future 被轮询到完成或丢弃的被动区间。",
+    "meaning": "没有额外 GPU 等待；它不是纯 GPU 时间，也不是 CPU on-core 时间。未采集 OS 调度，不能把唤醒延迟单独归因。"
+  },
+  "client_read_dispatch": {
+    "summary": "提交读取请求并取得返回 future",
+    "includes": "服务端读取请求的派发、排队与同步处理过程。",
+    "meaning": "Metal 的读取等待与拷贝可能已在返回 future 之前发生；查看 server_read 与 client_read_await 区分边界。"
+  },
+  "client_read_queue": {
+    "summary": "读取请求等待服务端接手",
+    "includes": "读取任务从发送前到服务端开始处理。",
+    "meaning": "这是队列交接间隔，不是读取字节的纯拷贝时间。"
+  },
+  "server_read": {
+    "summary": "服务端处理读取调用",
+    "includes": "执行原有 read，包括 Metal 既有同步、结果内存读取和返回对象构造。",
+    "meaning": "父区间含等待和主机工作；metal_read_copy 才是单独观测的实际读取拷贝边界。"
+  },
+  "client_read_await": {
+    "summary": "等待读取 future 返回数据",
+    "includes": "从 future 首次轮询到就绪或丢弃。",
+    "meaning": "Metal 上可能很短，因为服务端已同步读完；这并不意味着整个读取 API 没有成本。"
+  },
+  "metal_read_copy": {
+    "summary": "从 Metal 共享存储读取结果字节",
+    "includes": "围绕现有 read_pitched 内存读取/拷贝计时，并记录逻辑字节数。",
+    "meaning": "是可定位的 CPU 内存拷贝边界，不是 PCIe 传输。该主机区间仍可能受 OS 调度影响。"
+  },
+  "metal_read_pack": {
+    "summary": "把读出的 Vec 包装成运行时 Bytes",
+    "includes": "执行现有 Bytes 构造，按实现可能包含对齐调整和拷贝。",
+    "meaning": "与 read_pitched 拷贝是不同边界；不能仅凭方法名声称零拷贝。"
+  },
+  "metal_initialize": {
+    "summary": "为逻辑缓冲区解析和初始化存储",
+    "includes": "服务端查找/分配内存池存储并进行原有初始化。",
+    "meaning": "可能复用已有存储；物理新分配另有 metal_storage_alloc。"
+  },
+  "metal_storage_alloc": {
+    "summary": "实际创建新的 Metal 存储",
+    "includes": "对原有 MetalStorage 新建存储路径计时。",
+    "meaning": "与每次 client.empty 的逻辑申请不同，warm 查询可能完全不出现。"
+  },
+  "metal_write": {
+    "summary": "向 Metal 共享存储写入输入",
+    "includes": "执行已有的 flush、访问保护等待和按描述符写入。",
+    "meaning": "父区间包括等待和拷贝，不是纯输入写入带宽。"
+  },
+  "metal_write_flush": {
+    "summary": "写入前提交已有命令",
+    "includes": "执行原有输入写入前 flush。",
+    "meaning": "这是现有正确性协议的一部分；没有为测量增加命令缓冲区。"
+  },
+  "metal_write_wait": {
+    "summary": "等待输入存储可以安全改写",
+    "includes": "等待已有的写入前 fence/event。",
+    "meaning": "包含下层 metal_event_wait 的同一次等待，不要重复相加。"
+  },
+  "metal_write_copy": {
+    "summary": "把输入字节写入共享 Metal 存储",
+    "includes": "围绕现有 write_pitched 写入/拷贝计时并记录字节数。",
+    "meaning": "确定了内存写入的代码边界；仍是 host wall，不能当纯硬件内存吞吐时间。"
+  },
+  "metal_event_wait": {
+    "summary": "等待已有 Metal 共享事件",
+    "includes": "进入原有 wait_sync 路径，含事件就绪及后端状态检查。",
+    "meaning": "可能服务于读、写或完成检查，应按关联请求与上层事件判断用途。不是额外加入的同步。"
+  },
+  "metal_flush": {
+    "summary": "执行已有命令缓冲区 flush",
+    "includes": "结束编码、安装已有完成回调、提交计算或 signal-only 命令，执行现有背压。",
+    "meaning": "可能含主机等待；原生 GPU 端点另在独立时钟的命令缓冲区视图显示。"
+  },
+  "metal_flush_work": {
+    "summary": "一次带计算 dispatch 的 flush",
+    "includes": "与 metal_flush 同时记录的工作缓冲区分类。",
+    "meaning": "分类区间与父 flush 重叠，不是另一份可加成本。"
+  },
+  "metal_flush_signal": {
+    "summary": "一次 signal-only flush",
+    "includes": "与 metal_flush 同时记录的仅信号缓冲区分类。",
+    "meaning": "即使没有计算 dispatch，也可能参与正确性事件协议；分类不等于可删除。"
+  },
+  "gpu_command_buffer": {
+    "summary": "观察实际命令缓冲区执行墙钟",
+    "includes": "来自已有 Metal 完成回调读取的真实 GPUStartTime/GPUEndTime。",
+    "meaning": "这是 command buffer 粒度，不是逐 kernel shader busy time。时钟未与 host 校准，不能跨域相减或推断 host/GPU 精确重叠。"
   }
 }
