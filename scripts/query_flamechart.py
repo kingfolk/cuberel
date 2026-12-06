@@ -124,7 +124,21 @@ def validate_timeline(data):
         open_count = 0
         for span_index, raw_span in enumerate(spans):
             sw = f"{where}.trace.spans[{span_index}]"
-            span = _obj(raw_span, ("id", "parent_id", "name", "start_ns", "end_ns", "thread", "partition", "request_id", "fragment"), sw)
+            span_keys = ("id", "parent_id", "name", "start_ns", "end_ns", "thread", "partition", "request_id", "fragment")
+            if isinstance(raw_span, dict) and "source" in raw_span:
+                span = _obj(raw_span, (*span_keys, "source"), sw)
+                source = span["source"]
+                if source is not None:
+                    source_where = f"{sw}.source"
+                    _obj(source, ("function", "file", "line", "operation"), source_where)
+                    _str(source["function"], f"{source_where}.function")
+                    _str(source["file"], f"{source_where}.file")
+                    if _uint(source["line"], f"{source_where}.line") == 0:
+                        raise ValueError(f"{source_where}.line must be a positive safe integer")
+                    if source["operation"] is not None:
+                        _str(source["operation"], f"{source_where}.operation")
+            else:
+                span = _obj(raw_span, span_keys, sw)
             if _uint(span["id"], f"{sw}.id") != span_index:
                 raise ValueError(f"{sw}.id must equal its zero-based index")
             parent = span["parent_id"]

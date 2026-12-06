@@ -39,9 +39,13 @@ Open the HTML directly; it contains all data/style/script and makes no network
 requests. No browser extension, server, package or CDN is required. Expand/collapse
 with click, Enter or Space. Fit, zoom, horizontal scrolling and arrow keys expose
 short stages; hover/focus shows exact endpoints, duration, request, partition,
-fragment and thread. First/warm and On/Off samples remain selectable. Async
-logical intervals and actual synchronous thread tracks share one clock but retain
-separate lanes, including overlapping siblings. Zero/open scopes use markers;
+fragment and display role (or the original thread in thread mode). First/warm
+and On/Off samples remain selectable. The default view groups query flow, request
+execution and other host processing
+without splitting serial work merely because the thread pool chose another
+worker. The original-thread view remains selectable. Both views share one clock
+and retain separate lanes for overlapping intervals, including overlapping
+siblings. Zero/open scopes use markers;
 unobserved ends are never extended to query completion.
 
 `cpu` selects the actual CubeCL CPU backend; Metal never falls back to CPU. CLI:
@@ -176,3 +180,45 @@ The actual selected Metal warm query is 5.609 ms (248 spans); across three paire
 process p50s, enabling capture adds a median 8.85% (range 5.76–10.08%). This is
 observable diagnostic perturbation, not exact uninstrumented phase cost. Native
 CPU/Metal results, work counters and drain checks pass.
+
+## Source function inspector
+
+New captures optionally store `source: { function, file, line, operation }` on
+each span. The right inspector displays the recorded enclosing Rust function,
+its instrumentation file/line and an optional main call covered by the scope.
+These are source identities, not sampled stacks or separate function timers.
+For example, aggregate `完成同步与导出（host）` is a scope inside
+`cuberel::datafusion::global::GlobalPlan::run`, primarily calling
+`cuberel::DevicePipeline::materialize`; the projection scope instead calls
+`DevicePipeline::materialize_arrow`. Identical phase labels do not select a
+guessed function. File/line refers to the captured build's source revision.
+
+The `trace_source!()` macro obtains the enclosing function identity from the
+compiler and file/line from the call site. Existing low-level profiling hooks
+record their own sites, preserving names through closures and worker boundaries.
+Explicit callers can use
+`context.span_with_source("phase", cuberel::trace_source!())`. Static references
+are retained during capture; source text serialization occurs during export.
+Source strings are bounded to 1024 characters. No symbolizer, stack walk or
+additional device operation is introduced.
+
+The updated v1 reader still accepts old traces without source fields and labels
+them as unrecorded. Null means unavailable. Use the updated viewer for new
+source-bearing captures; older strict viewers reject the added optional field.
+The execution graph snapshot format remains unchanged. All source strings render
+as text, including caller-supplied names.
+
+## Display tracks without thread-pool noise
+
+The default **执行角色（合并线程）** view groups `async` spans as 查询流程,
+synchronous spans carrying a request ID as 请求执行（主机）, and remaining
+synchronous spans as 主机处理. These are presentation groups derived from the
+existing metadata, not additional runtime observations or proof of one CPU core.
+Successive intervals at the same depth share a lane despite different ThreadIds;
+overlapping intervals still occupy separate lanes. No timestamps, span IDs,
+lineage, durations or raw input are changed.
+
+Choose **原始线程** to restore physical thread grouping and original ThreadIds in
+the inspector/tooltips. Switching views preserves folding, selected source
+details and zoom/scroll state. Default labels/tooltips avoid raw thread numbers,
+while request/partition/fragment and source-function details remain available.

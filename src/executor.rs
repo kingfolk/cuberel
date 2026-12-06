@@ -481,7 +481,7 @@ impl SubmittedExpression {
         counters: &ExecutionCounters,
     ) -> Result<(), ExecutionError> {
         if self.rows != 0 {
-            let _profile = crate::profiling::span(crate::profiling::Metric::CompletionSyncNs);
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::CompletionSyncNs);
             cubecl::future::block_on(client.sync_buffers(self.retained.iter()))
                 .map_err(ExecutionError::Backend)?;
         }
@@ -570,7 +570,7 @@ pub(crate) fn read_plane(
     expected: usize,
 ) -> Result<Bytes, ExecutionError> {
     let bytes = {
-        let _profile = crate::profiling::span(crate::profiling::Metric::ReadbackApiNs);
+        let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
         client.read_one(handle).map_err(ExecutionError::Backend)?
     };
     if bytes.len() != expected {

@@ -78,10 +78,10 @@ impl ExecutionCounters {
         self.read_buffers
             .fetch_add(expected as u64, Ordering::Relaxed);
         let data = {
-            let _profile = crate::profiling::span(crate::profiling::Metric::ReadbackApiNs);
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
             client.read(handles).map_err(ExecutionError::Backend)?
         };
-        let _decode = crate::profiling::span(crate::profiling::Metric::ScalarDecodeNs);
+        let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
         if data.len() != expected {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "unexpected scalar readback plane count",
@@ -349,7 +349,7 @@ impl Executor {
         self.counters
             .allocation_bytes
             .fetch_add(bytes as u64, Ordering::Relaxed);
-        let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeAllocateNs);
+        let _profile = crate::profiling::scope!(crate::profiling::Metric::RuntimeAllocateNs);
         self.client.empty(bytes)
     }
     // The input plane is already owned and aligned before entering the queued
@@ -361,7 +361,7 @@ impl Executor {
             .allocation_bytes
             .fetch_add(length as u64, Ordering::Relaxed);
         let handle = {
-            let _profile = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::RuntimeUploadNs);
             self.client.create(bytes)
         };
         self.counters.uploads.fetch_add(1, Ordering::Relaxed);
@@ -412,7 +412,8 @@ impl Executor {
                 (None, None)
             } else {
                 let bytes = {
-                    let _profile = crate::profiling::span(crate::profiling::Metric::ValueEncodeNs);
+                    let _profile =
+                        crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
                     let bytes = data.to_bytes();
                     crate::profiling::add(
                         crate::profiling::Metric::ValueEncodeBytes,
@@ -423,7 +424,7 @@ impl Executor {
                 let values = self.upload_owned_bytes(bytes);
                 let flags = {
                     let _profile =
-                        crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
+                        crate::profiling::scope!(crate::profiling::Metric::ValidityEncodeNs);
                     let flags = crate::input_bytes::validity(validity, batch.row_count());
                     crate::profiling::add(
                         crate::profiling::Metric::ValidityEncodeBytes,
@@ -472,7 +473,7 @@ impl Executor {
         for (name, data) in batch.columns() {
             let validity = data.validity();
             let values = {
-                let _span = crate::profiling::span(crate::profiling::Metric::ValueEncodeNs);
+                let _span = crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
                 let bytes = data.to_bytes();
                 crate::profiling::add(
                     crate::profiling::Metric::ValueEncodeBytes,
@@ -481,7 +482,7 @@ impl Executor {
                 bytes
             };
             let flags = {
-                let _span = crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
+                let _span = crate::profiling::scope!(crate::profiling::Metric::ValidityEncodeNs);
                 let bytes = crate::input_bytes::validity(validity, batch.row_count());
                 crate::profiling::add(
                     crate::profiling::Metric::ValidityEncodeBytes,
@@ -515,7 +516,7 @@ impl Executor {
             .allocation_bytes
             .fetch_add(backing_bytes, Ordering::Relaxed);
         let layouts = {
-            let _span = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
+            let _span = crate::profiling::scope!(crate::profiling::Metric::RuntimeUploadNs);
             self.client.create_tensors(descriptors)
         };
         assert_eq!(
@@ -565,7 +566,7 @@ impl Executor {
             let kind = self.input_kind(batch, name, data);
             if batch.row_count() != 0 {
                 let values = {
-                    let _span = crate::profiling::span(crate::profiling::Metric::ValueEncodeNs);
+                    let _span = crate::profiling::scope!(crate::profiling::Metric::ValueEncodeNs);
                     let bytes = data.to_bytes();
                     crate::profiling::add(
                         crate::profiling::Metric::ValueEncodeBytes,
@@ -574,7 +575,7 @@ impl Executor {
                     bytes
                 };
                 planes.push(values);
-                let _span = crate::profiling::span(crate::profiling::Metric::ValidityEncodeNs);
+                let _span = crate::profiling::scope!(crate::profiling::Metric::ValidityEncodeNs);
                 if let Some(bytes) = validity.encode(batch.row_count(), kind) {
                     crate::profiling::add(
                         crate::profiling::Metric::ValidityEncodeBytes,
@@ -606,7 +607,7 @@ impl Executor {
                 .allocation_bytes
                 .fetch_add(backing_bytes, Ordering::Relaxed);
             let layouts = {
-                let _span = crate::profiling::span(crate::profiling::Metric::RuntimeUploadNs);
+                let _span = crate::profiling::scope!(crate::profiling::Metric::RuntimeUploadNs);
                 self.client.create_tensors(
                     planes
                         .into_iter()
