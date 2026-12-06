@@ -1,10 +1,12 @@
 # P1: bounded Metal integer-aggregate performance closure
 
 Status: F1–F6 merged. **F7 CPU gate met on 2026-12-06** for the frozen R1a +
-parallel-encoding candidate `455798b` (PR #78, not yet merged); see the
-[F7 acceptance report](benchmarks/sql-f7-acceptance.md). Merged product baseline is
-merged main `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c`; latest matched results
-are in the [F6 final confirmation](benchmarks/sql-f6-integration.md).
+parallel-encoding candidate `455798b`; see the
+[F7 acceptance report](benchmarks/sql-f7-acceptance.md). Merged in #78/#79 (main `c0e2d3a`,
+which also raises the parallel-encode threshold); a small 1M CPU confirmation on merged
+main still meets both gate checks. Current product baseline is merged main
+`c0e2d3a`; the pre-F7 F6 baseline `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c` is
+described in the [F6 final confirmation](benchmarks/sql-f6-integration.md).
 The [consolidated diagnosis and next-stage plan](metal-performance-next-stage.md)
 starts with current Windowed attribution (R0), then evidence-gated runtime/input,
 reduction and bounded-pipeline candidates (R1–R4). These are plans, not delivered

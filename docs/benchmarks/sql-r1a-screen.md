@@ -76,6 +76,19 @@ Metal 的首次查询（新进程、包含 kernel 编译）比 CPU 慢约 100 ms
 - 所有比较的 launch、读回、allocation 次数和 host peak 均与父版本一致。修正版源码通过了 fmt、严格 Clippy 和 260 个 release 测试（0 失败）。
   证据：[sql-penc-threshold-2026-12-06](sql-penc-threshold-2026-12-06/)（summary、binaries.json、evidence.tar.gz、SHA256SUMS）。
 
+### 合并后 1M 确认（main `c0e2d3a`）
+
+问题（采样前声明）：#78、#79 与 #77 合并后，1M / 256K 是否仍满足两项门槛检查？
+#77 不改动 `src`、`examples` 和 `Cargo.*`；合并后 main 的产品树与阈值修正版完全相同，因此复用其二进制 `fdc97892…` 及其检查结果。
+预算：CPU 与 Metal 各 3 个进程 × (first + 10 warm)，共 6 个进程 / 66 个样本。开始时 1 分钟负载约 6.6，高于筛选惯例的 5；照实保留，没有重跑。
+
+| 场景 | CPU p50（进程 0 / 1 / 2） | Metal p50（进程 0 / 1 / 2） | Metal / CPU | CPU 首次查询 | Metal 首次查询 |
+|---|---|---|---|---:|---:|
+| 1M / 256K | 3.611 / 3.731 / 3.567 | 3.082 / 2.965 / 3.127 | 0.853 / 0.794 / 0.877 | 4.9–16.0 ms | 116.9–230.2 ms |
+
+每一对都 ≤ 0.90，Metal 进程 p50 区间与 CPU 不重叠且更快，两项检查都满足。这只是小样本确认，不替代 F7。
+证据：`sql-penc-threshold-2026-12-06/main-c0e2d3a-cpu-gap-primary.summary.json` 与 `main-confirmation-evidence.tar.gz`。
+
 ## 协议
 
 - 每个比较：3 个新进程 × (first + 10 warm)，父与候选按进程交替先后（P、C、C、P、P、C），只跑 Off，profiling 全关。

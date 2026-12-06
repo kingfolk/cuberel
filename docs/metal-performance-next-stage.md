@@ -2,7 +2,7 @@
 
 2026-12-06。状态：R0 归因、R1a 与并行输入编码已完成（PR #78），F7 已按原协议验收通过（见 [F7 报告](benchmarks/sql-f7-acceptance.md)）。
 产品基线：已合并 F6 的 `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c`。
-承接 [P1 契约](metal-performance-milestone.md)，F1–F6 已交付；F7 CPU 门槛于 2026-12-06 在冻结候选 `455798b` 上通过，尚待 PR #78 合并。
+承接 [P1 契约](metal-performance-milestone.md)，F1–F6 已交付；F7 CPU 门槛于 2026-12-06 在冻结候选 `455798b` 上通过，已经 #78 / #79 合入 main `c0e2d3a`，合并后的 1M 小样本确认仍满足两项门槛检查。
 本文用 R0–R4 标记后续工作包，不重编号 F7，也不改变 M5/M6 关系能力范围。
 
 ## 1. 目前能够下的结论
