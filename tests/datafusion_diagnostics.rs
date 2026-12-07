@@ -446,6 +446,29 @@ mod runtime {
                 .await
                 .unwrap()
         );
+
+        // The throughput preset applies the same placement and still produces
+        // DataFusion's results for both workloads.
+        let preset = AdapterOptions::throughput(executor.clone());
+        let rewritten = rewrite(plan(rows).await, preset.clone()).unwrap();
+        assert!(!contains::<CubeExec>(&rewritten));
+        assert_eq!(
+            collect(rewritten, ctx.task_ctx()).await.unwrap(),
+            collect(plan(rows).await, ctx.task_ctx()).await.unwrap()
+        );
+        let rewritten = rewrite(plan(aggregate).await, preset).unwrap();
+        assert!(contains::<CubeAggregateExec>(&rewritten));
+        let before = executor.stats();
+        assert_eq!(
+            collect(rewritten, ctx.task_ctx()).await.unwrap(),
+            collect(plan(aggregate).await, ctx.task_ctx())
+                .await
+                .unwrap()
+        );
+        assert!(
+            executor.stats().kernel_launches > before.kernel_launches,
+            "device work"
+        );
     }
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]

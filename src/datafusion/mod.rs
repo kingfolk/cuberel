@@ -64,6 +64,47 @@ impl AdapterOptions {
         Self::with_resources(executor, SharedResources::default())
     }
 
+    /// Throughput preset: the configuration the CPU-win acceptance and later
+    /// screens measured, in one explicit call. Equivalent to
+    /// [`Self::throughput_with_resources`] with default shared limits.
+    pub fn throughput(executor: crate::Executor) -> Self {
+        Self::throughput_with_resources(executor, SharedResources::default())
+    }
+
+    /// Throughput preset sharing `resources` with other adapters:
+    ///
+    /// - MultiRow aggregate reduction, Compact input validity and Batched
+    ///   aggregate readback on `executor`;
+    /// - Batched input upload on the native CPU and Metal runtimes, where it was
+    ///   verified; other runtimes keep the executor's upload mode;
+    /// - Windowed aggregate completion with up to [`MAX_WINDOW_REQUESTS`]
+    ///   requests per window (growth stays within the shared limits and their
+    ///   fair reserve);
+    /// - filter/projection fragments kept on CPU
+    ///   ([`Self::with_row_fragment_placement`]).
+    ///
+    /// Crate and adapter defaults are unchanged. Later builder calls override
+    /// individual settings.
+    pub fn throughput_with_resources(
+        executor: crate::Executor,
+        resources: SharedResources,
+    ) -> Self {
+        let upload = if matches!(executor.client.name(), "cpu" | "metal") {
+            crate::InputUploadMode::Batched
+        } else {
+            executor.input_upload_mode()
+        };
+        let executor = executor
+            .with_aggregate_reduction_mode(crate::AggregateReductionMode::MultiRow)
+            .with_input_validity_mode(crate::InputValidityMode::Compact)
+            .with_aggregate_readback_mode(crate::AggregateReadbackMode::Batched)
+            .with_input_upload_mode(upload);
+        Self::with_resources(executor, resources)
+            .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
+            .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
+            .with_row_fragment_placement(Placement::Cpu)
+    }
+
     /// Share one admission gate and logical byte limits with other adapters.
     pub fn with_resources(executor: crate::Executor, resources: SharedResources) -> Self {
         Self {
@@ -210,5 +251,46 @@ impl PhysicalOptimizerRule for CubeRule {
 
     fn schema_check(&self) -> bool {
         true
+    }
+}
+
+#[cfg(all(test, any(feature = "cpu", feature = "metal")))]
+mod preset_tests {
+    use super::{AdapterOptions, AggregateCompletionMode, MAX_WINDOW_REQUESTS, Placement};
+    use crate::{
+        AggregateReadbackMode, AggregateReductionMode, Executor, InputUploadMode, InputValidityMode,
+    };
+
+    fn check(executor: Executor) {
+        let options = AdapterOptions::throughput(executor);
+        assert!(options.enabled);
+        let engine = options.engine.as_ref().expect("engine");
+        let e = &engine.executor;
+        assert_eq!(
+            e.aggregate_reduction_mode(),
+            AggregateReductionMode::MultiRow
+        );
+        assert_eq!(e.input_validity_mode(), InputValidityMode::Compact);
+        assert_eq!(e.aggregate_readback_mode(), AggregateReadbackMode::Batched);
+        assert_eq!(e.input_upload_mode(), InputUploadMode::Batched);
+        assert_eq!(
+            engine.aggregate_completion,
+            AggregateCompletionMode::Windowed
+        );
+        assert_eq!(engine.aggregate_window_requests, MAX_WINDOW_REQUESTS);
+        assert_eq!(engine.row_fragments, Placement::Cpu);
+        // Later builder calls still override one setting.
+        let options = options.with_row_fragment_placement(Placement::Device);
+        assert_eq!(options.engine.unwrap().row_fragments, Placement::Device);
+    }
+    #[cfg(feature = "cpu")]
+    #[test]
+    fn cpu_throughput_preset_sets_verified_modes() {
+        check(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap());
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[test]
+    fn metal_throughput_preset_sets_verified_modes() {
+        check(Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap());
     }
 }

@@ -130,6 +130,12 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **合并后对比与 G 阶段（2026-12-07，[报告](benchmarks/sql-main-cpu.md)）**：main `c45c931` 在窗口 16 下与同一二进制的 CPU 对比：8M 0.406x，1M / 256K 0.608x，1M / 64K 0.768x，无 NULL 0.979x，projection 1.99x。projection 在 64K、1M、8M 下都慢约 1.7–2 倍。下一阶段 G 的目标是让已验证的快路径能被实际查询放心采用：G1 公平的窗口增长，G2 行输出 fragment 留在 CPU，G3 吞吐预设。
 
+**G 阶段结果（2026-12-07）**：
+
+- [G1](benchmarks/sql-fair-window.md)：窗口增长时为其他流留出余量，默认请求槽改为 18，单流计数不变。
+- [G2](sql-diagnostics.md#row-output-fragments-2026-12-07)：行输出 fragment 可以选择留在 CPU。
+- [G3](benchmarks/sql-throughput-preset.md)：`AdapterOptions::throughput` 预设。与同一二进制的 CPU 对比：8M 0.404x，1M / 256K 0.604x，1M / 64K 0.712x，无 NULL 0.955x（都是区间不重叠的更快），projection 1.345x（不再有设备工作，剩下的是 adapter 规划开销约 0.12 ms，以及 Metal 进程里 CPU 执行慢约 0.07 ms）。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题

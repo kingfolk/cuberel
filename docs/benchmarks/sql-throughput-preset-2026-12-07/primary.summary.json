@@ -1,0 +1,95 @@
+{
+  "variants": {
+    "parent": {
+      "per_process": {
+        "0": {
+          "first_ms": 5.420999,
+          "warm_p50_ms": 3.377292,
+          "warm_p95_ms": 3.563166,
+          "warm_samples": 10
+        },
+        "1": {
+          "first_ms": 4.9345,
+          "warm_p50_ms": 3.374584,
+          "warm_p95_ms": 3.517292,
+          "warm_samples": 10
+        },
+        "2": {
+          "first_ms": 4.972999,
+          "warm_p50_ms": 3.373166,
+          "warm_p95_ms": 3.57,
+          "warm_samples": 10
+        }
+      },
+      "median_of_p50_ms": 3.374584,
+      "counter_values": {
+        "launches": [
+          "0"
+        ],
+        "readback_calls": [
+          "0"
+        ],
+        "allocation_calls": [
+          "0"
+        ],
+        "peak_host_bytes": [
+          "0"
+        ]
+      }
+    },
+    "candidate": {
+      "per_process": {
+        "0": {
+          "first_ms": 86.953875,
+          "warm_p50_ms": 2.044875,
+          "warm_p95_ms": 3.147124,
+          "warm_samples": 10
+        },
+        "1": {
+          "first_ms": 81.942084,
+          "warm_p50_ms": 2.013208,
+          "warm_p95_ms": 2.930209,
+          "warm_samples": 10
+        },
+        "2": {
+          "first_ms": 81.841417,
+          "warm_p50_ms": 2.03725,
+          "warm_p95_ms": 2.981833,
+          "warm_samples": 10
+        }
+      },
+      "median_of_p50_ms": 2.03725,
+      "counter_values": {
+        "launches": [
+          "8"
+        ],
+        "readback_calls": [
+          "1"
+        ],
+        "allocation_calls": [
+          "8"
+        ],
+        "peak_host_bytes": [
+          "33877784"
+        ]
+      }
+    }
+  },
+  "paired_p50_change": {
+    "0": -0.3945222977462416,
+    "1": -0.4034203919653504,
+    "2": -0.3960421752146204
+  },
+  "median_paired_p50_change": -0.3960421752146204,
+  "complete": true,
+  "parent_backend": "cpu",
+  "cpu_gate": {
+    "paired_ratios": {
+      "0": 0.6054777022537584,
+      "1": 0.5965796080346496,
+      "2": 0.6039578247853796
+    },
+    "every_pair_at_most_0_90": true,
+    "disjoint_faster_ranges": true
+  }
+}

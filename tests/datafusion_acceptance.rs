@@ -416,3 +416,16 @@ fn row_fragments_cli_is_checked() {
         assert!(limits::row_fragment_placement(&args(&flags)).is_err());
     }
 }
+#[test]
+fn preset_cli_is_checked() {
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(!limits::throughput_preset(&[]).unwrap());
+    assert!(limits::throughput_preset(&args(&["--preset", "throughput"])).unwrap());
+    for flags in [
+        vec!["--preset"],
+        vec!["--preset", "fast"],
+        vec!["--preset", "throughput", "--preset", "throughput"],
+    ] {
+        assert!(limits::throughput_preset(&args(&flags)).is_err());
+    }
+}

@@ -271,7 +271,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--preset throughput]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
@@ -285,6 +285,17 @@ async fn main() -> Result<()> {
     let aggregate_completion_requested = flags.iter().any(|flag| flag == "--aggregate-completion");
     let aggregate_window_requests = limits::aggregate_window_requests(flags)?;
     let row_fragments = limits::row_fragment_placement(flags)?;
+    let preset = limits::throughput_preset(flags)?;
+    if preset
+        && (input_upload_requested
+            || input_validity_requested
+            || aggregate_reduction_requested
+            || aggregate_completion_requested
+            || aggregate_window_requests.is_some()
+            || row_fragments.is_some())
+    {
+        return Err("--preset throughput sets every mode; omit the individual mode flags".into());
+    }
     let backend = &args[0];
     let path = &args[1];
     let workload = Workload::parse(&args[2])?;
@@ -311,6 +322,37 @@ async fn main() -> Result<()> {
     {
         return Err("aggregate-window-requests requires --aggregate-completion windowed".into());
     }
+    if preset && (path != "sql" || backend == "datafusion") {
+        return Err("preset requires a SQL device backend".into());
+    }
+    // The preset's settings, applied through AdapterOptions::throughput below
+    // and mirrored here for the executor and the reported CSV fields.
+    let (
+        input_upload_mode,
+        input_validity_mode,
+        aggregate_reduction_mode,
+        aggregate_completion_mode,
+        aggregate_window_requests,
+        row_fragments,
+    ) = if preset {
+        (
+            InputUploadMode::Batched,
+            InputValidityMode::Compact,
+            AggregateReductionMode::MultiRow,
+            AggregateCompletionMode::Windowed,
+            Some(cuberel::datafusion::MAX_WINDOW_REQUESTS),
+            Some(Placement::Cpu),
+        )
+    } else {
+        (
+            input_upload_mode,
+            input_validity_mode,
+            aggregate_reduction_mode,
+            aggregate_completion_mode,
+            aggregate_window_requests,
+            row_fragments,
+        )
+    };
     if row_fragments.is_some() && (path != "sql" || backend == "datafusion") {
         return Err("row-fragments requires a SQL device backend".into());
     }
@@ -337,6 +379,16 @@ async fn main() -> Result<()> {
     if requested_batch_size == Some(0) {
         return Err("session_batch_size must be positive".into());
     }
+    if preset && requested_readback_mode.is_some() {
+        return Err(
+            "--preset throughput sets batched readback; omit aggregate_readback_mode".into(),
+        );
+    }
+    let requested_readback_mode = if preset {
+        Some(AggregateReadbackMode::Batched)
+    } else {
+        requested_readback_mode
+    };
     if requested_readback_mode.is_some() && backend == "datafusion" {
         return Err("aggregate_readback_mode requires a device backend".into());
     }
@@ -394,6 +446,13 @@ async fn main() -> Result<()> {
             let options = e
                 .as_ref()
                 .map(|e| {
+                    if preset {
+                        return AdapterOptions::throughput_with_resources(
+                            e.clone(),
+                            resources.clone(),
+                        )
+                        .with_profiling_mode(profiling_mode);
+                    }
                     AdapterOptions::with_resources(e.clone(), resources.clone())
                         .with_profiling_mode(profiling_mode)
                         .with_aggregate_completion_mode(aggregate_completion_mode)
@@ -427,6 +486,18 @@ async fn main() -> Result<()> {
                 return Err("aggregate workload did not select CubeAggregateExec".into());
             }
             if sample == 0 {
+                if preset {
+                    // The preset, not the mirrored locals, configured the plan.
+                    let report = cuberel::datafusion::placement_report(plan.clone(), &options)?;
+                    if report.input_upload_mode != Some(input_upload_mode)
+                        || report.input_validity_mode != Some(input_validity_mode)
+                        || report.aggregate_reduction_mode != Some(aggregate_reduction_mode)
+                        || report.aggregate_readback_mode != requested_readback_mode
+                        || report.row_fragment_placement != row_fragments
+                    {
+                        return Err(format!("preset modes differ from the report: {report}").into());
+                    }
+                }
                 eprintln!("{}", displayable(plan.as_ref()).indent(true));
             }
             let start = Instant::now();

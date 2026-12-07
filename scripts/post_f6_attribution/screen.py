@@ -51,7 +51,15 @@ def job_spec(label, binary, backend="metal"):
     return job
 
 
-def build_argv(job, binary, warm):
+PRESET_MODE_KEYS = ("readback_mode", "input_upload_mode", "input_validity_mode",
+                    "aggregate_reduction_mode")
+
+
+def build_argv(job, binary, warm, preset=None):
+    if preset is not None:
+        # The harness preset sets every mode itself and rejects mode flags.
+        job = dict(job, **{key: None for key in PRESET_MODE_KEYS})
+        return acceptance.build_command(binary, job, warm) + ["--preset", preset]
     argv = acceptance.build_command(binary, job, warm)
     if job["backend"] == "datafusion":
         return argv
@@ -90,8 +98,11 @@ def prepare(args, env):
             name = f"p{process}-{variant}"
             backend = getattr(args, "parent_backend", "metal") if variant == "parent" else "metal"
             spec = job_spec(name, binaries[variant], backend)
-            argv = build_argv(spec, binaries[variant], args.warm)
+            preset = getattr(args, "candidate_preset", None) if variant == "candidate" else None
+            argv = build_argv(spec, binaries[variant], args.warm, preset)
             window = getattr(args, f"{variant}_window_requests", None)
+            if preset is not None and window is not None:
+                raise ValueError("--candidate-preset sets the window; omit --candidate-window-requests")
             if window is not None:
                 if variant == "parent" and backend == "cpu":
                     raise ValueError("--parent-window-requests needs a Metal parent")
@@ -192,6 +203,8 @@ def main(argv=None):
                         help="explicit Windowed request bound for the candidate only")
     parser.add_argument("--parent-window-requests", type=int, default=None,
                         help="explicit Windowed request bound for a Metal parent only")
+    parser.add_argument("--candidate-preset", choices=("throughput",), default=None,
+                        help="run the candidate with sql_acceptance --preset instead of mode flags")
     parser.add_argument("--parent-backend", choices=("metal", "cpu"), default="metal",
                         help="cpu: parent is the matched DataFusion CPU plan of the --parent binary")
     args = parser.parse_args(argv)

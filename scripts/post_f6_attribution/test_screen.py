@@ -179,6 +179,30 @@ class CaseSelectionTest(unittest.TestCase):
                 screen.prepare(args, {})
         screen.select_case("scale8m")
 
+    def test_candidate_preset_replaces_mode_flags(self):
+        import tempfile, types
+        screen.select_case("project-output")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "bin"
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o755)
+            args = types.SimpleNamespace(parent=str(binary), candidate=str(binary),
+                                         out=str(Path(tmp) / "out"), processes=1, warm=1,
+                                         parent_backend="cpu", candidate_preset="throughput")
+            _, jobs, _ = screen.prepare(args, {})
+            argv = {j["variant"]: j["argv"] for j in jobs}
+            self.assertEqual(argv["candidate"][-2:], ["--preset", "throughput"])
+            self.assertEqual(argv["candidate"][1:4], ["metal", "sql", "project"])
+            for flag in ("--input-upload", "--input-validity", "--aggregate-reduction",
+                         "--aggregate-completion", "--aggregate-window-requests", "batched"):
+                self.assertNotIn(flag, argv["candidate"])
+            self.assertEqual(argv["parent"][1], "datafusion")
+            self.assertNotIn("--preset", argv["parent"])
+            args.candidate_window_requests = 16
+            with self.assertRaises(ValueError):
+                screen.prepare(args, {})
+        screen.select_case("scale8m")
+
     def test_rejects_unknown_fixture(self):
         with self.assertRaises(ValueError):
             screen.select_case("missing")
