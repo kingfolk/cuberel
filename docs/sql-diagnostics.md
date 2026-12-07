@@ -83,7 +83,9 @@ hits, misses, inserts, evictions, invalidations, oversized uploads and
 occupancy; partition metrics show `input_cache_hits` and
 `input_cache_misses`. `sql_acceptance` and `sql_concurrency
 --input-cache-bytes N` select it for measurements
-([evidence](benchmarks/sql-input-cache.md)).
+([evidence](benchmarks/sql-input-cache.md)). While a window has not uploaded,
+hits launch as soon as they are staged and queued work is committed every 4
+launches ([evidence](benchmarks/sql-hit-commit.md)).
 
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. The minimum device rows is a fixed row threshold, not a cost model;
