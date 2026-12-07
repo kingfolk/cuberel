@@ -152,6 +152,12 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
   - DataFusion 用 4 个分区时，单个查询就比 Metal 快（8M 1.37x，1M 1.22x）。
 
   F7 的门槛对比的是单分区的 CPU plan，不能被理解为比 DataFusion 默认配置快。并发正确，没有出现拒绝。
+- [H4](benchmarks/sql-f7-preset-acceptance.md)：用同一个父版本 / CPU 基线和原协议（75 进程 / 2,325 样本），对吞吐预设做 F7 验收：
+  - 两个主场景都通过，1M 为 0.583–0.592x，8M 为 0.406–0.423x（上次为 0.82–0.89x / 0.78–0.81x）；
+  - 对照场景中，1M / 64K 为 0.72x，无 NULL 为 0.96x，projection 为 1.23x；
+  - 独立审计 1,151 项全部一致。
+
+  适用范围仍限于 H3 指出的单分区 CPU、单查询。
 
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 

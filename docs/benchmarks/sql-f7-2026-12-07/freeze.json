@@ -1,0 +1,35 @@
+{
+  "frozen_utc": "2026-12-07T16:21:47Z",
+  "parent": {
+    "binary_sha256": "97638115ed3a9a2ed6027fc7971369b29d8c492fbc9047c880a73fda86e7b95e",
+    "source": "116d17f (F6 frozen; product files identical to 1b50bb1) - the same parent and CPU binary as the 2026-12-06 F7",
+    "mode": "Windowed (window 2), MultiRow / Compact / Batched input / Batched readback"
+  },
+  "candidate": {
+    "binary_sha256": "bafe8037b6dbfac341f339d4ba0ccb93471f887de9c3777ec4f45fdd50f99f00",
+    "source_commit": "fa111da3be9044635a6808343ea10aced3a08911",
+    "product_tree": {
+      "src": "3a197cc3fccaada2518cd04a420407617b106fad",
+      "examples": "24cd2068d0babe274f050b9999d4a889d0eb3257",
+      "Cargo.toml": "8921a4dae824ea77ebd763f53a463093a2a962ca",
+      "Cargo.lock": "2f28d0fc57a1ecfa2950da0c80da474f8e6191df"
+    },
+    "build": "cargo build --release --all-features --locked --offline --example sql_acceptance (target ./target)",
+    "preset": "throughput",
+    "mode": "AdapterOptions::throughput_with_resources: MultiRow / Compact / Batched input / Batched readback / Windowed, window 16, row fragments on CPU, min device rows 512K (Metal)",
+    "tests": "291 release tests passed, strict Clippy and fmt clean, Python tests OK at fa111da before sampling"
+  },
+  "cpu": "matched one-partition DataFusion plan executed by the parent binary (datafusion backend)",
+  "fixtures": "benchmarks/sql-f6.json: primary, scale8m, batch64k, no-null, project-output",
+  "modes": "profiling Off; 256 MiB host / 64 MiB device caps",
+  "repeats": 5,
+  "warm": 30,
+  "processes": 75,
+  "samples": 2325,
+  "gate": "both primary fixtures: candidate warm p50 <= 0.90 x CPU in every paired repeat AND max(candidate process p50) < min(CPU process p50)",
+  "counter_parity": "not checked: the preset's execution intentionally differs from the parent (window 16, projection on CPU); counters are recorded",
+  "note": "the CPU baseline is a 1-partition DataFusion plan; H3 measured that 4 DataFusion partitions beat Metal on one query",
+  "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "macos": "15.5",
+  "machine": "Apple M1"
+}
