@@ -57,8 +57,17 @@ pub(crate) struct FusedPlan {
     /// Allocation alignment when multi-row state planes share one backing
     /// (native CPU/Metal only); padding is charged in the device estimate.
     state_alignment: Option<u64>,
+    /// Launch ids shared by every batch of the caller's pipeline, if any.
+    kernel_ids: Option<Arc<KernelIds>>,
 }
+pub(crate) use integer::KernelIds;
 impl FusedPlan {
+    /// Reuse `ids` for this plan's integer kernel launch ids. The cache must
+    /// belong to the pipeline this plan was prepared from.
+    pub(crate) fn with_kernel_ids(mut self, ids: &Arc<KernelIds>) -> Self {
+        self.kernel_ids = Some(ids.clone());
+        self
+    }
     pub(crate) fn prepare(
         executor: &Executor,
         batch: &DeviceBatch,
@@ -192,6 +201,7 @@ impl FusedPlan {
             reduction,
             multirow,
             state_alignment,
+            kernel_ids: None,
         })
     }
     pub(crate) fn launches(&self) -> (usize, usize) {

@@ -258,6 +258,24 @@ struct PreparedPipeline {
     reduction: Option<crate::aggregate::ReductionPlan>,
     estimate: ResourceEstimate,
 }
+/// Per-pipeline state reused across the batches of one stream. Owned next to
+/// the [`Pipeline`] it was created for; never pass it with another pipeline.
+#[derive(Debug, Default)]
+pub(crate) struct PipelineCache {
+    integer_ids: Arc<crate::aggregate::fused::KernelIds>,
+}
+/// A validated, unbudgeted host-batch plan. Callers inspect its estimate, then
+/// stage or execute the SAME host batch with the same pipeline and parameters,
+/// so a request is prepared once instead of once per check.
+pub(crate) struct HostPlan {
+    plan: PreparedPipeline,
+    rows: u32,
+}
+impl HostPlan {
+    pub(crate) fn estimate(&self) -> ResourceEstimate {
+        self.plan.estimate
+    }
+}
 /// A budget-checked, uploaded request that has not been launched.
 pub(crate) struct StagedPipeline {
     plan: PreparedPipeline,
@@ -272,7 +290,9 @@ impl Executor {
         batch: &DeviceBatch,
         parameters: &Parameters,
     ) -> Result<ResourceEstimate, ExecutionError> {
-        Ok(self.prepare_pipeline(pipeline, batch, parameters)?.estimate)
+        Ok(self
+            .prepare_pipeline(pipeline, batch, parameters, None)?
+            .estimate)
     }
     pub fn estimate_pipeline_host(
         &self,
@@ -290,7 +310,7 @@ impl Executor {
         batch: &DeviceBatch,
         parameters: &Parameters,
     ) -> Result<DevicePipeline, ExecutionError> {
-        let plan = self.prepare_pipeline(pipeline, batch, parameters)?;
+        let plan = self.prepare_pipeline(pipeline, batch, parameters, None)?;
         self.enforce(plan.estimate)?;
         self.submit_pipeline(pipeline, batch, parameters, plan, false)
     }
@@ -304,36 +324,58 @@ impl Executor {
     ) -> Result<DevicePipeline, ExecutionError> {
         let plan = {
             let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelinePrepareNs);
-            let descriptor = DeviceBatch::describe(self, batch)?;
-            let plan = self.prepare_pipeline(pipeline, &descriptor, parameters)?;
-            self.enforce(plan.estimate)?;
-            plan
+            self.prepare_pipeline_host(pipeline, batch, parameters, None)?
         };
-        let uploaded = self.without_budget().upload(batch)?;
-        let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelineSubmitNs);
-        self.submit_pipeline(pipeline, &uploaded, parameters, plan, true)
+        self.execute_prepared_host(pipeline, batch, parameters, plan)
+    }
+    /// Validate one host batch without enforcing the budget. Equivalent to
+    /// the preparation [`Self::execute_pipeline_host`] performs; `cache`, when
+    /// given, must belong to `pipeline`.
+    pub(crate) fn prepare_pipeline_host(
+        &self,
+        pipeline: &Pipeline,
+        batch: &Batch<'_>,
+        parameters: &Parameters,
+        cache: Option<&PipelineCache>,
+    ) -> Result<HostPlan, ExecutionError> {
+        let descriptor = DeviceBatch::describe(self, batch)?;
+        Ok(HostPlan {
+            plan: self.prepare_pipeline(pipeline, &descriptor, parameters, cache)?,
+            rows: descriptor.row_count(),
+        })
+    }
+    /// Enforce, upload and launch a plan from [`Self::prepare_pipeline_host`]
+    /// for the same pipeline, host batch and parameters.
+    pub(crate) fn execute_prepared_host(
+        &self,
+        pipeline: &Pipeline,
+        batch: &Batch<'_>,
+        parameters: &Parameters,
+        plan: HostPlan,
+    ) -> Result<DevicePipeline, ExecutionError> {
+        let staged = self.stage_prepared_host(batch, plan)?;
+        self.submit_staged_pipeline(pipeline, staged, parameters)
     }
     /// Budget-check and upload one request without launching it. Lets a
     /// bounded window upload every request before the first launch, so a later
     /// upload does not flush and wait for an earlier request's queued kernels.
     /// Submit with the same pipeline and parameters via [`Self::submit_staged_pipeline`].
-    pub(crate) fn stage_pipeline_host(
+    /// The plan must come from [`Self::prepare_pipeline_host`] for `batch`.
+    pub(crate) fn stage_prepared_host(
         &self,
-        pipeline: &Pipeline,
         batch: &Batch<'_>,
-        parameters: &Parameters,
+        plan: HostPlan,
     ) -> Result<StagedPipeline, ExecutionError> {
-        let plan = {
+        let HostPlan { plan, rows } = plan;
+        debug_assert_eq!(Some(rows), u32::try_from(batch.row_count()).ok());
+        {
             let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelinePrepareNs);
-            let descriptor = DeviceBatch::describe(self, batch)?;
-            let plan = self.prepare_pipeline(pipeline, &descriptor, parameters)?;
             self.enforce(plan.estimate)?;
-            plan
-        };
+        }
         let uploaded = self.without_budget().upload(batch)?;
         Ok(StagedPipeline { plan, uploaded })
     }
-    /// Launch a request staged by [`Self::stage_pipeline_host`] with the same
+    /// Launch a request staged by [`Self::stage_prepared_host`] with the same
     /// pipeline and parameters. Dropping a staged request releases its upload.
     pub(crate) fn submit_staged_pipeline(
         &self,
@@ -350,6 +392,7 @@ impl Executor {
         pipeline: &Pipeline,
         batch: &DeviceBatch,
         parameters: &Parameters,
+        cache: Option<&PipelineCache>,
     ) -> Result<PreparedPipeline, ExecutionError> {
         batch.validate_client(&self.client)?;
         let invalid = |reason| ExecutionError::InvalidPipeline { reason };
@@ -432,6 +475,10 @@ impl Executor {
                 &aggregate_refs,
                 parameters,
             )
+            .map(|plan| match cache {
+                Some(cache) => plan.with_kernel_ids(&cache.integer_ids),
+                None => plan,
+            })
         };
 
         if pipeline.fusion == FusionMode::Required

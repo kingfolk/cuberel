@@ -126,6 +126,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **现状与每批开销（2026-12-06，[报告](benchmarks/sql-launch-overhead.md)）**：#85–#87 叠加后，在窗口 16 下与同一二进制的 CPU 对比：1M / 256K 0.634x，8M 0.475x，1M / 64K 1.00x，无 NULL 1.02x，projection 1.95x。SQL 规划两边都约 0.85 ms。设备线程是串行瓶颈，而每批约 13 次同步分配和设备线程上的 kernel id 重算都占用它。状态平面改为分组分配、integer kernel id 改为驻留后，窗口 16 下 1M / 64K 为 −11.6%，8M 为 −7.4%（各 3/3）。
 
+**每批单次 prepare 与 kernel id 缓存（2026-12-06，[报告](benchmarks/sql-single-prepare.md)）**：DataFusion 路径上每批原来 prepare 两次（预检一次、暂存或执行一次），现在复用预检得到的计划；integer kernel 的完整 id 按 pipeline 只构建一次。窗口 16 下 1M / 64K 为 −16.8%，8M 为 −8.2%（各 3/3）；projection 无可测变化。worker 已基本空闲，剩下的主要是设备线程上的串行工作和 GPU 往返。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题

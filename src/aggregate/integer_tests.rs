@@ -1,10 +1,12 @@
-use super::{OwnedKernel, ROWS_PER_LANE};
+use super::{KernelIds, OwnedKernel, ROWS_PER_LANE};
+use crate::InputValidityMode;
 use crate::{
     Aggregate, AggregateReadbackMode, AggregateReductionMode, AggregateValue, Batch, ColumnData,
     DataType, ExecutionError, Executor, Field, Parameters, Schema, aggregate::fused::FusedPlan,
     col, prepare,
 };
 use cubecl::{Device, prelude::KernelMetadata};
+use std::sync::Arc;
 
 fn check(device: Device) {
     let e = Executor::new(device.client())
@@ -302,4 +304,99 @@ fn cpu_integer_runtime_loops_match_oracle_for_every_tile() {
 #[test]
 fn metal_integer_runtime_loops_match_oracle_for_every_tile() {
     tile_sweep(Device::metal(Default::default()).unwrap());
+}
+
+/// A pipeline's cached launch ids equal the exact interned full ids, and the
+/// cache keeps separate entries per merge, layout and executor lineage.
+fn cached_ids(device: Device) {
+    let dense = Executor::new(device.client())
+        .unwrap()
+        .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow);
+    // A clone shares the lineage; Compact omits the all-valid validity plane,
+    // giving the same pipeline a second layout.
+    let compact = dense
+        .clone()
+        .with_input_validity_mode(InputValidityMode::Compact);
+    let other = Executor::new(device.client())
+        .unwrap()
+        .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow);
+    let schema =
+        Schema::from_fields(&[Field::new("x", DataType::I32).with_nullable(true)], &[]).unwrap();
+    let x = prepare(&col("x"), &schema).unwrap();
+    let args = [
+        ("sum", Aggregate::Sum(x.clone())),
+        ("max", Aggregate::Max(x)),
+    ];
+    let parameters = Parameters::new();
+    let values: Vec<i32> = (0..5000).collect();
+    let flags = vec![1_u32; values.len()];
+    let host = |rows: usize| {
+        Batch::new(rows)
+            .with_column(
+                "x",
+                ColumnData::NullableI32 {
+                    values: &values[..rows],
+                    validity: &flags[..rows],
+                },
+            )
+            .unwrap()
+    };
+    let ids = Arc::new(KernelIds::default());
+    let mut seen = Vec::new();
+    for (e, rows, entries) in [
+        (&dense, 5000, 2),
+        (&dense, 4000, 2), // another batch, same layout and shape: hits
+        (&compact, 5000, 4),
+        (&other, 5000, 6),
+    ] {
+        let batch = e.upload(&host(rows)).unwrap();
+        let fresh = FusedPlan::prepare(e, &batch, None, &args, &parameters).unwrap();
+        let cached = FusedPlan::prepare(e, &batch, None, &args, &parameters)
+            .unwrap()
+            .with_kernel_ids(&ids);
+        for merge in [false, true] {
+            let full = OwnedKernel::new(&fresh, e, merge).id();
+            assert_eq!(OwnedKernel::new(&cached, e, merge).id(), full);
+            // Repeating the lookup returns the cached entry.
+            assert_eq!(OwnedKernel::new(&cached, e, merge).id(), full);
+            seen.push(full);
+        }
+        assert_eq!(ids.len(), entries);
+    }
+    // Partial and merge differ; Compact changes the partial's layout.
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(seen[0..2], seen[2..4]);
+    assert_ne!(seen[0], seen[4]);
+    // Another executor with equal settings compiles the same kernel.
+    assert_eq!(seen[0..2], seen[6..8]);
+    let out = FusedPlan::prepare(
+        &dense,
+        &dense.upload(&host(5000)).unwrap(),
+        None,
+        &args,
+        &parameters,
+    )
+    .unwrap()
+    .with_kernel_ids(&ids)
+    .submit(
+        &dense,
+        &dense.upload(&host(5000)).unwrap(),
+        &args,
+        &parameters,
+    )
+    .unwrap();
+    let values = out.materialize().unwrap();
+    assert_eq!(values[0].value, AggregateValue::I64(Some(4999 * 5000 / 2)));
+    assert_eq!(values[1].value, AggregateValue::I32(Some(4999)));
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_integer_cached_kernel_ids_equal_full_ids() {
+    cached_ids(Device::cpu().unwrap());
+}
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_integer_cached_kernel_ids_equal_full_ids() {
+    cached_ids(Device::metal(Default::default()).unwrap());
 }

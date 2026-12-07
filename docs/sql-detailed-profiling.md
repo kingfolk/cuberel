@@ -36,7 +36,7 @@ sync, read, launch or allocation API is called by Host collection.
 | `validity_encode_ns`, `validity_encode_bytes` | Existing dense U32 validity byte encoding, including all-ones planes |
 | `runtime_upload_ns` | `client.create` and its runtime allocation/queue work; final aligned input construction is in value/validity encoding, not physical transfer time |
 | `runtime_allocate_ns` | Explicit `client.empty` calls; excludes input creation and runtime internal/cache allocations |
-| `pipeline_prepare_ns` | Host pipeline descriptor/prepare/budget validation inside execute_pipeline_host; separate from adapter preflight |
+| `pipeline_prepare_ns` | Host pipeline budget enforcement inside upload/submit, plus descriptor/prepare when called through `execute_pipeline_host`. DataFusion fragments prepare each batch once during resource preflight (since 2026-12-06), so there it covers only enforcement; separate from adapter preflight |
 | `pipeline_submit_ns` | Existing stage submission, including intermediate allocations and kernel preparation/runtime calls; not isolated driver time |
 | `completion_sync_ns` | Existing checked completion synchronization calls; no new sync in Host mode |
 | `readback_api_ns` | Existing single-/multi-buffer read API invocations, including pending work/runtime wait; not pure copy time |
