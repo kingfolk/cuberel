@@ -1,0 +1,8 @@
+{
+ "preset": {
+  "sha256": "eb7cbb59f93969655df8f72f6d9ee907faea24cc9ae45d06f3310e66a41daed3",
+  "source": "feat/throughput-preset 24317b6 (this PR, stacked on #92/#91/#90)",
+  "used_for": "CPU parent (datafusion backend) and preset candidate of every case"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"
+}
