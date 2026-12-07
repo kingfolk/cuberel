@@ -1,0 +1,1 @@
+{"main": {"sha256": "b5831b73d96fbd082f2f97db9a70757a150474683911abcf9020fd46faf6850d", "source": "main 7c4b694 (CubeCL 0ca7d1b)", "used_for": "host.csv, device.csv"}, "diagnostic": {"source": "main 7c4b694 patched to kingfolk/cubecl 0ca7d1b + diag-instrumentation.patch (timing prints only); ROWS_PER_LANE swept 8/16/32 in cuberel", "used_for": "diag*.csv/err, rpl*.csv"}}
