@@ -31,7 +31,10 @@ use cubecl::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub(super) const ROWS_PER_LANE: u32 = 8;
@@ -237,6 +240,67 @@ struct OwnedKernel {
     /// Interned on the submitting worker; launches only clone this.
     id: KernelId,
 }
+/// Launch ids of ONE fixed pipeline's integer kernels, reused across its
+/// batches so the full id (three expression identities, layout, specs and
+/// shape) is built and interned once per distinct key instead of per launch.
+/// The key holds only what may vary between batches of that pipeline: the
+/// executor (by its define counter, shared by clones and kept alive here, so
+/// no other executor can alias it), merge, layout and shape. Programs and specs
+/// come from the pipeline; the owner keeps one cache per pipeline.
+#[derive(Default)]
+pub(crate) struct KernelIds(Mutex<Vec<IdEntry>>);
+struct IdEntry {
+    executor: Arc<AtomicUsize>,
+    merge: bool,
+    layout: crate::abi::BindingLayout,
+    shape: StateShape,
+    id: KernelId,
+}
+/// Distinct layouts of one pipeline are few (validity representations); a
+/// pathological stream still works, it only stops caching new keys.
+const MAX_CACHED_IDS: usize = 32;
+impl std::fmt::Debug for KernelIds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelIds")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+impl KernelIds {
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+    fn get_or_intern(&self, kernel: &OwnedKernel) -> KernelId {
+        let matches = |e: &&IdEntry| {
+            Arc::ptr_eq(&e.executor, &kernel.executor.define_count)
+                && e.merge == kernel.merge
+                && e.shape == kernel.shape
+                && e.layout == kernel.layout
+        };
+        if let Some(e) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(matches)
+        {
+            return e.id.clone();
+        }
+        let id = crate::kernel_key::intern::<OwnedKernel>(kernel.full_id());
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() < MAX_CACHED_IDS && !entries.iter().any(|e| matches(&e)) {
+            entries.push(IdEntry {
+                executor: kernel.executor.define_count.clone(),
+                merge: kernel.merge,
+                layout: kernel.layout.clone(),
+                shape: kernel.shape.clone(),
+                id: id.clone(),
+            });
+        }
+        id
+    }
+}
+
 impl OwnedKernel {
     fn new(plan: &FusedPlan, executor: &Executor, merge: bool) -> Self {
         let mut kernel = OwnedKernel {
@@ -252,7 +316,10 @@ impl OwnedKernel {
             executor: executor.clone(),
             id: KernelId::new::<Self>(),
         };
-        kernel.id = crate::kernel_key::intern::<Self>(kernel.full_id());
+        kernel.id = match &plan.kernel_ids {
+            Some(ids) => ids.get_or_intern(&kernel),
+            None => crate::kernel_key::intern::<Self>(kernel.full_id()),
+        };
         kernel
     }
     fn full_id(&self) -> KernelId {

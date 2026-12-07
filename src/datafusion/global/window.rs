@@ -72,9 +72,10 @@ impl GlobalPlan {
         let host = arrow.as_batch().map_err(execution)?;
         drop(adapt);
         let preflight = observation.resource_preflight.timer();
-        let estimate = executor
-            .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
+        let plan = executor
+            .prepare_pipeline_host(&self.pipeline, &host, &self.parameters, Some(&self.cache))
             .map_err(execution)?;
+        let estimate = plan.estimate();
         observation.estimate(&estimate);
         executor.budget().check(&estimate).map_err(execution)?;
         lease.device(estimate.device_bytes)?;
@@ -83,9 +84,7 @@ impl GlobalPlan {
         let _execute = observation.execute_export.timer();
         let _upload_trace = crate::trace::scope!("窗口上传");
         let _upload = observation.upload_submit.timer();
-        executor
-            .stage_pipeline_host(&self.pipeline, &host, &self.parameters)
-            .map_err(execution)
+        executor.stage_prepared_host(&host, plan).map_err(execution)
     }
 
     /// Launch one staged request after every request in the window is uploaded.

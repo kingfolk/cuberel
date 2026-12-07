@@ -413,9 +413,11 @@ impl Fragment {
         drop(adapt_timer_trace);
         let preflight_timer_trace = crate::trace::scope!("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
-        let estimate = executor
-            .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
+        // Projection fragments never use fused integer kernels: no cache.
+        let plan = executor
+            .prepare_pipeline_host(&self.pipeline, &host, &self.parameters, None)
             .map_err(super::exec::execution)?;
+        let estimate = plan.estimate();
         observation.estimate(&estimate);
         executor
             .budget()
@@ -436,7 +438,7 @@ impl Fragment {
         );
         let submit_timer = observation.upload_submit.timer();
         let result = executor
-            .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .execute_prepared_host(&self.pipeline, &host, &self.parameters, plan)
             .map_err(super::exec::execution)?;
         drop(submit_timer);
         drop(submit_timer_trace);

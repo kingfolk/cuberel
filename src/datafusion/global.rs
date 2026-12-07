@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Aggregate, AggregateValue, Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters,
-    Pipeline, Schema, arrow::ArrowBatch, prepare,
+    Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
 };
 use ::datafusion::{
     common::{Result, ScalarValue, tree_node::TreeNodeRecursion},
@@ -138,6 +138,8 @@ pub(crate) struct GlobalPlan {
     input_schema: SchemaRef,
     input_program: KernelProgram,
     roots: Vec<Arc<dyn PhysicalExpr>>,
+    /// Belongs to `pipeline`; shared by every batch and execution of this plan.
+    cache: PipelineCache,
 }
 impl GlobalPlan {
     pub(crate) fn compile(root: Arc<dyn ExecutionPlan>) -> Placement<Self> {
@@ -427,6 +429,7 @@ impl GlobalPlan {
             input_schema: Arc::new(ArrowSchema::new(fields)),
             input_program,
             roots,
+            cache: PipelineCache::default(),
         })
     }
     fn run(
@@ -460,9 +463,10 @@ impl GlobalPlan {
         drop(adapt_timer_trace);
         let preflight_timer_trace = crate::trace::scope!("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
-        let estimate = executor
-            .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
+        let plan = executor
+            .prepare_pipeline_host(&self.pipeline, &host, &self.parameters, Some(&self.cache))
             .map_err(execution)?;
+        let estimate = plan.estimate();
         observation.estimate(&estimate);
         executor.budget().check(&estimate).map_err(execution)?;
         lease.device(estimate.device_bytes)?;
@@ -480,7 +484,7 @@ impl GlobalPlan {
         );
         let submit_timer = observation.upload_submit.timer();
         let result = executor
-            .execute_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .execute_prepared_host(&self.pipeline, &host, &self.parameters, plan)
             .map_err(execution)?;
         drop(submit_timer);
         drop(submit_timer_trace);
