@@ -114,6 +114,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **F7 之后的一批优化（2026-12-06，[报告](benchmarks/sql-r2-window.md)）**：#81 让 CubeCL 在没有待提交工作时跳过 signal-only flush（8M −7.7%）；R2 以共享 `Bytes` 上传 Arrow value buffer，不受对齐限制，并加快偏移 bitmap 编码（8M −22.2%）；显式 opt-in 的扩展窗口在剩余资源允许时保留 2 个以上请求（1M / 64K −33.1%，1M / 256K −5.9%，8M 按预测仍为 2）。同二进制筛选级 CPU 对比：两主场景为 0.63x / 0.57x，1M / 64K 约 1.0x，no-null 0.95x，64K projection 仍为 2.3x，首次查询差距没有改善。这不是 F7 协议的验收。
 
+**首次查询延迟（2026-12-06，[报告](benchmarks/sql-first-query.md)）**：多出的时间几乎全是 kernel 编译（每个进程第一次调用 Metal 编译器约 35 ms 固定成本，加上逐个 launch 时串行编译）；设备初始化约 57 ms 在 `MTLCreateSystemDefaultDevice`，不可优化。带 filter 的 pipeline 首次提交时一起排队编译，64K projection 的 first 中位数 96.1 → 78.3 ms（6 进程，区间不重叠），warm 持平；整数聚合路径同样尝试后，首次查询只省约 5 ms，warm 变慢 2.9%，已撤掉。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题

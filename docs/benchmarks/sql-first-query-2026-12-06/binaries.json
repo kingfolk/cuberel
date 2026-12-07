@@ -1,0 +1,7 @@
+{
+  "window": {"sha256": "5399cb9c080494ac6a7eaa5eb898cae38262a6971f511b36cd77ebce525ea331", "source": "6a0805e (parent of every screen here; CubeCL 8e7833e)"},
+  "compile_batch": {"sha256": "231e14bc9781285f648e03072d6b50484a0d71f7198bc9025b327630f8c31236", "source": "866e8c3: filtered-pipeline and integer-path queueing, CubeCL kingfolk/cubecl 0ca7d1b"},
+  "compile_batch2": {"sha256": "b5831b73d96fbd082f2f97db9a70757a150474683911abcf9020fd46faf6850d", "source": "866e8c3 with the integer-path queueing removed (this branch); filtered-pipeline code identical to compile_batch"},
+  "build": "cargo build --release --all-features --locked --offline --example sql_acceptance",
+  "priming": "each new candidate binary ran one unrecorded process before its screen (first sample 366 ms for compile_batch)"
+}

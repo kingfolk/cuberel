@@ -1020,7 +1020,7 @@ dependencies = [
 [[package]]
 name = "cubecl"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "cubecl-core",
  "cubecl-cpu",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "cubecl-common"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "cfg_aliases",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "cubecl-core"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpp"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -1112,7 +1112,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpu"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "crossbeam-utils",
@@ -1134,7 +1134,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cuda"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -1154,7 +1154,7 @@ dependencies = [
 [[package]]
 name = "cubecl-environment"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "async-channel",
  "backtrace",
@@ -1191,7 +1191,7 @@ dependencies = [
 [[package]]
 name = "cubecl-hip"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -1223,7 +1223,7 @@ dependencies = [
 [[package]]
 name = "cubecl-ir"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bumpalo",
  "cubecl-common",
@@ -1254,7 +1254,7 @@ dependencies = [
 [[package]]
 name = "cubecl-llvm"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "cc",
  "cubecl-core",
@@ -1273,7 +1273,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "darling 0.24.1",
  "derive-new",
@@ -1290,7 +1290,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros-internal"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "darling 0.24.1",
  "inflections",
@@ -1302,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "cubecl-metal"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "block2",
  "bytemuck",
@@ -1326,7 +1326,7 @@ dependencies = [
 [[package]]
 name = "cubecl-monitoring"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "cfg_aliases",
  "cubecl-ir",
@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "cubecl-opt"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "cubecl-common",
  "cubecl-core",
@@ -1361,7 +1361,7 @@ dependencies = [
 [[package]]
 name = "cubecl-runtime"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "buildid",
  "bytemuck",
@@ -1391,7 +1391,7 @@ dependencies = [
 [[package]]
 name = "cubecl-server"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "buildid",
  "bytemuck",
@@ -1419,7 +1419,7 @@ dependencies = [
 [[package]]
 name = "cubecl-spirv"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bitflags",
  "cubecl-common",
@@ -1442,7 +1442,7 @@ dependencies = [
 [[package]]
 name = "cubecl-std"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "cubecl-common",
  "cubecl-core",
@@ -1459,7 +1459,7 @@ dependencies = [
 [[package]]
 name = "cubecl-wgpu"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -1490,7 +1490,7 @@ dependencies = [
 [[package]]
 name = "cubecl-zspace"
 version = "0.11.0"
-source = "git+https://github.com/kingfolk/cubecl.git?rev=8e7833e46e70b337d1e6d336577f112bce7a5fe3#8e7833e46e70b337d1e6d336577f112bce7a5fe3"
+source = "git+https://github.com/kingfolk/cubecl.git?rev=0ca7d1b37f079cdf063e56b14d738991e4e73fbb#0ca7d1b37f079cdf063e56b14d738991e4e73fbb"
 dependencies = [
  "derive-new",
  "serde",

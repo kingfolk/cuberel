@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use crate::completion::{ExitContext, synchronize};
-use cubecl::{prelude::Client, server::Handle};
+use cubecl::{
+    prelude::{Client, CubeKernel},
+    server::Handle,
+};
 
 use crate::{
     Batch, DataType, DeviceBatch, ExecutionError, Executor, KernelProgram, Parameters,
@@ -498,6 +501,34 @@ impl Executor {
         selection.indices = Some(indices);
         selection.checks = Arc::new(checks);
         Ok(selection)
+    }
+
+    /// The stage kernels `submit_selection` launches for a first (unselected)
+    /// WHERE over `rows`, in launch order. Empty for zero rows.
+    pub(crate) fn selection_kernels(
+        &self,
+        rows: u32,
+    ) -> Result<Vec<Box<dyn CubeKernel>>, ExecutionError> {
+        let plan = SelectionPlan::new(&self.client, rows, self.cube_size())?;
+        if plan.rows == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stages = vec![Stage::Scan];
+        if plan.levels.len() > 1 {
+            stages.push(Stage::AddOffsets);
+        }
+        stages.push(Stage::Scatter);
+        Ok(stages
+            .into_iter()
+            .map(|stage| {
+                Box::new(SelectionKernel::new(
+                    stage,
+                    self.client.clone(),
+                    self.settings(),
+                    self.define_count.clone(),
+                )) as Box<dyn CubeKernel>
+            })
+            .collect())
     }
 
     pub(crate) fn selection_plan(&self, rows: u32) -> Result<SelectionStats, ExecutionError> {
