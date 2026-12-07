@@ -68,7 +68,16 @@ def job_spec(case, variant, repeat, binary):
     return job
 
 
-def build_argv(job, warm):
+PRESET_MODE_KEYS = ("readback_mode", "input_upload_mode", "input_validity_mode",
+                    "aggregate_reduction_mode")
+
+
+def build_argv(job, warm, preset=None):
+    if preset is not None:
+        # The harness preset sets every mode itself and rejects mode flags; the
+        # job keeps the modes so validate_rows still checks the reported ones.
+        bare = dict(job, **{key: None for key in PRESET_MODE_KEYS})
+        return acceptance.build_command(job["binary"], bare, warm) + ["--preset", preset]
     argv = acceptance.build_command(job["binary"], job, warm)
     if job["backend"] != "datafusion":
         argv += ["--aggregate-completion", "windowed"]
@@ -96,14 +105,21 @@ def prepare(args, env):
         expected = freeze.get(variant, {}).get("binary_sha256")
         if expected != hashes[variant]:
             raise ValueError(f"{variant} sha256 {hashes[variant]} differs from freeze {expected}")
+    preset = getattr(args, "candidate_preset", None)
+    if freeze.get("candidate", {}).get("preset") != preset:
+        raise ValueError(f"--candidate-preset {preset!r} differs from freeze "
+                         f"{freeze.get('candidate', {}).get('preset')!r}")
     jobs = []
     for case in load_fixtures():
         for repeat in range(1, args.repeats + 1):
             for variant in order_for(repeat):
                 spec = job_spec(case, variant, repeat, binaries[variant])
+                argv = build_argv(spec, args.warm, preset if variant == "candidate" else None)
                 jobs.append({"job": spec, "fixture": case["id"], "repeat": repeat, "variant": variant,
-                             "argv": build_argv(spec, args.warm), "sha256": hashes[variant]})
+                             "argv": argv, "sha256": hashes[variant]})
     plan = {"processes": len(jobs), "samples": len(jobs) * (args.warm + 1),
+            "candidate_preset": preset,
+            "counter_parity": preset is None,
             "repeats": args.repeats, "warm": args.warm, "load_limit": args.load_limit,
             "freeze": {"path": str(freeze_path), "sha256": sha256(freeze_path)},
             "binaries": {v: {"path": str(binaries[v]), "sha256": hashes[v]} for v in LABELS},
@@ -252,6 +268,9 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--warm", type=int, default=30)
     parser.add_argument("--load-limit", type=float, default=5.0)
+    parser.add_argument("--candidate-preset", choices=("throughput",), default=None,
+                        help="run the candidate with sql_acceptance --preset; its execution "
+                             "intentionally differs from the parent, so counter parity is not checked")
     args = parser.parse_args(argv)
     try:
         out, jobs, plan = prepare(args, os.environ)
@@ -307,7 +326,7 @@ def main(argv=None):
                 run._check_stderr(stderr, name)
             rows = list(csv.DictReader(stdout.splitlines()))
             validate_rows(rows, spec, args.warm)
-            if item["variant"] == "candidate":
+            if item["variant"] == "candidate" and plan["counter_parity"]:
                 parent_rows = results.get((item["fixture"], item["repeat"], "parent"))
                 if parent_rows is not None:
                     check_counter_parity(parent_rows, rows, f"{item['fixture']} r{item['repeat']}")
@@ -321,7 +340,7 @@ def main(argv=None):
         results[(item["fixture"], item["repeat"], item["variant"])] = rows
         all_rows.extend(dict(row, fixture=item["fixture"], repeat=item["repeat"],
                              variant=item["variant"], sample_index=i) for i, row in enumerate(rows))
-        if item["variant"] == "parent":
+        if item["variant"] == "parent" and plan["counter_parity"]:
             cand = results.get((item["fixture"], item["repeat"], "candidate"))
             if cand is not None:
                 try:
@@ -335,6 +354,7 @@ def main(argv=None):
     data = {"format": "post-f6-f7-v1", "warm": args.warm, "repeats": args.repeats,
             "requested_processes": len(jobs), "requested_samples": len(jobs) * (args.warm + 1),
             "load_limit": args.load_limit, "binaries": plan["binaries"], "freeze": plan["freeze"],
+            "candidate_preset": plan["candidate_preset"], "counter_parity": plan["counter_parity"],
             "environment": plan["environment"], "jobs": records, "rows": all_rows,
             "failure": failure, "complete": complete}
     (out / "run.json").write_text(json.dumps(data, indent=2) + "\n")
