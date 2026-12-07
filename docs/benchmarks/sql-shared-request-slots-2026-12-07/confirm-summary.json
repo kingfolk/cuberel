@@ -1,0 +1,193 @@
+{
+ "per_process": {
+  "cpu": [
+   {
+    "first_ms": 25.629041,
+    "p50": 21.15375,
+    "query_p50": 19.729166499999998,
+    "readbacks": 0.0,
+    "peak_requests": 0,
+    "peak_host_bytes": 0,
+    "peak_device_bytes": 0,
+    "rejected": 0
+   },
+   {
+    "first_ms": 22.503292,
+    "p50": 20.780375,
+    "query_p50": 19.732613999999998,
+    "readbacks": 0.0,
+    "peak_requests": 0,
+    "peak_host_bytes": 0,
+    "peak_device_bytes": 0,
+    "rejected": 0
+   },
+   {
+    "first_ms": 22.497334,
+    "p50": 21.5799375,
+    "query_p50": 19.897229,
+    "readbacks": 0.0,
+    "peak_requests": 0,
+    "peak_host_bytes": 0,
+    "peak_device_bytes": 0,
+    "rejected": 0
+   }
+  ],
+  "parent_off": [
+   {
+    "first_ms": 152.423166,
+    "p50": 49.1507705,
+    "query_p50": 44.533927500000004,
+    "readbacks": 74.5,
+    "peak_requests": 15,
+    "peak_host_bytes": 132252312,
+    "peak_device_bytes": 15235584,
+    "rejected": 0
+   },
+   {
+    "first_ms": 129.653,
+    "p50": 46.963499999999996,
+    "query_p50": 42.923823,
+    "readbacks": 75.0,
+    "peak_requests": 16,
+    "peak_host_bytes": 132252312,
+    "peak_device_bytes": 17412096,
+    "rejected": 0
+   },
+   {
+    "first_ms": 126.244709,
+    "p50": 47.488521,
+    "query_p50": 42.7586975,
+    "readbacks": 73.0,
+    "peak_requests": 16,
+    "peak_host_bytes": 132287896,
+    "peak_device_bytes": 17412096,
+    "rejected": 0
+   }
+  ],
+  "cand_off": [
+   {
+    "first_ms": 127.821708,
+    "p50": 41.4275,
+    "query_p50": 32.3882495,
+    "readbacks": 22.0,
+    "peak_requests": 50,
+    "peak_host_bytes": 245949080,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   },
+   {
+    "first_ms": 125.753625,
+    "p50": 41.483583499999995,
+    "query_p50": 32.178551999999996,
+    "readbacks": 22.0,
+    "peak_requests": 50,
+    "peak_host_bytes": 252240536,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   },
+   {
+    "first_ms": 125.329416,
+    "p50": 40.7650005,
+    "query_p50": 31.3674065,
+    "readbacks": 22.0,
+    "peak_requests": 51,
+    "peak_host_bytes": 252251800,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   }
+  ],
+  "parent_cache": [
+   {
+    "first_ms": 130.036916,
+    "p50": 36.731750000000005,
+    "query_p50": 33.789677,
+    "readbacks": 73.0,
+    "peak_requests": 16,
+    "peak_host_bytes": 132252312,
+    "peak_device_bytes": 17412096,
+    "rejected": 0
+   },
+   {
+    "first_ms": 129.898459,
+    "p50": 35.7299375,
+    "query_p50": 32.59725,
+    "readbacks": 74.0,
+    "peak_requests": 16,
+    "peak_host_bytes": 132252312,
+    "peak_device_bytes": 17412096,
+    "rejected": 0
+   },
+   {
+    "first_ms": 132.73775,
+    "p50": 35.9123125,
+    "query_p50": 33.044114500000006,
+    "readbacks": 74.0,
+    "peak_requests": 16,
+    "peak_host_bytes": 132252312,
+    "peak_device_bytes": 17412096,
+    "rejected": 0
+   }
+  ],
+  "cand_cache": [
+   {
+    "first_ms": 119.585833,
+    "p50": 22.01025,
+    "query_p50": 17.356031,
+    "readbacks": 23.0,
+    "peak_requests": 50,
+    "peak_host_bytes": 245949080,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   },
+   {
+    "first_ms": 118.021375,
+    "p50": 21.675542,
+    "query_p50": 16.771166,
+    "readbacks": 22.0,
+    "peak_requests": 50,
+    "peak_host_bytes": 245949080,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   },
+   {
+    "first_ms": 118.80475,
+    "p50": 21.9318955,
+    "query_p50": 17.0025215,
+    "readbacks": 22.0,
+    "peak_requests": 50,
+    "peak_host_bytes": 245949080,
+    "peak_device_bytes": 23941632,
+    "rejected": 0
+   }
+  ]
+ },
+ "median_p50": {
+  "cpu": 21.15375,
+  "parent_off": 47.488521,
+  "cand_off": 41.4275,
+  "parent_cache": 35.9123125,
+  "cand_cache": 21.9318955
+ },
+ "round_ratio_cand_vs_parent_off": [
+  0.8428657288292154,
+  0.8833154151628392,
+  0.858417984843116
+ ],
+ "round_ratio_cand_vs_parent_cache": [
+  0.5992159371660756,
+  0.6066493119390427,
+  0.6107068571537965
+ ],
+ "round_ratio_cand_off_vs_cpu": [
+  1.9583998109082317,
+  1.9962865684570175,
+  1.8890231030557896
+ ],
+ "round_ratio_cand_cache_vs_cpu": [
+  1.0404892749512498,
+  1.0430775190534338,
+  1.0163095004329832
+ ],
+ "complete": true,
+ "load_after": "{ 4.44 12.83 13.82 }"
+}

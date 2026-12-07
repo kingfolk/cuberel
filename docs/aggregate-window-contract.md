@@ -81,10 +81,17 @@ its next child batch while the shared limits still have room for:
   carry whole shared input buffers (for example the first slice of one large
   Arrow array) that later requests never add again; reserving bytes at that
   size collapsed the 8M window to two in screening. `SharedLimits::default()`
-  has 18 request slots (was 16): one largest window plus that base window, so a
+  had 18 request slots (was 16): one largest window plus that base window, so a
   single stream under default limits still reaches 16 requests per window.
   Under 16 slots it stopped at 14, which cost one extra window (+10% at
   1M / 64K, +3.3% at 8M in screening).
+- **default slots (2026-12-07)**: `SharedLimits::default()` now has 72 request
+  slots, 4 × (16 + 2): four concurrent streams can each grow to a full window
+  while a newcomer's base window still fits. With 18, four concurrent 8M
+  queries held most streams at small windows and issued about 3.5 times the
+  windows of four sequential queries
+  ([evidence](benchmarks/sql-shared-request-slots.md)). Slots are logical;
+  the byte caps are unchanged.
 
 The prediction only gates the next child poll. Every batch is still admitted
 before it is retained across another poll, all retained requests are counted
