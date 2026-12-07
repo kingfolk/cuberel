@@ -81,7 +81,10 @@ impl AdapterOptions {
     ///   requests per window (growth stays within the shared limits and their
     ///   fair reserve);
     /// - filter/projection fragments kept on CPU
-    ///   ([`Self::with_row_fragment_placement`]).
+    ///   ([`Self::with_row_fragment_placement`]);
+    /// - on the native Metal runtime, fragments with fewer than
+    ///   [`THROUGHPUT_MIN_DEVICE_ROWS`] input rows kept on CPU
+    ///   ([`Self::with_min_device_rows`]); other runtimes place every size.
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -89,6 +92,11 @@ impl AdapterOptions {
         executor: crate::Executor,
         resources: SharedResources,
     ) -> Self {
+        let min_rows = if executor.client.name() == "metal" {
+            THROUGHPUT_MIN_DEVICE_ROWS
+        } else {
+            0
+        };
         let upload = if matches!(executor.client.name(), "cpu" | "metal") {
             crate::InputUploadMode::Batched
         } else {
@@ -103,6 +111,7 @@ impl AdapterOptions {
             .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_row_fragment_placement(Placement::Cpu)
+            .with_min_device_rows(min_rows)
     }
 
     /// Share one admission gate and logical byte limits with other adapters.
@@ -201,11 +210,32 @@ impl AdapterOptions {
         }
         self
     }
+    /// Keep a fragment on CPU when its input has fewer than `rows` rows.
+    /// Zero (default) places every eligible fragment. Only a proven row bound
+    /// counts: an immutable memory-source snapshot, as global aggregates
+    /// already require. A filter/projection fragment without one is placed
+    /// as before. Small inputs pay a fixed device round trip that the CPU does
+    /// not. The placement report marks kept fragments `placement_policy`,
+    /// which [`PlacementMode::RequireCandidates`] does not treat as a failure.
+    /// Rebuild queries to apply it.
+    pub fn with_min_device_rows(mut self, rows: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).min_device_rows = rows;
+        }
+        self
+    }
     pub fn with_placement_mode(mut self, mode: PlacementMode) -> Self {
         self.placement_mode = mode;
         self
     }
 }
+
+/// Input rows below which [`AdapterOptions::throughput`] keeps fragments on CPU
+/// on the native Metal runtime. Measured on Apple M1 for the F6 global
+/// aggregate (one batch, one partition): Metal / DataFusion CPU was 1.4-1.7x
+/// from 4K to 64K rows, about 1.0x (20% NULLs) and 1.35x (no NULLs) at 256K,
+/// and 0.68x / 1.06x at 512K.
+pub const THROUGHPUT_MIN_DEVICE_ROWS: u64 = 512 * 1024;
 
 /// Add the adapter after the builder's standard physical optimizer rules, then
 /// validate the resulting properties. Does not replace the default rule set.
@@ -279,9 +309,19 @@ mod preset_tests {
         );
         assert_eq!(engine.aggregate_window_requests, MAX_WINDOW_REQUESTS);
         assert_eq!(engine.row_fragments, Placement::Cpu);
+        let min_rows = if e.client.name() == "metal" {
+            super::THROUGHPUT_MIN_DEVICE_ROWS
+        } else {
+            0
+        };
+        assert_eq!(engine.min_device_rows, min_rows);
         // Later builder calls still override one setting.
-        let options = options.with_row_fragment_placement(Placement::Device);
-        assert_eq!(options.engine.unwrap().row_fragments, Placement::Device);
+        let options = options
+            .with_row_fragment_placement(Placement::Device)
+            .with_min_device_rows(7);
+        let engine = options.engine.unwrap();
+        assert_eq!(engine.row_fragments, Placement::Device);
+        assert_eq!(engine.min_device_rows, 7);
     }
     #[cfg(feature = "cpu")]
     #[test]

@@ -45,6 +45,9 @@ pub(crate) struct Engine {
     /// Where filter/projection fragments with row-proportional output run.
     /// Global aggregates are unaffected.
     pub(crate) row_fragments: super::Placement,
+    /// Fragments whose proven input row bound is below this stay on CPU.
+    /// Zero (default) places every eligible fragment.
+    pub(crate) min_device_rows: u64,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
 }
@@ -63,6 +66,7 @@ impl Engine {
             trace: None,
             executor,
             row_fragments: super::Placement::Device,
+            min_device_rows: 0,
             gate: resources.gate(),
             resources,
         }
@@ -530,7 +534,9 @@ fn rewrite_at(
     if plan.is::<CubeExec>() || plan.is::<super::global::CubeAggregateExec>() {
         return Ok(plan);
     }
-    if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone()) {
+    if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
+        && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
+    {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
         let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
@@ -546,6 +552,8 @@ fn rewrite_at(
     }
     if engine.row_fragments == super::Placement::Device
         && let Ok(mut exec) = CubeExec::try_new(plan.clone(), engine.clone())
+        && super::global::row_bound(&exec.input, 0)
+            .map_or(true, |rows| rows >= engine.min_device_rows)
     {
         exec.id = id.into();
         let input = rewrite_at(exec.input.clone(), engine, &format!("{id}.0"))?;

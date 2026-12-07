@@ -271,7 +271,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--preset throughput]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--min-device-rows N] [--preset throughput]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
@@ -286,8 +286,10 @@ async fn main() -> Result<()> {
     let aggregate_window_requests = limits::aggregate_window_requests(flags)?;
     let row_fragments = limits::row_fragment_placement(flags)?;
     let preset = limits::throughput_preset(flags)?;
+    let min_device_rows = limits::min_device_rows(flags)?;
     if preset
-        && (input_upload_requested
+        && (min_device_rows.is_some()
+            || input_upload_requested
             || input_validity_requested
             || aggregate_reduction_requested
             || aggregate_completion_requested
@@ -334,6 +336,7 @@ async fn main() -> Result<()> {
         aggregate_completion_mode,
         aggregate_window_requests,
         row_fragments,
+        min_device_rows,
     ) = if preset {
         (
             InputUploadMode::Batched,
@@ -342,6 +345,11 @@ async fn main() -> Result<()> {
             AggregateCompletionMode::Windowed,
             Some(cuberel::datafusion::MAX_WINDOW_REQUESTS),
             Some(Placement::Cpu),
+            Some(if backend == "metal" {
+                cuberel::datafusion::THROUGHPUT_MIN_DEVICE_ROWS
+            } else {
+                0
+            }),
         )
     } else {
         (
@@ -351,8 +359,12 @@ async fn main() -> Result<()> {
             aggregate_completion_mode,
             aggregate_window_requests,
             row_fragments,
+            min_device_rows,
         )
     };
+    if min_device_rows.is_some() && (path != "sql" || backend == "datafusion") {
+        return Err("min-device-rows requires a SQL device backend".into());
+    }
     if row_fragments.is_some() && (path != "sql" || backend == "datafusion") {
         return Err("row-fragments requires a SQL device backend".into());
     }
@@ -458,6 +470,7 @@ async fn main() -> Result<()> {
                         .with_aggregate_completion_mode(aggregate_completion_mode)
                         .with_aggregate_window_requests(aggregate_window_requests.unwrap_or(2))
                         .with_row_fragment_placement(row_fragments.unwrap_or(Placement::Device))
+                        .with_min_device_rows(min_device_rows.unwrap_or(0))
                 })
                 .unwrap_or_default();
             let start = Instant::now();
@@ -471,9 +484,12 @@ async fn main() -> Result<()> {
             let plan = ctx.sql(&sql).await?.create_physical_plan().await?;
             let p = ms(start);
             // Row fragments kept on CPU by policy leave a project workload with
-            // no device node; that is the configured placement, not a fallback.
-            let cpu_by_policy =
-                row_fragments == Some(Placement::Cpu) && workload == Workload::Project;
+            // no device node, and an input below the minimum device rows keeps
+            // every fragment on CPU; that is the configured placement, not a
+            // fallback.
+            let cpu_by_policy = (row_fragments == Some(Placement::Cpu)
+                && workload == Workload::Project)
+                || (case.rows as u64) < min_device_rows.unwrap_or(0);
             if (e.is_some() && !cpu_by_policy && cube_nodes(&plan) == 0)
                 || ((e.is_none() || cpu_by_policy) && cube_nodes(&plan) != 0)
             {
@@ -482,7 +498,11 @@ async fn main() -> Result<()> {
                         .into(),
                 );
             }
-            if e.is_some() && workload == Workload::Aggregate && !has_global(&plan) {
+            if e.is_some()
+                && !cpu_by_policy
+                && workload == Workload::Aggregate
+                && !has_global(&plan)
+            {
                 return Err("aggregate workload did not select CubeAggregateExec".into());
             }
             if sample == 0 {
@@ -494,6 +514,7 @@ async fn main() -> Result<()> {
                         || report.aggregate_reduction_mode != Some(aggregate_reduction_mode)
                         || report.aggregate_readback_mode != requested_readback_mode
                         || report.row_fragment_placement != row_fragments
+                        || report.min_device_rows != min_device_rows
                     {
                         return Err(format!("preset modes differ from the report: {report}").into());
                     }

@@ -456,7 +456,18 @@ mod runtime {
             collect(rewritten, ctx.task_ctx()).await.unwrap(),
             collect(plan(rows).await, ctx.task_ctx()).await.unwrap()
         );
-        let rewritten = rewrite(plan(aggregate).await, preset).unwrap();
+        // On Metal the preset keeps this 4-row input on CPU (min device rows);
+        // the threshold is covered separately, so place it here.
+        let metal = placement_report(plan(aggregate).await, &preset)
+            .unwrap()
+            .device
+            .as_deref()
+            == Some("metal");
+        assert_eq!(
+            contains::<CubeAggregateExec>(&rewrite(plan(aggregate).await, preset.clone()).unwrap()),
+            !metal
+        );
+        let rewritten = rewrite(plan(aggregate).await, preset.with_min_device_rows(0)).unwrap();
         assert!(contains::<CubeAggregateExec>(&rewritten));
         let before = executor.stats();
         assert_eq!(
@@ -469,6 +480,94 @@ mod runtime {
             executor.stats().kernel_launches > before.kernel_launches,
             "device work"
         );
+    }
+    /// Fragments whose proven input bound is below the minimum stay on CPU:
+    /// no device work, CPU results, a `placement_policy` decision that
+    /// RequireCandidates accepts. At the bound they are placed as before.
+    async fn small_inputs_on_cpu(executor: Executor) {
+        let ctx = source().await;
+        let plan = |sql: &'static str| {
+            let ctx = ctx.clone();
+            async move {
+                ctx.sql(sql)
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap()
+            }
+        };
+        let aggregate = "SELECT sum(x),count(*),min(x) FROM t WHERE x >= CAST(30 AS INT)";
+        let rows = "SELECT x AS value,x IS NULL AS missing FROM t WHERE x >= CAST(30 AS INT)";
+        // The source has 4 rows.
+        for (sql, is_aggregate) in [(aggregate, true), (rows, false)] {
+            let placed = |plan: &Arc<dyn ExecutionPlan>| {
+                if is_aggregate {
+                    contains::<CubeAggregateExec>(plan)
+                } else {
+                    contains::<CubeExec>(plan)
+                }
+            };
+            // The aggregate query has an unsupported Int64 projection above it.
+            let decision = |report: &cuberel::datafusion::PlacementReport| {
+                report
+                    .decisions
+                    .iter()
+                    .find(|d| (d.aggregates > 0) == is_aggregate)
+                    .unwrap()
+                    .clone()
+            };
+            let at = AdapterOptions::with_executor(executor.clone()).with_min_device_rows(4);
+            let report = placement_report(plan(sql).await, &at).unwrap();
+            assert_eq!(report.min_device_rows, Some(4));
+            assert_eq!(decision(&report).placement, Placement::Device, "{report}");
+            let rewritten = rewrite(plan(sql).await, at).unwrap();
+            assert!(placed(&rewritten));
+            let before = executor.stats();
+            let expected = collect(plan(sql).await, ctx.task_ctx()).await.unwrap();
+            assert_eq!(collect(rewritten, ctx.task_ctx()).await.unwrap(), expected);
+            assert!(executor.stats().kernel_launches > before.kernel_launches);
+
+            // RequireCandidates would reject the aggregate query's Int64
+            // projection, which is unrelated to the threshold.
+            let above = AdapterOptions::with_executor(executor.clone())
+                .with_min_device_rows(5)
+                .with_placement_mode(if is_aggregate {
+                    PlacementMode::OptIn
+                } else {
+                    PlacementMode::RequireCandidates
+                });
+            let report = placement_report(plan(sql).await, &above).unwrap();
+            assert_eq!(decision(&report).placement, Placement::Cpu, "{report}");
+            assert_eq!(decision(&report).reason.code, "placement_policy");
+            assert!(report.to_string().contains("min_device_rows=Some(5)"));
+            let rewritten = rewrite(plan(sql).await, above).unwrap();
+            assert!(!placed(&rewritten));
+            assert!(!contains::<CubeExec>(&rewritten));
+            let before = executor.stats();
+            assert_eq!(collect(rewritten, ctx.task_ctx()).await.unwrap(), expected);
+            assert_eq!(before, executor.stats(), "no device work");
+        }
+    }
+    #[cfg(feature = "cpu")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cpu_small_inputs_stay_on_cpu_by_policy() {
+        small_inputs_on_cpu(
+            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        )
+        .await;
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metal_small_inputs_stay_on_cpu_by_policy() {
+        small_inputs_on_cpu(
+            Executor::with_cube_size(
+                cubecl::Device::metal(Default::default()).unwrap().client(),
+                64,
+            )
+            .unwrap(),
+        )
+        .await;
     }
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]

@@ -417,6 +417,25 @@ fn row_fragments_cli_is_checked() {
     }
 }
 #[test]
+fn min_device_rows_cli_is_checked() {
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(limits::min_device_rows(&[]).unwrap(), None);
+    for (value, expected) in [("0", 0), ("524288", 524_288)] {
+        assert_eq!(
+            limits::min_device_rows(&args(&["--min-device-rows", value])).unwrap(),
+            Some(expected)
+        );
+    }
+    for flags in [
+        vec!["--min-device-rows"],
+        vec!["--min-device-rows", "-1"],
+        vec!["--min-device-rows", "many"],
+        vec!["--min-device-rows", "1", "--min-device-rows", "2"],
+    ] {
+        assert!(limits::min_device_rows(&args(&flags)).is_err());
+    }
+}
+#[test]
 fn preset_cli_is_checked() {
     let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert!(!limits::throughput_preset(&[]).unwrap());

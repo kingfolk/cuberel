@@ -45,6 +45,11 @@ pub fn throughput_preset(args: &[String]) -> Result<bool> {
     Ok(parse_measurement_flags(args)?.8)
 }
 
+/// Parse `--min-device-rows N` (`AdapterOptions::with_min_device_rows`).
+pub fn min_device_rows(args: &[String]) -> Result<Option<u64>> {
+    Ok(parse_measurement_flags(args)?.9)
+}
+
 /// Parse the optional Windowed request bound (`--aggregate-window-requests`).
 pub fn aggregate_window_requests(args: &[String]) -> Result<Option<usize>> {
     Ok(parse_measurement_flags(args)?.6)
@@ -63,6 +68,7 @@ fn parse_measurement_flags(
     Option<usize>,
     Option<Placement>,
     bool,
+    Option<u64>,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -75,6 +81,7 @@ fn parse_measurement_flags(
     let mut window_requests = None;
     let mut row_fragments = None;
     let mut preset = None;
+    let mut min_rows = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -183,6 +190,14 @@ fn parse_measurement_flags(
                 }
                 preset = Some(());
             }
+            "--min-device-rows" => {
+                if min_rows.is_some() {
+                    return Err("duplicate measurement flag: --min-device-rows".into());
+                }
+                min_rows = Some(value.parse::<u64>().map_err(|_| {
+                    format!("min-device-rows must be a non-negative integer, got {value}")
+                })?);
+            }
             "--row-fragments" => {
                 if row_fragments.is_some() {
                     return Err("duplicate measurement flag: --row-fragments".into());
@@ -226,5 +241,6 @@ fn parse_measurement_flags(
         window_requests,
         row_fragments,
         preset.is_some(),
+        min_rows,
     ))
 }
