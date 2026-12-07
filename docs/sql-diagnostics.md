@@ -65,6 +65,26 @@ measured crossover of the F6 global aggregate on an Apple M1
 which `RequireCandidates` accepts. `sql_acceptance --min-device-rows N` selects
 it for measurements.
 
+### Input cache (2026-12-07)
+
+`AdapterOptions::with_input_cache(InputCache::new(bytes))` lets windowed
+global aggregates reuse uploaded inputs across queries. Share one
+`InputCache` between the adapters (and sessions) that should reuse it. A
+request whose uploaded columns are exactly the Arrow arrays of an earlier
+successful upload (same buffers, offsets and lengths, pinned by the cache so
+they stay immutable) launches on the resident upload and uploads nothing.
+Different arrays with equal contents never hit. The cache holds at most
+`bytes` of device memory outside the shared limits, which still admit each
+request with its full estimate; it also keeps its source arrays alive until an
+entry is evicted (least recently used) or `InputCache::clear` is called.
+Entries are inserted only after their whole window succeeds; a failed window
+removes every entry it used. Default: no cache. `InputCache::stats` reports
+hits, misses, inserts, evictions, invalidations, oversized uploads and
+occupancy; partition metrics show `input_cache_hits` and
+`input_cache_misses`. `sql_acceptance` and `sql_concurrency
+--input-cache-bytes N` select it for measurements
+([evidence](benchmarks/sql-input-cache.md)).
+
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. The minimum device rows is a fixed row threshold, not a cost model;
 no measured cost model is installed. Placement policy and M2 aggregate FusionMode differ:
