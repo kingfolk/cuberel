@@ -553,21 +553,35 @@ impl SubmittedExpression {
         self.complete(client, counters)?;
         self.read_bytes(client, counters)
     }
-    pub(crate) fn read_bytes(
-        &self,
-        client: &Client,
-        counters: &ExecutionCounters,
-    ) -> Result<OutputBytes, ExecutionError> {
+    /// Value then validity plane, each with its full dense byte length.
+    pub(crate) fn planes(&self) -> impl Iterator<Item = (Handle, usize)> + '_ {
+        let len = self.rows as usize * 4;
+        self.values
+            .iter()
+            .chain(&self.validity)
+            .map(move |handle| (handle.clone(), len))
+    }
+    /// Take this output's planes, in [`Self::planes`] order, from a batched read.
+    pub(crate) fn take_bytes(&self, bytes: &mut impl Iterator<Item = Bytes>) -> OutputBytes {
         let values = match &self.values {
-            Some(handle) => counters.read(client, handle.clone(), self.rows as usize * 4)?,
+            Some(_) => bytes.next().expect("value plane read"),
             None => Bytes::from_bytes_vec(Vec::new()),
         };
         let validity = self
             .validity
             .as_ref()
-            .map(|handle| counters.read(client, handle.clone(), self.rows as usize * 4))
-            .transpose()?;
-        Ok(OutputBytes { values, validity })
+            .map(|_| bytes.next().expect("validity plane read"));
+        OutputBytes { values, validity }
+    }
+    pub(crate) fn read_bytes(
+        &self,
+        client: &Client,
+        counters: &ExecutionCounters,
+    ) -> Result<OutputBytes, ExecutionError> {
+        let mut bytes = counters
+            .read_planes(client, self.planes().collect())?
+            .into_iter();
+        Ok(self.take_bytes(&mut bytes))
     }
 
     /// Selected error words encode original row + 1; only the active prefix is initialized.
