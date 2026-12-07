@@ -44,6 +44,7 @@
 | 输入上传 | Batched（只在原生 CPU 和 Metal 上；其他 runtime 保留 executor 原设置） |
 | 聚合完成 | Windowed，每个窗口最多 16 个请求，受共享限额和公平余量（[G1](sql-fair-window.md)）约束 |
 | 行输出 fragment | 留在 CPU（[G2](../sql-diagnostics.md#row-output-fragments-2026-12-07)） |
+| 最小设备行数 | 原生 Metal 上为 512K，其他 runtime 为 0（2026-12-07 [H2](sql-min-device-rows.md) 加入；本页的五个 fixture 都至少有 64K 行的 projection 或 1M 行的聚合，聚合不受影响） |
 
 crate 和 adapter 的默认值都不变。理由：Batched 上传只在原生 CPU 和 Metal 上验证过；直接调用 Executor API 的用户和现有测试都依赖当前默认值。之后的 builder 调用仍可以覆盖单项设置。
 

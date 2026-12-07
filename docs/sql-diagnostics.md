@@ -51,9 +51,23 @@ upload their input and read back as much again. The report shows
 that cannot be placed for other reasons. `sql_acceptance --row-fragments
 device|cpu` selects it for measurements.
 
+### Minimum device rows (2026-12-07)
+
+`AdapterOptions::with_min_device_rows(rows)` keeps a fragment in DataFusion
+when its proven input row bound is below `rows`. Only an immutable
+memory-source snapshot proves a bound, as global aggregates already require;
+a filter/projection fragment without one is placed as before. The default is
+0, which places every eligible fragment. The throughput preset sets
+`THROUGHPUT_MIN_DEVICE_ROWS` (512K) on the native Metal runtime only, from the
+measured crossover of the F6 global aggregate on an Apple M1
+([evidence](benchmarks/sql-min-device-rows.md)). The report shows
+`min_device_rows=Some(n)` and marks each kept candidate `placement_policy`,
+which `RequireCandidates` accepts. `sql_acceptance --min-device-rows N` selects
+it for measurements.
+
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
-registration. No automatic workload threshold or measured cost model is installed;
-those require F8 evidence. Placement policy and M2 aggregate FusionMode differ:
+registration. The minimum device rows is a fixed row threshold, not a cost model;
+no measured cost model is installed. Placement policy and M2 aggregate FusionMode differ:
 an unfused device pipeline is still device placement.
 
 ## EXPLAIN and EXPLAIN ANALYZE
