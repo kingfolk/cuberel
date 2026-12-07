@@ -1,0 +1,8 @@
+{
+ "concurrency": {
+  "sha256": "cbf3187cf594fef33543fc34628f561e89a8ef917fe51d7cd2eb635b668184b6",
+  "source": "feat/concurrency-harness 917ce90 (this PR, stacked on #95/#94)",
+  "used_for": "every cell; DataFusion CPU (backend datafusion) and Metal throughput preset (backend metal); primed once (prime.csv)"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_concurrency"
+}
