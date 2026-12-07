@@ -1,0 +1,23 @@
+{
+ "main-c45c931": {
+  "sha256": "41c680baf54a765301d788b91e525931508efe9b0f7d94a21e7b51b3dac0d3ae",
+  "source": "main c45c931",
+  "used_for": "parent of every screen"
+ },
+ "fair-window": {
+  "sha256": "5b1bcca629438196aa8f84a1bbbf237940432af0f15329a1a3b6eb2374513c7a",
+  "source": "reserve slots+bytes for a newcomer at the largest request size (rejected)",
+  "used_for": "candidate of fair-window/*"
+ },
+ "fair-window2": {
+  "sha256": "b1c8915ee77e79914c378a6d01bfe60ef42c4363afad2456e6add7efde7e1aa1",
+  "source": "newcomer reserves slots only; 16 default request slots (superseded)",
+  "used_for": "candidate of fair-window2/*"
+ },
+ "fair-window3": {
+  "sha256": "8b12fc931622974c690b3062239f844888ec22cface0f0da9c8a2da32087a419",
+  "source": "feat/fair-window 76a4b93 (this PR: + 18 default request slots)",
+  "used_for": "candidate of fair-window3/*"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"
+}
