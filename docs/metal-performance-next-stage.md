@@ -147,6 +147,11 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 - [H1](benchmarks/sql-projection-warmup.md)：projection 的 1.345x 主要是 Metal 进程在设备初始化后 CPU 频率爬升的暂态，不是 adapter 开销。first + 100 warm 时为 1.035–1.054x，后 50 个 warm 为 1.02x。不改代码。
 - [H2](benchmarks/sql-min-device-rows.md)：`with_min_device_rows`，输入的已证明行数低于阈值时留在 CPU。预设在 Metal 上取 512K。交叉点：有 NULL 时约 256K，无 NULL 时在 512K–1M 之间。64K / 256K（无 NULL）从 1.6x / 1.35x 降到约 1.0x，512K 仍为 0.65–0.68x。
+- [H3](benchmarks/sql-concurrency.md)：新增并发 harness `sql_concurrency`。Metal 的总耗时随并发查询数线性增长：
+  - 8M 在 1 / 2 / 4 个查询时为 0.42x / 0.74x / 1.41x，1M 为 0.59x / 0.85x / 1.44x；
+  - DataFusion 用 4 个分区时，单个查询就比 Metal 快（8M 1.37x，1M 1.22x）。
+
+  F7 的门槛对比的是单分区的 CPU plan，不能被理解为比 DataFusion 默认配置快。并发正确，没有出现拒绝。
 
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 

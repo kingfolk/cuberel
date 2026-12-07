@@ -65,6 +65,10 @@ name = "sql_acceptance"
 required-features = ["datafusion"]
 
 [[example]]
+name = "sql_concurrency"
+required-features = ["datafusion"]
+
+[[example]]
 name = "execution_snapshot"
 required-features = ["datafusion"]
 
