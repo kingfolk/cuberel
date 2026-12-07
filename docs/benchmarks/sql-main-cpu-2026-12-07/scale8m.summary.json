@@ -1,0 +1,95 @@
+{
+  "variants": {
+    "parent": {
+      "per_process": {
+        "0": {
+          "first_ms": 24.137958,
+          "warm_p50_ms": 22.700874,
+          "warm_p95_ms": 22.845083,
+          "warm_samples": 10
+        },
+        "1": {
+          "first_ms": 23.9725,
+          "warm_p50_ms": 22.661042,
+          "warm_p95_ms": 22.752042,
+          "warm_samples": 10
+        },
+        "2": {
+          "first_ms": 23.831167,
+          "warm_p50_ms": 22.638709,
+          "warm_p95_ms": 22.745208,
+          "warm_samples": 10
+        }
+      },
+      "median_of_p50_ms": 22.661042,
+      "counter_values": {
+        "launches": [
+          "0"
+        ],
+        "readback_calls": [
+          "0"
+        ],
+        "allocation_calls": [
+          "0"
+        ],
+        "peak_host_bytes": [
+          "0"
+        ]
+      }
+    },
+    "candidate": {
+      "per_process": {
+        "0": {
+          "first_ms": 91.462459,
+          "warm_p50_ms": 9.235499,
+          "warm_p95_ms": 9.647333,
+          "warm_samples": 10
+        },
+        "1": {
+          "first_ms": 90.306834,
+          "warm_p50_ms": 9.171958,
+          "warm_p95_ms": 9.808125,
+          "warm_samples": 10
+        },
+        "2": {
+          "first_ms": 92.654333,
+          "warm_p50_ms": 9.201708,
+          "warm_p95_ms": 9.672459,
+          "warm_samples": 10
+        }
+      },
+      "median_of_p50_ms": 9.201708,
+      "counter_values": {
+        "launches": [
+          "64"
+        ],
+        "readback_calls": [
+          "2"
+        ],
+        "allocation_calls": [
+          "64"
+        ],
+        "peak_host_bytes": [
+          "170054424"
+        ]
+      }
+    }
+  },
+  "paired_p50_change": {
+    "0": -0.5931654878133766,
+    "1": -0.5952543576769329,
+    "2": -0.5935409567745228
+  },
+  "median_paired_p50_change": -0.5935409567745228,
+  "complete": true,
+  "parent_backend": "cpu",
+  "cpu_gate": {
+    "paired_ratios": {
+      "0": 0.40683451218662336,
+      "1": 0.4047456423230671,
+      "2": 0.4064590432254772
+    },
+    "every_pair_at_most_0_90": true,
+    "disjoint_faster_ranges": true
+  }
+}
