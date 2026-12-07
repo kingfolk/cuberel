@@ -25,7 +25,7 @@ datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_
 
 [dependencies]
 # This revision is on kingfolk's fork; it is not an upstream release.
-cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "8e7833e46e70b337d1e6d336577f112bce7a5fe3", default-features = false, features = ["std"] }
+cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "0ca7d1b37f079cdf063e56b14d738991e4e73fbb", default-features = false, features = ["std"] }
 
 # Pin the public adapter types and bitmap semantics to one Arrow release.
 arrow-array = { version = "=59.2.0", default-features = false, optional = true }
@@ -33,7 +33,7 @@ arrow-buffer = { version = "=59.2.0", default-features = false, optional = true 
 arrow-schema = { version = "=59.2.0", default-features = false, optional = true }
 # Same pinned CubeCL revision; only enables shared (refcounted) upload Bytes so
 # immutable Arrow value buffers can be uploaded without an extra host copy.
-cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "8e7833e46e70b337d1e6d336577f112bce7a5fe3", default-features = false, features = ["shared-bytes"], optional = true }
+cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "0ca7d1b37f079cdf063e56b14d738991e4e73fbb", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }

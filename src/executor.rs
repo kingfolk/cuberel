@@ -1,10 +1,11 @@
 //! Synchronous execution of prepared arithmetic and predicate programs on a selected CubeCL client.
 
 use std::{
+    collections::HashSet,
     error::Error as StdError,
     fmt,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -12,8 +13,8 @@ use std::{
 use cubecl::{
     bytes::Bytes,
     prelude::{
-        AddressType, Client, CubeCount, CubeDim, ExecutionMode, KernelId, KernelMetadata,
-        KernelSettings,
+        AddressType, Client, CubeCount, CubeDim, CubeKernel, ExecutionMode, KernelId,
+        KernelMetadata, KernelSettings,
     },
     server::{Handle, ServerError},
 };
@@ -39,6 +40,8 @@ pub struct Executor {
     pub(crate) input_validity: crate::InputValidityMode,
     pub(crate) counters: Arc<ExecutionCounters>,
     pub(crate) define_count: Arc<AtomicUsize>,
+    /// Kernels this executor and its clones already asked to compile together.
+    queued_kernels: Arc<Mutex<HashSet<KernelId>>>,
 }
 
 impl Executor {
@@ -70,7 +73,53 @@ impl Executor {
             input_validity: crate::InputValidityMode::Dense,
             counters: Arc::new(ExecutionCounters::default()),
             define_count: Arc::new(AtomicUsize::new(0)),
+            queued_kernels: Arc::new(Mutex::new(HashSet::new())),
         })
+    }
+
+    /// Queue the kernels one submission is about to launch so its first launch
+    /// compiles them in one parallel batch instead of one launch after another.
+    ///
+    /// `first` is the submission's first kernel: once this executor has queued
+    /// it, later submissions stop here, after one id lookup, without building
+    /// `rest`. Only kernels not queued before are queued, and only when at least
+    /// two are new: a lone kernel compiles at its launch either way. Nothing runs;
+    /// a kernel that fails to compile still reports at its own launch.
+    pub(crate) fn queue_compile(
+        &self,
+        first: Box<dyn CubeKernel>,
+        rest: impl FnOnce() -> Vec<Box<dyn CubeKernel>>,
+    ) {
+        let fresh: Vec<_> = {
+            let mut queued = self
+                .queued_kernels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !queued.insert(first.id()) {
+                return;
+            }
+            std::iter::once(first)
+                .chain(
+                    rest()
+                        .into_iter()
+                        .filter(|kernel| queued.insert(kernel.id())),
+                )
+                .collect()
+        };
+        if fresh.len() > 1 {
+            for kernel in fresh {
+                self.client.queue_compile(kernel);
+            }
+        }
+    }
+
+    /// Kernels this executor and its clones have queued or registered to queue.
+    #[cfg(test)]
+    pub(crate) fn queued_kernel_count(&self) -> usize {
+        self.queued_kernels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     pub fn cube_size(&self) -> u32 {
@@ -341,6 +390,26 @@ impl Executor {
         Ok(())
     }
 
+    /// The kernel `submit_expression_impl` launches for `program` over `layout`.
+    pub(crate) fn expression_kernel(
+        &self,
+        program: &KernelProgram,
+        layout: BindingLayout,
+        selected: bool,
+    ) -> ExpressionKernel {
+        let constructor = if selected {
+            ExpressionKernel::selected
+        } else {
+            ExpressionKernel::new
+        };
+        constructor(
+            program.clone(),
+            self.client.clone(),
+            self.settings(),
+            self.define_count.clone(),
+        )
+        .with_layout(layout)
+    }
     pub(crate) fn submit_resident_expression(
         &self,
         program: &KernelProgram,
@@ -420,18 +489,7 @@ impl Executor {
         }
         let bound = layout.bind_device(&self.client, u64::from(rows), &buffers, parameters)?;
         let settings = self.settings();
-        let constructor = if selection.is_some() {
-            ExpressionKernel::selected
-        } else {
-            ExpressionKernel::new
-        };
-        let kernel = constructor(
-            program.clone(),
-            self.client.clone(),
-            settings.clone(),
-            self.define_count.clone(),
-        )
-        .with_layout(layout.clone());
+        let kernel = self.expression_kernel(program, layout.clone(), selection.is_some());
         // SAFETY: this private emitter uses the same immutable layout/settings,
         // guards every load/store by row_count (and device count for selected
         // inputs), with no barriers or output aliasing.

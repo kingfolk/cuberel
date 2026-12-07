@@ -6,7 +6,7 @@ use crate::{
     aggregate::fused::FusedPlan,
     completion::{ExitContext, check_all, synchronize},
 };
-use cubecl::prelude::Client;
+use cubecl::prelude::{Client, CubeKernel};
 use std::{collections::BTreeSet, sync::Arc};
 
 /// Auto falls back to the device reference plan when fusion cannot preserve
@@ -525,6 +525,29 @@ impl Executor {
                     return Err(invalid(reason));
                 }
                 graph.fusion_reason = Some(reason);
+                // The first submission of a filtered pipeline compiles its first
+                // WHERE, its selection stages and its selected projections in one
+                // parallel batch, rather than each at its own first launch.
+                if batch.row_count() != 0
+                    && let Some(first) = pipeline.filters.first()
+                {
+                    engine.queue_compile(
+                        Box::new(engine.expression_kernel(first, batch.layout(first), false)),
+                        || {
+                            let mut rest = engine
+                                .selection_kernels(batch.row_count())
+                                .unwrap_or_default();
+                            rest.extend(projection_refs.iter().map(|&(_, program)| {
+                                Box::new(engine.expression_kernel(
+                                    program,
+                                    batch.layout(program),
+                                    true,
+                                )) as Box<dyn CubeKernel>
+                            }));
+                            rest
+                        },
+                    );
+                }
                 let mut current = source;
                 for predicate in &pipeline.filters {
                     let next = if let Some(parent) = &selection {
@@ -685,3 +708,10 @@ mod tests {
         failure(Device::metal(Default::default()).unwrap());
     }
 }
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "compile_batch_tests.rs"]
+mod compile_batch_tests;

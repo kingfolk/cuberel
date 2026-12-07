@@ -97,6 +97,13 @@ pub(super) fn submit(
         .then(|| executor.allocate(batch.row_count() as usize * 4));
     let arg_error = (plan.argument_error && batch.row_count() != 0)
         .then(|| executor.allocate(batch.row_count() as usize * 4));
+    // The first submission of a plan compiles its first-stage and merge kernels
+    // together, rather than the merge kernel only at its own first launch.
+    if plan.reduction.levels.len() > 1 {
+        executor.queue_compile(Box::new(OwnedKernel::new(&plan, executor, false)), || {
+            vec![Box::new(OwnedKernel::new(&plan, executor, true))]
+        });
+    }
     for (level, &(rows, blocks)) in plan.reduction.levels.iter().enumerate() {
         let next: Vec<_> = (0..shape.words)
             .map(|_| executor.allocate(blocks as usize * 4))
