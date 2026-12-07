@@ -152,10 +152,19 @@ impl GlobalPlan {
         // Upload every request before the first launch. CubeCL's write flushes
         // and waits for all queued stream work, so uploading B after launching A
         // would wait for A's kernels. Launches still follow source order.
+        //
+        // A request whose input is already resident (an input cache hit)
+        // writes nothing. While no request of this window has uploaded, such
+        // requests launch as soon as they are staged, and the queued work is
+        // committed every HIT_COMMIT_STRIDE launches, so the device starts on
+        // them while later requests are prepared. After the first upload, the
+        // rest of the window is staged first and launched in order, as above.
+        //
         // Inserts only once every request completed; any error or panic
         // invalidates every entry this window used.
         let executor = &engine.executor;
         let mut cache = engine.input_cache.as_ref().map(WindowCache::new);
+        let mut pending = Vec::with_capacity(requests.len());
         let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
@@ -166,18 +175,42 @@ impl GlobalPlan {
                 ));
                 break;
             }
-            match self.stage_window_batch(executor, batch, lease, observation, cache.as_mut()) {
-                Ok(request) => staged.push((request, batch.num_rows())),
+            let request = match self.stage_window_batch(
+                executor,
+                batch,
+                lease,
+                observation,
+                cache.as_mut(),
+            ) {
+                Ok(request) => request,
+                Err(error) => {
+                    deferred = Some(context(error, offset));
+                    break;
+                }
+            };
+            if !staged.is_empty() || !request.is_resident() {
+                staged.push((offset, request, batch.num_rows()));
+                continue;
+            }
+            match self.submit_window_batch(executor, request, batch.num_rows(), observation) {
+                Ok(result) => pending.push(result),
                 Err(error) => {
                     deferred = Some(context(error, offset));
                     break;
                 }
             }
+            if pending.len() % HIT_COMMIT_STRIDE == 0
+                && let Err(error) = executor.client.flush()
+            {
+                deferred = Some(context(execution(error), offset));
+                break;
+            }
         }
         // An earlier request's launch error precedes a later staging error;
         // staged requests after a failed launch are released unlaunched.
-        let mut pending = Vec::with_capacity(staged.len());
-        for (offset, (request, rows)) in staged.into_iter().enumerate() {
+        // Early launches stop at the first staged request, so `staged` is
+        // empty whenever an early launch or commit failed.
+        for (offset, request, rows) in staged {
             match self.submit_window_batch(executor, request, rows, observation) {
                 Ok(result) => pending.push(result),
                 Err(error) => {
@@ -214,6 +247,9 @@ impl GlobalPlan {
         Ok(values)
     }
 }
+
+/// Launched resident requests between commits of queued device work.
+const HIT_COMMIT_STRIDE: usize = 4;
 
 pub(super) async fn consume(
     input: &mut SendableRecordBatchStream,
