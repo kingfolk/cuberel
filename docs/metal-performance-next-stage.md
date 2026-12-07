@@ -188,6 +188,22 @@ CPU 随分区数变快（8M 从 22.4 ms 降到 6.7 ms），Metal 始终约 10.5 
 
 下一步先做 host 端归因。跨查询复用的收益也可以在 cuberel 里通过缓存已上传的输入得到，不需要改 CubeCL。
 
+[端到端归因](benchmarks/sql-host-attribution.md)：8M 预设查询的每个窗口里，以下几段完全串行：
+
+- worker 编码 16 批（约 0.8 ms）；
+- 设备线程复制（1.1 ms）；
+- launch；
+- 提交后等 GPU 开始（约 0.35 ms）；
+- GPU 执行（1.2–1.36 ms）；
+- 唤醒。
+
+复制晚开始的原因是 CubeCL 通道攒满 32 个任务才交给设备线程。本地实验在每次上传后调用非阻塞的 `flush_queue`：
+
+- 筛选：中位数 0.806x；
+- P = 8：8M 10.97 → 9.12 ms，1M 3.01 → 2.67 ms。
+
+仍比 CPU 8 分区慢（1.34x / 1.60x）。合入需要 CubeCL 新增 API；要继续缩小差距，需要 R1（写入不等整个 stream）和 R4（跨窗口流水线）一起做。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
