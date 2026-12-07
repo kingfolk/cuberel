@@ -321,16 +321,60 @@ pub(super) async fn consume(
 /// device estimate seen. Without an estimate it may not grow. A prediction only
 /// gates polling; admission still checks the actual batch and rejects it as
 /// before.
+///
+/// Growth past the base window is also fair. Admission rejects rather than
+/// waits, so without a reserve one stream's large window could make a
+/// concurrent or later query fail. After the grown window the shared limits
+/// must still hold:
+///
+/// - request slots for a base window ([`DEFAULT_WINDOW_REQUESTS`]) for every
+///   other active stream and for one stream that has not started yet;
+/// - for every other active stream, host bytes for one more request and device
+///   bytes for a base window, at this stream's largest sizes (other streams'
+///   sizes are unknown).
+///
+/// A stream yet to start reserves only slots: its bytes cannot be predicted,
+/// and this stream's largest request can carry whole shared input buffers that
+/// a later request of the same stream never adds again.
+///
+/// [`DEFAULT_WINDOW_REQUESTS`]: super::super::completion_mode::DEFAULT_WINDOW_REQUESTS
 fn room_for_another(engine: &Engine, device: u64, held: usize, max_request_host: u64) -> bool {
     if device == 0 || max_request_host == 0 {
         return false;
     }
     let room = engine.resources.headroom();
-    room.requests >= 1
-        && room.host_bytes >= max_request_host
-        && (held as u64 + 1)
-            .checked_mul(device)
-            .is_some_and(|needed| room.device_bytes >= needed)
+    let reserve = FairReserve::new(room.streams, device, max_request_host);
+    let (Some(slots), Some(host), Some(device)) = (
+        reserve.requests.checked_add(1),
+        reserve.host_bytes.checked_add(max_request_host),
+        (held as u64)
+            .checked_add(1)
+            .and_then(|requests| requests.checked_mul(device))
+            .and_then(|own| own.checked_add(reserve.device_bytes)),
+    ) else {
+        return false;
+    };
+    room.requests >= slots && room.host_bytes >= host && room.device_bytes >= device
+}
+
+/// Shared capacity a growing window leaves free; see [`room_for_another`].
+#[derive(Debug, PartialEq, Eq)]
+struct FairReserve {
+    requests: u64,
+    host_bytes: u64,
+    device_bytes: u64,
+}
+impl FairReserve {
+    /// `streams` includes this stream; saturating values never permit growth.
+    fn new(streams: u64, device: u64, max_request_host: u64) -> Self {
+        let base = super::super::completion_mode::DEFAULT_WINDOW_REQUESTS as u64;
+        let others = streams.saturating_sub(1);
+        Self {
+            requests: others.saturating_add(1).saturating_mul(base),
+            host_bytes: others.saturating_mul(max_request_host),
+            device_bytes: others.saturating_mul(base).saturating_mul(device),
+        }
+    }
 }
 
 #[cfg(all(test, any(feature = "cpu", feature = "metal")))]

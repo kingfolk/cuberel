@@ -341,12 +341,13 @@ async fn extended_window_cases(executor: crate::Executor) {
     // Polls before each batch of windows 4/4/2 and the EOF poll.
     assert_eq!(held, [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2], "{held:?}");
 
-    // The request slot limit bounds the window without an admission error.
+    // The request slot limit bounds the window without an admission error:
+    // five slots less a two-request reserve for a stream yet to start.
     let (result, states, _, snapshot) = run_extended(
         &executor,
         batches(6),
         SharedLimits {
-            max_requests: 3,
+            max_requests: 5,
             ..SharedLimits::default()
         },
         8,
@@ -385,6 +386,137 @@ async fn extended_window_cases(executor: crate::Executor) {
     assert!(error.to_lowercase().contains("overflow"), "{error}");
     assert!(!error.contains("injected later child error"), "{error}");
     assert_eq!(held, [0, 1, 2, 3], "{held:?}");
+}
+
+/// Runs a growing window while, before every child poll, another query tries
+/// to admit a base window (two requests) of the same size and releases it.
+/// Returns how many requests the window held at each poll and whether every
+/// such admission succeeded.
+async fn run_with_newcomer(
+    executor: &crate::Executor,
+    max_requests: u64,
+    other_streams: usize,
+) -> (Vec<u64>, bool) {
+    let batches: Vec<_> = (0..10)
+        .map(|b| input_batch((0..1000).map(|i| 1000 * b + i).collect()))
+        .collect();
+    let plan = checked_min_plan(
+        &::datafusion::arrow::compute::concat_batches(&batches[0].schema(), batches.iter())
+            .unwrap(),
+    )
+    .await;
+    let resources = SharedResources::new(SharedLimits {
+        max_requests,
+        ..SharedLimits::default()
+    });
+    // This stream's own lease, as the executing plan holds it, and others.
+    let leases: Vec<_> = (0..=other_streams)
+        .map(|_| resources.stream(1).unwrap())
+        .collect();
+    let mut engine = Engine::with_resources(executor.clone(), resources.clone());
+    engine.aggregate_window_requests = 8;
+    let engine = Arc::new(engine);
+    let observation = Observation::new(
+        &ExecutionPlanMetricsSet::new(),
+        0,
+        super::super::super::ProfilingMode::Off,
+        0,
+        "window-fair",
+    );
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let admitted = Arc::new(AtomicBool::new(true));
+    let (observed, ok, probe) = (held.clone(), admitted.clone(), resources.clone());
+    let newcomer = input_batch((0..1000).collect());
+    let schema = batches[0].schema();
+    let mut source = batches.into_iter();
+    let stream = futures::stream::poll_fn(move |_cx| {
+        observed
+            .lock()
+            .unwrap()
+            .push(probe.snapshot().active_requests);
+        let first = probe.request(&newcomer, 0);
+        let second = probe.request(&newcomer, 0);
+        if first.is_err() || second.is_err() {
+            ok.store(false, Ordering::Release);
+        }
+        Poll::Ready(source.next().map(Ok))
+    });
+    let mut input: SendableRecordBatchStream =
+        Box::pin(RecordBatchStreamAdapter::new(schema, stream));
+    let mut states = [AggregateValue::I32(None)];
+    consume(
+        &mut input,
+        plan,
+        engine,
+        observation,
+        Arc::new(AtomicBool::new(false)),
+        "window-fair",
+        &mut states,
+    )
+    .await
+    .unwrap();
+    // The plan computes MIN(x + 1).
+    assert_eq!(states, [AggregateValue::I32(Some(1))]);
+    drop(leases);
+    assert_eq!(resources.snapshot().active_requests, 0);
+    let held = held.lock().unwrap().clone();
+    (held, admitted.load(Ordering::Acquire))
+}
+
+#[test]
+fn fair_reserve_counts_other_streams_and_one_newcomer() {
+    use super::FairReserve;
+    let r = |requests, host_bytes, device_bytes| FairReserve {
+        requests,
+        host_bytes,
+        device_bytes,
+    };
+    // Alone (or without a stream lease): only a newcomer's base window slots.
+    assert_eq!(FairReserve::new(0, 7, 100), r(2, 0, 0));
+    assert_eq!(FairReserve::new(1, 7, 100), r(2, 0, 0));
+    // Each other stream: two slots, one request's host, two requests' device.
+    assert_eq!(FairReserve::new(3, 7, 100), r(6, 200, 28));
+    // Saturation never wraps into permitting growth.
+    assert_eq!(
+        FairReserve::new(u64::MAX, u64::MAX, u64::MAX),
+        r(u64::MAX, u64::MAX, u64::MAX)
+    );
+}
+
+async fn fair_window_cases(executor: crate::Executor) {
+    // Alone: six slots less a base window for a newcomer. The window polls
+    // its fourth batch while holding three and stops at four.
+    let (held, admitted) = run_with_newcomer(&executor, 6, 0).await;
+    assert!(admitted, "newcomer rejected: {held:?}");
+    assert_eq!(held.iter().max(), Some(&3), "{held:?}");
+    // One more active stream: its base window is reserved too, so this
+    // window stays at the base two requests.
+    let (held, admitted) = run_with_newcomer(&executor, 6, 1).await;
+    assert!(admitted, "newcomer rejected: {held:?}");
+    assert_eq!(held.iter().max(), Some(&1), "{held:?}");
+    // Ample slots: growth up to the configured window is unaffected.
+    let (held, admitted) = run_with_newcomer(&executor, 16, 1).await;
+    assert!(admitted, "newcomer rejected: {held:?}");
+    assert_eq!(held.iter().max(), Some(&7), "{held:?}");
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test]
+async fn cpu_extended_window_leaves_a_base_window_for_other_streams() {
+    let executor =
+        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    fair_window_cases(executor).await;
+}
+
+#[cfg(feature = "metal")]
+#[tokio::test]
+async fn metal_extended_window_leaves_a_base_window_for_other_streams() {
+    let executor = crate::Executor::with_cube_size(
+        cubecl::Device::metal(Default::default()).unwrap().client(),
+        64,
+    )
+    .unwrap();
+    fair_window_cases(executor).await;
 }
 
 #[cfg(feature = "cpu")]

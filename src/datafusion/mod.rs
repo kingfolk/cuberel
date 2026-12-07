@@ -100,8 +100,11 @@ impl AdapterOptions {
     /// A window past two requests only polls its next input batch while the
     /// shared limits still have room for the largest request this stream has
     /// admitted: host bytes for one more such request, device bytes for every
-    /// request in the window, and one more request slot. The first window has
-    /// no device estimate yet and stays at two. Admission is unchanged: a
+    /// request in the window, and one more request slot. It also keeps a
+    /// base window (two request slots) free for every other active stream and
+    /// for one stream yet to start, plus host/device bytes for each other active
+    /// stream's next requests, so a large window does not make concurrent
+    /// queries fail admission. Admission is unchanged: a
     /// later batch larger than predicted is rejected exactly as an explicit
     /// window under tight caps is, with no fallback or retry.
     pub fn with_aggregate_window_requests(mut self, requests: usize) -> Self {
