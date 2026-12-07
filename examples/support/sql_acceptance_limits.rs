@@ -80,6 +80,7 @@ fn parse_measurement_flags(
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
     let mut device = false;
+    let mut requests = false;
     let mut profiling = None;
     let mut input_upload = None;
     let mut input_validity = None;
@@ -97,6 +98,17 @@ fn parse_measurement_flags(
             .get(index + 1)
             .ok_or_else(|| format!("measurement flag {flag} requires a value"))?;
         match flag {
+            "--shared-requests" => {
+                if requests {
+                    return Err(format!("duplicate measurement flag: {flag}").into());
+                }
+                let parsed = value.parse::<u64>()?;
+                if parsed == 0 {
+                    return Err("shared request slots must be positive".into());
+                }
+                requests = true;
+                limits.max_requests = parsed;
+            }
             "--shared-host-bytes" | "--shared-device-bytes" => {
                 let (seen, target) = if flag == "--shared-host-bytes" {
                     (&mut host, &mut limits.max_host_bytes)

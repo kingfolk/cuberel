@@ -271,7 +271,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--min-device-rows N] [--preset throughput]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--shared-requests N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--min-device-rows N] [--preset throughput]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;

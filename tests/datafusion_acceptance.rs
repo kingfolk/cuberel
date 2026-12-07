@@ -216,7 +216,14 @@ fn measurement_budget_flags_are_explicit_and_checked() {
         (4096, 8192)
     );
     assert_eq!(limits.max_requests, defaults.max_requests);
+    let slots = limits::shared_limits(&args(&["--shared-requests", "34"])).unwrap();
+    assert_eq!(
+        (slots.max_requests, slots.max_device_bytes),
+        (34, defaults.max_device_bytes)
+    );
     for invalid in [
+        vec!["--shared-requests", "0"],
+        vec!["--shared-requests", "1", "--shared-requests", "2"],
         vec!["--shared-host-bytes"],
         vec!["--shared-host-bytes", "0"],
         vec!["--shared-device-bytes", "-1"],
