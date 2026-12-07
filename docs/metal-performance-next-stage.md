@@ -112,6 +112,8 @@ R0 不要求先跑完整昂贵验收矩阵，也不从单次 trace 宣布性能�
 trace 已确认 R1a 的机制：work command buffer 由 32 个降到 16 个，写入前等待由约 4.5 ms 降到约 0.4 ms。R2a（16 字节对齐的 Arrow value 零拷贝）在 F6 fixture 上从未生效：fixture 的 3 行切片偏移导致每次都回退为复制，所以其筛选结果不能用来判断零拷贝。
 R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms 完全串行，另有 48 个 signal-only flush。R4 的字面形式（等待期间编码下一窗口）与窗口契约冲突：不能在持有 permit 时轮询子流，8M 的 host cap 也只够多留 1 个请求；而且 CubeCL 的 write 会等待整个 stream，把上传与 GPU 交叠会重新引入一次往返。所以先实现不改契约的并行列编码：8M −8.3%，1M −4.6%，no-null −1.4%（跨零）。跨窗口重叠需要先修改契约（在 permit 之外保留已暂存请求、显式模式、单独的 host 上界）。其余候选：runtime 侧在没有待完成工作时跳过 signal-only flush/wait；如实报告对齐的零拷贝 controller。
 
+**F7 之后的一批优化（2026-12-06，[报告](benchmarks/sql-r2-window.md)）**：#81 让 CubeCL 在没有待提交工作时跳过 signal-only flush（8M −7.7%）；R2 以共享 `Bytes` 上传 Arrow value buffer，不受对齐限制，并加快偏移 bitmap 编码（8M −22.2%）；显式 opt-in 的扩展窗口在剩余资源允许时保留 2 个以上请求（1M / 64K −33.1%，1M / 256K −5.9%，8M 按预测仍为 2）。同二进制筛选级 CPU 对比：两主场景为 0.63x / 0.57x，1M / 64K 约 1.0x，no-null 0.95x，64K projection 仍为 2.3x，首次查询差距没有改善。这不是 F7 协议的验收。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
