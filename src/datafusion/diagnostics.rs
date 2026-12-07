@@ -61,13 +61,15 @@ pub struct PlacementReport {
     pub shared_limits: Option<super::SharedLimits>,
     /// See [`AdapterOptions::with_row_fragment_placement`].
     pub row_fragment_placement: Option<Placement>,
+    /// See [`AdapterOptions::with_min_device_rows`].
+    pub min_device_rows: Option<u64>,
     pub decisions: Vec<PlacementDecision>,
 }
 impl fmt::Display for PlacementReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, row_fragments={:?}",
+            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, row_fragments={:?}, min_device_rows={:?}",
             self.mode,
             self.device,
             self.semantic_profile,
@@ -79,7 +81,8 @@ impl fmt::Display for PlacementReport {
             self.input_upload_mode,
             self.input_validity_mode,
             self.profiling_mode,
-            self.row_fragment_placement
+            self.row_fragment_placement,
+            self.min_device_rows
         )?;
         for d in &self.decisions {
             writeln!(
@@ -137,6 +140,7 @@ pub fn placement_report(
         per_request_budget: options.engine.as_ref().map(|e| e.executor.budget()),
         shared_limits: options.engine.as_ref().map(|e| e.resources.limits()),
         row_fragment_placement: options.engine.as_ref().map(|e| e.row_fragments),
+        min_device_rows: options.engine.as_ref().map(|e| e.min_device_rows),
         decisions: Vec::new(),
     };
     walk(plan, "root".into(), options, &mut report)?;
@@ -200,12 +204,17 @@ fn walk(
         match candidate {
             Ok((input, nodes, filters, aggregates, bound)) => {
                 use ::datafusion::physical_plan::ExecutionPlanProperties;
-                let kept = selected
+                let engine = options.engine.as_ref();
+                let kept_rows = selected
                     && aggregates == 0
-                    && options
-                        .engine
-                        .as_ref()
-                        .is_some_and(|e| e.row_fragments == Placement::Cpu);
+                    && engine.is_some_and(|e| e.row_fragments == Placement::Cpu);
+                // Same rule as the rewrite: only a proven bound keeps a fragment.
+                let kept_small = selected
+                    && !kept_rows
+                    && bound
+                        .zip(engine)
+                        .is_some_and(|(b, e)| b < e.min_device_rows);
+                let kept = kept_rows || kept_small;
                 let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {
                     fragment_id: id.clone(),
@@ -220,10 +229,15 @@ fn walk(
                             "explicit_opt_in",
                             "eligible; runtime capacity/capabilities still checked",
                         )
-                    } else if kept {
+                    } else if kept_rows {
                         reject(
                             POLICY,
                             "eligible row-output fragment kept on CPU by row fragment placement",
+                        )
+                    } else if kept_small {
+                        reject(
+                            POLICY,
+                            "eligible fragment kept on CPU: input rows below min device rows",
                         )
                     } else {
                         disabled

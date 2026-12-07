@@ -1,0 +1,13 @@
+{
+ "preset": {
+  "sha256": "eb7cbb59f93969655df8f72f6d9ee907faea24cc9ae45d06f3310e66a41daed3",
+  "source": "feat/throughput-preset 24317b6; src, examples, scripts and Cargo files unchanged on main fb3aef6",
+  "used_for": "crossover.py and crossover512k.py (CPU = datafusion backend, preset = --preset throughput)"
+ },
+ "min-rows": {
+  "sha256": "bafe8037b6dbfac341f339d4ba0ccb93471f887de9c3777ec4f45fdd50f99f00",
+  "source": "feat/min-device-rows 63ab137 (this PR; after stacking on #94 the commit is e525394 with identical src, examples, tests, scripts and Cargo files)",
+  "used_for": "verify.py (CPU and preset with the 512K minimum device rows); primed once (prime.csv)"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"
+}
