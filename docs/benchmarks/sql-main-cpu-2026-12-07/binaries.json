@@ -1,0 +1,8 @@
+{
+ "main-c45c931": {
+  "sha256": "41c680baf54a765301d788b91e525931508efe9b0f7d94a21e7b51b3dac0d3ae",
+  "source": "main c45c931 (#84-#89 merged; identical tree to feat/single-prepare 38ca33f build)",
+  "used_for": "CPU parent and Metal candidate of every case; projection-size diagnostics"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"
+}
