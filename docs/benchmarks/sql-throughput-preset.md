@@ -20,6 +20,8 @@
 
 ## projection 剩下的 0.19 ms
 
+> **2026-12-07 修正（[H1](sql-projection-warmup.md)）**：下面把差距拆成 adapter 规划开销和执行变慢，这个拆分不成立。在 Metal 进程里，设备初始化后的前几十毫秒，CPU 上的工作都会变慢；不注册 adapter 的纯 DataFusion 查询也一样。first + 100 warm 时，预设 / CPU 为 1.035–1.054x，后 50 个 warm 为 1.022–1.024x。adapter 的规划开销在 0.01 ms 以内。下文保留原样。
+
 两边的物理 plan 完全相同（`ProjectionExec ← FilterExec ← DataSourceExec`，都在 CPU 上）。warm 中位数：
 
 | | prepare | execute |

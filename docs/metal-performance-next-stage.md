@@ -136,6 +136,17 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 - [G2](sql-diagnostics.md#row-output-fragments-2026-12-07)：行输出 fragment 可以选择留在 CPU。
 - [G3](benchmarks/sql-throughput-preset.md)：`AdapterOptions::throughput` 预设。与同一二进制的 CPU 对比：8M 0.404x，1M / 256K 0.604x，1M / 64K 0.712x，无 NULL 0.955x（都是区间不重叠的更快），projection 1.345x（不再有设备工作，剩下的是 adapter 规划开销约 0.12 ms，以及 Metal 进程里 CPU 执行慢约 0.07 ms）。
 
+**H 阶段（2026-12-07）**：G 之后，预设下四个聚合场景都比 CPU 快。H 阶段依次处理：
+
+- H1 projection 剩余差距的归因；
+- H2 小输入时聚合留在 CPU 的规模阈值；
+- H3 并发查询下与 CPU 的对比；
+- H4 冻结后做完整 F7 验收。
+
+设备线程上的复制和 launch、首次查询编译都需要改 CubeCL，不在范围内。是否把预设改为默认，等 H4 之后再决定。
+
+- [H1](benchmarks/sql-projection-warmup.md)：projection 的 1.345x 主要是 Metal 进程在设备初始化后 CPU 频率爬升的暂态，不是 adapter 开销。first + 100 warm 时为 1.035–1.054x，后 50 个 warm 为 1.02x。不改代码。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
