@@ -397,3 +397,22 @@ fn aggregate_window_requests_cli_is_bounded_and_checked() {
         assert!(limits::aggregate_window_requests(&args(&flags)).is_err());
     }
 }
+#[test]
+fn row_fragments_cli_is_checked() {
+    use cuberel::datafusion::Placement;
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(limits::row_fragment_placement(&[]).unwrap(), None);
+    for (name, expected) in [("device", Placement::Device), ("cpu", Placement::Cpu)] {
+        assert_eq!(
+            limits::row_fragment_placement(&args(&["--row-fragments", name])).unwrap(),
+            Some(expected)
+        );
+    }
+    for flags in [
+        vec!["--row-fragments"],
+        vec!["--row-fragments", "gpu"],
+        vec!["--row-fragments", "cpu", "--row-fragments", "device"],
+    ] {
+        assert!(limits::row_fragment_placement(&args(&flags)).is_err());
+    }
+}

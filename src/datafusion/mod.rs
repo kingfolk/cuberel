@@ -146,6 +146,20 @@ impl AdapterOptions {
         }
         self
     }
+    /// Place filter/projection fragments, whose output is proportional to their
+    /// input rows, on the device (default) or keep them on CPU. Global
+    /// aggregates are placed as before. Measured on Apple M1, such fragments
+    /// were 1.7-2x slower on Metal than DataFusion CPU at 64K, 1M and 8M rows:
+    /// they upload their input and read back as much again. The placement
+    /// report marks kept fragments `placement_policy`, which
+    /// [`PlacementMode::RequireCandidates`] does not treat as a failure.
+    /// Rebuild queries to apply it.
+    pub fn with_row_fragment_placement(mut self, placement: Placement) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).row_fragments = placement;
+        }
+        self
+    }
     pub fn with_placement_mode(mut self, mode: PlacementMode) -> Self {
         self.placement_mode = mode;
         self

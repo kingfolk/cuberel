@@ -7,8 +7,8 @@ use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, ExecutionStats, Executor, InputUploadMode,
     InputValidityMode,
     datafusion::{
-        AdapterOptions, AggregateCompletionMode, CubeAggregateExec, CubeExec, ProfilingMode,
-        SharedResources, register,
+        AdapterOptions, AggregateCompletionMode, CubeAggregateExec, CubeExec, Placement,
+        ProfilingMode, SharedResources, register,
     },
 };
 use datafusion::{
@@ -271,7 +271,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
@@ -284,6 +284,7 @@ async fn main() -> Result<()> {
     let aggregate_completion_mode = limits::aggregate_completion_mode(flags)?;
     let aggregate_completion_requested = flags.iter().any(|flag| flag == "--aggregate-completion");
     let aggregate_window_requests = limits::aggregate_window_requests(flags)?;
+    let row_fragments = limits::row_fragment_placement(flags)?;
     let backend = &args[0];
     let path = &args[1];
     let workload = Workload::parse(&args[2])?;
@@ -309,6 +310,9 @@ async fn main() -> Result<()> {
         && aggregate_completion_mode != AggregateCompletionMode::Windowed
     {
         return Err("aggregate-window-requests requires --aggregate-completion windowed".into());
+    }
+    if row_fragments.is_some() && (path != "sql" || backend == "datafusion") {
+        return Err("row-fragments requires a SQL device backend".into());
     }
     if profiling_mode != ProfilingMode::Off && (path != "sql" || backend == "datafusion") {
         return Err("profiling requires a SQL device backend".into());
@@ -394,6 +398,7 @@ async fn main() -> Result<()> {
                         .with_profiling_mode(profiling_mode)
                         .with_aggregate_completion_mode(aggregate_completion_mode)
                         .with_aggregate_window_requests(aggregate_window_requests.unwrap_or(2))
+                        .with_row_fragment_placement(row_fragments.unwrap_or(Placement::Device))
                 })
                 .unwrap_or_default();
             let start = Instant::now();
@@ -406,7 +411,13 @@ async fn main() -> Result<()> {
             f.register(&ctx)?;
             let plan = ctx.sql(&sql).await?.create_physical_plan().await?;
             let p = ms(start);
-            if (e.is_some() && cube_nodes(&plan) == 0) || (e.is_none() && cube_nodes(&plan) != 0) {
+            // Row fragments kept on CPU by policy leave a project workload with
+            // no device node; that is the configured placement, not a fallback.
+            let cpu_by_policy =
+                row_fragments == Some(Placement::Cpu) && workload == Workload::Project;
+            if (e.is_some() && !cpu_by_policy && cube_nodes(&plan) == 0)
+                || ((e.is_none() || cpu_by_policy) && cube_nodes(&plan) != 0)
+            {
                 return Err(
                     "unexpected placement; refusing to label CPU fallback as device execution"
                         .into(),

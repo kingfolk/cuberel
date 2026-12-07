@@ -37,6 +37,20 @@ println!("{report}");
   CPU sources, exchanges, sort/limit disappear. This is a diagnostic requirement,
   not a CPU fallback switch. An executor must still be supplied/enabled.
 
+### Row-output fragments (2026-12-07)
+
+`AdapterOptions::with_row_fragment_placement(Placement::Cpu)` keeps
+filter/projection fragments, whose output is proportional to their input rows,
+in DataFusion; global aggregates are placed as before. The default stays
+`Placement::Device`. This is a fixed placement policy, not a cost model: on an
+Apple M1 such fragments measured 1.7-2x slower on Metal than DataFusion CPU at
+64K, 1M and 8M rows ([evidence](benchmarks/sql-main-cpu.md)), because they
+upload their input and read back as much again. The report shows
+`row_fragments=Some(Cpu)` and marks each kept candidate `placement_policy`;
+`RequireCandidates` accepts those decisions, so it still rejects candidates
+that cannot be placed for other reasons. `sql_acceptance --row-fragments
+device|cpu` selects it for measurements.
+
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. No automatic workload threshold or measured cost model is installed;
 those require F8 evidence. Placement policy and M2 aggregate FusionMode differ:
