@@ -1,0 +1,3 @@
+{"kernel-key": {"sha256": "de14e90cbd4cc30ccda5a978f08641b8dded7e4daf50b2873d042113926455b1", "source": "feat/aggregate-launch-overhead (#88)", "used_for": "parent of every screen, attr-kernel-key.csv"},
+ "single-prepare": {"sha256": "41c680baf54a765301d788b91e525931508efe9b0f7d94a21e7b51b3dac0d3ae", "source": "feat/single-prepare 38ca33f (this PR)", "used_for": "candidate of every screen, prime, attr-single-prepare.csv"},
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"}
