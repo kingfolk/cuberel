@@ -180,6 +180,14 @@ CPU 随分区数变快（8M 从 22.4 ms 降到 6.7 ms），Metal 始终约 10.5 
 
 原因是 Metal 路径本身每个 8M 查询约用 7.6 ms 的 CPU 时间，与 CPU 分区争抢核。混合执行的合并语义风险高、收益小，所以不实现。只改 cuberel 时，这个工作负载上 Metal 只在 CPU 能用的核很少时有优势；要进一步改善，需要修改 CubeCL runtime（设备线程上的复制和 launch、多个流在设备上并行、零拷贝输入）。
 
+[本地 CubeCL 零拷贝实验](benchmarks/sql-cubecl-zero-copy.md)（只在本地修改 CubeCL，不提交）：
+
+- 每个查询新建 no-copy buffer 比复制更慢；
+- 加上跨查询的 buffer 缓存后，P = 8 时：8M 单查询 10.47 → 8.25 ms（CPU 6.74 ms，仍慢 1.22 倍），1M 不变，8M 4 个查询同时 48.0 → 40.8 ms；
+- 8M 单查询约 9.5 ms 中，GPU 约 1.8 ms，设备线程上的复制约 2.2 ms，其余大部分在 host 路径上，尚未拆开。
+
+下一步先做 host 端归因。跨查询复用的收益也可以在 cuberel 里通过缓存已上传的输入得到，不需要改 CubeCL。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
