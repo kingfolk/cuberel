@@ -220,6 +220,11 @@ CPU 随分区数变快（8M 从 22.4 ms 降到 6.7 ms），Metal 始终约 10.5 
 - P = 8，8M，4 个查询同时：开缓存 35.91 → 21.93 ms（0.60–0.61x），为 CPU 的 1.02–1.04x（原来 1.70x）；不开缓存 47.49 → 41.43 ms（0.84–0.88x），仍为 CPU 的约 2 倍。
 - 单流不变；峰值 host 字节变大，仍受字节上限约束。
 
+[本地 CubeCL 实验：R1、并发 dispatch 与 merge 延后](benchmarks/sql-cubecl-local-pipeline.md)（只在本地，不对 CubeCL 开 PR）：
+
+- 不开缓存：flush_queue + R1（写入不等整条 stream）+ 逐请求 launch，9.42 → 6.03 ms（0.59–0.64x）；
+- 开缓存（在缓存命中提前提交之上）：并发 dispatch 加上把 merge 延后到整个窗口的 partial 之后，4.39 → 3.73 ms（0.84–0.85x）。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
