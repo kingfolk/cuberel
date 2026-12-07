@@ -159,6 +159,20 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
   适用范围仍限于 H3 指出的单分区 CPU、单查询。
 
+**I 阶段（2026-12-07）**：目标是让 Metal 在 CPU 用多核时仍然有用。计划顺序为：
+
+- I1 多分区 CPU 基线；
+- I2 设备忙时让新查询在 CPU 上执行；
+- I3 一个查询同时用 CPU 和 GPU；
+- I4 对多分区 CPU 重新验收。
+
+[I1](benchmarks/sql-multi-partition.md) 的结果：DataFusion 用 4 / 8 个分区时，四个聚合场景都是 Metal 更慢。
+
+- 单个查询，P = 8：1M 为 1.83x，8M 为 1.62x，1M / 64K 批为 1.91x，无 NULL 为 1.94x；
+- P = 8、4 个查询同时运行：8M 为 2.28x，1M 为 3.82x。
+
+CPU 随分区数变快（8M 从 22.4 ms 降到 6.7 ms），Metal 始终约 10.5 ms。I2 的前提（单个查询时 Metal 比 CPU 快）在多分区下不成立；剩下能让 Metal 有用的只有 I3。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
