@@ -20,20 +20,31 @@ impl BatchSource {
         &self,
         handles: impl IntoIterator<Item = Handle>,
     ) -> HashMap<usize, u64> {
-        let mut allocations = HashMap::new();
+        // Per allocation: the largest live view, and the whole backing once two
+        // distinct views share it (grouped aggregate state owns its padding).
+        let mut seen: HashMap<usize, (u64, u64, (u64, u64), bool)> = HashMap::new();
         for handle in handles {
             let id = handle.memory.clone().binding().id().value;
+            let (_, start, end) = view_key(&handle);
             let bytes = if self.backing == Some(id) {
                 self.input_bytes
             } else {
                 handle.size_in_used()
             };
-            allocations
-                .entry(id)
-                .and_modify(|old: &mut u64| *old = (*old).max(bytes))
-                .or_insert(bytes);
+            let backing = handle.size();
+            seen.entry(id)
+                .and_modify(|(max, _, view, shared)| {
+                    *max = (*max).max(bytes);
+                    *shared |= *view != (start, end);
+                })
+                .or_insert((bytes, backing, (start, end), false));
         }
-        allocations
+        seen.into_iter()
+            .map(|(id, (max, backing, _, shared))| {
+                let grouped = shared && self.backing != Some(id);
+                (id, if grouped { backing.max(max) } else { max })
+            })
+            .collect()
     }
 }
 

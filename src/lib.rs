@@ -61,6 +61,7 @@ mod expr;
 mod input;
 mod input_bytes;
 mod ir_support;
+mod kernel_key;
 mod pipeline;
 mod profiling;
 mod reduction_kernel;

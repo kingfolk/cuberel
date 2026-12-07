@@ -116,3 +116,28 @@ default two-request window is the same except for lower host accounting. With
 `--aggregate-window-requests 16` under 256 MiB/64 MiB caps, 8M/256K now grows
 to 16 requests (host peak 170,054,424 B, device peak 34,800,000 B; read API
 calls 16 → 2) instead of stopping at two.
+
+## Grouped aggregate state and compact launch ids (2026-12-06)
+
+Each multi-row integer request now allocates its error planes and every
+reduction level's state words with one `empty_tensors` call on native CPU/Metal
+(one shared backing, each plane aligned to the device memory alignment) instead
+of one synchronous `empty` call per plane. Other runtimes, or a backing larger
+than one page, keep one allocation per plane.
+
+- The device estimate charges every plane's alignment padding as partial
+  bytes; at 256K MultiRow the per-request estimate is 2,176,512 B (was
+  2,175,000 B). `allocation_bytes` counts the padded backing and residency
+  charges a grouped backing whole once two of its planes are live, so the
+  exact estimate/allocation/residency equalities in the budget tests still hold.
+- Allocation calls per request fall from `1 + levels * words` (plus error
+  planes) to one: 8M/256K 416 → 64, 1M/64K 208 → 32. Input, launch, readback and
+  scalar descriptor counts are unchanged.
+
+The integer kernel's full id (expression identity, layout, specs, state shape)
+is built once on the submitting worker and interned process-wide into an exact
+`u64` index (`kernel_key::intern`), keeping kernel type, cube dim, address type
+and execution mode. The device thread only clones, hashes and drops that small
+id. Equal full ids share an index and distinct ids never do; the map is global
+so executors sharing a client cannot alias. Expression kernels keep their full
+ids: interning them added about 10 ms to the first projection query.

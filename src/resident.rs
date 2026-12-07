@@ -459,6 +459,59 @@ impl Executor {
         let _profile = crate::profiling::scope!(crate::profiling::Metric::RuntimeAllocateNs);
         self.client.empty(bytes)
     }
+    /// Allocate `sizes` (bytes) as aligned planes of one backing with a single
+    /// runtime call when `alignment` is given and the backing fits one page;
+    /// otherwise one allocation per plane. Counts one allocation call and the
+    /// padded backing bytes for a grouped request.
+    pub(crate) fn allocate_grouped(&self, sizes: &[usize], alignment: Option<u64>) -> Vec<Handle> {
+        let max = self
+            .client
+            .properties()
+            .memory
+            .max_page_size
+            .min(isize::MAX as u64)
+            .min(u64::from(u32::MAX));
+        let backing = alignment.and_then(|a| grouped_bytes(sizes.iter().map(|&s| s as u64), a));
+        let Some(backing) = backing.filter(|&b| sizes.len() > 1 && b <= max) else {
+            return sizes.iter().map(|&size| self.allocate(size)).collect();
+        };
+        use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
+        self.counters.allocations.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .allocation_bytes
+            .fetch_add(backing, Ordering::Relaxed);
+        let layouts = {
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::RuntimeAllocateNs);
+            self.client.empty_tensors(
+                sizes
+                    .iter()
+                    .map(|&size| {
+                        MemoryLayoutDescriptor::new(
+                            MemoryLayoutStrategy::Contiguous,
+                            [size].into(),
+                            1,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(layouts.len(), sizes.len(), "grouped plane count changed");
+        let id = layouts[0].memory.memory.clone().binding().id().value;
+        assert!(
+            layouts.iter().zip(sizes).all(|(l, &size)| l
+                .memory
+                .memory
+                .clone()
+                .binding()
+                .id()
+                .value
+                == id
+                && l.memory.size() == backing
+                && l.memory.size_in_used() == size as u64),
+            "pinned grouped allocation layout changed"
+        );
+        layouts.into_iter().map(|l| l.memory).collect()
+    }
     // The input plane is already owned and aligned before entering the queued
     // write. Keep its exact logical length and the existing runtime failure path.
     pub(crate) fn upload_owned_bytes(&self, bytes: Bytes) -> Handle {
@@ -853,6 +906,17 @@ impl Executor {
             outputs: Arc::new(outputs),
         })
     }
+}
+
+/// Backing bytes of planes each rounded up to `alignment` (a power of two);
+/// `None` on overflow or an invalid alignment.
+pub(crate) fn grouped_bytes(sizes: impl IntoIterator<Item = u64>, alignment: u64) -> Option<u64> {
+    if !alignment.is_power_of_two() {
+        return None;
+    }
+    sizes.into_iter().try_fold(0u64, |total, size| {
+        total.checked_add(size.checked_next_multiple_of(alignment)?)
+    })
 }
 
 pub(crate) fn decode_host_column(

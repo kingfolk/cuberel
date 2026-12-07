@@ -94,13 +94,24 @@ pub(super) fn submit(
     let shape = plan.multirow.as_ref().expect("multi-row plan");
     let mut retained = Vec::new();
     let mut state = Vec::new();
-    let pred_error = (plan.predicate_error && batch.row_count() != 0)
-        .then(|| executor.allocate(batch.row_count() as usize * 4));
-    let arg_error = (plan.argument_error && batch.row_count() != 0)
-        .then(|| executor.allocate(batch.row_count() as usize * 4));
+    // Every plane of this request in one runtime allocation call: each
+    // separate allocation is a synchronous round trip to the device thread,
+    // queued behind the window's earlier uploads.
+    debug_assert!(
+        plan.reduction
+            .levels
+            .first()
+            .is_none_or(|&(rows, _)| rows == batch.row_count())
+    );
+    let mut planes = executor
+        .allocate_grouped(&plan.state_planes(), plan.state_alignment)
+        .into_iter();
+    let nonempty = batch.row_count() != 0;
+    let pred_error = (plan.predicate_error && nonempty).then(|| planes.next().expect("plane"));
+    let arg_error = (plan.argument_error && nonempty).then(|| planes.next().expect("plane"));
     for (level, &(rows, blocks)) in plan.reduction.levels.iter().enumerate() {
         let next: Vec<_> = (0..shape.words)
-            .map(|_| executor.allocate(blocks as usize * 4))
+            .map(|_| planes.next().expect("state plane"))
             .collect();
         let mut inputs = if level == 0 {
             plan.layout
@@ -223,10 +234,12 @@ struct OwnedKernel {
     argument_error: bool,
     merge: bool,
     executor: Executor,
+    /// Interned on the submitting worker; launches only clone this.
+    id: KernelId,
 }
 impl OwnedKernel {
     fn new(plan: &FusedPlan, executor: &Executor, merge: bool) -> Self {
-        OwnedKernel {
+        let mut kernel = OwnedKernel {
             layout: plan.layout.clone(),
             union: plan.union.clone(),
             predicate: plan.predicate.clone(),
@@ -237,11 +250,12 @@ impl OwnedKernel {
             argument_error: plan.argument_error,
             merge,
             executor: executor.clone(),
-        }
+            id: KernelId::new::<Self>(),
+        };
+        kernel.id = crate::kernel_key::intern::<Self>(kernel.full_id());
+        kernel
     }
-}
-impl KernelMetadata for OwnedKernel {
-    fn id(&self) -> KernelId {
+    fn full_id(&self) -> KernelId {
         KernelId::new::<Self>()
             .info((
                 2u32,
@@ -261,6 +275,11 @@ impl KernelMetadata for OwnedKernel {
             .cube_dim(self.executor.settings().cube_dim)
             .address_type(self.executor.settings().address_type)
             .mode(self.executor.settings().execution_mode)
+    }
+}
+impl KernelMetadata for OwnedKernel {
+    fn id(&self) -> KernelId {
+        self.id.clone()
     }
     fn address_type(&self) -> ElemType {
         self.executor.settings().address_type.unsigned_type()

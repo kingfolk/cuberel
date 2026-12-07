@@ -1,0 +1,5 @@
+{"msl-loops": {"sha256": "3d09d33d852e43c2cdd50317eb56ac40dd9b7c0d41385521a5c1cac83ecdb6b3", "source": "feat/first-query-warmup (#87)", "used_for": "five-case CPU comparison (cpu-gap-*), parent of e12*"},
+ "kernel-key": {"sha256": "de14e90cbd4cc30ccda5a978f08641b8dded7e4daf50b2873d042113926455b1", "source": "feat/aggregate-launch-overhead (this PR: grouped state allocation + interned integer kernel ids)", "used_for": "candidate of e12w16-*"},
+ "kernel-key2": {"sha256": "8b08034eb9c01a6b34a4fc6c9d5eb54e46d0f3ecf5abd673c82b10902736918f", "source": "kernel-key + interned ExpressionKernel ids (rejected: +~10 ms projection first)", "used_for": "candidate of e12-* (default window); aggregate execution identical to kernel-key"},
+ "grouped-state": {"sha256": "92038cd90f38440703da1627a0f44f92188cb11fdb016d29f6385d80b2d97e16", "source": "grouped state allocation only", "used_for": "attr-stack/batch64k-grouped.csv"},
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"}

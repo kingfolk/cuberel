@@ -159,6 +159,26 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertNotIn("--aggregate-window-requests", argv["parent"])
         screen.select_case("scale8m")
 
+    def test_parent_window_requests_change_only_a_metal_parent(self):
+        import tempfile, types
+        screen.select_case("batch64k")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "bin"
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o755)
+            args = types.SimpleNamespace(parent=str(binary), candidate=str(binary),
+                                         out=str(Path(tmp) / "out"), processes=1, warm=1,
+                                         parent_backend="metal", candidate_window_requests=16,
+                                         parent_window_requests=16)
+            _, jobs, _ = screen.prepare(args, {})
+            argv = {j["variant"]: j["argv"] for j in jobs}
+            self.assertEqual(argv["parent"][-2:], ["--aggregate-window-requests", "16"])
+            self.assertEqual(argv["candidate"][-2:], ["--aggregate-window-requests", "16"])
+            args.parent_backend = "cpu"
+            with self.assertRaises(ValueError):
+                screen.prepare(args, {})
+        screen.select_case("scale8m")
+
     def test_rejects_unknown_fixture(self):
         with self.assertRaises(ValueError):
             screen.select_case("missing")
