@@ -3,7 +3,7 @@ use cubecl::{
     ir::{
         Builtin, ConstantValue, OpInserter, UIntKind,
         dialect::{
-            branch::IfOp,
+            branch::{IfOp, RangeLoopOp},
             general::{CastOp, ReadBuiltinOp},
             memory::{IndexOp, LoadOp, StoreOp},
             synchronization::{SyncOp, SyncScope, SyncScopeAttr},
@@ -25,6 +25,25 @@ pub(crate) fn branch(scope: &Scope, condition: Value, f: impl FnOnce(&Scope)) {
     other.terminate_yield();
     scope.register(&op);
     scope.update_flags_after_branch(&[body, other]);
+}
+
+/// A runtime `for i in (start..end).step_by(step)` loop. The body must not
+/// break or return; it may contain uniform barriers when the trip count is
+/// uniform across the cube.
+pub(crate) fn range_loop(
+    scope: &Scope,
+    start: Value,
+    end: Value,
+    step: Value,
+    f: impl FnOnce(&Scope, Value),
+) {
+    let op = RangeLoopOp::new(scope.ctx_mut(), start, end, step);
+    let index = op.iter_var(scope.ctx());
+    let body = scope.loop_child(OpInserter::new_at_block_end(op.loop_body(scope.ctx())));
+    f(&body, index);
+    body.terminate_yield();
+    scope.register(&op);
+    scope.update_flags_after_loop(&[body]);
 }
 
 pub(crate) fn barrier(scope: &Scope) {

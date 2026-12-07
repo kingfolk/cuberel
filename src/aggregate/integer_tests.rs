@@ -195,3 +195,88 @@ fn cpu_integer_shared_count_identity_and_faults() {
 fn metal_integer_shared_count_identity_and_faults() {
     check(Device::metal(Default::default()).unwrap());
 }
+
+/// Runtime row and reduction loops: every tile size, including non-powers of
+/// two and two-lane cubes, matches an independent host oracle across tails,
+/// multi-level merges, NULLs and SUM values that carry into the high word.
+fn tile_sweep(device: Device) {
+    let schema =
+        Schema::from_fields(&[Field::new("x", DataType::I32).with_nullable(true)], &[]).unwrap();
+    let x = prepare(&col("x"), &schema).unwrap();
+    let args = [
+        ("n", Aggregate::Count(x.clone())),
+        ("sum", Aggregate::Sum(x.clone())),
+        ("min", Aggregate::Min(x.clone())),
+        ("max", Aggregate::Max(x.clone())),
+    ];
+    let parameters = Parameters::new();
+    for tile in [2_u32, 3, 8, 12, 31, 64] {
+        let Ok(e) = Executor::with_cube_size(device.client(), tile) else {
+            continue;
+        };
+        let e = e
+            .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow)
+            .with_aggregate_readback_mode(AggregateReadbackMode::Batched);
+        let mut executed = 0;
+        for rows in [1_usize, tile as usize * 8 - 1, tile as usize * 8 + 1, 5_000] {
+            let values: Vec<i32> = (0..rows)
+                .map(|i| match i % 7 {
+                    0 => i32::MAX - i as i32,
+                    1 => i32::MIN + i as i32,
+                    _ => (i as i32 * 37) % 1001 - 500,
+                })
+                .collect();
+            let flags: Vec<u32> = (0..rows).map(|i| u32::from(i % 5 != 3)).collect();
+            let valid = || {
+                values
+                    .iter()
+                    .zip(&flags)
+                    .filter(|(_, f)| **f == 1)
+                    .map(|(v, _)| *v)
+            };
+            let expected = [
+                AggregateValue::Count(valid().count() as u64),
+                AggregateValue::I64(valid().map(i64::from).reduce(|a, b| a + b)),
+                AggregateValue::I32(valid().min()),
+                AggregateValue::I32(valid().max()),
+            ];
+            let host = Batch::new(rows)
+                .with_column(
+                    "x",
+                    ColumnData::NullableI32 {
+                        values: &values,
+                        validity: &flags,
+                    },
+                )
+                .unwrap();
+            let batch = e.upload(&host).unwrap();
+            // Tiny tiles can exceed the reduction depth limit; that rejection
+            // happens before any launch and is not what this test covers.
+            let Ok(plan) = FusedPlan::prepare(&e, &batch, None, &args, &parameters) else {
+                continue;
+            };
+            assert!(plan.multirow.is_some());
+            executed += 1;
+            let got: Vec<_> = plan
+                .submit(&e, &batch, &args, &parameters)
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.value)
+                .collect();
+            assert_eq!(got, expected, "tile={tile} rows={rows}");
+        }
+        assert!(executed >= 2, "tile={tile} ran {executed} cases");
+    }
+}
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_integer_runtime_loops_match_oracle_for_every_tile() {
+    tile_sweep(Device::cpu().unwrap());
+}
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_integer_runtime_loops_match_oracle_for_every_tile() {
+    tile_sweep(Device::metal(Default::default()).unwrap());
+}

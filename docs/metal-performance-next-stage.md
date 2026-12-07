@@ -122,6 +122,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **投影读回合并（2026-12-06，[报告](benchmarks/sql-projection-readback.md)）**：projection 的所有输出平面在 count 之后一次读回（7 次 → 2 次），Arrow 导出的 bitmap 每 64 行打包一次（导出约 160 → 16 µs）。64K projection 配对 p50 −14.2%（3 对全部改善），1.244 → 1.105 ms；CPU 约 0.55–0.66 ms，剩下的差距主要是一次 GPU 往返。kernel 融合、重分批和计划复用暂缓。
 
+**聚合 kernel 运行时循环（2026-12-06，[报告](benchmarks/sql-runtime-loops.md)）**：整数聚合 partial / merge kernel 不再在 IR 中展开 8 行和归约树，MSL 从 39 / 33 KB 降到 10 / 9 KB。8M 的 first 中位数 127.3 → 104.7 ms（区间不重叠），warm 持平。持久化缓存需要写用户目录并修改 CubeCL，暂不做。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
