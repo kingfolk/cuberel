@@ -59,13 +59,15 @@ pub struct PlacementReport {
     pub semantic_profile: &'static str,
     pub per_request_budget: Option<crate::ResourceBudget>,
     pub shared_limits: Option<super::SharedLimits>,
+    /// See [`AdapterOptions::with_row_fragment_placement`].
+    pub row_fragment_placement: Option<Placement>,
     pub decisions: Vec<PlacementDecision>,
 }
 impl fmt::Display for PlacementReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}",
+            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, row_fragments={:?}",
             self.mode,
             self.device,
             self.semantic_profile,
@@ -76,7 +78,8 @@ impl fmt::Display for PlacementReport {
             self.aggregate_reduction_mode,
             self.input_upload_mode,
             self.input_validity_mode,
-            self.profiling_mode
+            self.profiling_mode,
+            self.row_fragment_placement
         )?;
         for d in &self.decisions {
             writeln!(
@@ -133,6 +136,7 @@ pub fn placement_report(
         semantic_profile: "df55-i32-v1",
         per_request_budget: options.engine.as_ref().map(|e| e.executor.budget()),
         shared_limits: options.engine.as_ref().map(|e| e.resources.limits()),
+        row_fragment_placement: options.engine.as_ref().map(|e| e.row_fragments),
         decisions: Vec::new(),
     };
     walk(plan, "root".into(), options, &mut report)?;
@@ -196,6 +200,13 @@ fn walk(
         match candidate {
             Ok((input, nodes, filters, aggregates, bound)) => {
                 use ::datafusion::physical_plan::ExecutionPlanProperties;
+                let kept = selected
+                    && aggregates == 0
+                    && options
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.row_fragments == Placement::Cpu);
+                let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {
                     fragment_id: id.clone(),
                     node: plan.name().into(),
@@ -208,6 +219,11 @@ fn walk(
                         reject(
                             "explicit_opt_in",
                             "eligible; runtime capacity/capabilities still checked",
+                        )
+                    } else if kept {
+                        reject(
+                            POLICY,
+                            "eligible row-output fragment kept on CPU by row fragment placement",
                         )
                     } else {
                         disabled
@@ -268,11 +284,14 @@ fn walk(
     }
     Ok(())
 }
+/// Reason code of an eligible candidate the configured placement policy keeps
+/// on CPU; not a failure under [`PlacementMode::RequireCandidates`].
+const POLICY: &str = "placement_policy";
 pub(crate) fn require(report: &PlacementReport) -> Result<()> {
     if let Some(d) = report
         .decisions
         .iter()
-        .find(|d| d.placement == Placement::Cpu)
+        .find(|d| d.placement == Placement::Cpu && d.reason.code != POLICY)
     {
         return Err(DataFusionError::Context(
             format!("Cuberel required candidate {} ({})", d.fragment_id, d.node),

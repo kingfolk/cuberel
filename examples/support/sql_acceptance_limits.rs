@@ -2,7 +2,7 @@
 use super::support::Result;
 use cuberel::{
     AggregateReductionMode, InputUploadMode, InputValidityMode,
-    datafusion::{AggregateCompletionMode, ProfilingMode},
+    datafusion::{AggregateCompletionMode, Placement, ProfilingMode},
 };
 
 /// Explicit logical adapter caps for a measurement; upstream/driver memory is excluded.
@@ -35,6 +35,11 @@ pub fn aggregate_completion_mode(args: &[String]) -> Result<AggregateCompletionM
     Ok(parse_measurement_flags(args)?.5)
 }
 
+/// Parse where row-output fragments run (`--row-fragments device|cpu`).
+pub fn row_fragment_placement(args: &[String]) -> Result<Option<Placement>> {
+    Ok(parse_measurement_flags(args)?.7)
+}
+
 /// Parse the optional Windowed request bound (`--aggregate-window-requests`).
 pub fn aggregate_window_requests(args: &[String]) -> Result<Option<usize>> {
     Ok(parse_measurement_flags(args)?.6)
@@ -51,6 +56,7 @@ fn parse_measurement_flags(
     AggregateReductionMode,
     AggregateCompletionMode,
     Option<usize>,
+    Option<Placement>,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -61,6 +67,7 @@ fn parse_measurement_flags(
     let mut aggregate_reduction = None;
     let mut aggregate_completion = None;
     let mut window_requests = None;
+    let mut row_fragments = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -160,6 +167,20 @@ fn parse_measurement_flags(
                 }
                 window_requests = Some(requests);
             }
+            "--row-fragments" => {
+                if row_fragments.is_some() {
+                    return Err("duplicate measurement flag: --row-fragments".into());
+                }
+                row_fragments = Some(match value.as_str() {
+                    "device" => Placement::Device,
+                    "cpu" => Placement::Cpu,
+                    _ => {
+                        return Err(
+                            format!("row-fragments must be device or cpu, got {value}").into()
+                        );
+                    }
+                });
+            }
             "--profiling" => {
                 if profiling.is_some() {
                     return Err("duplicate measurement flag: --profiling".into());
@@ -187,5 +208,6 @@ fn parse_measurement_flags(
         aggregate_reduction.unwrap_or(AggregateReductionMode::Pairwise),
         aggregate_completion.unwrap_or(AggregateCompletionMode::PerBatch),
         window_requests,
+        row_fragments,
     ))
 }

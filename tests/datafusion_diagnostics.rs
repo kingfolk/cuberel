@@ -383,6 +383,90 @@ mod runtime {
         assert_eq!(collect(cpu, ctx.task_ctx()).await.unwrap()[0].num_rows(), 1);
         assert_eq!(before, executor.stats());
     }
+    fn contains<T: ExecutionPlan + 'static>(plan: &Arc<dyn ExecutionPlan>) -> bool {
+        plan.is::<T>() || plan.children().into_iter().any(|c| contains::<T>(c))
+    }
+    /// Row-output fragments kept on CPU by policy: no device work, CPU results,
+    /// a `placement_policy` decision that RequireCandidates accepts, and global
+    /// aggregates still placed on the device.
+    async fn row_fragments_on_cpu(executor: Executor) {
+        let ctx = source().await;
+        let plan = |sql: &'static str| {
+            let ctx = ctx.clone();
+            async move {
+                ctx.sql(sql)
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap()
+            }
+        };
+        let rows = "SELECT x AS value,x IS NULL AS missing FROM t WHERE x >= CAST(30 AS INT)";
+        let device = AdapterOptions::with_executor(executor.clone());
+        let kept = device.clone().with_row_fragment_placement(Placement::Cpu);
+        // Control: the default still places the fragment on the device.
+        assert!(contains::<CubeExec>(
+            &rewrite(plan(rows).await, device.clone()).unwrap()
+        ));
+
+        let report = placement_report(plan(rows).await, &kept).unwrap();
+        assert_eq!(report.row_fragment_placement, Some(Placement::Cpu));
+        assert_eq!(report.decisions.len(), 1);
+        assert_eq!(report.decisions[0].placement, Placement::Cpu);
+        assert_eq!(report.decisions[0].reason.code, "placement_policy");
+        assert!(report.to_string().contains("row_fragments=Some(Cpu)"));
+        let rewritten = rewrite(
+            plan(rows).await,
+            kept.clone()
+                .with_placement_mode(PlacementMode::RequireCandidates),
+        )
+        .unwrap();
+        assert!(!contains::<CubeExec>(&rewritten));
+        let before = executor.stats();
+        let actual = collect(rewritten, ctx.task_ctx()).await.unwrap();
+        assert_eq!(before, executor.stats(), "no device work");
+        let expected = collect(plan(rows).await, ctx.task_ctx()).await.unwrap();
+        assert_eq!(actual, expected);
+
+        let aggregate = "SELECT sum(x),count(*),min(x) FROM t WHERE x >= CAST(30 AS INT)";
+        let report = placement_report(plan(aggregate).await, &kept).unwrap();
+        assert!(
+            report
+                .decisions
+                .iter()
+                .any(|d| d.aggregates > 0 && d.placement == Placement::Device),
+            "{report}"
+        );
+        let rewritten = rewrite(plan(aggregate).await, kept).unwrap();
+        assert!(contains::<CubeAggregateExec>(&rewritten));
+        assert_eq!(
+            collect(rewritten, ctx.task_ctx()).await.unwrap(),
+            collect(plan(aggregate).await, ctx.task_ctx())
+                .await
+                .unwrap()
+        );
+    }
+    #[cfg(feature = "cpu")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cpu_row_fragments_stay_on_cpu_by_policy() {
+        row_fragments_on_cpu(
+            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        )
+        .await;
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metal_row_fragments_stay_on_cpu_by_policy() {
+        row_fragments_on_cpu(
+            Executor::with_cube_size(
+                cubecl::Device::metal(Default::default()).unwrap().client(),
+                64,
+            )
+            .unwrap(),
+        )
+        .await;
+    }
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_placement_and_metrics() {

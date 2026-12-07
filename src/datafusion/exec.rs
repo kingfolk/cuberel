@@ -42,6 +42,9 @@ pub(crate) struct Engine {
     pub(crate) stage_graph_limit: usize,
     pub(crate) trace: Option<crate::trace::TraceContext>,
     pub(crate) executor: Executor,
+    /// Where filter/projection fragments with row-proportional output run.
+    /// Global aggregates are unaffected.
+    pub(crate) row_fragments: super::Placement,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
 }
@@ -59,6 +62,7 @@ impl Engine {
             stage_graph_limit: 0,
             trace: None,
             executor,
+            row_fragments: super::Placement::Device,
             gate: resources.gate(),
             resources,
         }
@@ -540,7 +544,9 @@ fn rewrite_at(
             )
         };
     }
-    if let Ok(mut exec) = CubeExec::try_new(plan.clone(), engine.clone()) {
+    if engine.row_fragments == super::Placement::Device
+        && let Ok(mut exec) = CubeExec::try_new(plan.clone(), engine.clone())
+    {
         exec.id = id.into();
         let input = rewrite_at(exec.input.clone(), engine, &format!("{id}.0"))?;
         if Arc::ptr_eq(&input, &exec.input) {
