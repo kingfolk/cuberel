@@ -1,6 +1,7 @@
-//! A submission's first launch compiles every kernel the submission needs in
-//! one batch. The queued set is exact and per executor; no queued kernel is
-//! one the submission never launches; results are unchanged.
+//! A filtered pipeline's first launch compiles every kernel the submission
+//! needs in one batch. The queued set is exact and per executor; no queued
+//! kernel is one the submission never launches; results are unchanged. The
+//! fused integer path keeps compiling each kernel at its own launch.
 use super::{FusionMode, Pipeline};
 use crate::{
     Aggregate, AggregateReductionMode, AggregateValue, Batch, ColumnData, DataType, Executor,
@@ -147,8 +148,9 @@ fn integer_aggregate(device: Device) {
         );
         assert_eq!(value("valid"), AggregateValue::Count(kept.len() as u64));
         assert_eq!(value("rows"), AggregateValue::Count(kept.len() as u64));
-        // First stage and merge, queued together once.
-        assert_eq!(e.queued_kernel_count(), 2, "run {run}");
+        // Not queued: compiling the two kernels together saved little and
+        // checking each submission's kernel identity slowed warm queries.
+        assert_eq!(e.queued_kernel_count(), 0, "run {run}");
         let defined = e.define_count() - defined;
         assert_eq!(defined, if run == 0 { 2 } else { 0 }, "run {run}");
     }
@@ -168,12 +170,12 @@ fn metal_filtered_projection_compiles_its_kernels_together() {
 
 #[cfg(feature = "cpu")]
 #[test]
-fn cpu_integer_aggregate_compiles_first_stage_and_merge_together() {
+fn cpu_integer_aggregate_compiles_at_each_launch() {
     integer_aggregate(Device::cpu().unwrap());
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn metal_integer_aggregate_compiles_first_stage_and_merge_together() {
+fn metal_integer_aggregate_compiles_at_each_launch() {
     integer_aggregate(Device::metal(Default::default()).unwrap());
 }
