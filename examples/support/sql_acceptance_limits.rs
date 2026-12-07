@@ -40,6 +40,11 @@ pub fn row_fragment_placement(args: &[String]) -> Result<Option<Placement>> {
     Ok(parse_measurement_flags(args)?.7)
 }
 
+/// Parse `--preset throughput` (`AdapterOptions::throughput_with_resources`).
+pub fn throughput_preset(args: &[String]) -> Result<bool> {
+    Ok(parse_measurement_flags(args)?.8)
+}
+
 /// Parse the optional Windowed request bound (`--aggregate-window-requests`).
 pub fn aggregate_window_requests(args: &[String]) -> Result<Option<usize>> {
     Ok(parse_measurement_flags(args)?.6)
@@ -57,6 +62,7 @@ fn parse_measurement_flags(
     AggregateCompletionMode,
     Option<usize>,
     Option<Placement>,
+    bool,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
@@ -68,6 +74,7 @@ fn parse_measurement_flags(
     let mut aggregate_completion = None;
     let mut window_requests = None;
     let mut row_fragments = None;
+    let mut preset = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -167,6 +174,15 @@ fn parse_measurement_flags(
                 }
                 window_requests = Some(requests);
             }
+            "--preset" => {
+                if preset.is_some() {
+                    return Err("duplicate measurement flag: --preset".into());
+                }
+                if value != "throughput" {
+                    return Err(format!("preset must be throughput, got {value}").into());
+                }
+                preset = Some(());
+            }
             "--row-fragments" => {
                 if row_fragments.is_some() {
                     return Err("duplicate measurement flag: --row-fragments".into());
@@ -209,5 +225,6 @@ fn parse_measurement_flags(
         aggregate_completion.unwrap_or(AggregateCompletionMode::PerBatch),
         window_requests,
         row_fragments,
+        preset.is_some(),
     ))
 }
