@@ -317,6 +317,21 @@ pub(crate) fn workspace(rows: usize, inputs: usize, outputs: usize) -> Result<u6
         )?,
     )
 }
+/// Adapter-owned host working planes of one global aggregate request. Each
+/// uploaded input column allocates at most three row-sized planes: a dense
+/// validity expansion (Dense mode), its dense U32 flag copy (or a Compact
+/// bitmap), and a value copy when the Arrow buffer cannot be shared, each
+/// 4 B/row. Each plane is rounded up to 16 bytes; that rounding, plan metadata
+/// and the 4-byte scalar readback words are covered by the per-column and
+/// per-output constants. Unlike projections, outputs are never row-sized.
+pub(crate) fn aggregate_workspace(rows: usize, inputs: usize, outputs: usize) -> Result<u64> {
+    add(
+        add(4096, mul(add(inputs as u64, outputs as u64)?, 1024)?)?,
+        mul(mul(rows as u64, inputs as u64)?, AGGREGATE_INPUT_ROW_BYTES)?,
+    )
+}
+/// Upper bound of host bytes per row per aggregate input; see [`aggregate_workspace`].
+pub(crate) const AGGREGATE_INPUT_ROW_BYTES: u64 = 12;
 pub(crate) struct StreamLease {
     resources: SharedResources,
     scratch: u64,
@@ -488,7 +503,7 @@ fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedLimits, SharedResources, batch_buffers, workspace};
+    use super::{SharedLimits, SharedResources, aggregate_workspace, batch_buffers, workspace};
     use arrow_array::{Array, Int32Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
     use std::sync::Arc;
@@ -567,5 +582,10 @@ mod tests {
         drop(stream);
         assert_eq!(resources.snapshot().active_streams, 0);
         assert!(workspace(usize::MAX, usize::MAX, 32).is_err());
+        assert!(aggregate_workspace(usize::MAX, 2, 5).is_err());
+        assert_eq!(
+            aggregate_workspace(262_144, 2, 5).unwrap(),
+            11_264 + 24 * 262_144
+        );
     }
 }

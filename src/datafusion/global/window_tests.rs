@@ -405,3 +405,132 @@ async fn metal_extended_window_grows_within_shared_limits() {
     .unwrap();
     extended_window_cases(executor).await;
 }
+
+/// Host bytes the adapter allocates while staging one aggregate request, as
+/// counted by the encode/expand profiling metrics (shared value planes are
+/// counted as if copied), plus 16-byte rounding for three planes per input.
+/// `shared: false` models a source without Arrow ownership: every value plane
+/// is copied and the dense validity expansion is counted explicitly.
+fn staged_host_bytes(executor: &crate::Executor, input: &RecordBatch, shared: bool) -> u64 {
+    use crate::profiling::{Metric, ProfilingMode, Scope};
+    use arrow_array::Array;
+    let schema = crate::Schema::from_fields(
+        &[
+            crate::Field::new("x", crate::DataType::I32).with_nullable(true),
+            crate::Field::new("y", crate::DataType::I32).with_nullable(true),
+        ],
+        &[],
+    )
+    .unwrap();
+    let program = crate::prepare(&(crate::col("x") + crate::col("y")), &schema).unwrap();
+    let rows = input.num_rows();
+    let column = |i: usize| {
+        input
+            .column(i)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+            .clone()
+    };
+    let (x, y) = (column(0), column(1));
+    let owned = [x.values().to_vec(), y.values().to_vec()];
+    let flags = [&x, &y].map(|a| (0..rows).map(|i| a.is_valid(i) as u32).collect::<Vec<_>>());
+    let scope = Scope::new(ProfilingMode::Host);
+    if shared {
+        let arrow = crate::arrow::ArrowBatch::try_new_with_mode(
+            &program,
+            input,
+            executor.input_validity_mode(),
+        )
+        .unwrap();
+        drop(executor.upload(&arrow.as_batch().unwrap()).unwrap());
+    } else {
+        crate::profiling::add(Metric::ValidityExpandBytes, 2 * rows as u64 * 4);
+        let batch = crate::Batch::new(rows)
+            .with_column(
+                "x",
+                crate::ColumnData::NullableI32 {
+                    values: &owned[0],
+                    validity: &flags[0],
+                },
+            )
+            .unwrap()
+            .with_column(
+                "y",
+                crate::ColumnData::NullableI32 {
+                    values: &owned[1],
+                    validity: &flags[1],
+                },
+            )
+            .unwrap();
+        drop(executor.upload(&batch).unwrap());
+    }
+    let s = scope.snapshot().unwrap();
+    s[Metric::ValidityExpandBytes as usize]
+        + s[Metric::ValueEncodeBytes as usize]
+        + s[Metric::ValidityEncodeBytes as usize]
+        + 2 * 3 * 16
+}
+
+fn workspace_bound_cases(executor: crate::Executor) {
+    use crate::datafusion::resources::aggregate_workspace;
+    use crate::{InputUploadMode, InputValidityMode};
+    // Serial and parallel encoding, odd tails, offset slices and nulls.
+    for rows in [1, 33, 4097, 131_072 + 17] {
+        let column = |offset: usize, modulus: usize| {
+            Int32Array::from(
+                (0..rows + offset)
+                    .map(|i| (i % modulus != 0).then_some(i as i32))
+                    .collect::<Vec<_>>(),
+            )
+            .slice(offset, rows)
+        };
+        let input = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("x", DataType::Int32, true),
+                Field::new("y", DataType::Int32, true),
+            ])),
+            vec![Arc::new(column(3, 3)), Arc::new(column(29, 5))],
+        )
+        .unwrap();
+        let bound = aggregate_workspace(rows, 2, 5).unwrap();
+        for validity in [InputValidityMode::Dense, InputValidityMode::Compact] {
+            for upload in [InputUploadMode::Separate, InputUploadMode::Batched] {
+                let e = executor
+                    .clone()
+                    .with_input_validity_mode(validity)
+                    .with_input_upload_mode(upload);
+                for shared in [true, false] {
+                    let measured = staged_host_bytes(&e, &input, shared);
+                    assert!(
+                        measured <= bound,
+                        "rows={rows} {validity:?} {upload:?} shared={shared}: {measured} > {bound}"
+                    );
+                }
+            }
+        }
+        // The Dense copy fallback reaches the full per-row term.
+        let dense = executor
+            .clone()
+            .with_input_validity_mode(InputValidityMode::Dense)
+            .with_input_upload_mode(InputUploadMode::Separate);
+        assert_eq!(
+            staged_host_bytes(&dense, &input, false) - 2 * 3 * 16,
+            2 * rows as u64 * crate::datafusion::resources::AGGREGATE_INPUT_ROW_BYTES
+        );
+    }
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_aggregate_workspace_bounds_staged_host_bytes() {
+    workspace_bound_cases(crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap());
+}
+
+#[cfg(feature = "metal")]
+#[test]
+fn metal_aggregate_workspace_bounds_staged_host_bytes() {
+    workspace_bound_cases(
+        crate::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
+    );
+}

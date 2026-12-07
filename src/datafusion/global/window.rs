@@ -246,7 +246,7 @@ pub(super) async fn consume(
                         ::datafusion::common::DataFusionError::External(Box::new(e))
                     })?;
                 }
-                let scratch = super::super::resources::workspace(
+                let scratch = super::super::resources::aggregate_workspace(
                     batch.num_rows(),
                     plan.columns.len(),
                     plan.kinds.len(),

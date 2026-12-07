@@ -33,7 +33,8 @@ The fixed 1M/8M fixtures retain input, allocation, launch and scalar-descriptor
 counts. At 256K, MultiRow per-batch estimate remains 2,175,000 B; two-request peak
 is 4,350,000 B. Requests peak 1→2; host peak rises by one workspace
 `11264 + 224 * batch_rows` (1M126,118,680 B,8M186,673,944 B), under original
-256 MiB/64 MiB caps. Empty EOF batches need no scalar read. With even N nonempty
+256 MiB/64 MiB caps. (F6b numbers; the global aggregate workspace is now the
+tighter bound below.) Empty EOF batches need no scalar read. With even N nonempty
 batches followed by an empty batch, read API calls 3N→N/2; 9N descriptors and
 36N bytes remain. Arbitrary zero-count inputs can read more initialized neutral
 payload words than the prior conditional payload path; report actual bytes.
@@ -84,3 +85,34 @@ Window size changes launch-to-sync batching, read API calls (one per window) and
 host/device peaks (bounded by the caps); input, launch, allocation counts and
 scalar descriptors per batch are unchanged. It is a separate explicit
 configuration: measurements must state it and compare against the same caps.
+
+## Global aggregate host workspace (2026-12-06)
+
+Global aggregate requests (PerBatch and Windowed) now admit
+`aggregate_workspace(rows, inputs, outputs) = 4096 + 1024 * (inputs + outputs)
++ 12 * rows * inputs` instead of the shared projection bound
+`4096 + 1024 * (inputs + outputs) + 32 * rows * (inputs + outputs)`. Projections
+keep the old bound. The 12 B/row per input is the most the adapter allocates
+while staging one request:
+
+- Dense validity: the Arrow bitmap expanded to 4 B/row, then copied into the
+  dense U32 flag plane (4 B/row); Compact allocates at most the same 4 B/row
+  for a Dense-kind bitmap and `rows / 8` otherwise;
+- the value plane: shared with the Arrow buffer when the extent matches,
+  otherwise copied (4 B/row).
+
+Each plane rounds up to 16 bytes; that rounding, plan metadata and readback fit
+in the per-column/per-output constants. Aggregate outputs are never row-sized:
+every readback is a 4-byte scalar word per row/count/low/high plane.
+`window_tests.rs::*_aggregate_workspace_bounds_staged_host_bytes` checks the
+bound against the encode/expand byte counters (shared values counted as copied)
+on CPU and native Metal for Dense/Compact, Separate/Batched, serial and
+parallel encoding, offset slices and NULLs; the unshared Dense case reaches the
+full `12 * rows * inputs` term exactly.
+
+Effect at 256K rows with two inputs and five outputs: 58,731,520 → 6,302,720 B
+per request. Caps, admission order and device estimates are unchanged, so the
+default two-request window is the same except for lower host accounting. With
+`--aggregate-window-requests 16` under 256 MiB/64 MiB caps, 8M/256K now grows
+to 16 requests (host peak 170,054,424 B, device peak 34,800,000 B; read API
+calls 16 → 2) instead of stopping at two.

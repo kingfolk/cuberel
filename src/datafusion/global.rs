@@ -734,7 +734,7 @@ impl ExecutionPlan for CubeAggregateExec {
                         if seen > plan.inspection.input_upper_bound {
                             return Err(execution("input violated proven aggregate row bound"));
                         }
-                        let scratch = super::resources::workspace(
+                        let scratch = super::resources::aggregate_workspace(
                             batch.num_rows(),
                             plan.columns.len(),
                             plan.kinds.len(),
