@@ -24,11 +24,15 @@ pub struct SharedLimits {
     pub max_streams: u64,
 }
 impl Default for SharedLimits {
+    /// 18 request slots: one largest Windowed completion (16 requests) plus the
+    /// base window (2) a growing window keeps free for another stream. Slots
+    /// are logical; byte limits bound memory.
     fn default() -> Self {
         Self {
             max_device_bytes: 256 * 1024 * 1024,
             max_host_bytes: 512 * 1024 * 1024,
-            max_requests: 16,
+            max_requests: (super::completion_mode::MAX_WINDOW_REQUESTS
+                + super::completion_mode::DEFAULT_WINDOW_REQUESTS) as u64,
             max_streams: 64,
         }
     }
@@ -208,6 +212,7 @@ impl SharedResources {
             requests: limits
                 .max_requests
                 .saturating_sub(state.snapshot.active_requests),
+            streams: state.snapshot.active_streams,
         }
     }
     /// Returns the host bytes this reservation added: newly retained buffer
@@ -367,6 +372,8 @@ pub(crate) struct Headroom {
     pub(crate) host_bytes: u64,
     pub(crate) device_bytes: u64,
     pub(crate) requests: u64,
+    /// Streams holding a stream lease, including the caller's own.
+    pub(crate) streams: u64,
 }
 pub(crate) struct RequestLease {
     resources: SharedResources,

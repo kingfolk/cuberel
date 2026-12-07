@@ -69,7 +69,22 @@ its next child batch while the shared limits still have room for:
 - device bytes for every request of the grown window at the largest per-request
   device estimate seen (before any window ran, the first held batch's host-only,
   allocation-free estimate); and
-- one more request slot.
+- one more request slot;
+- **fair reserve (2026-12-07)**: in addition, after the grown window the
+  shared limits must still hold request slots for a base window (two requests)
+  for every other active stream and for one stream that has not started yet,
+  and, for every other active stream, host bytes for one more request and
+  device bytes for a base window at this stream's largest sizes. Admission
+  rejects instead of waiting, so without it one stream's large window could
+  make a concurrent or later query fail. A stream yet to start reserves only
+  slots: its bytes cannot be predicted, and a stream's largest request can
+  carry whole shared input buffers (for example the first slice of one large
+  Arrow array) that later requests never add again; reserving bytes at that
+  size collapsed the 8M window to two in screening. `SharedLimits::default()`
+  has 18 request slots (was 16): one largest window plus that base window, so a
+  single stream under default limits still reaches 16 requests per window.
+  Under 16 slots it stopped at 14, which cost one extra window (+10% at
+  1M / 64K, +3.3% at 8M in screening).
 
 The prediction only gates the next child poll. Every batch is still admitted
 before it is retained across another poll, all retained requests are counted
