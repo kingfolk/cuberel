@@ -91,8 +91,10 @@ def prepare(args, env):
             backend = getattr(args, "parent_backend", "metal") if variant == "parent" else "metal"
             spec = job_spec(name, binaries[variant], backend)
             argv = build_argv(spec, binaries[variant], args.warm)
-            window = getattr(args, "candidate_window_requests", None)
-            if variant == "candidate" and window is not None:
+            window = getattr(args, f"{variant}_window_requests", None)
+            if window is not None:
+                if variant == "parent" and backend == "cpu":
+                    raise ValueError("--parent-window-requests needs a Metal parent")
                 argv = argv + ["--aggregate-window-requests", str(window)]
             jobs.append({"job": spec, "variant": variant, "process": process,
                          "argv": argv, "sha256": hashes[variant]})
@@ -188,6 +190,8 @@ def main(argv=None):
     parser.add_argument("--case", default="scale8m", help="fixture id from benchmarks/sql-f6.json")
     parser.add_argument("--candidate-window-requests", type=int, default=None,
                         help="explicit Windowed request bound for the candidate only")
+    parser.add_argument("--parent-window-requests", type=int, default=None,
+                        help="explicit Windowed request bound for a Metal parent only")
     parser.add_argument("--parent-backend", choices=("metal", "cpu"), default="metal",
                         help="cpu: parent is the matched DataFusion CPU plan of the --parent binary")
     args = parser.parse_args(argv)

@@ -210,6 +210,12 @@ fn tile_sweep(device: Device) {
         ("max", Aggregate::Max(x.clone())),
     ];
     let parameters = Parameters::new();
+    let pipeline = args
+        .iter()
+        .fold(crate::Pipeline::new(), |p, (name, a)| {
+            p.aggregate(*name, a.clone())
+        })
+        .fusion(crate::FusionMode::Required);
     for tile in [2_u32, 3, 8, 12, 31, 64] {
         let Ok(e) = Executor::with_cube_size(device.client(), tile) else {
             continue;
@@ -257,6 +263,23 @@ fn tile_sweep(device: Device) {
             };
             assert!(plan.multirow.is_some());
             executed += 1;
+            let planes = plan.state_planes().len();
+            let before = e.stats();
+            let estimate = e.estimate_pipeline(&pipeline, &batch, &parameters).unwrap();
+            let pending = e.execute_pipeline(&pipeline, &batch, &parameters).unwrap();
+            // All state planes of the request come from one allocation call on
+            // native CPU/Metal, and the estimate covers the padded backing.
+            assert_eq!(
+                e.stats().allocation_calls - before.allocation_calls,
+                if planes > 1 { 1 } else { planes as u64 },
+                "tile={tile} rows={rows}"
+            );
+            assert_eq!(
+                e.stats().allocation_bytes - before.allocation_bytes,
+                estimate.new_allocation_bytes()
+            );
+            assert_eq!(pending.residency_bytes(), estimate.retained_bytes);
+            drop(pending);
             let got: Vec<_> = plan
                 .submit(&e, &batch, &args, &parameters)
                 .unwrap()

@@ -54,6 +54,9 @@ pub(crate) struct FusedPlan {
     argument_error: bool,
     reduction: ReductionPlan,
     multirow: Option<integer::StateShape>,
+    /// Allocation alignment when multi-row state planes share one backing
+    /// (native CPU/Metal only); padding is charged in the device estimate.
+    state_alignment: Option<u64>,
 }
 impl FusedPlan {
     pub(crate) fn prepare(
@@ -172,6 +175,10 @@ impl FusedPlan {
         } else {
             reduction
         };
+        let state_alignment = (multirow.is_some()
+            && matches!(executor.client.name(), "cpu" | "metal"))
+        .then(|| executor.client.properties().memory.alignment)
+        .filter(|a| a.is_power_of_two());
         Ok(Self {
             layout,
             union,
@@ -184,6 +191,7 @@ impl FusedPlan {
             argument_error,
             reduction,
             multirow,
+            state_alignment,
         })
     }
     pub(crate) fn launches(&self) -> (usize, usize) {
@@ -207,7 +215,35 @@ impl FusedPlan {
         account.partials(
             self.reduction.stats.partial_state_bytes,
             (first + merges) as u64,
-        )
+        )?;
+        // Grouped multi-row state: charge every plane's alignment padding.
+        if let Some(alignment) = self.state_alignment {
+            let sizes = self.state_planes();
+            let plain = sizes.iter().map(|&s| s as u64).sum::<u64>();
+            let padded = crate::resident::grouped_bytes(sizes.iter().map(|&s| s as u64), alignment)
+                .ok_or(crate::BudgetError::Overflow {
+                    component: "grouped aggregate state",
+                })?;
+            account.partials(padded - plain, 0)?;
+        }
+        Ok(())
+    }
+    /// Byte sizes of the multi-row request's device planes in allocation
+    /// order: predicate error, argument error, then each level's state words.
+    pub(crate) fn state_planes(&self) -> Vec<usize> {
+        let Some(shape) = &self.multirow else {
+            return Vec::new();
+        };
+        let rows = self.reduction.levels.first().map_or(0, |&(rows, _)| rows) as usize;
+        let mut sizes = Vec::new();
+        if rows != 0 {
+            sizes.extend(self.predicate_error.then_some(rows * 4));
+            sizes.extend(self.argument_error.then_some(rows * 4));
+        }
+        for &(_, blocks) in &self.reduction.levels {
+            sizes.extend(std::iter::repeat_n(blocks as usize * 4, shape.words));
+        }
+        sizes
     }
     pub(crate) fn submit(
         self,

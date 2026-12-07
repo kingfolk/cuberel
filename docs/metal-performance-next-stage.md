@@ -124,6 +124,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **聚合 kernel 运行时循环（2026-12-06，[报告](benchmarks/sql-runtime-loops.md)）**：整数聚合 partial / merge kernel 不再在 IR 中展开 8 行和归约树，MSL 从 39 / 33 KB 降到 10 / 9 KB。8M 的 first 中位数 127.3 → 104.7 ms（区间不重叠），warm 持平。持久化缓存需要写用户目录并修改 CubeCL，暂不做。
 
+**现状与每批开销（2026-12-06，[报告](benchmarks/sql-launch-overhead.md)）**：#85–#87 叠加后，在窗口 16 下与同一二进制的 CPU 对比：1M / 256K 0.634x，8M 0.475x，1M / 64K 1.00x，无 NULL 1.02x，projection 1.95x。SQL 规划两边都约 0.85 ms。设备线程是串行瓶颈，而每批约 13 次同步分配和设备线程上的 kernel id 重算都占用它。状态平面改为分组分配、integer kernel id 改为驻留后，窗口 16 下 1M / 64K 为 −11.6%，8M 为 −7.4%（各 3/3）。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
