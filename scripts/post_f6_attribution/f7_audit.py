@@ -90,6 +90,7 @@ def main():
     A.ok(R > 0 and repeats_set == list(range(1, R + 1)), f"repeat numbering not 1..R: {repeats_set}")
 
     jobs = {}
+    candidate_argvs = []
     warm_counts = set()
     for fx in FIXTURES:
         for r in range(1, R + 1):
@@ -103,6 +104,8 @@ def main():
                 if not A.ok(os.path.exists(cmd_path), f"{tag}: missing command.json"):
                     continue
                 cmd = load_json(cmd_path)
+                if v == "candidate":
+                    candidate_argvs.append(cmd.get("argv") or [])
                 A.ok(cmd.get("exit_code") == 0, f"{tag}: exit_code={cmd.get('exit_code')!r}")
                 planned = cmd.get("sha256")
                 A.ok(isinstance(planned, str) and planned != "", f"{tag}: no planned sha256")
@@ -227,13 +230,27 @@ def main():
                 A.boolean(f"analysis gate {fx}/{k}", val, an.get("gate", {}).get(fx, {}).get(k))
         A.boolean("analysis gate_passed", gate_passed, an.get("gate_passed"))
 
-    # 7. parent/candidate counter parity
+    # 7. parent/candidate counter parity. A candidate run with the harness
+    # preset executes differently from the parent by design (larger window,
+    # row fragments on CPU), so parity is skipped only when every candidate
+    # argv carries --preset and the runner recorded the same decision.
+    presets = {argv[argv.index("--preset") + 1] if "--preset" in argv[:-1] else None
+               for argv in candidate_argvs}
+    A.ok(len(presets) <= 1, f"candidate argvs disagree on --preset: {sorted(map(str, presets))}")
+    preset = next(iter(presets)) if len(presets) == 1 else None
+    runner = load_json(os.path.join(run, "run.json"))
+    A.ok(runner.get("counter_parity", True) == (preset is None),
+         f"runner counter_parity={runner.get('counter_parity')!r} but candidate preset={preset!r}")
+    parity_skipped = 0
     for fx in FIXTURES:
         for r in range(1, R + 1):
             p, c = jobs.get((fx, r, "parent")), jobs.get((fx, r, "candidate"))
             if not (p and c):
                 continue
             A.ok(len(p["rows"]) == len(c["rows"]), f"parity {fx}-r{r}: row count differs")
+            if preset is not None:
+                parity_skipped += len(c["rows"]) * len(PARITY)
+                continue
             for i, (rp, rc) in enumerate(zip(p["rows"], c["rows"])):
                 for col in PARITY:
                     A.ok(col in rp and col in rc and rp[col] == rc[col],
@@ -248,6 +265,8 @@ def main():
         "repeats": R,
         "warm": W,
         "checks": A.checks,
+        "candidate_preset": preset,
+        "parity_checks_skipped": parity_skipped,
         "failures": A.failures,
         "tables": {
             "per_process": {f"{k[0]}-r{k[1]}-{k[2]}": {x: v[x] for x in ("first", "p50", "p95", "n_warm")}
@@ -259,7 +278,8 @@ def main():
     }
     with open(out, "x") as f:
         json.dump(result, f, indent=2)
-    print(f"checks={A.checks} failures={len(A.failures)} gate_passed={gate_passed}")
+    print(f"checks={A.checks} failures={len(A.failures)} gate_passed={gate_passed}"
+          + (f" candidate_preset={preset} parity_checks_skipped={parity_skipped}" if preset else ""))
     for m in A.failures[:20]:
         print("FAIL:", m, file=sys.stderr)
     return 1 if A.failures else 0

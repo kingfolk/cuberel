@@ -24,12 +24,15 @@ class Completed:
 
 
 class F7Tests(unittest.TestCase):
-    def setup(self, root):
+    def setup(self, root, freeze_preset=None):
         for name, data in (("parent", b"parent"), ("cand", b"cand")):
             (root / name).write_bytes(data)
             (root / name).chmod(0o755)
+        candidate = {"binary_sha256": h(b"cand")}
+        if freeze_preset is not None:
+            candidate["preset"] = freeze_preset
         (root / "freeze.json").write_text(json.dumps(
-            {"parent": {"binary_sha256": h(b"parent")}, "candidate": {"binary_sha256": h(b"cand")}}))
+            {"parent": {"binary_sha256": h(b"parent")}, "candidate": candidate}))
         return ["--parent", str(root / "parent"), "--candidate", str(root / "cand"),
                 "--freeze", str(root / "freeze.json"), "--out", str(root / "out")]
 
@@ -114,8 +117,10 @@ class F7Tests(unittest.TestCase):
         keys = list(rows[0])
         return "\n".join([",".join(keys)] + [",".join(r[k] for k in keys) for r in rows]) + "\n"
 
-    def run_exec(self, root, hasher=None, launches_for=None, warm=2, repeats=1):
-        argv = self.setup(root) + ["--execute", "--warm", str(warm), "--repeats", str(repeats)]
+    def run_exec(self, root, hasher=None, launches_for=None, warm=2, repeats=1, preset=None):
+        argv = self.setup(root, preset) + ["--execute", "--warm", str(warm), "--repeats", str(repeats)]
+        if preset is not None:
+            argv += ["--candidate-preset", preset]
         calls = []
 
         def fake_run(command, **kw):
@@ -183,6 +188,49 @@ class F7Tests(unittest.TestCase):
             self.assertLessEqual(len(calls), 3)
             self.assertIn("launches", data["failure"])
             self.assertFalse(data["complete"])
+
+    def test_candidate_preset_replaces_mode_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            buf = io.StringIO()
+            argv = self.setup(root, "throughput") + ["--candidate-preset", "throughput"]
+            with mock.patch.object(f7.subprocess, "run") as invoke, contextlib.redirect_stdout(buf):
+                self.assertEqual(f7.main(argv), 0)
+            invoke.assert_not_called()
+            plan = json.loads(buf.getvalue())
+            self.assertEqual(plan["candidate_preset"], "throughput")
+            self.assertFalse(plan["counter_parity"])
+            mode_flags = ("--input-upload", "--input-validity", "--aggregate-reduction",
+                          "--aggregate-completion")
+            for job in plan["jobs"]:
+                argv = job["argv"]
+                if job["variant"] == "candidate":
+                    self.assertEqual(argv[-2:], ["--preset", "throughput"])
+                    self.assertFalse(any(flag in argv for flag in mode_flags), argv)
+                    self.assertNotIn("batched", argv)
+                elif job["variant"] == "parent":
+                    self.assertNotIn("--preset", argv)
+                    self.assertIn("--aggregate-completion", argv)
+
+    def test_candidate_preset_must_match_freeze(self):
+        for freeze_preset, flag in (("throughput", []), (None, ["--candidate-preset", "throughput"])):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                argv = self.setup(root, freeze_preset) + flag
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    f7.main(argv)
+
+    def test_candidate_preset_skips_counter_parity(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            code, calls, data = self.run_exec(
+                root, launches_for=lambda variant, n: "6" if variant == "cand" else "5",
+                preset="throughput")
+            self.assertEqual(code, 0)
+            self.assertEqual(len(calls), 15)
+            self.assertTrue(data["complete"])
+            self.assertFalse(data["counter_parity"])
 
     def test_nonzero_exit_stops(self):
         with tempfile.TemporaryDirectory() as td:
