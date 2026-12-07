@@ -37,6 +37,16 @@ struct ArrowColumn<'a> {
     values: ColumnData<'a>,
     validity: Option<Vec<u32>>,
     bitmap: Option<crate::validity::BitmapView<'a>>,
+    /// Refcounted owner of exactly `values`, allowing upload without a host copy.
+    owner: bytes::Bytes,
+}
+
+/// Arrow buffers are immutable once shared; this exposes one as upload bytes.
+struct ArrowOwner(arrow_buffer::Buffer);
+impl AsRef<[u8]> for ArrowOwner {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
 }
 
 /// A borrowed value view plus owned dense validity for referenced columns.
@@ -123,25 +133,27 @@ impl<'a> ArrowBatch<'a> {
                         actual,
                     });
                 }
-                let values = match actual {
-                    DataType::F32 => ColumnData::F32(
-                        array
+                let (values, buffer) = match actual {
+                    DataType::F32 => {
+                        let values = array
                             .as_any()
                             .downcast_ref::<Float32Array>()
                             .expect("Float32 array")
-                            .values()
-                            .as_ref(),
-                    ),
-                    DataType::I32 => ColumnData::I32(
-                        array
+                            .values();
+                        (ColumnData::F32(values.as_ref()), values.inner())
+                    }
+                    DataType::I32 => {
+                        let values = array
                             .as_any()
                             .downcast_ref::<Int32Array>()
                             .expect("Int32 array")
-                            .values()
-                            .as_ref(),
-                    ),
+                            .values();
+                        (ColumnData::I32(values.as_ref()), values.inner())
+                    }
                     _ => unreachable!(),
                 };
+                // The ScalarBuffer's inner Buffer is already sliced to `values`.
+                let owner = bytes::Bytes::from_owner(ArrowOwner(buffer.clone()));
                 if !program.schema().columns()[id.index()].is_nullable() && array.null_count() != 0
                 {
                     return Err(Error::UnexpectedNull {
@@ -179,6 +191,7 @@ impl<'a> ArrowBatch<'a> {
                     values,
                     validity,
                     bitmap,
+                    owner,
                 });
             }
         }
@@ -208,6 +221,9 @@ impl<'a> ArrowBatch<'a> {
                 _ => unreachable!("normalized Arrow payload"),
             };
             batch = batch.with_column(&column.name, data)?;
+            batch
+                .shared_values
+                .insert(column.name.clone(), column.owner.clone());
             if let Some(bitmap) = column.bitmap {
                 batch.bitmaps.insert(column.name.clone(), bitmap);
             }
@@ -533,3 +549,62 @@ impl StdError for ArrowAdapterError {
 ))]
 #[path = "compact_arrow_tests.rs"]
 mod compact_tests;
+
+#[cfg(test)]
+mod shared_value_tests {
+    use super::ArrowOwner;
+    use crate::{Batch, ColumnData};
+    use arrow_array::Int32Array;
+
+    fn shared(batch: &mut Batch<'_>, array: &Int32Array) {
+        batch.shared_values.insert(
+            "x".into(),
+            bytes::Bytes::from_owner(ArrowOwner(array.values().inner().clone())),
+        );
+    }
+
+    fn expected(values: &[i32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn aligned_arrow_values_upload_without_a_host_copy() {
+        let array = Int32Array::from_iter_values(0..1000);
+        let values = array.values().as_ref();
+        assert_eq!(values.as_ptr() as usize % 16, 0, "Arrow builder alignment");
+        let mut batch = Batch::new(values.len())
+            .with_column("x", ColumnData::I32(values))
+            .unwrap();
+        shared(&mut batch, &array);
+        let bytes = batch.value_bytes("x", ColumnData::I32(values));
+        assert_eq!(bytes.as_ptr(), values.as_ptr().cast::<u8>());
+        assert_eq!(&bytes[..], expected(values).as_slice());
+    }
+
+    #[test]
+    fn offset_slices_share_and_mismatched_owners_copy() {
+        let base = Int32Array::from_iter_values(0..1000);
+        // Offset 1 row: only 4-byte aligned, as the F6 fixtures' slices are.
+        let sliced = base.slice(1, 997);
+        let values = sliced.values().as_ref();
+        assert_ne!(values.as_ptr() as usize % 16, 0);
+        let mut batch = Batch::new(values.len())
+            .with_column("x", ColumnData::I32(values))
+            .unwrap();
+        shared(&mut batch, &sliced);
+        let bytes = batch.value_bytes("x", ColumnData::I32(values));
+        assert_eq!(bytes.as_ptr(), values.as_ptr().cast::<u8>());
+        assert_eq!(&bytes[..], expected(values).as_slice());
+
+        // An owner covering a different extent is never shared.
+        let whole = base.values().as_ref();
+        let prefix = &whole[..512];
+        let mut batch = Batch::new(prefix.len())
+            .with_column("x", ColumnData::I32(prefix))
+            .unwrap();
+        shared(&mut batch, &base);
+        let bytes = batch.value_bytes("x", ColumnData::I32(prefix));
+        assert_ne!(bytes.as_ptr(), prefix.as_ptr().cast::<u8>());
+        assert_eq!(&bytes[..], expected(prefix).as_slice());
+    }
+}

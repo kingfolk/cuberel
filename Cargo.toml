@@ -13,7 +13,13 @@ cpu = ["cubecl/cpu"]
 # Native Metal runtime, rather than CubeCL's wgpu-based `metal` alias.
 metal = ["cubecl/metal-native"]
 # Host Arrow adapters are independent of runtime selection.
-arrow = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema"]
+arrow = [
+    "dep:arrow-array",
+    "dep:arrow-buffer",
+    "dep:arrow-schema",
+    "dep:bytes",
+    "dep:cubecl-common",
+]
 # SQL planning remains opt-in and does not require a CubeCL runtime.
 datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json"]
 
@@ -25,6 +31,10 @@ cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "8e7833e46e70b3
 arrow-array = { version = "=59.2.0", default-features = false, optional = true }
 arrow-buffer = { version = "=59.2.0", default-features = false, optional = true }
 arrow-schema = { version = "=59.2.0", default-features = false, optional = true }
+# Same pinned CubeCL revision; only enables shared (refcounted) upload Bytes so
+# immutable Arrow value buffers can be uploaded without an extra host copy.
+cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "8e7833e46e70b337d1e6d336577f112bce7a5fe3", default-features = false, features = ["shared-bytes"], optional = true }
+bytes = { version = "1.12", default-features = false, optional = true }
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
 futures = { version = "0.3", optional = true }

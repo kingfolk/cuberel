@@ -1,0 +1,7 @@
+{
+  "penc131k": {"sha256": "fdc978923d5122906640ce2e02ec66dc01ff74472109286056f10ecc20adb1f5", "source": "main c0e2d3a (CubeCL 5037c06)"},
+  "idle_skip": {"sha256": "5e10d0c00d940d9870feeec47bdf28c8024d03f86bac310e551254a12bff150a", "source": "3b73911 (#81, CubeCL kingfolk/cubecl 8e7833e)"},
+  "r2": {"sha256": "507a5e6444c247fcbd9bcacadf0d5c2eb09079e34a5ed0cee9383f74f3fee354", "source": "e5d7bbf (shared Arrow value upload + shifted bitmap fast path)"},
+  "window": {"sha256": "5399cb9c080494ac6a7eaa5eb898cae38262a6971f511b36cd77ebce525ea331", "source": "6a0805e (opt-in extended aggregate window); also the matched DataFusion CPU parent of the final comparison"},
+  "build": "cargo build --release --all-features --locked --offline --example sql_acceptance"
+}

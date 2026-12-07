@@ -333,7 +333,7 @@ impl DeviceAggregates {
     pub(crate) fn read_window(
         results: &[&Self],
     ) -> Result<Vec<Vec<AggregateValue>>, ExecutionError> {
-        debug_assert!(results.len() <= 2 && results.iter().all(|a| a.window_readable()));
+        debug_assert!(results.iter().all(|a| a.window_readable()));
         let Some(first) = results.first() else {
             return Ok(Vec::new());
         };

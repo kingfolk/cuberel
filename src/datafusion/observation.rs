@@ -155,6 +155,10 @@ impl Observation {
         self.workspace
             .set_max(usize::try_from(bytes).unwrap_or(usize::MAX));
     }
+    /// Largest per-request device estimate observed so far (0 before any).
+    pub(crate) fn max_request_device_bytes(&self) -> u64 {
+        self.device.value() as u64
+    }
     pub(crate) fn estimate(&self, e: &ResourceEstimate) {
         self.device.set_max(e.device_bytes as usize);
         self.stages.set_max(e.stages as usize);

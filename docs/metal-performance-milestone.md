@@ -4,7 +4,12 @@ Status: F1–F6 merged. **F7 CPU gate met on 2026-12-06** for the frozen R1a +
 parallel-encoding candidate `455798b`; see the
 [F7 acceptance report](benchmarks/sql-f7-acceptance.md). Merged in #78/#79 (main `c0e2d3a`,
 which also raises the parallel-encode threshold); a small 1M CPU confirmation on merged
-main still meets both gate checks. Current product baseline is merged main
+main still meets both gate checks. Post-F7, the idle signal-only flush skip (#81),
+shared Arrow value upload (R2) and an explicit opt-in extended aggregate window
+screen faster; a screening-level same-binary CPU comparison puts the two primary
+fixtures at 0.63x / 0.57x of CPU (see the
+[post-F7 batch report](benchmarks/sql-r2-window.md)). That is not a re-run of the
+F7 protocol. Current product baseline is merged main
 `c0e2d3a`; the pre-F7 F6 baseline `1b50bb1f188af8c571b4914e9f0c03b09fb82b7c` is
 described in the [F6 final confirmation](benchmarks/sql-f6-integration.md).
 The [consolidated diagnosis and next-stage plan](metal-performance-next-stage.md)

@@ -194,7 +194,25 @@ impl SharedResources {
             Ok(())
         }
     }
-    fn reserve(&self, buffers: &BTreeMap<usize, u64>, scratch: u64, stream: bool) -> Result<()> {
+    /// Unreserved room under the shared limits right now.
+    pub(crate) fn headroom(&self) -> Headroom {
+        let state = self.0.state.lock().unwrap();
+        let limits = self.0.limits;
+        Headroom {
+            host_bytes: limits
+                .max_host_bytes
+                .saturating_sub(state.snapshot.host_bytes),
+            device_bytes: limits
+                .max_device_bytes
+                .saturating_sub(state.snapshot.device_bytes),
+            requests: limits
+                .max_requests
+                .saturating_sub(state.snapshot.active_requests),
+        }
+    }
+    /// Returns the host bytes this reservation added: newly retained buffer
+    /// bytes plus scratch.
+    fn reserve(&self, buffers: &BTreeMap<usize, u64>, scratch: u64, stream: bool) -> Result<u64> {
         let mut state = self.0.state.lock().unwrap();
         let result = (|| {
             if state.snapshot.poisoned {
@@ -219,10 +237,11 @@ impl SharedResources {
                 self.0.limits.max_host_bytes,
             )
         })();
-        if result.is_err() {
+        if let Err(e) = result {
             state.snapshot.rejected_reservations += 1;
-            return result;
+            return Err(e);
         }
+        let added = add(state.extra(buffers)?, scratch)?;
         state.retain(buffers);
         state.scratch += scratch;
         if stream {
@@ -231,7 +250,7 @@ impl SharedResources {
             state.snapshot.active_requests += 1;
         }
         state.update();
-        Ok(())
+        Ok(added)
     }
     pub(crate) fn stream(&self, outputs: usize) -> Result<StreamLease> {
         let scratch = add(4096, mul(outputs as u64, 128)?)?;
@@ -245,9 +264,10 @@ impl SharedResources {
     }
     pub(crate) fn request(&self, batch: &RecordBatch, scratch: u64) -> Result<RequestLease> {
         let buffers = batch_buffers(batch);
-        self.reserve(&buffers, scratch, false)?;
+        let host = self.reserve(&buffers, scratch, false)?;
         Ok(RequestLease {
             resources: self.clone(),
+            host,
             scratch,
             ids: buffers.keys().copied().collect(),
             device: 0,
@@ -326,14 +346,26 @@ impl Drop for StreamLease {
         state.update();
     }
 }
+/// Unreserved shared capacity; see [`SharedResources::headroom`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Headroom {
+    pub(crate) host_bytes: u64,
+    pub(crate) device_bytes: u64,
+    pub(crate) requests: u64,
+}
 pub(crate) struct RequestLease {
     resources: SharedResources,
+    /// Host bytes this request added at admission.
+    host: u64,
     scratch: u64,
     ids: Vec<usize>,
     device: u64,
     completed: bool,
 }
 impl RequestLease {
+    pub(crate) fn host_bytes(&self) -> u64 {
+        self.host
+    }
     pub(crate) fn device(&mut self, bytes: u64) -> Result<()> {
         let mut state = self.resources.0.state.lock().unwrap();
         let required = add(state.snapshot.device_bytes - self.device, bytes)?;

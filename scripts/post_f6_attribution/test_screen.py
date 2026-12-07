@@ -143,6 +143,22 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertEqual(screen.job_spec("x", "/bin/echo", "cpu")["case"][:2], ("project", 65536))
         screen.select_case("scale8m")
 
+    def test_candidate_window_requests_only_change_candidate_argv(self):
+        import tempfile, types
+        screen.select_case("batch64k")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "bin"
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o755)
+            args = types.SimpleNamespace(parent=str(binary), candidate=str(binary),
+                                         out=str(Path(tmp) / "out"), processes=1, warm=1,
+                                         parent_backend="metal", candidate_window_requests=8)
+            _, jobs, _ = screen.prepare(args, {})
+        argv = {j["variant"]: j["argv"] for j in jobs}
+        self.assertEqual(argv["candidate"][-2:], ["--aggregate-window-requests", "8"])
+        self.assertNotIn("--aggregate-window-requests", argv["parent"])
+        screen.select_case("scale8m")
+
     def test_rejects_unknown_fixture(self):
         with self.assertRaises(ValueError):
             screen.select_case("missing")

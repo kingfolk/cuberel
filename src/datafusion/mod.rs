@@ -18,7 +18,7 @@ pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
 pub use capture::{CapturedPartition, SubmittedStageGraph};
-pub use completion_mode::AggregateCompletionMode;
+pub use completion_mode::{AggregateCompletionMode, MAX_WINDOW_REQUESTS};
 pub use diagnostics::{
     Placement, PlacementDecision, PlacementMode, PlacementReport, placement_report,
 };
@@ -91,6 +91,25 @@ impl AdapterOptions {
     pub fn with_aggregate_completion_mode(mut self, mode: AggregateCompletionMode) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).aggregate_completion = mode;
+        }
+        self
+    }
+    /// Let a `Windowed` completion retain up to `requests` original batches
+    /// (clamped to `2..=MAX_WINDOW_REQUESTS`; default 2). Explicit opt-in.
+    ///
+    /// A window past two requests only polls its next input batch while the
+    /// shared limits still have room for the largest request this stream has
+    /// admitted: host bytes for one more such request, device bytes for every
+    /// request in the window, and one more request slot. The first window has
+    /// no device estimate yet and stays at two. Admission is unchanged: a
+    /// later batch larger than predicted is rejected exactly as an explicit
+    /// window under tight caps is, with no fallback or retry.
+    pub fn with_aggregate_window_requests(mut self, requests: usize) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).aggregate_window_requests = requests.clamp(
+                completion_mode::DEFAULT_WINDOW_REQUESTS,
+                MAX_WINDOW_REQUESTS,
+            );
         }
         self
     }

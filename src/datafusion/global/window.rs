@@ -1,4 +1,5 @@
-//! Fixed two-request staging. No shared device permit is held while polling input.
+//! Bounded request staging (two by default). No shared device permit is held
+//! while polling input.
 use super::{GlobalPlan, merge};
 use crate::datafusion::{
     exec::{Engine, execution},
@@ -17,6 +18,31 @@ use std::sync::{
 };
 
 impl GlobalPlan {
+    /// Host-only device estimate for one admitted batch, as staging computes it.
+    /// Allocation-free; used only to decide whether a window may grow.
+    fn window_device_estimate(&self, executor: &Executor, batch: &RecordBatch) -> Option<u64> {
+        let input = RecordBatch::try_new_with_options(
+            self.input_schema.clone(),
+            self.columns
+                .iter()
+                .map(|&i| batch.column(i).clone())
+                .collect(),
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .ok()?;
+        let arrow = ArrowBatch::try_new_with_mode(
+            &self.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .ok()?;
+        let host = arrow.as_batch().ok()?;
+        executor
+            .estimate_pipeline_host(&self.pipeline, &host, &self.parameters)
+            .ok()
+            .map(|estimate| estimate.device_bytes)
+    }
+
     /// Admit and upload one request without launching it.
     fn stage_window_batch(
         &self,
@@ -170,12 +196,29 @@ pub(super) async fn consume(
     let mut seen = 0u64;
     let mut ordinal = 0;
     let mut eof = false;
+    // Largest host bytes any admitted request of this stream added, and the
+    // largest device estimate (before any window ran, of its first batch).
+    let mut max_request_host = 0u64;
+    let mut first_device = None;
     while !eof {
-        let mut requests = Vec::with_capacity(2);
+        let mut requests: Vec<(RecordBatch, RequestLease)> = Vec::with_capacity(2);
         let mut deferred = None;
         // Admit each original batch before retaining it across another child
         // poll. No device permit or blocking worker exists during these polls.
-        while requests.len() < 2 {
+        while requests.len() < super::super::completion_mode::DEFAULT_WINDOW_REQUESTS
+            || (requests.len() < engine.aggregate_window_requests
+                && room_for_another(
+                    &engine,
+                    observation
+                        .max_request_device_bytes()
+                        .max(*first_device.get_or_insert_with(|| {
+                            plan.window_device_estimate(&engine.executor, &requests[0].0)
+                                .unwrap_or(0)
+                        })),
+                    requests.len(),
+                    max_request_host,
+                ))
+        {
             if canceled.load(Ordering::Acquire) {
                 return Err(execution("cancelled while staging window"));
             }
@@ -212,7 +255,10 @@ pub(super) async fn consume(
                 engine.resources.request(&batch, scratch)
             })();
             match admit {
-                Ok(lease) => requests.push((batch, lease)),
+                Ok(lease) => {
+                    max_request_host = max_request_host.max(lease.host_bytes());
+                    requests.push((batch, lease))
+                }
                 Err(error) => {
                     deferred = Some(error);
                     break;
@@ -268,6 +314,24 @@ pub(super) async fn consume(
         }
     }
     Ok(())
+}
+
+/// Whether a window already holding `held` requests may poll one more batch:
+/// the shared limits must still fit one more request as large as the largest
+/// this stream admitted, and every request of the grown window at the largest
+/// device estimate seen. Without an estimate it may not grow. A prediction only
+/// gates polling; admission still checks the actual batch and rejects it as
+/// before.
+fn room_for_another(engine: &Engine, device: u64, held: usize, max_request_host: u64) -> bool {
+    if device == 0 || max_request_host == 0 {
+        return false;
+    }
+    let room = engine.resources.headroom();
+    room.requests >= 1
+        && room.host_bytes >= max_request_host
+        && (held as u64 + 1)
+            .checked_mul(device)
+            .is_some_and(|needed| room.device_bytes >= needed)
 }
 
 #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
