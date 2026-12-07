@@ -1,0 +1,9 @@
+{
+ "preset": {
+  "sha256": "eb7cbb59f93969655df8f72f6d9ee907faea24cc9ae45d06f3310e66a41daed3",
+  "source": "feat/throughput-preset 24317b6; src, examples, scripts and Cargo files unchanged on main fb3aef6",
+  "used_for": "CPU parent (datafusion backend) and preset candidate of the warm-100 projection screening (reused from G3)"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance",
+ "probe": "h1_probe.rs (in evidence.tar.gz) built with cargo build --release --example h1_probe --features datafusion,metal on main fb3aef6; diagnostic only, not committed"
+}
