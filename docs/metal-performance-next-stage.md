@@ -118,6 +118,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **R3 归因（2026-12-06，[报告](benchmarks/sql-r3-attribution.md)）**：8M warm 中 GPU 执行只有 1.6–2.4 ms，已接近内存带宽，对每线程行数不敏感，因此不做 kernel 改写。主要时间在 16 个窗口各一次的 GPU 往返（约 260 µs 每次）以及设备线程上串行的复制（约 1.8 ms）、launch（约 1 ms）和等待。下一步先减少窗口数，再考虑跨窗口流水线。
 
+**全局聚合 workspace 上界（2026-12-06，[报告](benchmarks/sql-workspace-bound.md)）**：全局聚合的 host workspace 按实际分配改为每个输入列 12 B/行（原来按输入和输出各 32 B/行）。8M / 256K 在 256 MiB cap 下可以开到窗口 16，读回调用 16 → 2，配对 p50 −17.8%（3 对全部改善，需要显式 `--aggregate-window-requests 16`）。no-copy buffer 受页对齐限制不做；跨窗口流水线在只剩 2 个窗口时收益很小；扩展窗口改为默认前，需要先解决并发流之间的公平性。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
