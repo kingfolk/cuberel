@@ -90,9 +90,12 @@ def prepare(args, env):
             name = f"p{process}-{variant}"
             backend = getattr(args, "parent_backend", "metal") if variant == "parent" else "metal"
             spec = job_spec(name, binaries[variant], backend)
+            argv = build_argv(spec, binaries[variant], args.warm)
+            window = getattr(args, "candidate_window_requests", None)
+            if variant == "candidate" and window is not None:
+                argv = argv + ["--aggregate-window-requests", str(window)]
             jobs.append({"job": spec, "variant": variant, "process": process,
-                         "argv": build_argv(spec, binaries[variant], args.warm),
-                         "sha256": hashes[variant]})
+                         "argv": argv, "sha256": hashes[variant]})
     plan = {"processes": len(jobs), "ab_pairs": args.processes, "warm": args.warm,
             "samples": len(jobs) * (args.warm + 1),
             "binaries": {v: {"path": str(binaries[v]), "sha256": hashes[v]} for v in VARIANTS},
@@ -183,6 +186,8 @@ def main(argv=None):
     parser.add_argument("--processes", type=int, default=3)
     parser.add_argument("--warm", type=int, default=10)
     parser.add_argument("--case", default="scale8m", help="fixture id from benchmarks/sql-f6.json")
+    parser.add_argument("--candidate-window-requests", type=int, default=None,
+                        help="explicit Windowed request bound for the candidate only")
     parser.add_argument("--parent-backend", choices=("metal", "cpu"), default="metal",
                         help="cpu: parent is the matched DataFusion CPU plan of the --parent binary")
     args = parser.parse_args(argv)
