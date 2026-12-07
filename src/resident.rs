@@ -102,6 +102,43 @@ impl ExecutionCounters {
             .fetch_add((words.len() as u64) * 4, Ordering::Relaxed);
         Ok(words)
     }
+    /// Read row-sized planes together in one runtime API call. Each plane must
+    /// have exactly its expected byte length; the buffer count is exposed
+    /// separately from the call count, as for scalar words.
+    pub(crate) fn read_planes(
+        &self,
+        client: &Client,
+        planes: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
+        if planes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (handles, expected): (Vec<_>, Vec<_>) = planes.into_iter().unzip();
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.read_buffers
+            .fetch_add(handles.len() as u64, Ordering::Relaxed);
+        let data = {
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
+            client.read(handles).map_err(ExecutionError::Backend)?
+        };
+        if data.len() != expected.len() {
+            return Err(ExecutionError::OutputLength {
+                expected: expected.len(),
+                actual: data.len(),
+            });
+        }
+        for (bytes, &expected) in data.iter().zip(&expected) {
+            if bytes.len() != expected {
+                return Err(ExecutionError::OutputLength {
+                    expected,
+                    actual: bytes.len(),
+                });
+            }
+        }
+        self.read_bytes
+            .fetch_add(expected.iter().map(|&n| n as u64).sum(), Ordering::Relaxed);
+        Ok(data)
+    }
     fn snapshot(&self) -> ExecutionStats {
         ExecutionStats {
             upload_calls: self.uploads.load(Ordering::Relaxed),
@@ -311,15 +348,18 @@ impl DeviceResult {
         self.complete()?;
         self.read_columns()
     }
+    /// Read every output plane in one runtime call, then decode in output order.
     pub(crate) fn read_columns(&self) -> Result<Vec<HostColumn>, ExecutionError> {
+        let planes = self
+            .outputs
+            .iter()
+            .flat_map(|(_, _, output)| output.planes())
+            .collect();
+        let mut bytes = self.counters.read_planes(&self.client, planes)?.into_iter();
         self.outputs
             .iter()
             .map(|(ty, _, output)| {
-                decode_host_column(
-                    *ty,
-                    output.read_bytes(&self.client, &self.counters)?,
-                    output.rows as usize,
-                )
+                decode_host_column(*ty, output.take_bytes(&mut bytes), output.rows as usize)
             })
             .collect()
     }

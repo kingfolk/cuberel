@@ -419,7 +419,7 @@ impl NullableBool {
     pub fn into_arrow(self) -> BooleanArray {
         let (values, validity) = self.into_parts();
         BooleanArray::new(
-            BooleanBuffer::from_iter(values.into_iter().map(|v| v == 1)),
+            BooleanBuffer::collect_bool(values.len(), |i| values[i] == 1),
             pack_validity(validity),
         )
     }
@@ -443,12 +443,13 @@ fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapter
     }
 }
 
+// collect_bool packs 64 words per u64 store instead of appending bit by bit.
 fn pack_validity(validity: Vec<u32>) -> Option<NullBuffer> {
-    if validity.contains(&0) {
-        Some(NullBuffer::from_iter(validity.into_iter().map(|v| v == 1)))
-    } else {
-        None
-    }
+    validity.contains(&0).then(|| {
+        NullBuffer::new(BooleanBuffer::collect_bool(validity.len(), |i| {
+            validity[i] == 1
+        }))
+    })
 }
 
 fn insert_name<'a, V>(
@@ -606,5 +607,36 @@ mod shared_value_tests {
         let bytes = batch.value_bytes("x", ColumnData::I32(prefix));
         assert_ne!(bytes.as_ptr(), prefix.as_ptr().cast::<u8>());
         assert_eq!(&bytes[..], expected(prefix).as_slice());
+    }
+}
+
+#[cfg(test)]
+mod export_packing_tests {
+    use crate::{NullableBool, NullableI32};
+    use arrow_array::Array;
+
+    #[test]
+    fn word_packed_bitmaps_match_per_row_oracle() {
+        for rows in [0usize, 1, 31, 63, 64, 65, 127, 128, 130, 1000] {
+            let values: Vec<u32> = (0..rows).map(|i| u32::from(i % 5 < 2)).collect();
+            let validity: Vec<u32> = (0..rows).map(|i| u32::from(i % 3 != 1)).collect();
+            let bools = NullableBool::new(values.clone(), validity.clone()).into_arrow();
+            assert_eq!(bools.len(), rows);
+            assert_eq!(
+                bools.null_count(),
+                validity.iter().filter(|&&v| v == 0).count()
+            );
+            for i in 0..rows {
+                assert_eq!(bools.is_valid(i), validity[i] == 1, "rows={rows} i={i}");
+                assert_eq!(bools.values().value(i), values[i] == 1, "rows={rows} i={i}");
+            }
+            let ints = NullableI32::new((0..rows as i32).collect(), validity.clone()).into_arrow();
+            for (i, &valid) in validity.iter().enumerate() {
+                assert_eq!(ints.is_valid(i), valid == 1, "rows={rows} i={i}");
+            }
+            // All-valid planes export no null buffer.
+            let all = NullableI32::new(vec![7; rows], vec![1; rows]).into_arrow();
+            assert!(all.nulls().is_none());
+        }
     }
 }

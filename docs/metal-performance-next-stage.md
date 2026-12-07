@@ -120,6 +120,8 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
 **全局聚合 workspace 上界（2026-12-06，[报告](benchmarks/sql-workspace-bound.md)）**：全局聚合的 host workspace 按实际分配改为每个输入列 12 B/行（原来按输入和输出各 32 B/行）。8M / 256K 在 256 MiB cap 下可以开到窗口 16，读回调用 16 → 2，配对 p50 −17.8%（3 对全部改善，需要显式 `--aggregate-window-requests 16`）。no-copy buffer 受页对齐限制不做；跨窗口流水线在只剩 2 个窗口时收益很小；扩展窗口改为默认前，需要先解决并发流之间的公平性。
 
+**投影读回合并（2026-12-06，[报告](benchmarks/sql-projection-readback.md)）**：projection 的所有输出平面在 count 之后一次读回（7 次 → 2 次），Arrow 导出的 bitmap 每 64 行打包一次（导出约 160 → 16 µs）。64K projection 配对 p50 −14.2%（3 对全部改善），1.244 → 1.105 ms；CPU 约 0.55–0.66 ms，剩下的差距主要是一次 GPU 往返。kernel 融合、重分批和计划复用暂缓。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题
