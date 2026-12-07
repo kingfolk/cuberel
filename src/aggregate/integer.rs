@@ -7,13 +7,14 @@ use crate::{
     cubecl_abi::LauncherGuard,
     emitter::emit_scalar,
     executor::SubmittedExpression,
-    ir_support::{barrier, branch, builtin, load, store, uint},
+    ir_support::{barrier, branch, builtin, load, range_loop, store, uint},
     reduction_kernel::{ReductionKind, combine, combine_i64},
 };
 use cubecl::{
     ir::{
         Builtin, UIntKind,
         dialect::{
+            bitwise::ShiftLeftOp,
             branch::ReturnOp,
             cmp::{IEqualOp, UGreaterThanOp, ULessThanOp},
             general::{BoolAndOp, CastOp, ReadScalarOp, ReinterpretCastOp, SelectOp},
@@ -243,8 +244,8 @@ impl KernelMetadata for OwnedKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .info((
-                1u32,
-                "integer-multirow8-shared-counts-grouped-merge",
+                2u32,
+                "integer-multirow8-runtime-loops-shared-counts-grouped-merge",
                 self.merge,
                 self.executor.kernel_identity(&self.union),
                 self.layout.clone(),
@@ -441,12 +442,15 @@ impl OwnedKernel {
                 v
             })
             .collect();
-        for row in 0..ROWS_PER_LANE {
-            let offset = uint(s, row * tile);
-            let gid = s.register_with_result(&IAddOp::new(s.ctx_mut(), base, offset));
-            let active = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), gid, rows));
-            branch(s, active, |body| read(body, gid, &locals));
-        }
+        // Runtime loops keep one copy of the row body and of the combine tree
+        // in the generated source: Metal library compile time grows with
+        // source size, while GPU time was insensitive to the unroll factor.
+        let step = uint(s, tile);
+        range_loop(s, zero, coverage, step, |body, offset| {
+            let gid = body.register_with_result(&IAddOp::new(body.ctx_mut(), base, offset));
+            let active = body.register_with_result(&ULessThanOp::new(body.ctx_mut(), gid, rows));
+            branch(body, active, |inner| read(inner, gid, &locals));
+        });
         let array = ArrayType::get(s.ctx(), ty, tile as usize);
         let shared: Vec<_> = locals
             .iter()
@@ -458,10 +462,14 @@ impl OwnedKernel {
             })
             .collect();
         barrier(s);
-        let mut distance = 1;
-        while distance < tile {
-            let width = uint(s, distance * 2);
-            let d = uint(s, distance);
+        // Round k combines lanes 2^k apart: the same ceil(log2(tile)) rounds as
+        // doubling `distance` from 1 while it is below the tile. The trip count
+        // is uniform, so every lane reaches each barrier.
+        let rounds = u32::BITS - (tile.max(1) - 1).leading_zeros();
+        let (first_round, last_round, one) = (uint(s, 0), uint(s, rounds), uint(s, 1));
+        range_loop(s, first_round, last_round, one, |s, round| {
+            let d = s.register_with_result(&ShiftLeftOp::new(s.ctx_mut(), one, round));
+            let width = s.register_with_result(&ShiftLeftOp::new(s.ctx_mut(), d, one));
             let size = uint(s, tile);
             let rem = s.register_with_result(&URemOp::new(s.ctx_mut(), lid, width));
             let left = s.register_with_result(&IEqualOp::new(s.ctx_mut(), rem, zero));
@@ -495,8 +503,7 @@ impl OwnedKernel {
                 }
             });
             barrier(s);
-            distance *= 2;
-        }
+        });
         let first = s.register_with_result(&IEqualOp::new(s.ctx_mut(), lid, zero));
         branch(s, first, |body| {
             for (&input, &output) in shared.iter().zip(outputs) {
