@@ -1,0 +1,126 @@
+{
+ "per_process": {
+  "parent_cache": [
+   {
+    "first_ms": 104.841,
+    "p50": 5.015833000000001,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 97.828416,
+    "p50": 5.002520499999999,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 97.765333,
+    "p50": 5.376208500000001,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   }
+  ],
+  "cand_cache": [
+   {
+    "first_ms": 106.527875,
+    "p50": 4.408521,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 100.836333,
+    "p50": 5.0022295,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 101.514167,
+    "p50": 4.283958,
+    "warm_upload_calls": [
+     "0"
+    ],
+    "peak_device_bytes": 34824192
+   }
+  ],
+  "parent_off": [
+   {
+    "first_ms": 94.710832,
+    "p50": 9.4376035,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 93.566126,
+    "p50": 9.332666499999998,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 95.123875,
+    "p50": 9.1476045,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   }
+  ],
+  "cand_off": [
+   {
+    "first_ms": 93.829458,
+    "p50": 9.328833,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 93.828458,
+    "p50": 9.243354,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   },
+   {
+    "first_ms": 94.407834,
+    "p50": 9.412125,
+    "warm_upload_calls": [
+     "32"
+    ],
+    "peak_device_bytes": 34824192
+   }
+  ]
+ },
+ "median_p50": {
+  "parent_cache": 5.015833000000001,
+  "cand_cache": 4.408521,
+  "parent_off": 9.332666499999998,
+  "cand_off": 9.328833
+ },
+ "round_ratio_cache": [
+  0.8789210087337437,
+  0.999941829323838,
+  0.7968362834142314
+ ],
+ "round_ratio_off": [
+  0.9884747754024631,
+  0.9904301198376693,
+  1.0289169148054007
+ ],
+ "complete": true,
+ "load_after": "{ 4.45 14.21 16.43 }"
+}
