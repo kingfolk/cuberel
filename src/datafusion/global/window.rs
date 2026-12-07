@@ -3,6 +3,7 @@
 use super::{GlobalPlan, merge};
 use crate::datafusion::{
     exec::{Engine, execution},
+    input_cache::{InputCache, WindowCache},
     observation::Observation,
     resources::RequestLease,
 };
@@ -43,13 +44,16 @@ impl GlobalPlan {
             .map(|estimate| estimate.device_bytes)
     }
 
-    /// Admit and upload one request without launching it.
+    /// Admit and upload one request without launching it. With a cache, a
+    /// request whose input is already resident is staged on that upload, and
+    /// a new upload is recorded for insertion once the window succeeds.
     fn stage_window_batch(
         &self,
         executor: &Executor,
         batch: &RecordBatch,
         lease: &mut RequestLease,
         observation: &Observation,
+        cache: Option<&mut WindowCache<'_>>,
     ) -> Result<StagedPipeline> {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
@@ -82,9 +86,30 @@ impl GlobalPlan {
         drop(preflight);
         drop(prepare);
         let _execute = observation.execute_export.timer();
+        let pinned = cache
+            .as_ref()
+            .and_then(|_| InputCache::pin(executor, &input, host.columns().map(|(name, _)| name)));
+        let (Some(cache), Some(pinned)) = (cache, pinned) else {
+            let _upload_trace = crate::trace::scope!("窗口上传");
+            let _upload = observation.upload_submit.timer();
+            return executor.stage_prepared_host(&host, plan).map_err(execution);
+        };
+        if let Some(resident) = cache.cache().get(&pinned.key) {
+            let _hit_trace = crate::trace::scope!("窗口输入缓存命中");
+            observation.add("input_cache_hits", 1);
+            cache.hit(pinned.key);
+            return executor
+                .stage_prepared_resident(resident, plan)
+                .map_err(execution);
+        }
+        observation.add("input_cache_misses", 1);
         let _upload_trace = crate::trace::scope!("窗口上传");
         let _upload = observation.upload_submit.timer();
-        executor.stage_prepared_host(&host, plan).map_err(execution)
+        let staged = executor
+            .stage_prepared_host(&host, plan)
+            .map_err(execution)?;
+        cache.miss(pinned, staged.input().clone());
+        Ok(staged)
     }
 
     /// Launch one staged request after every request in the window is uploaded.
@@ -107,7 +132,7 @@ impl GlobalPlan {
 
     fn run_window(
         &self,
-        executor: &Executor,
+        engine: &Engine,
         requests: &mut [(RecordBatch, RequestLease)],
         observation: &Observation,
         canceled: &AtomicBool,
@@ -127,6 +152,10 @@ impl GlobalPlan {
         // Upload every request before the first launch. CubeCL's write flushes
         // and waits for all queued stream work, so uploading B after launching A
         // would wait for A's kernels. Launches still follow source order.
+        // Inserts only once every request completed; any error or panic
+        // invalidates every entry this window used.
+        let executor = &engine.executor;
+        let mut cache = engine.input_cache.as_ref().map(WindowCache::new);
         let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
@@ -137,7 +166,7 @@ impl GlobalPlan {
                 ));
                 break;
             }
-            match self.stage_window_batch(executor, batch, lease, observation) {
+            match self.stage_window_batch(executor, batch, lease, observation, cache.as_mut()) {
                 Ok(request) => staged.push((request, batch.num_rows())),
                 Err(error) => {
                     deferred = Some(context(error, offset));
@@ -178,6 +207,9 @@ impl GlobalPlan {
         };
         if let Some(error) = deferred {
             return Err(error);
+        }
+        if let Some(cache) = cache {
+            cache.commit();
         }
         Ok(values)
     }
@@ -270,14 +302,15 @@ pub(super) async fn consume(
             let worker_observation = observation.clone();
             let worker_cancel = canceled.clone();
             let worker_fragment = fragment.to_owned();
+            let worker_engine = engine.clone();
             let batches = engine
                 .run_window(
                     requests,
                     canceled.clone(),
                     observation.clone(),
-                    move |executor, requests| {
+                    move |_, requests| {
                         worker_plan.run_window(
-                            executor,
+                            &worker_engine,
                             requests,
                             &worker_observation,
                             &worker_cancel,

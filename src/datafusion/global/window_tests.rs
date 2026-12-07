@@ -666,3 +666,102 @@ fn metal_aggregate_workspace_bounds_staged_host_bytes() {
         crate::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
     );
 }
+
+/// Run `batches` through `consume` on an engine sharing `cache`.
+async fn run_cached(
+    executor: &crate::Executor,
+    cache: &crate::datafusion::InputCache,
+    plan_rows: &RecordBatch,
+    batches: Vec<RecordBatch>,
+) -> (::datafusion::common::Result<()>, [AggregateValue; 1]) {
+    let plan = checked_min_plan(plan_rows).await;
+    let resources = SharedResources::default();
+    let mut engine = Engine::with_resources(executor.clone(), resources.clone());
+    engine.input_cache = Some(cache.clone());
+    let engine = Arc::new(engine);
+    let observation = Observation::new(
+        &ExecutionPlanMetricsSet::new(),
+        0,
+        super::super::super::ProfilingMode::Off,
+        0,
+        "window-cache",
+    );
+    let (mut input, _) = recorded_child(batches.into_iter().map(Ok).collect(), &engine, &resources);
+    let mut states = [AggregateValue::I32(None)];
+    let result = consume(
+        &mut input,
+        plan,
+        engine,
+        observation,
+        Arc::new(AtomicBool::new(false)),
+        "window-cache",
+        &mut states,
+    )
+    .await;
+    assert_eq!(resources.snapshot().device_bytes, 0);
+    (result, states)
+}
+
+async fn cache_invalidation_cases(executor: crate::Executor) {
+    use crate::datafusion::InputCache;
+    let valid = input_batch(vec![2, 4, 6]);
+    let overflow = input_batch(vec![i32::MAX]);
+    let both =
+        ::datafusion::arrow::compute::concat_batches(&valid.schema(), [&valid, &overflow]).unwrap();
+    let cache = InputCache::new(1 << 20);
+
+    // A successful window inserts its upload.
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    let stats = cache.stats();
+    assert_eq!((stats.misses, stats.inserts, stats.entries), (1, 1, 1));
+
+    // A window failing with a checked error removes the entry it used and
+    // inserts nothing from its own uploads.
+    let (result, _) = run_cached(
+        &executor,
+        &cache,
+        &both,
+        vec![valid.clone(), overflow.clone()],
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.to_lowercase().contains("overflow"), "{error}");
+    let stats = cache.stats();
+    assert_eq!(stats.hits, 1, "{stats:?}");
+    assert_eq!(stats.misses, 2);
+    assert_eq!(stats.inserts, 1);
+    assert_eq!(stats.invalidations, 1);
+    assert_eq!((stats.entries, stats.bytes), (0, 0));
+
+    // The next query uploads again and is still correct.
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    let stats = cache.stats();
+    assert_eq!((stats.misses, stats.inserts, stats.entries), (3, 2, 1));
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    assert_eq!(cache.stats().hits, 2);
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test]
+async fn cpu_failed_window_invalidates_cached_inputs() {
+    let executor =
+        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    cache_invalidation_cases(executor).await;
+}
+
+#[cfg(feature = "metal")]
+#[tokio::test]
+async fn metal_failed_window_invalidates_cached_inputs() {
+    let executor = crate::Executor::with_cube_size(
+        cubecl::Device::metal(Default::default()).unwrap().client(),
+        64,
+    )
+    .unwrap();
+    cache_invalidation_cases(executor).await;
+}

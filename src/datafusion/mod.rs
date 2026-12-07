@@ -11,6 +11,7 @@ mod diagnostics;
 mod exec;
 mod fragment;
 mod global;
+mod input_cache;
 mod observation;
 mod resources;
 mod snapshot;
@@ -25,6 +26,7 @@ pub use diagnostics::{
 pub use exec::CubeExec;
 pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
+pub use input_cache::{InputCache, InputCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
@@ -221,6 +223,24 @@ impl AdapterOptions {
     pub fn with_min_device_rows(mut self, rows: u64) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).min_device_rows = rows;
+        }
+        self
+    }
+    /// Reuse uploaded global-aggregate inputs across queries through `cache`
+    /// (default: none). Only windowed aggregate completion
+    /// ([`AggregateCompletionMode::Windowed`], set by [`Self::throughput`])
+    /// consults it. A request whose input columns are exactly the Arrow arrays
+    /// of an earlier successful upload launches on that resident upload
+    /// instead of encoding and uploading them again. Share one cache between
+    /// adapters (and the sessions built from them) to keep it across queries.
+    ///
+    /// The cache holds up to its capacity of device memory outside the shared
+    /// limits, which still admit each request with its full estimate, and
+    /// keeps its source arrays alive; see [`InputCache`]. Rebuild queries to
+    /// apply it.
+    pub fn with_input_cache(mut self, cache: InputCache) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).input_cache = Some(cache);
         }
         self
     }
