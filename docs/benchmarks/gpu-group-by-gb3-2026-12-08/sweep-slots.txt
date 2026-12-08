@@ -1,0 +1,44 @@
+== GB_LOCAL=0 { 7.62 59.63 119.34 }
+16,device_resident,17,13.700,13.612,17.623
+256,device_resident,257,12.140,11.923,13.823
+1024,device_resident,1025,13.609,13.093,14.443
+4096,device_resident,4097,13.213,12.628,14.871
+== GB_LOCAL=64,16 { 7.09 58.66 118.64 }
+16,device_resident,17,8.931,8.891,9.121
+256,device_resident,257,13.520,13.261,15.092
+1024,device_resident,1025,14.925,14.666,15.015
+4096,device_resident,4097,15.421,15.203,16.615
+== GB_LOCAL=256,16 { 7.09 58.66 118.64 }
+16,device_resident,17,9.395,9.260,10.364
+256,device_resident,257,18.618,18.475,19.394
+1024,device_resident,1025,20.139,20.132,20.455
+4096,device_resident,4097,21.257,21.137,21.367
+== GB_LOCAL=512,16 { 7.09 58.66 118.64 }
+16,device_resident,17,13.249,13.008,13.950
+256,device_resident,257,17.149,17.104,18.323
+1024,device_resident,1025,28.810,28.787,29.038
+4096,device_resident,4097,30.997,30.869,31.691
+== GB_LOCAL=512,32 { 7.08 57.80 117.99 }
+16,device_resident,17,12.457,12.427,14.123
+256,device_resident,257,16.962,16.905,17.378
+1024,device_resident,1025,32.222,31.963,32.439
+4096,device_resident,4097,34.137,33.996,34.301
+== GB_LOCAL=1024,16 { 7.08 57.80 117.99 }
+16,device_resident,17,20.157,19.954,20.364
+256,device_resident,257,27.240,27.225,27.734
+1024,device_resident,1025,33.941,33.857,34.035
+4096,device_resident,4097,44.919,44.807,46.492
+== GB_LOCAL=2048,8 { 7.00 56.94 117.33 }
+Error: Backend(Several failures at once
+Caused by:
+  The bytes were never written (failure #353, still claiming 3 buffer(s))
+Caused by:
+  A launch error happened
+Caused by:
+  Too many resources were requested during launch
+Too much shared memory requested.
+Requested 57392 bytes, maximum 32768 bytes available.
+Backtrace
+No backtrace available
+Asked at:
+No backtrace available)
