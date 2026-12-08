@@ -1,0 +1,9 @@
+ 4:04  up 87 days, 19:19, 10 users, load averages: 7.86 11.61 15.91
+Apple M1
+15.5
+7fe63429a632eaf5f58dc6780a598472ba57b6e6
+31369a11a87f4d90a5428f1bf997f7561f743a3ffe8cc6428a64d3dab438ebf1  target/release/examples/bench_group_by
+ 4:04  up 87 days, 19:19, 10 users, load averages: 7.86 11.61 15.91
+ 4:04  up 87 days, 19:20, 10 users, load averages: 5.18 10.52 15.34
+ 4:05  up 87 days, 19:20, 10 users, load averages: 4.04 9.64 14.82
+ 4:06  up 87 days, 19:21, 10 users, load averages: 2.95 8.84 14.35
