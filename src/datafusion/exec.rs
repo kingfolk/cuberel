@@ -535,8 +535,28 @@ fn rewrite_at(
     engine: &Arc<Engine>,
     id: &str,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    if plan.is::<CubeExec>() || plan.is::<super::global::CubeAggregateExec>() {
+    if plan.is::<CubeExec>()
+        || plan.is::<super::global::CubeAggregateExec>()
+        || plan.is::<super::group::CubeGroupAggregateExec>()
+    {
         return Ok(plan);
+    }
+    if let Ok(mut exec) =
+        super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
+        && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
+    {
+        exec.id = id.into();
+        let original_input = exec.children()[0].clone();
+        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
+        let exec = Arc::new(exec);
+        return if Arc::ptr_eq(&input, &original_input) {
+            Ok(exec)
+        } else {
+            exec.replace_children(
+                vec![input],
+                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+            )
+        };
     }
     if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
@@ -583,9 +603,16 @@ pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
     if let Some(exec) = plan.downcast_ref::<CubeExec>() {
         return exec.region.rebuild(restore_cpu(exec.input.clone())?);
     }
-    if let Some(exec) = plan.downcast_ref::<super::global::CubeAggregateExec>() {
-        let mut root = restore_cpu(exec.plan.input.clone())?;
-        for node in exec.plan.nodes.iter().rev() {
+    let region = plan
+        .downcast_ref::<super::global::CubeAggregateExec>()
+        .map(|exec| &exec.plan)
+        .or_else(|| {
+            plan.downcast_ref::<super::group::CubeGroupAggregateExec>()
+                .map(|exec| &exec.plan)
+        });
+    if let Some(region) = region {
+        let mut root = restore_cpu(region.input.clone())?;
+        for node in region.nodes.iter().rev() {
             root = node.clone().replace_children(
                 vec![root],
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),

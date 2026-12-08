@@ -11,6 +11,7 @@ mod diagnostics;
 mod exec;
 mod fragment;
 mod global;
+mod group;
 mod input_cache;
 mod observation;
 mod resources;
@@ -26,6 +27,7 @@ pub use diagnostics::{
 pub use exec::CubeExec;
 pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
+pub use group::{CubeGroupAggregateExec, GroupAggregateInspection};
 pub use input_cache::{InputCache, InputCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};

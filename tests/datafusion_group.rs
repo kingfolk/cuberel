@@ -1,0 +1,228 @@
+//! SQL GROUP BY on the device (GB2) against DataFusion's own aggregation.
+#![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+use arrow_array::{Int32Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use cuberel::{
+    Executor, ResourceBudget,
+    datafusion::{AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, register},
+};
+use datafusion::{
+    arrow::util::pretty::pretty_format_batches,
+    datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    physical_plan::{ExecutionPlan, aggregates::AggregateExec, collect, displayable},
+    prelude::{SessionConfig, SessionContext},
+};
+use std::sync::Arc;
+
+fn schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int32, true),
+        Field::new("x", DataType::Int32, true),
+    ]))
+}
+
+/// Deterministic batches: `distinct` keys (1/50 NULL), values with NULLs and
+/// extremes so SUM carries and MIN/MAX hit both ends.
+fn batches(rows: usize, per_batch: usize, distinct: u32, seed: u64) -> Vec<RecordBatch> {
+    let mut state = seed | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < rows {
+        let n = per_batch.min(rows - start);
+        let (mut keys, mut values) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for _ in 0..n {
+            let r = next();
+            keys.push((r % 50 != 0).then(|| ((r >> 8) % u64::from(distinct)) as i32 * 7919 - 3));
+            values.push(match (r >> 40) % 10 {
+                0 => None,
+                1 => Some(i32::MAX),
+                2 => Some(i32::MIN),
+                _ => Some((next() % 2_000_001) as i32 - 1_000_000),
+            });
+        }
+        out.push(
+            RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int32Array::from(keys)),
+                    Arc::new(Int32Array::from(values)),
+                ],
+            )
+            .unwrap(),
+        );
+        start += n;
+    }
+    out
+}
+
+fn context(
+    parts: Vec<Vec<RecordBatch>>,
+    partitions: usize,
+    executor: Option<Executor>,
+) -> SessionContext {
+    let config = SessionConfig::new().with_target_partitions(partitions);
+    let ctx = match executor {
+        Some(executor) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                AdapterOptions::with_executor(executor),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    ctx.register_table("t", Arc::new(MemTable::try_new(schema(), parts).unwrap()))
+        .unwrap();
+    ctx
+}
+
+fn find<T: ExecutionPlan + 'static>(
+    plan: &Arc<dyn ExecutionPlan>,
+) -> Option<Arc<dyn ExecutionPlan>> {
+    if plan.is::<T>() {
+        return Some(plan.clone());
+    }
+    plan.children().into_iter().find_map(find::<T>)
+}
+
+async fn run(ctx: &SessionContext, sql: &str) -> (Arc<dyn ExecutionPlan>, String) {
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    (plan, pretty_format_batches(&batches).unwrap().to_string())
+}
+
+/// Same SQL on DataFusion alone and with the adapter: identical sorted rows,
+/// and the grouped region runs as one `CubeGroupAggregateExec`.
+async fn check(
+    executor: &Executor,
+    parts: Vec<Vec<RecordBatch>>,
+    partitions: usize,
+    sql: &str,
+) -> Arc<dyn ExecutionPlan> {
+    let (_, expected) = run(&context(parts.clone(), partitions, None), sql).await;
+    let (plan, actual) = run(&context(parts, partitions, Some(executor.clone())), sql).await;
+    let exec = find::<CubeGroupAggregateExec>(&plan).unwrap_or_else(|| {
+        panic!(
+            "no device GROUP BY: {}",
+            displayable(plan.as_ref()).indent(true)
+        )
+    });
+    assert!(
+        find::<AggregateExec>(&plan).is_none(),
+        "{}",
+        displayable(plan.as_ref()).indent(true)
+    );
+    assert_eq!(actual, expected, "{sql}");
+    exec
+}
+
+const ALL: &str = "SELECT k, count(*) AS n, count(x) AS valid, sum(x) AS total, min(x) AS lo, max(x) AS hi FROM t GROUP BY k ORDER BY k";
+
+async fn semantics(executor: Executor) {
+    let data = batches(20_000, 3001, 300, 7);
+    for partitions in [1, 4] {
+        // One or several source partitions, Single or Final <- Partial.
+        let parts = vec![data[..3].to_vec(), data[3..].to_vec()];
+        let exec = check(&executor, parts, partitions, ALL).await;
+        let shown = displayable(exec.as_ref()).one_line().to_string();
+        assert!(
+            shown.contains("CubeGroupAggregateExec: keys=1, aggregates=5"),
+            "{shown}"
+        );
+        for sql in [
+            "SELECT k, count(*) FROM t GROUP BY k ORDER BY k",
+            "SELECT k, sum(x) FROM t WHERE x >= CAST(0 AS INT) GROUP BY k ORDER BY k",
+            "SELECT k, max(x), count(x) FROM t WHERE x <> CAST(5 AS INT) AND k > CAST(10 AS INT) GROUP BY k ORDER BY k",
+            "SELECT min(x), k FROM t GROUP BY k ORDER BY k",
+            // A selection that keeps nothing.
+            "SELECT k, count(*) FROM t WHERE x > CAST(2147483647 AS INT) GROUP BY k ORDER BY k",
+        ] {
+            check(&executor, vec![data.clone()], partitions, sql).await;
+        }
+    }
+    // Empty input: no rows at all (unlike a global aggregate).
+    check(&executor, vec![vec![]], 1, ALL).await;
+    // Every row in one group; extremes force I64 SUM carries.
+    check(&executor, vec![batches(50_000, 8192, 1, 3)], 2, ALL).await;
+}
+
+async fn spills(executor: Executor) {
+    // A 1024-group table: 5000 keys spill to the host and merge exactly.
+    let small = executor.clone().with_budget(ResourceBudget {
+        max_output_rows: 1024,
+        ..ResourceBudget::UNLIMITED
+    });
+    let data = batches(40_000, 4096, 5000, 11);
+    let exec = check(&small, vec![data.clone()], 1, ALL).await;
+    let shown = displayable(exec.as_ref()).one_line().to_string();
+    assert!(shown.contains("max_groups=1024"), "{shown}");
+    // The default table holds them all.
+    let exec = check(&executor, vec![data], 4, ALL).await;
+    let shown = displayable(exec.as_ref()).one_line().to_string();
+    assert!(shown.contains("max_groups=40000"), "{shown}");
+}
+
+async fn placement(executor: Executor) {
+    let data = vec![batches(1000, 500, 10, 5)];
+    for sql in [
+        // Two keys, DISTINCT, Int64 keys and grouping sets stay on CPU.
+        "SELECT k, x, count(*) FROM t GROUP BY k, x",
+        "SELECT k, count(DISTINCT x) FROM t GROUP BY k",
+        "SELECT CAST(k AS BIGINT), count(*) FROM t GROUP BY CAST(k AS BIGINT)",
+        "SELECT k, count(*) FROM t GROUP BY ROLLUP(k)",
+        // DataFusion's I32 `+` wraps; only checked arithmetic is placed.
+        "SELECT k + CAST(1 AS INT), count(*) FROM t GROUP BY k + CAST(1 AS INT)",
+    ] {
+        let ctx = context(data.clone(), 1, Some(executor.clone()));
+        let (plan, _) = run(&ctx, sql).await;
+        assert!(find::<CubeGroupAggregateExec>(&plan).is_none(), "{sql}");
+        assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
+    }
+    // Global aggregates keep their own operator (COUNT(*) alone is
+    // answered from statistics).
+    let ctx = context(data, 1, Some(executor));
+    let (plan, _) = run(
+        &ctx,
+        "SELECT count(x), min(k) FROM t WHERE x > CAST(0 AS INT)",
+    )
+    .await;
+    assert!(find::<CubeAggregateExec>(&plan).is_some());
+    assert!(find::<CubeGroupAggregateExec>(&plan).is_none());
+}
+
+macro_rules! backends {
+    ($($name:ident),*) => {
+        #[cfg(feature = "cpu")]
+        mod cpu {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        mod metal {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+    };
+}
+backends!(semantics, spills, placement);
