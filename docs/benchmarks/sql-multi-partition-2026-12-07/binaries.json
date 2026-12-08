@@ -1,0 +1,13 @@
+{
+ "min-rows": {
+  "sha256": "bafe8037b6dbfac341f339d4ba0ccb93471f887de9c3777ec4f45fdd50f99f00",
+  "source": "sql_acceptance at 63ab137 / fa111da (the H2 verification and H4 F7 candidate binary); examples, src and Cargo.lock unchanged on main 61b67d3",
+  "used_for": "Q1 (CPU = datafusion backend, Metal = --preset throughput)"
+ },
+ "concurrency": {
+  "sha256": "cbf3187cf594fef33543fc34628f561e89a8ef917fe51d7cd2eb635b668184b6",
+  "source": "sql_concurrency at 917ce90 (H3); unchanged on main 61b67d3",
+  "used_for": "Q2"
+ },
+ "build": "cargo build --release --all-features --locked --offline --example sql_acceptance / --example sql_concurrency"
+}
