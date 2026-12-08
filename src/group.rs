@@ -190,9 +190,25 @@ pub struct DeviceGroupTable {
     poisoned: bool,
     /// Evaluate inputs inside the accumulate kernel when possible (default).
     fusion: bool,
-    /// The last fused programs: the predicates they were built for, and the
-    /// source (rebuilt when a batch's input layout differs).
-    fused: Option<(Vec<KernelProgram>, Arc<FusedSource>)>,
+    /// The fused programs for the last predicate set (`None` inside when they
+    /// cannot be fused), and the source last bound to a batch layout.
+    fused: Option<FusedCache>,
+}
+
+/// Layout-independent fused programs: the union of every program (its
+/// layout binds a batch), the merged key and arguments with their roots, and
+/// the predicates, all on the union's schema.
+struct FusedPrograms {
+    union: KernelProgram,
+    values: KernelProgram,
+    roots: Vec<crate::ExprId>,
+    predicates: Vec<KernelProgram>,
+}
+
+struct FusedCache {
+    predicates: Vec<KernelProgram>,
+    programs: Option<Arc<FusedPrograms>>,
+    source: Option<Arc<FusedSource>>,
 }
 
 const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
@@ -624,38 +640,48 @@ impl DeviceGroupTable {
     }
 
     /// The fused programs for this batch and predicates, or `None` when they
-    /// cannot share one kernel (inconsistent input declarations or too many
-    /// buffer bindings), in which case the planes path runs.
+    /// cannot share one kernel (inconsistent input declarations, more than
+    /// [`MAX_FUSED_NODES`] nodes, or too many buffer bindings), in which case
+    /// the planes path runs. Both outcomes are cached per predicate set.
     fn fused_source(
         &mut self,
         batch: &DeviceBatch,
         predicates: &[KernelProgram],
         parameters: &Parameters,
     ) -> Result<Option<Arc<FusedSource>>, ExecutionError> {
-        let same_predicates = |cached: &[KernelProgram]| {
-            cached.len() == predicates.len()
-                && cached
+        let cached = self.fused.as_ref().is_some_and(|cache| {
+            cache.predicates.len() == predicates.len()
+                && cache
+                    .predicates
                     .iter()
                     .zip(predicates)
                     .all(|(a, b)| a.same_program(b))
-        };
-        let cached = match &self.fused {
-            Some((cached, source)) if same_predicates(cached) => Some(source.clone()),
-            _ => None,
-        };
-        let source = match cached {
-            Some(source) => {
-                let layout = batch.layout(&self.union_program(&source));
-                if layout == source.layout {
-                    Some(source)
-                } else {
-                    self.build_fused(batch, predicates)
-                }
-            }
-            None => self.build_fused(batch, predicates),
-        };
-        let Some(source) = source else {
+        });
+        if !cached {
+            self.fused = Some(FusedCache {
+                predicates: predicates.to_vec(),
+                programs: self.fused_programs(predicates).map(Arc::new),
+                source: None,
+            });
+        }
+        let cache = self.fused.as_mut().expect("fused cache");
+        let Some(programs) = &cache.programs else {
             return Ok(None);
+        };
+        let layout = batch.layout(&programs.union);
+        let source = match &cache.source {
+            Some(source) if source.layout == layout => source.clone(),
+            _ => {
+                let source = Arc::new(FusedSource {
+                    layout,
+                    values: programs.values.clone(),
+                    roots: programs.roots.clone(),
+                    key_nullable: self.key.output_nullable(),
+                    predicates: programs.predicates.clone(),
+                });
+                cache.source = Some(source.clone());
+                source
+            }
         };
         batch.validate(&self.client, &source.layout, parameters)?;
         self.executor
@@ -670,24 +696,10 @@ impl DeviceGroupTable {
         if inputs as u64 + 4 > u64::from(hw.max_bindings) {
             return Ok(None);
         }
-        self.fused = Some((predicates.to_vec(), source.clone()));
         Ok(Some(source))
     }
 
-    /// The union program a fused source's layout was derived from.
-    fn union_program(&self, source: &FusedSource) -> KernelProgram {
-        let mut all = vec![&source.values];
-        all.extend(&source.predicates);
-        merge_programs(&all)
-            .expect("fused programs merged before")
-            .0
-    }
-
-    fn build_fused(
-        &self,
-        batch: &DeviceBatch,
-        predicates: &[KernelProgram],
-    ) -> Option<Arc<FusedSource>> {
+    fn fused_programs(&self, predicates: &[KernelProgram]) -> Option<FusedPrograms> {
         let values: Vec<&KernelProgram> = self.programs();
         let mut all = values.clone();
         all.extend(predicates);
@@ -698,17 +710,15 @@ impl DeviceGroupTable {
         if nodes > MAX_FUSED_NODES {
             return None;
         }
-        let source = FusedSource {
-            layout: batch.layout(&union),
+        Some(FusedPrograms {
             values: merged.rebind_schema(union.schema()),
             roots,
-            key_nullable: self.key.output_nullable(),
             predicates: predicates
                 .iter()
                 .map(|p| p.rebind_schema(union.schema()))
                 .collect(),
-        };
-        Some(Arc::new(source))
+            union,
+        })
     }
 
     /// One fused launch: no expression planes, no selection.
