@@ -3,7 +3,7 @@
 use crate::{Batch, ColumnData, ExecutionError, Executor, abi::InputValidity};
 use cubecl::bytes::Bytes;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InputValidityMode {
     /// Preserve dense U32 validity planes, including all-valid inputs.
     #[default]

@@ -50,6 +50,8 @@ pub(crate) struct Engine {
     pub(crate) min_device_rows: u64,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
+    /// Cross-query upload reuse for windowed global aggregates; opt-in.
+    pub(crate) input_cache: Option<super::InputCache>,
 }
 impl Engine {
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -69,6 +71,7 @@ impl Engine {
             min_device_rows: 0,
             gate: resources.gate(),
             resources,
+            input_cache: None,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -284,6 +287,7 @@ impl fmt::Debug for Engine {
             .field("budget", &self.executor.budget())
             .field("shared_resources", &self.resources)
             .field("host_timeline", &self.trace.is_some())
+            .field("input_cache", &self.input_cache)
             .finish()
     }
 }

@@ -92,6 +92,8 @@ impl Observation {
             "define_calls",
             "fused_requests",
             "unfused_requests",
+            "input_cache_hits",
+            "input_cache_misses",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()
