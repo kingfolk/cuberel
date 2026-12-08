@@ -1,8 +1,8 @@
-# SQL GROUP BY 接入（GB2、GB4）
+# SQL GROUP BY 接入（GB2、GB4、E3）
 
 DataFusion 适配器可以把单键的分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
 
-**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它仍比 4 分区的 DataFusion 慢：GB4 之后是 1.0–2.0 倍（GB2 时是 2.0–4.4 倍），只比 1 分区的 DataFusion 快。见[限制](#限制)和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
+**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它还不是在所有基数下都比 4 分区的 DataFusion 快：E3 之后是 0.95–1.7 倍（GB4 时 1.0–2.0 倍，GB2 时 2.0–4.4 倍）；比 1 分区的 DataFusion 快 1.6–3.8 倍。见[限制](#限制)和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
 
 ```sql
 SELECT k, count(*), count(x), sum(x), min(x), max(x)
@@ -13,7 +13,7 @@ GROUP BY k;
 放置后，这一段计划变成一个 `CubeGroupAggregateExec`，在 EXPLAIN 里可以看到：
 
 ```
-CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., initial_groups=..., table_bytes=..., local_preaggregation=adaptive, merge=device_table+device_grow+host_spill, partitions=1, ...
+CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., initial_groups=..., table_bytes=..., local_preaggregation=adaptive, fusion=hash_kernel, merge=device_table+device_grow+host_spill, partitions=1, ...
 ```
 
 ## 接受的形状
@@ -21,7 +21,7 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
 - **聚合节点**：一个 `Single` 或 `SinglePartitioned` 的 AggregateExec；或者一个完整的 `Final` / `FinalPartitioned ← [CoalescePartitions | Repartition]* ← Partial` 区域，两层的聚合表达式和输入 schema 必须一致。一个算子替换整个区域，直接读原始行，不会把 Partial 的中间状态当作原始行。
 - **分组键**：恰好一个，类型为 Int32，可以是 checked 的 I32 表达式。不支持多列键、grouping sets、ROLLUP 和 CUBE。Int64 键和 DataFusion 默认的环绕 I32 运算（例如 `k + 1`）留在 CPU 上。
 - **聚合**：与[全局聚合](sql-global-aggregates.md)相同：COUNT(*)、COUNT(expr)、SUM(Int32) → Int64、MIN / MAX(Int32)。不支持 DISTINCT、FILTER、ORDER BY 和 limit。字段的类型、可空性和名字与 DataFusion 一致。
-- **过滤**：聚合下面紧挨着的过滤和纯列映射，会按原来的顺序在设备上依次选择。
+- **过滤**：聚合下面紧挨着的过滤和纯列映射。E3 起，过滤条件和键、参数一起在哈希 kernel 里逐行求值，按原来的顺序：前面的过滤都通过的行，才计算后面过滤的错误。`AdapterOptions::with_group_fusion(false)` 时按原来的方式，在设备上依次做选择，再用单独的 kernel 求键和参数。
 - **行数上界**：与全局聚合相同，必须从不可变的 MemTable 快照证明。这个上界决定表的大小。如果查询里有 SUM，上界还必须不超过 2^32 − 1。
 - **放置门槛**：`min_device_rows` 同样适用。
 
@@ -40,19 +40,19 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
    - 如果“现有组数 + 剩余行数”超过当前表的上限，但没超过 `max_groups`，就在设备上把表扩容到能放下的最小的 2 的幂（不超过 `max_groups`；`grow`，一次 init 和一次 rehash kernel，不读回），然后继续。表越紧凑，探测和缓存越好：65536 组时，扩到 2^19 比直接扩到上限 2^20 快约 40%。
    - 如果超过了 `max_groups`，这个请求就只累加放得下的那一块行，剩下的行重新判断。
    - 只有当离上限的剩余空间小于 16K 行（并且小于剩下的行数）时，才把表 materialize 到 host 的哈希表里合并、清空后继续（溢出）。所以任何基数下结果都是精确的，而溢出只在组数真的接近上限时发生。
-   - 每一块的工作是：上传、过滤选择、累加，然后一次完成等待，在这里检查错误，并释放这一块的中间平面。
+   - 每一块的工作是：上传，一个 kernel 完成过滤、键和参数求值以及累加（E3），然后一次完成等待，在这里检查错误。不融合时是上传、过滤选择、每个表达式一个 kernel、累加，完成后释放这一块的中间平面。
 4. **自适应局部预聚合（GB4）**：每块完成后，按已认领的组数重新选择 GB3 的局部表。实际组数不超过 64 时，后面的块先在共享内存里预聚合（只在 GPU 上）。
 5. **输出**：EOF 时用设备端压缩读回存在的组（GB4），读回量与组数成正比。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
-6. **指标**：`group_spills`、`group_grows` 和 `output_groups`。
+6. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）和 `output_groups`。
 
 ## 限制
 
-- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 36–40 ms，而执行器 API 含上传只要 17–18 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
+- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 25–34 ms（E3 之前 36–40 ms），而执行器 API 含上传只要 14–15 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
 - **表至少要能放下一个请求的新组。**安全条件“已有组数 + 本请求行数 ≤ 上限”让表比实际组数大不少（65536 组时扩到 2^19 组），稀疏的表探测和缓存都更差。
 - **溢出仍然可能发生。**组数接近上限（行数上界、2^22 或预算决定）时，剩余空间不足 16K 行就会溢出到 host 合并。
 - **单分区输出**：只输出一个分区，上层需要的话由 DataFusion 重新分区。
 
-性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
+性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)、[GB4 报告](benchmarks/gpu-group-by-gb4.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
 
 ```sh
 cargo test --release --locked --all-features --test datafusion_group

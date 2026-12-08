@@ -334,8 +334,10 @@ Arrow export adds Int64 output without extending input types. See the
 
 `executor.group_table(&key, &aggregates, max_groups)` creates a device-resident
 hash table for one nullable I32 key and COUNT(*)/COUNT/SUM(I32→I64)/MIN/MAX(I32).
-`accumulate` / `accumulate_selected` update it in place across any number of
-resident batches with device atomics; `grow` rehashes it into a larger table on
+`accumulate` / `accumulate_filtered` / `accumulate_selected` update it in place
+across any number of resident batches with device atomics. The key, the
+aggregate arguments and the filter predicates are evaluated inside the hash
+kernel itself (one launch per batch, no intermediate planes); `grow` rehashes it into a larger table on
 the device; `materialize` checks errors and the group limit, compacts the
 present groups on the device and reads back only those. On GPUs, tables limited
 to (or, after `adapt_local_plan`, that have so far seen) at most 64 groups

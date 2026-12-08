@@ -1,4 +1,4 @@
-# 设备哈希 GROUP BY（GB1、GB3、GB4）
+# 设备哈希 GROUP BY（GB1、GB3、GB4、E3）
 
 GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入（GB2）见 [SQL GROUP BY](sql-group-by.md)。
 
@@ -26,7 +26,8 @@ let mut table = executor.group_table(
     1024, // max_groups
 )?;
 for batch in &resident_batches {
-    table.accumulate(batch, &Parameters::new())?; // or accumulate_selected
+    // or accumulate_filtered(batch, &[predicate, ...], ..) / accumulate_selected
+    table.accumulate(batch, &Parameters::new())?;
 }
 let groups = table.materialize()?.sorted();
 ```
@@ -68,12 +69,16 @@ let groups = table.materialize()?.sorted();
 - **压缩读回（GB4）**：`materialize` 先完成，再启动一个压缩 kernel：每个槽位一个线程，行数非零的槽位用原子计数领取一个输出位置，写出一行 `[槽位号, 键字, stride 个状态字]`。输出缓冲按“已认领槽位数 + 2”分配，这是组数的精确上界；读回一次，读计数和这些行。固定槽位按槽位号解码为 -1 和 NULL。因此读回量与实际组数成正比，不再与容量 `C` 成正比；代价是两个很小的 launch（清零计数、压缩）。输出顺序由原子决定，不再是槽位顺序（本来就是未定义的）。
 - **设备端扩容（GB4）**：`grow(max_groups)` 先完成，再分配一张容量更大的新表（一个 init kernel），然后一个 rehash kernel 把旧表每个非空槽位合并进去：哈希槽位按键在新表里重新探测、认领，固定槽位映射到新表的固定槽位，状态用 GB3 的合并规则（计数相加、SUM 带进位、MIN / MAX 原子 min / max）。不读回任何东西，旧表在下次完成时释放。容量不变时只提高上限。扩容后按新上限重新选择局部预聚合计划。已报告过错误的表不能通过扩容恢复。
 - **自适应局部预聚合（GB4）**：`adapt_local_plan()` 按上次完成时已认领的组数（而不是上限）选择局部表。大表如果实际只见过 ≤ 64 个组，后续批次也会在共享内存里预聚合；组数变多后自动关掉。完成时已经读过控制字，所以不需要额外读回。
-- **每批的工作**：每个不同的表达式（键和参数）一个 kernel，再加一个累加 kernel。中间平面保留到完成时检查错误，完成后释放。
+- **每批的工作（E3 起）**：一个累加 kernel。键、每个不同的参数和各个过滤谓词都在这个 kernel 里，从批次的列逐行求值（与全局聚合的融合 kernel 一样用 `emit_scalar` 内联），不写任何逐行的中间平面，也不做选择。
+  - `accumulate_filtered(batch, predicates, ..)`：一行只有在每个 Bool 谓词都为 TRUE 时才累加（NULL 视为不通过），与依次过滤等价。
+  - **错误**：每个谓词一个错误字，再加一个键和参数共用的错误字，各自记录溢出的最小行号（原子 min，初值 `0xFFFF_FFFF`）。谓词只在前面的谓词都通过的行上计数溢出，键和参数只在通过所有谓词的行上计数。完成时这些字和控制字一次读回，按批次顺序、谓词顺序、再到键和参数报告，与依次选择再投影的报告顺序相同。
+  - **回退**：程序的输入声明不一致、输入加 4 个表缓冲超过设备的 buffer 绑定上限，或者键、参数和谓词合计超过 384 个表达式节点时，走原来的路径。最后一条来自 M1 上的测量：深度 112 的链（449 个节点）融合后仍更快，深度 128（513 个节点）在哈希 kernel 里却慢到 76–690 ms（不融合为 41–50 ms）。原来的路径是：每个不同的表达式一个 kernel（有谓词时先做选择链），累加 kernel 读这些平面，平面保留到完成时检查错误。`set_fusion(false)` 强制走这条路径，用于对照。`accumulate_selected` 也总是走这条路径。
+  - 融合 kernel 的输入缓冲数只取决于用到的列，不再随聚合个数增长，所以聚合个数不再受“每个参数一个平面”的 buffer 绑定数限制。
 
 ## 预算与计数
 
 - 建表时按整张表计入预算：`partial_bytes = device_bytes = (C + (C + 2) × stride + 4) × 4`，`output_rows = max_groups`。每批另按现有规则计入表达式平面。
-- `GroupTableStats` 报告容量、表字节数、批次数、输入行数、局部表的槽位数（`local_slots`，0 表示不使用），以及扩容次数（`grows`）。局部表只占共享内存，不计入设备预算。扩容时按新表重新检查预算；rehash 期间新旧两张表同时存在。
+- `GroupTableStats` 报告容量、表字节数、批次数、输入行数、局部表的槽位数（`local_slots`，0 表示不使用）、扩容次数（`grows`），以及走融合 kernel 的非空批次数（`fused_batches`）。融合批次只额外计入错误字（每个谓词 4 字节，再加 4 字节）。局部表只占共享内存，不计入设备预算。扩容时按新表重新检查预算；rehash 期间新旧两张表同时存在。
 - 读回是一次 API 调用，读压缩后的计数和行。控制字在完成时单独读一次，并缓存下来：`groups_upper_bound()` 在没有待完成批次时不读回任何东西。
 
 ## 限制
@@ -81,6 +86,6 @@ let groups = table.materialize()?.sorted();
 - 只支持单个 I32 键，不支持 F32 SUM / MIN / MAX、多列键、DISTINCT。
 - 65 到约 128 组之间不使用局部表（槽位按负载 0.5 计算要 256 个），这一段仍有一些全局原子争用。
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
-- 键、参数的求值与哈希累加仍是分开的 kernel。原计划放在 GB4 的融合没有做，留到表达式融合（E3）。
+- 融合 kernel 里，谓词和键 / 参数之间的公共子表达式会各算一次（谓词各自单独求值）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 、[GB4 报告](benchmarks/gpu-group-by-gb4.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
