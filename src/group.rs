@@ -31,6 +31,15 @@ pub const MAX_GROUPS: u32 = 1 << 22;
 /// U32 counts exact and every I64 SUM inside its range, as for global SUM.
 pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
 
+/// Largest fused program (key, arguments and predicates, in expression
+/// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
+/// 30 ms per 8M rows against 34 ms unfused, but depth 128 (513 nodes, 256
+/// parameters) jumped to 76-690 ms against 41-50 ms: past that size the
+/// expression inside the hash kernel's probe and tile loops compiles badly.
+/// Larger programs take the planes path. See
+/// `docs/benchmarks/gpu-group-by-e3.md`.
+const MAX_FUSED_NODES: usize = 384;
+
 /// Largest local table. On M1, tables of 64 / 128 slots for up to 32 / 64
 /// groups cut 1-64 group batches from 13-58 ms to 9-10 ms per 8M rows, while
 /// from 128 groups on the global table is as fast (contention is spread) and
@@ -684,6 +693,11 @@ impl DeviceGroupTable {
         all.extend(predicates);
         let (union, _) = merge_programs(&all).ok()?;
         let (merged, roots) = merge_programs(&values).ok()?;
+        let nodes =
+            merged.nodes().len() + predicates.iter().map(|p| p.nodes().len()).sum::<usize>();
+        if nodes > MAX_FUSED_NODES {
+            return None;
+        }
         let source = FusedSource {
             layout: batch.layout(&union),
             values: merged.rebind_schema(union.schema()),

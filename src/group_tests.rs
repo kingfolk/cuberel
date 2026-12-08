@@ -615,6 +615,50 @@ fn filtered_errors(device: Device, plan: Plan) {
     ));
 }
 
+/// A program past the fused size limit takes the planes path, exactly.
+fn large_program(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    // 400 distinct additions: v_{j+1} = v_j + x (or + k), over 402 nodes.
+    let mut chain = col("x");
+    for j in 0..400 {
+        chain = chain + if j % 2 == 0 { col("x") } else { col("k") };
+    }
+    let limits = crate::PrepareLimits {
+        max_nodes: 4096,
+        max_depth: 1024,
+    };
+    let v = crate::prepare_with_limits(&chain, &schema, limits).unwrap();
+    let rows: Vec<_> = (0..1000)
+        .map(|i| (Some(i % 7), (i % 5 != 0).then_some(i % 11)))
+        .collect();
+    let expected = oracle(
+        &rows
+            .iter()
+            .map(|&(k, x)| (k, x.map(|x| 201 * x + 200 * k.unwrap())))
+            .collect::<Vec<_>>(),
+    );
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let aggregates = [
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(v.clone())),
+        ("sum", Aggregate::Sum(v.clone())),
+        ("min", Aggregate::Min(v.clone())),
+        ("max", Aggregate::Max(v)),
+    ];
+    let mut table = group(&e, plan, &key, &aggregates, 16).unwrap();
+    table.accumulate(&batch, &Parameters::new()).unwrap();
+    assert_eq!(table.stats().fused_batches, 0);
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
 macro_rules! backends {
     ($($name:ident),* $(,)?) => {
         mod cpu {
@@ -661,7 +705,8 @@ backends!(
     limits_and_errors,
     grow_on_device,
     filtered,
-    filtered_errors
+    filtered_errors,
+    large_program
 );
 
 /// The local path, including spills to the global table, on the CPU backend.
