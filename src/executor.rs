@@ -174,12 +174,18 @@ impl Executor {
         .with_layout(batch.layout(program))
         .identity())
     }
+    /// Settings of every kernel the executor builds.
+    ///
+    /// Float contraction is off: SQL comparisons and sums need IEEE results,
+    /// and on Metal a kernel that allows contraction compiles with fast math,
+    /// which assumes no NaN (`x = x` folds to true).
     pub(crate) fn settings(&self) -> KernelSettings {
         KernelSettings::new(
             CubeDim::new_1d(self.cube_size).into(),
             ExecutionMode::Checked,
             AddressType::U32,
         )
+        .no_contraction()
     }
 
     /// Validate before uploading; return output only after a checked device read.

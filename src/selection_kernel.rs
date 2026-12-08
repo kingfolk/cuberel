@@ -25,6 +25,7 @@ use cubecl::{
     server::Handle,
 };
 
+use crate::kernel_key::WithSettings;
 use crate::{
     cubecl_abi::LauncherGuard,
     ir_support::{barrier, branch, builtin, load, store, uint},
@@ -89,7 +90,7 @@ impl SelectionKernel {
             let arg = unsafe {
                 BufferArg::from_raw_parts(handle.clone(), handle.size_in_used() as usize / 4)
             };
-            launcher.register_buffer(arg, 4);
+            launcher.register_buffer(arg, 4, 1);
         }
         launcher.register_scalar(rows);
         let client = self.client.clone();
@@ -104,16 +105,14 @@ impl SelectionKernel {
 impl KernelMetadata for SelectionKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .info((
+            .with_info((
                 2u32, // selected stages extend the primitive ABI; invalidate v1 keys
                 self.stage,
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
             ))
-            .cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+            .with_settings(&self.settings)
     }
     fn address_type(&self) -> ElemType {
         self.settings.address_type.unsigned_type()
@@ -129,7 +128,7 @@ impl CubeKernel for SelectionKernel {
             .kernel_name(self.id().entrypoint_name("cuberel_select"));
         let mut builder = KernelBuilder::new(settings);
         builder.runtime_properties(self.client.target_properties().clone());
-        builder.device_properties(self.client.properties());
+        builder.device_properties(self.client.properties_shared());
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let buffers: Vec<_> = self
             .stage

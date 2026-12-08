@@ -1,6 +1,7 @@
 //! Aggregate-only fusion. Predicate evaluation and argument evaluation retain
 //! separate error planes and active-row boundaries; merge kernels stay unchanged.
 use super::{AggregateState, Dependency, DeviceAggregates, Entry, ReductionPlan};
+use crate::kernel_key::WithSettings;
 use crate::{
     Aggregate, DeviceBatch, ExecutionError, Executor, ExprId, KernelProgram, Parameters,
     abi::{BindingLayout, BufferAccess, BufferSource, ScalarArgument},
@@ -326,7 +327,7 @@ impl FusedPlan {
                 });
                 // SAFETY: validated immutable inputs and exact private U32 state/error planes.
                 let len = buffer.size_in_used() as usize / 4;
-                launcher.register_buffer(unsafe { BufferArg::from_raw_parts(buffer, len) }, 4);
+                launcher.register_buffer(unsafe { BufferArg::from_raw_parts(buffer, len) }, 4, 1);
             }
             for scalar in
                 layout.bind_scalars(layout.extent(u64::from(batch.row_count()))?, parameters)?
@@ -460,13 +461,11 @@ impl KernelMetadata for FusedKernel {
         );
         let id = KernelId::new::<Self>();
         let id = if self.layout.version() == 4 {
-            id.info(info)
+            id.with_info(info)
         } else {
-            id.info((info, "compact-input-v1", self.layout.clone()))
+            id.with_info((info, "compact-input-v1", self.layout.clone()))
         };
-        id.cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+        id.with_settings(&self.settings)
     }
     fn address_type(&self) -> ElemType {
         self.settings.address_type.unsigned_type()

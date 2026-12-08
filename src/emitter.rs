@@ -37,6 +37,7 @@ use cubecl::{
     },
 };
 
+use crate::kernel_key::WithSettings;
 use crate::{
     Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
     abi::{BindingLayout, InputValidity},
@@ -149,13 +150,11 @@ impl KernelMetadata for ExpressionKernel {
     fn id(&self) -> KernelId {
         let id = KernelId::new::<Self>();
         let id = if self.selected {
-            id.info((self.identity(), "selected-prefix-v1"))
+            id.with_info((self.identity(), "selected-prefix-v1"))
         } else {
-            id.info(self.identity())
+            id.with_info(self.identity())
         };
-        id.cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+        id.with_settings(&self.settings)
     }
 
     fn address_type(&self) -> ElemType {
