@@ -15,13 +15,16 @@
 use crate::kernel_key::WithSettings;
 use crate::{
     cubecl_abi::LauncherGuard,
-    ir_support::{branch, builtin, load, ptr, uint, while_loop},
+    ir_support::{barrier, branch, builtin, load, ptr, range_loop, uint, while_loop},
 };
 use cubecl::{
     ir::{
         Builtin, UIntKind,
         dialect::{
-            atomic::{AtomicCompareExchangeWeakOp, AtomicIAddOp, AtomicUMaxOp, AtomicUMinOp},
+            atomic::{
+                AtomicCompareExchangeWeakOp, AtomicIAddOp, AtomicLoadOp, AtomicStoreOp,
+                AtomicUMaxOp, AtomicUMinOp,
+            },
             bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
             branch::ReturnOp,
             cmp::{IEqualOp, INotEqualOp, UGreaterThanOp, ULessThanOp},
@@ -30,7 +33,7 @@ use cubecl::{
             memory::{LoadOp, StoreOp},
         },
         pliron::{op::Op, operation::verify_operation, value::Value},
-        types::AtomicType,
+        types::{ArrayType, AtomicType},
     },
     prelude::{
         BufferArg, BufferIOAttr, Client, CubeCount, CubeKernel, ElemType, KernelBuilder,
@@ -252,8 +255,36 @@ impl CubeKernel for GroupInitKernel {
     }
 }
 
-/// One lane per input row: find or claim the row's group slot, then update
-/// the slot's state words with relaxed atomics.
+/// Threadgroup pre-aggregation (GB3). Each cube owns `tiles` consecutive row
+/// tiles of `cube_dim` rows and accumulates them into a private shared-memory
+/// table of `slots` hashed slots plus the two fixed slots, then merges every
+/// non-empty local slot into the global table once. A row whose key finds no
+/// local room within [`LOCAL_PROBES`] probes updates the global table
+/// directly, so the local table only changes how many global atomics run,
+/// never the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LocalPlan {
+    /// Hashed local slots, a power of two.
+    pub(crate) slots: u32,
+    /// Row tiles per cube.
+    pub(crate) tiles: u32,
+}
+impl LocalPlan {
+    /// Shared memory of the local keys and states.
+    pub(crate) fn shared_bytes(self, stride: u32) -> u64 {
+        (u64::from(self.slots) + u64::from(self.slots + 2) * u64::from(stride)) * 4
+    }
+    pub(crate) fn rows_per_cube(self, cube: u32) -> u32 {
+        cube * self.tiles
+    }
+}
+
+/// Local probe bound: past it a row goes to the global table.
+pub(crate) const LOCAL_PROBES: u32 = 32;
+
+/// Accumulates one batch: one lane per input row finds or claims the row's
+/// group slot, then updates the slot's state words with relaxed atomics. With
+/// a [`LocalPlan`] the rows go through a threadgroup table first.
 ///
 /// Private ABI, in order: key values, key validity (or a read-only dummy),
 /// selected count (or a dummy), control, keys, states; then per argument its
@@ -263,6 +294,7 @@ pub(crate) struct GroupAccumulateKernel {
     layout: GroupLayout,
     key_nullable: bool,
     selected: bool,
+    local: Option<LocalPlan>,
     client: Client,
     settings: KernelSettings,
     definitions: Arc<AtomicUsize>,
@@ -272,6 +304,7 @@ impl GroupAccumulateKernel {
         layout: GroupLayout,
         key_nullable: bool,
         selected: bool,
+        local: Option<LocalPlan>,
         client: Client,
         settings: KernelSettings,
         definitions: Arc<AtomicUsize>,
@@ -280,6 +313,7 @@ impl GroupAccumulateKernel {
             layout,
             key_nullable,
             selected,
+            local,
             client,
             settings,
             definitions,
@@ -295,6 +329,16 @@ impl GroupAccumulateKernel {
         let io = self.io();
         assert_eq!(buffers.len(), io.len());
         assert!(capacity.is_power_of_two());
+        let per_cube = match self.local {
+            Some(plan) => {
+                assert!(plan.slots.is_power_of_two() && plan.tiles > 0);
+                // Row indices `first + t * cube + lid` must not wrap.
+                let per_cube = plan.rows_per_cube(self.settings.cube_dim.x);
+                assert!(u64::from(rows) + u64::from(per_cube) <= u64::from(u32::MAX));
+                per_cube
+            }
+            None => self.settings.cube_dim.x,
+        };
         let mut guard = LauncherGuard(Some(KernelLauncher::new(self.settings.clone())));
         let launcher = guard.0.as_mut().expect("fresh launcher");
         for (handle, &attr) in buffers.iter().zip(&io) {
@@ -315,7 +359,7 @@ impl GroupAccumulateKernel {
         launcher.register_scalar(rows);
         launcher.register_scalar(capacity);
         let client = self.client.clone();
-        let blocks = rows.div_ceil(self.settings.cube_dim.x);
+        let blocks = rows.div_ceil(per_cube);
         guard.0.take().expect("registered launcher").launch(
             CubeCount::Static(blocks, 1, 1),
             self,
@@ -327,11 +371,12 @@ impl KernelMetadata for GroupAccumulateKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .with_info((
-                2u32,
-                "open-addressing-linear-probe-fmix32;slot-major;sum-i64-carry-words-v2",
+                3u32,
+                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1",
                 self.layout.clone(),
                 self.key_nullable,
                 self.selected,
+                self.local,
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
@@ -348,8 +393,30 @@ fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
     s.register_with_result(&AtomicIAddOp::new(s.ctx_mut(), p, value))
 }
 
+fn atomic_load(s: &Scope, buffer: Value, index: Value) -> Value {
+    let p = ptr(s, buffer, index);
+    s.register_with_result(&AtomicLoadOp::new(s.ctx_mut(), p))
+}
+
+fn atomic_store(s: &Scope, buffer: Value, index: Value, value: Value) {
+    let p = ptr(s, buffer, index);
+    s.register(&AtomicStoreOp::new(s.ctx_mut(), p, value));
+}
+
 fn add(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IAddOp::new(s.ctx_mut(), a, b))
+}
+
+fn mul(s: &Scope, a: Value, b: Value) -> Value {
+    s.register_with_result(&IMulOp::new(s.ctx_mut(), a, b))
+}
+
+fn eq(s: &Scope, a: Value, b: Value) -> Value {
+    s.register_with_result(&IEqualOp::new(s.ctx_mut(), a, b))
+}
+
+fn ne(s: &Scope, a: Value, b: Value) -> Value {
+    s.register_with_result(&INotEqualOp::new(s.ctx_mut(), a, b))
 }
 
 /// murmur3 fmix32: a cheap full-avalanche 32-bit mix.
@@ -361,114 +428,140 @@ fn fmix32(s: &Scope, key: Value) -> Value {
         h = s.register_with_result(&BitwiseXorOp::new(s.ctx_mut(), h, shifted));
         if let Some(m) = multiply {
             let m = uint(s, m);
-            h = s.register_with_result(&IMulOp::new(s.ctx_mut(), h, m));
+            h = mul(s, h, m);
         }
     }
     h
 }
 
-impl GroupAccumulateKernel {
-    /// Leaves the row's slot in `slot_var`, or `EMPTY` when the probe found no
-    /// room (the table is full).
-    fn find_slot(
-        &self,
-        s: &Scope,
-        (keys, control): (Value, Value),
-        key: Value,
-        valid_key: Option<Value>,
-        capacity: Value,
-        slot_var: Value,
-    ) {
-        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
-        let one = uint(s, 1);
-        let null_slot = add(s, capacity, one);
-        let empty = uint(s, EMPTY);
-        let is_empty_key = s.register_with_result(&IEqualOp::new(s.ctx_mut(), key, empty));
-        // NULL keys (any value bits) take `capacity + 1`; a valid -1 takes
-        // `capacity`. Hashed keys overwrite this below.
-        let special = match valid_key {
-            Some(valid_key) => {
-                let valid_empty =
-                    s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid_key, is_empty_key));
-                s.register_with_result(&SelectOp::new(
-                    s.ctx_mut(),
-                    valid_empty,
-                    capacity,
-                    null_slot,
-                ))
-            }
-            None => capacity,
-        };
-        s.register(&StoreOp::new(s.ctx_mut(), slot_var, special));
-        let not_empty_key = s.register_with_result(&INotEqualOp::new(s.ctx_mut(), key, empty));
-        let hashed = match valid_key {
-            Some(valid_key) => {
-                s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid_key, not_empty_key))
-            }
-            None => not_empty_key,
-        };
-        branch(s, hashed, |probe| {
-            let none = uint(probe, EMPTY);
-            probe.register(&StoreOp::new(probe.ctx_mut(), slot_var, none));
-            let one = uint(probe, 1);
-            let mask = probe.register_with_result(&ISubOp::new(probe.ctx_mut(), capacity, one));
-            let start = fmix32(probe, key);
-            let start =
-                probe.register_with_result(&BitwiseAndOp::new(probe.ctx_mut(), start, mask));
-            let h_var = probe.create_local_mut(u32_ty, None);
-            probe.register(&StoreOp::new(probe.ctx_mut(), h_var, start));
-            let n_var = probe.create_local_mut(u32_ty, None);
-            let z = uint(probe, 0);
-            probe.register(&StoreOp::new(probe.ctx_mut(), n_var, z));
-            while_loop(
-                probe,
-                |head| {
-                    let slot = head.register_with_result(&LoadOp::new(head.ctx_mut(), slot_var));
-                    let none = uint(head, EMPTY);
-                    let missing =
-                        head.register_with_result(&IEqualOp::new(head.ctx_mut(), slot, none));
-                    let n = head.register_with_result(&LoadOp::new(head.ctx_mut(), n_var));
-                    let more =
-                        head.register_with_result(&ULessThanOp::new(head.ctx_mut(), n, capacity));
-                    head.register_with_result(&BoolAndOp::new(head.ctx_mut(), missing, more))
-                },
-                |step| {
-                    let h = step.register_with_result(&LoadOp::new(step.ctx_mut(), h_var));
-                    let empty = uint(step, EMPTY);
-                    let p = ptr(step, keys, h);
-                    let old = step.register_with_result(&AtomicCompareExchangeWeakOp::new(
-                        step.ctx_mut(),
+/// Leaves the key's slot in `slot_var`: `capacity` for a valid -1,
+/// `capacity + 1` for NULL, else the probed slot, or `EMPTY` when `limit`
+/// probes found no room. A key word is read before any compare-exchange, so
+/// rows of an existing group never write it. A claim bumps
+/// `claims[CONTROL_GROUPS]` when given.
+#[allow(clippy::too_many_arguments)]
+fn find_slot(
+    s: &Scope,
+    keys: Value,
+    claims: Option<Value>,
+    key: Value,
+    valid_key: Option<Value>,
+    capacity: Value,
+    limit: Value,
+    slot_var: Value,
+) {
+    let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+    let one = uint(s, 1);
+    let null_slot = add(s, capacity, one);
+    let empty = uint(s, EMPTY);
+    let is_empty_key = eq(s, key, empty);
+    // NULL keys (any value bits) take `capacity + 1`; a valid -1 takes
+    // `capacity`. Hashed keys overwrite this below.
+    let special = match valid_key {
+        Some(valid_key) => {
+            let valid_empty =
+                s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid_key, is_empty_key));
+            s.register_with_result(&SelectOp::new(
+                s.ctx_mut(),
+                valid_empty,
+                capacity,
+                null_slot,
+            ))
+        }
+        None => capacity,
+    };
+    s.register(&StoreOp::new(s.ctx_mut(), slot_var, special));
+    let not_empty_key = ne(s, key, empty);
+    let hashed = match valid_key {
+        Some(valid_key) => {
+            s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid_key, not_empty_key))
+        }
+        None => not_empty_key,
+    };
+    branch(s, hashed, |probe| {
+        let none = uint(probe, EMPTY);
+        probe.register(&StoreOp::new(probe.ctx_mut(), slot_var, none));
+        let one = uint(probe, 1);
+        let mask = probe.register_with_result(&ISubOp::new(probe.ctx_mut(), capacity, one));
+        let start = fmix32(probe, key);
+        let start = probe.register_with_result(&BitwiseAndOp::new(probe.ctx_mut(), start, mask));
+        let h_var = probe.create_local_mut(u32_ty, None);
+        probe.register(&StoreOp::new(probe.ctx_mut(), h_var, start));
+        let n_var = probe.create_local_mut(u32_ty, None);
+        let z = uint(probe, 0);
+        probe.register(&StoreOp::new(probe.ctx_mut(), n_var, z));
+        let old_var = probe.create_local_mut(u32_ty, None);
+        while_loop(
+            probe,
+            |head| {
+                let slot = head.register_with_result(&LoadOp::new(head.ctx_mut(), slot_var));
+                let none = uint(head, EMPTY);
+                let missing = eq(head, slot, none);
+                let n = head.register_with_result(&LoadOp::new(head.ctx_mut(), n_var));
+                let more = head.register_with_result(&ULessThanOp::new(head.ctx_mut(), n, limit));
+                head.register_with_result(&BoolAndOp::new(head.ctx_mut(), missing, more))
+            },
+            |step| {
+                let h = step.register_with_result(&LoadOp::new(step.ctx_mut(), h_var));
+                let empty = uint(step, EMPTY);
+                let seen = atomic_load(step, keys, h);
+                step.register(&StoreOp::new(step.ctx_mut(), old_var, seen));
+                let vacant = eq(step, seen, empty);
+                branch(step, vacant, |claim| {
+                    let empty = uint(claim, EMPTY);
+                    let p = ptr(claim, keys, h);
+                    let old = claim.register_with_result(&AtomicCompareExchangeWeakOp::new(
+                        claim.ctx_mut(),
                         p,
                         empty,
                         key,
                     ));
-                    let claimed =
-                        step.register_with_result(&IEqualOp::new(step.ctx_mut(), old, empty));
-                    let same = step.register_with_result(&IEqualOp::new(step.ctx_mut(), old, key));
-                    let found =
-                        step.register_with_result(&BoolOrOp::new(step.ctx_mut(), claimed, same));
-                    branch(step, claimed, |claim| {
-                        let index = uint(claim, CONTROL_GROUPS as u32);
-                        let one = uint(claim, 1);
-                        atomic_add(claim, control, index, one);
-                    });
-                    let none = uint(step, EMPTY);
-                    let slot =
-                        step.register_with_result(&SelectOp::new(step.ctx_mut(), found, h, none));
-                    step.register(&StoreOp::new(step.ctx_mut(), slot_var, slot));
-                    let one = uint(step, 1);
-                    let next = add(step, h, one);
-                    let next =
-                        step.register_with_result(&BitwiseAndOp::new(step.ctx_mut(), next, mask));
-                    step.register(&StoreOp::new(step.ctx_mut(), h_var, next));
-                    let n = step.register_with_result(&LoadOp::new(step.ctx_mut(), n_var));
-                    let n = add(step, n, one);
-                    step.register(&StoreOp::new(step.ctx_mut(), n_var, n));
-                },
-            );
-        });
-    }
+                    claim.register(&StoreOp::new(claim.ctx_mut(), old_var, old));
+                    if let Some(control) = claims {
+                        let claimed = eq(claim, old, empty);
+                        branch(claim, claimed, |claimed| {
+                            let index = uint(claimed, CONTROL_GROUPS as u32);
+                            let one = uint(claimed, 1);
+                            atomic_add(claimed, control, index, one);
+                        });
+                    }
+                });
+                // EMPTY only when this lane's compare-exchange claimed it.
+                let old = step.register_with_result(&LoadOp::new(step.ctx_mut(), old_var));
+                let claimed = eq(step, old, empty);
+                let same = eq(step, old, key);
+                let found =
+                    step.register_with_result(&BoolOrOp::new(step.ctx_mut(), claimed, same));
+                let none = uint(step, EMPTY);
+                let slot =
+                    step.register_with_result(&SelectOp::new(step.ctx_mut(), found, h, none));
+                step.register(&StoreOp::new(step.ctx_mut(), slot_var, slot));
+                let one = uint(step, 1);
+                let next = add(step, h, one);
+                let next =
+                    step.register_with_result(&BitwiseAndOp::new(step.ctx_mut(), next, mask));
+                step.register(&StoreOp::new(step.ctx_mut(), h_var, next));
+                let n = step.register_with_result(&LoadOp::new(step.ctx_mut(), n_var));
+                let n = add(step, n, one);
+                step.register(&StoreOp::new(step.ctx_mut(), n_var, n));
+            },
+        );
+    });
+}
 
+/// The global table's buffers and capacity.
+#[derive(Clone, Copy)]
+struct Tables {
+    control: Value,
+    keys: Value,
+    states: Value,
+    capacity: Value,
+}
+
+/// Per argument: its values and validity planes, if read.
+type Inputs = [(Option<Value>, Option<Value>)];
+
+impl GroupAccumulateKernel {
     fn apply(s: &Scope, states: Value, base: Value, op: GroupOp, value: Value) {
         match op {
             GroupOp::SumI64 { low } => {
@@ -494,16 +587,306 @@ impl GroupAccumulateKernel {
             GroupOp::MinI32 { word } | GroupOp::MaxI32 { word } => {
                 let flip = uint(s, SIGN);
                 let ordered = s.register_with_result(&BitwiseXorOp::new(s.ctx_mut(), value, flip));
-                let index = uint(s, word);
-                let index = add(s, base, index);
-                let p = ptr(s, states, index);
-                if matches!(op, GroupOp::MinI32 { .. }) {
-                    s.register_with_result(&AtomicUMinOp::new(s.ctx_mut(), p, ordered));
-                } else {
-                    s.register_with_result(&AtomicUMaxOp::new(s.ctx_mut(), p, ordered));
+                Self::extreme(s, states, base, op, word, ordered);
+            }
+        }
+    }
+
+    fn extreme(s: &Scope, states: Value, base: Value, op: GroupOp, word: u32, ordered: Value) {
+        let index = uint(s, word);
+        let index = add(s, base, index);
+        let p = ptr(s, states, index);
+        if matches!(op, GroupOp::MinI32 { .. }) {
+            s.register_with_result(&AtomicUMinOp::new(s.ctx_mut(), p, ordered));
+        } else {
+            s.register_with_result(&AtomicUMaxOp::new(s.ctx_mut(), p, ordered));
+        }
+    }
+
+    /// Adds input row `row` to the slot whose words start at `base`.
+    fn update_row(&self, s: &Scope, states: Value, base: Value, inputs: &Inputs, row: Value) {
+        let one = uint(s, 1);
+        atomic_add(s, states, base, one);
+        for (argument, &(values, validity)) in self.layout.arguments.iter().zip(inputs) {
+            let update = |update: &Scope| {
+                if let Some(count) = argument.count {
+                    let index = uint(update, count);
+                    let index = add(update, base, index);
+                    let one = uint(update, 1);
+                    atomic_add(update, states, index, one);
+                }
+                if let Some(values) = values {
+                    let value = load(update, values, row);
+                    for &op in &argument.ops {
+                        Self::apply(update, states, base, op, value);
+                    }
+                }
+            };
+            match validity {
+                Some(validity) => {
+                    let v = load(s, validity, row);
+                    let z = uint(s, 0);
+                    let valid = ne(s, v, z);
+                    branch(s, valid, update);
+                }
+                None => update(s),
+            }
+        }
+    }
+
+    /// Folds the local slot at `local_base` (holding `rows` > 0 rows) into
+    /// the global slot at `base`.
+    fn merge_slot(
+        &self,
+        s: &Scope,
+        (states, base): (Value, Value),
+        (local, local_base): (Value, Value),
+        rows: Value,
+    ) {
+        atomic_add(s, states, base, rows);
+        let word = |s: &Scope, offset: u32| {
+            let offset = uint(s, offset);
+            let index = add(s, local_base, offset);
+            atomic_load(s, local, index)
+        };
+        let at = |s: &Scope, offset: u32| {
+            let offset = uint(s, offset);
+            add(s, base, offset)
+        };
+        for argument in &self.layout.arguments {
+            if let Some(count) = argument.count {
+                let value = word(s, count);
+                let index = at(s, count);
+                atomic_add(s, states, index, value);
+            }
+            for &op in &argument.ops {
+                match op {
+                    GroupOp::SumI64 { low } => {
+                        let lo = word(s, low);
+                        let hi = word(s, low + 1);
+                        let index = at(s, low);
+                        let old = atomic_add(s, states, index, lo);
+                        let sum = add(s, old, lo);
+                        let carry =
+                            s.register_with_result(&ULessThanOp::new(s.ctx_mut(), sum, old));
+                        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+                        let carry =
+                            s.register_with_result(&CastOp::new(s.ctx_mut(), u32_ty, carry));
+                        let high = add(s, hi, carry);
+                        let index = at(s, low + 1);
+                        atomic_add(s, states, index, high);
+                    }
+                    GroupOp::MinI32 { word: w } | GroupOp::MaxI32 { word: w } => {
+                        // Already order-flipped; an untouched local word is
+                        // the identity.
+                        let value = word(s, w);
+                        Self::extreme(s, states, base, op, w, value);
+                    }
                 }
             }
         }
+    }
+
+    /// The GB1 path: find or claim the global slot and update it, flagging
+    /// overflow when the table has no room.
+    #[allow(clippy::too_many_arguments)]
+    fn global_row(
+        &self,
+        s: &Scope,
+        tables: Tables,
+        key: Value,
+        valid_key: Option<Value>,
+        slot_var: Value,
+        inputs: &Inputs,
+        row: Value,
+    ) {
+        find_slot(
+            s,
+            tables.keys,
+            Some(tables.control),
+            key,
+            valid_key,
+            tables.capacity,
+            tables.capacity,
+            slot_var,
+        );
+        let slot = s.register_with_result(&LoadOp::new(s.ctx_mut(), slot_var));
+        self.place(s, tables, slot, |row_scope, base| {
+            self.update_row(row_scope, tables.states, base, inputs, row);
+        });
+    }
+
+    /// Runs `f` with the slot's word base, or flags overflow for `EMPTY`.
+    fn place(&self, s: &Scope, tables: Tables, slot: Value, f: impl FnOnce(&Scope, Value)) {
+        let none = uint(s, EMPTY);
+        let lost = eq(s, slot, none);
+        branch(s, lost, |lost| {
+            let index = uint(lost, CONTROL_OVERFLOW as u32);
+            let one = uint(lost, 1);
+            atomic_add(lost, tables.control, index, one);
+        });
+        let placed = ne(s, slot, none);
+        branch(s, placed, |placed| {
+            let stride = uint(placed, self.layout.stride);
+            let base = mul(placed, slot, stride);
+            f(placed, base);
+        });
+    }
+
+    /// Runs `f` when `row` is a live input row: below the logical rows and,
+    /// when selected, below the device selection count.
+    fn guarded(
+        &self,
+        s: &Scope,
+        (row, rows, selected_count): (Value, Value, Value),
+        f: impl FnOnce(&Scope),
+    ) {
+        let in_range = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, rows));
+        if self.selected {
+            branch(s, in_range, |s| {
+                let zero = uint(s, 0);
+                let count = load(s, selected_count, zero);
+                let active = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, count));
+                branch(s, active, f);
+            });
+        } else {
+            branch(s, in_range, f);
+        }
+    }
+
+    fn key(
+        &self,
+        s: &Scope,
+        (values, validity): (Value, Value),
+        row: Value,
+    ) -> (Value, Option<Value>) {
+        let key = load(s, values, row);
+        let valid_key = self.key_nullable.then(|| {
+            let v = load(s, validity, row);
+            let z = uint(s, 0);
+            ne(s, v, z)
+        });
+        (key, valid_key)
+    }
+
+    /// Shared table, tile loop, then merge; every lane reaches both barriers.
+    #[allow(clippy::too_many_arguments)]
+    fn define_local(
+        &self,
+        s: &Scope,
+        plan: LocalPlan,
+        tables: Tables,
+        key_planes: (Value, Value),
+        (rows, selected_count): (Value, Value),
+        inputs: &Inputs,
+        slot_var: Value,
+    ) {
+        let ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+        let atomic: cubecl::ir::pliron::r#type::TypeHandle =
+            AtomicType::get(s.ctx_mut(), ty).into();
+        let stride = self.layout.stride;
+        let cube = self.settings.cube_dim.x;
+        let key_array = ArrayType::get(s.ctx(), atomic, plan.slots as usize);
+        let state_array = ArrayType::get(s.ctx(), atomic, ((plan.slots + 2) * stride) as usize);
+        let local_keys = s.create_shared(key_array, None);
+        let local_states = s.create_shared(state_array, None);
+        let lid = builtin(s, Builtin::UnitPos);
+        let block = builtin(s, Builtin::CubePos);
+        let step = uint(s, cube);
+        let slots = uint(s, plan.slots);
+        let all_slots = uint(s, plan.slots + 2);
+        range_loop(s, lid, slots, step, |b, i| {
+            let empty = uint(b, EMPTY);
+            atomic_store(b, local_keys, i, empty);
+        });
+        let init = self.layout.init();
+        range_loop(s, lid, all_slots, step, |b, j| {
+            let stride = uint(b, stride);
+            let base = mul(b, j, stride);
+            for (offset, &value) in init.iter().enumerate() {
+                let offset = uint(b, offset as u32);
+                let index = add(b, base, offset);
+                let value = uint(b, value);
+                atomic_store(b, local_states, index, value);
+            }
+        });
+        barrier(s);
+        let per_cube = uint(s, plan.rows_per_cube(cube));
+        let first = mul(s, block, per_cube);
+        let first = add(s, first, lid);
+        let zero = uint(s, 0);
+        let one = uint(s, 1);
+        let tiles = uint(s, plan.tiles);
+        range_loop(s, zero, tiles, one, |t_scope, t| {
+            let cube = uint(t_scope, cube);
+            let offset = mul(t_scope, t, cube);
+            let row = add(t_scope, first, offset);
+            self.guarded(t_scope, (row, rows, selected_count), |active| {
+                let (key, valid_key) = self.key(active, key_planes, row);
+                let slots = uint(active, plan.slots);
+                let limit = uint(active, LOCAL_PROBES.min(plan.slots));
+                find_slot(
+                    active, local_keys, None, key, valid_key, slots, limit, slot_var,
+                );
+                let slot = active.register_with_result(&LoadOp::new(active.ctx_mut(), slot_var));
+                let none = uint(active, EMPTY);
+                let hit = ne(active, slot, none);
+                branch(active, hit, |hit| {
+                    let stride = uint(hit, stride);
+                    let base = mul(hit, slot, stride);
+                    self.update_row(hit, local_states, base, inputs, row);
+                });
+                let miss = eq(active, slot, none);
+                branch(active, miss, |miss| {
+                    self.global_row(miss, tables, key, valid_key, slot_var, inputs, row);
+                });
+            });
+        });
+        barrier(s);
+        range_loop(s, lid, all_slots, step, |m, j| {
+            let stride = uint(m, stride);
+            let local_base = mul(m, j, stride);
+            let count = atomic_load(m, local_states, local_base);
+            let zero = uint(m, 0);
+            let present = ne(m, count, zero);
+            branch(m, present, |p| {
+                let slots = uint(p, plan.slots);
+                let minus_one = eq(p, j, slots);
+                let one = uint(p, 1);
+                let null_slot = add(p, tables.capacity, one);
+                let special = p.register_with_result(&SelectOp::new(
+                    p.ctx_mut(),
+                    minus_one,
+                    tables.capacity,
+                    null_slot,
+                ));
+                p.register(&StoreOp::new(p.ctx_mut(), slot_var, special));
+                let hashed = p.register_with_result(&ULessThanOp::new(p.ctx_mut(), j, slots));
+                branch(p, hashed, |h| {
+                    // Local keys are never -1 (that key uses a fixed slot).
+                    let key = atomic_load(h, local_keys, j);
+                    find_slot(
+                        h,
+                        tables.keys,
+                        Some(tables.control),
+                        key,
+                        None,
+                        tables.capacity,
+                        tables.capacity,
+                        slot_var,
+                    );
+                });
+                let slot = p.register_with_result(&LoadOp::new(p.ctx_mut(), slot_var));
+                self.place(p, tables, slot, |merge, base| {
+                    self.merge_slot(
+                        merge,
+                        (tables.states, base),
+                        (local_states, local_base),
+                        count,
+                    );
+                });
+            });
+        });
     }
 }
 
@@ -542,72 +925,34 @@ impl CubeKernel for GroupAccumulateKernel {
         let rows = s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, rows_ordinal));
         let capacity =
             s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, capacity_ordinal));
-        let gid = builtin(s, Builtin::AbsolutePos);
-        let zero = uint(s, 0);
-        let in_range = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), gid, rows));
+        let tables = Tables {
+            control,
+            keys,
+            states,
+            capacity,
+        };
         let slot_var = s.create_local_mut(ty, None);
         let none = uint(s, EMPTY);
         s.register(&StoreOp::new(s.ctx_mut(), slot_var, none));
-        // Lanes past the logical rows (or the selected count) touch nothing.
-        let body = |active: &Scope| {
-            let key = load(active, key_values, gid);
-            let valid_key = self.key_nullable.then(|| {
-                let v = load(active, key_validity, gid);
-                let z = uint(active, 0);
-                active.register_with_result(&INotEqualOp::new(active.ctx_mut(), v, z))
-            });
-            self.find_slot(active, (keys, control), key, valid_key, capacity, slot_var);
-            let slot = active.register_with_result(&LoadOp::new(active.ctx_mut(), slot_var));
-            let none = uint(active, EMPTY);
-            let lost = active.register_with_result(&IEqualOp::new(active.ctx_mut(), slot, none));
-            branch(active, lost, |lost| {
-                let index = uint(lost, CONTROL_OVERFLOW as u32);
-                let one = uint(lost, 1);
-                atomic_add(lost, control, index, one);
-            });
-            let placed =
-                active.register_with_result(&INotEqualOp::new(active.ctx_mut(), slot, none));
-            branch(active, placed, |row| {
-                let stride = uint(row, self.layout.stride);
-                let base = row.register_with_result(&IMulOp::new(row.ctx_mut(), slot, stride));
-                let one = uint(row, 1);
-                atomic_add(row, states, base, one);
-                for (argument, &(values, validity)) in self.layout.arguments.iter().zip(&inputs) {
-                    let update = |update: &Scope| {
-                        if let Some(count) = argument.count {
-                            let index = uint(update, count);
-                            let index = add(update, base, index);
-                            let one = uint(update, 1);
-                            atomic_add(update, states, index, one);
-                        }
-                        if let Some(values) = values {
-                            let value = load(update, values, gid);
-                            for &op in &argument.ops {
-                                Self::apply(update, states, base, op, value);
-                            }
-                        }
-                    };
-                    match validity {
-                        Some(validity) => {
-                            let v = load(row, validity, gid);
-                            let z = uint(row, 0);
-                            let valid =
-                                row.register_with_result(&INotEqualOp::new(row.ctx_mut(), v, z));
-                            branch(row, valid, update);
-                        }
-                        None => update(row),
-                    }
-                }
-            });
-        };
-        if self.selected {
-            branch(s, in_range, |s| {
-                let count = load(s, selected_count, zero);
-                let active = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), gid, count));
-                branch(s, active, body);
-            });
-        } else {
-            branch(s, in_range, body);
+        let key_planes = (key_values, key_validity);
+        match self.local {
+            Some(plan) => self.define_local(
+                s,
+                plan,
+                tables,
+                key_planes,
+                (rows, selected_count),
+                &inputs,
+                slot_var,
+            ),
+            None => {
+                // Lanes past the logical rows (or the selected count) touch nothing.
+                let gid = builtin(s, Builtin::AbsolutePos);
+                self.guarded(s, (gid, rows, selected_count), |active| {
+                    let (key, valid_key) = self.key(active, key_planes, gid);
+                    self.global_row(active, tables, key, valid_key, slot_var, &inputs, gid);
+                });
+            }
         }
         s.register(&ReturnOp::new(s.ctx_mut()));
         verify_operation(s.state().module.get_operation(), s.ctx())

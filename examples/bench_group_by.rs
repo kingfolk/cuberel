@@ -232,7 +232,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let parameters = Parameters::new();
     println!("rows={rows} batch={batch_rows} warm={warm}");
     println!("cardinality,variant,groups,p50_ms,min_ms,max_ms");
-    for cardinality in [16_u64, 1024, 65_536, 1_000_000] {
+    // Tuning knobs: `GB_CARDS=16,256` picks cardinalities, `GB_LOCAL=slots,tiles`
+    // (or `0`) forces the local pre-aggregation plan, `GB_DEVICE_ONLY=1` skips
+    // the CPU variants.
+    let cards: Vec<u64> = env::var("GB_CARDS").map_or_else(
+        |_| vec![1, 16, 32, 1024, 65_536, 1_000_000],
+        |v| v.split(',').map(|c| c.parse().expect("GB_CARDS")).collect(),
+    );
+    let local: Option<(u32, u32)> = env::var("GB_LOCAL").ok().map(|v| {
+        let mut it = v.split(',').map(|n| n.parse().expect("GB_LOCAL"));
+        (it.next().unwrap(), it.next().unwrap_or(16))
+    });
+    let device_only = env::var("GB_DEVICE_ONLY").is_ok();
+    let new_table = |max_groups: u32| -> Result<cuberel::DeviceGroupTable, Box<dyn Error>> {
+        let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+        if let Some((slots, tiles)) = local {
+            table.set_local_plan(slots, tiles);
+        }
+        Ok(table)
+    };
+    for cardinality in cards {
         let data = generate(rows, cardinality);
         // NULL keys form one more group.
         let max_groups = cardinality as u32 + 1;
@@ -280,7 +299,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let mut p4 = Vec::new();
         for sample in 0..=warm {
             let t = Instant::now();
-            let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+            let mut table = new_table(max_groups)?;
             for b in &host_batches {
                 table.accumulate(&executor.upload(b)?, &parameters)?;
             }
@@ -289,7 +308,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             assert_eq!(device_groups(&out), expected, "device_e2e");
 
             let t = Instant::now();
-            let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+            let mut table = new_table(max_groups)?;
             for b in &resident {
                 table.accumulate(b, &parameters)?;
             }
@@ -297,6 +316,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let res_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!(device_groups(&out), expected, "device_resident");
 
+            if sample != 0 {
+                e2e.push(e2e_ms);
+                res.push(res_ms);
+            }
+            if device_only {
+                continue;
+            }
             let t = Instant::now();
             let out = host_hash(&data, max_groups as usize);
             let host_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -313,8 +339,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             assert_eq!(out, expected, "datafusion_p4");
 
             if sample != 0 {
-                e2e.push(e2e_ms);
-                res.push(res_ms);
                 host.push(host_ms);
                 p1.push(p1_ms);
                 p4.push(p4_ms);
@@ -322,9 +346,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         report("device_e2e", &mut e2e);
         report("device_resident", &mut res);
-        report("host_hash", &mut host);
-        report("datafusion_p1", &mut p1);
-        report("datafusion_p4", &mut p4);
+        if !device_only {
+            report("host_hash", &mut host);
+            report("datafusion_p1", &mut p1);
+            report("datafusion_p4", &mut p4);
+        }
     }
     Ok(())
 }
