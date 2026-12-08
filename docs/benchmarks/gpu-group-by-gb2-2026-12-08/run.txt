@@ -1,0 +1,10 @@
+Apple M1
+15.5
+e43d7681a9d93c1e78db163d472c0a93181546bb
+074a1ab6014813ba80291f1e9e4d22e2144cff6d5af046c724d90c5ddbf44205  target/release/examples/bench_group_by
+process 1 start { 5.92 13.62 18.66 }
+process 1 end { 2.53 10.61 17.02 }
+process 2 start { 2.53 10.61 17.02 }
+process 2 end { 1.96 8.53 15.65 }
+process 3 start { 1.96 8.53 15.65 }
+process 3 end { 1.77 6.85 14.32 }

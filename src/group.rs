@@ -339,6 +339,43 @@ impl DeviceGroupTable {
         self.stats
     }
 
+    /// Complete, then bound the groups the table holds: claimed hash slots
+    /// plus the two fixed slots. One small control-word readback.
+    pub fn groups_upper_bound(&mut self) -> Result<u64, ExecutionError> {
+        self.complete()?;
+        let control = self
+            .counters
+            .read(&self.client, self.control.clone(), CONTROL_WORDS * 4)?;
+        let claimed = u32::from_ne_bytes(
+            control[CONTROL_GROUPS * 4..CONTROL_GROUPS * 4 + 4]
+                .try_into()
+                .expect("control word"),
+        );
+        Ok(u64::from(claimed) + 2)
+    }
+
+    /// Complete, then empty the table in place (one init kernel) so it can
+    /// accumulate again; input-row accounting restarts. Callers materialize
+    /// first to keep the groups.
+    pub fn reset(&mut self) -> Result<(), ExecutionError> {
+        self.complete()?;
+        let state_words = (self.capacity + 2) * self.layout.stride;
+        GroupInitKernel::new(
+            vec![vec![0], vec![EMPTY], self.layout.init()],
+            self.client.clone(),
+            self.executor.settings(),
+            self.executor.define_count.clone(),
+        )
+        .launch(&[
+            (self.control.clone(), CONTROL_WORDS as u32),
+            (self.keys.clone(), self.capacity),
+            (self.states.clone(), state_words),
+        ]);
+        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        self.stats.input_rows = 0;
+        Ok(())
+    }
+
     /// Force (or disable) the local path for tests and benchmarks.
     #[doc(hidden)]
     pub fn set_local_plan(&mut self, slots: u32, tiles: u32) {

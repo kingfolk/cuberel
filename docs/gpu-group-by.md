@@ -1,6 +1,6 @@
 # 设备哈希 GROUP BY（GB1、GB3）
 
-GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入是 GB2，见[规划](compute-operators-plan.md#2-group-bygpu-哈希聚合)。
+GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入（GB2）见 [SQL GROUP BY](sql-group-by.md)。
 
 ```rust
 use cuberel::{Aggregate, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema, col, prepare};
@@ -81,4 +81,4 @@ let groups = table.materialize()?.sorted();
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
 - 键、参数的求值与哈希累加是分开的 kernel（GB4 融合）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) 和 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) 和 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。

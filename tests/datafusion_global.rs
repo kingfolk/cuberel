@@ -345,7 +345,9 @@ mod runtime {
         for sql in [
             "SELECT count(DISTINCT x), min(x) FROM t",
             "SELECT min(x) FILTER (WHERE x > 0) FROM t",
-            "SELECT min(x), max(x) FROM t GROUP BY x",
+            // One I32 GROUP BY key is placed (tests/datafusion_group.rs);
+            // an Int64 key is not.
+            "SELECT min(x), max(x) FROM t GROUP BY CAST(x AS BIGINT)",
         ] {
             let (ctx, p) = plan(vec![vec![values_input.clone()]], sql, 1).await;
             let device = rewrite(p.clone(), &executor);

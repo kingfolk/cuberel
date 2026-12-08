@@ -16,12 +16,12 @@ use cubecl::{
             cmp::{
                 FEqualOp, FGreaterThanOp, FGreaterThanOrEqualOp, FLessThanOp, FLessThanOrEqualOp,
                 FNotEqualOp, IEqualOp, INotEqualOp, SGreaterThanOp, SGreaterThanOrEqualOp,
-                SLessThanOp, SLessThanOrEqualOp, UGreaterThanOp, ULessThanOp,
+                SLessThanOp, SLessThanOrEqualOp, ULessThanOp,
             },
             general::{
                 BoolAndOp, BoolNotOp, BoolOrOp, CastOp, ReadBuiltinOp, ReinterpretCastOp, SelectOp,
             },
-            math::{FMulOp, FmaOp, IAddOp, IMulOp, ISubOp, UDivOp, URemOp},
+            math::{FMulOp, FmaOp, IAddOp, IMulOp, SMulHiOp, UDivOp, URemOp},
             memory::{IndexOp, LoadOp, StoreOp},
         },
         pliron::{
@@ -45,8 +45,8 @@ use crate::{
 };
 
 // Change when emitted semantics or instruction policy changes.
-pub const CODEGEN_VERSION: u32 = 9;
-const COMPACT_INPUT_CODEGEN_VERSION: u32 = 10;
+pub const CODEGEN_VERSION: u32 = 11;
+const COMPACT_INPUT_CODEGEN_VERSION: u32 = 12;
 
 /// Structural identity for compilation and caching of an expression kernel.
 /// Dynamic values, handles, and row counts are absent.
@@ -590,12 +590,14 @@ fn literal(scope: &Scope, value: ConstantValue, ty: ElemType) -> Value {
     ))
 }
 
-// All low-word arithmetic is U32 modulo 2^32. No signed overflow, I64,
-// signed division, zero division or host-side expression evaluation is used.
+// All low-word arithmetic is U32 modulo 2^32, so no signed overflow is
+// evaluated; overflow is a separate flag. Multiplication overflowed exactly
+// when the signed high half of the 64-bit product is not the sign extension of
+// the low half. One high multiply replaces the former limit / |b| division,
+// which the GPU emulates in a long instruction sequence.
 fn checked_i32(scope: &Scope, a: Value, b: Value, multiply: bool) -> (Value, Value) {
     let u32_ty = ElemType::UInt(UIntKind::U32).to_type(scope.ctx());
     let i32_ty = ElemType::Int(IntKind::I32).to_type(scope.ctx());
-    let zero = literal(scope, ConstantValue::UInt(0), UIntKind::U32.into());
     let int_zero = literal(scope, ConstantValue::Int(0), IntKind::I32.into());
     let ua = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u32_ty, a));
     let ub = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u32_ty, b));
@@ -605,40 +607,22 @@ fn checked_i32(scope: &Scope, a: Value, b: Value, multiply: bool) -> (Value, Val
         scope.register_with_result(&IAddOp::new(scope.ctx_mut(), ua, ub))
     };
     let result = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), i32_ty, low));
-    let neg_a = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), a, int_zero));
-    let neg_b = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), b, int_zero));
-    let same_sign = bool_equal(scope, neg_a, neg_b);
+    let negative_result =
+        scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), result, int_zero));
     let overflow = if multiply {
-        let neg_ua = scope.register_with_result(&ISubOp::new(scope.ctx_mut(), zero, ua));
-        let neg_ub = scope.register_with_result(&ISubOp::new(scope.ctx_mut(), zero, ub));
-        let magnitude_a =
-            scope.register_with_result(&SelectOp::new(scope.ctx_mut(), neg_a, neg_ua, ua));
-        let magnitude_b =
-            scope.register_with_result(&SelectOp::new(scope.ctx_mut(), neg_b, neg_ub, ub));
-        let positive_limit = literal(scope, ConstantValue::UInt(2147483647), UIntKind::U32.into());
-        let negative_limit = literal(scope, ConstantValue::UInt(2147483648), UIntKind::U32.into());
-        let limit = scope.register_with_result(&SelectOp::new(
+        let high = scope.register_with_result(&SMulHiOp::new(scope.ctx_mut(), a, b));
+        let minus_one = literal(scope, ConstantValue::Int(-1), IntKind::I32.into());
+        let extension = scope.register_with_result(&SelectOp::new(
             scope.ctx_mut(),
-            same_sign,
-            positive_limit,
-            negative_limit,
+            negative_result,
+            minus_one,
+            int_zero,
         ));
-        let one = literal(scope, ConstantValue::UInt(1), UIntKind::U32.into());
-        let b_zero = scope.register_with_result(&IEqualOp::new(scope.ctx_mut(), magnitude_b, zero));
-        let denominator =
-            scope.register_with_result(&SelectOp::new(scope.ctx_mut(), b_zero, one, magnitude_b));
-        let quotient =
-            scope.register_with_result(&UDivOp::new(scope.ctx_mut(), limit, denominator));
-        let too_large = scope.register_with_result(&UGreaterThanOp::new(
-            scope.ctx_mut(),
-            magnitude_a,
-            quotient,
-        ));
-        let b_nonzero = scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), b_zero));
-        scope.register_with_result(&BoolAndOp::new(scope.ctx_mut(), too_large, b_nonzero))
+        scope.register_with_result(&INotEqualOp::new(scope.ctx_mut(), high, extension))
     } else {
-        let negative_result =
-            scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), result, int_zero));
+        let neg_a = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), a, int_zero));
+        let neg_b = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), b, int_zero));
+        let same_sign = bool_equal(scope, neg_a, neg_b);
         let same_result_sign = bool_equal(scope, neg_a, negative_result);
         let changed_sign =
             scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), same_result_sign));
