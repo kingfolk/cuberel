@@ -4,7 +4,7 @@ use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor, ResourceBudget,
-    datafusion::{AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, register},
+    datafusion::{AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, Placement, register},
 };
 use datafusion::{
     arrow::util::pretty::pretty_format_batches,
@@ -72,7 +72,8 @@ fn context(
         Some(executor) => SessionContext::new_with_state(
             register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
-                AdapterOptions::with_executor(executor),
+                AdapterOptions::with_executor(executor)
+                    .with_group_aggregate_placement(Placement::Device),
             )
             .build(),
         ),
@@ -191,6 +192,22 @@ async fn placement(executor: Executor) {
         assert!(find::<CubeGroupAggregateExec>(&plan).is_none(), "{sql}");
         assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
     }
+    // Opt-in: the default adapter keeps GROUP BY on CPU.
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features(),
+            AdapterOptions::with_executor(executor.clone()),
+        )
+        .build(),
+    );
+    ctx.register_table(
+        "t",
+        Arc::new(MemTable::try_new(schema(), data.clone()).unwrap()),
+    )
+    .unwrap();
+    let (plan, _) = run(&ctx, ALL).await;
+    assert!(find::<CubeGroupAggregateExec>(&plan).is_none());
+    assert!(find::<AggregateExec>(&plan).is_some());
     // Global aggregates keep their own operator (COUNT(*) alone is
     // answered from statistics).
     let ctx = context(data, 1, Some(executor));

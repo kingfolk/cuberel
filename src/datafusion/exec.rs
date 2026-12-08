@@ -45,6 +45,8 @@ pub(crate) struct Engine {
     /// Where filter/projection fragments with row-proportional output run.
     /// Global aggregates are unaffected.
     pub(crate) row_fragments: super::Placement,
+    /// Where single-key GROUP BY regions run (CPU by default until GB4).
+    pub(crate) group_aggregates: super::Placement,
     /// Fragments whose proven input row bound is below this stay on CPU.
     /// Zero (default) places every eligible fragment.
     pub(crate) min_device_rows: u64,
@@ -68,6 +70,7 @@ impl Engine {
             trace: None,
             executor,
             row_fragments: super::Placement::Device,
+            group_aggregates: super::Placement::Cpu,
             min_device_rows: 0,
             gate: resources.gate(),
             resources,
@@ -541,8 +544,9 @@ fn rewrite_at(
     {
         return Ok(plan);
     }
-    if let Ok(mut exec) =
-        super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
+    if engine.group_aggregates == super::Placement::Device
+        && let Ok(mut exec) =
+            super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
     {
         exec.id = id.into();

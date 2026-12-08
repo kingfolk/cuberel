@@ -1,6 +1,6 @@
 # 设备哈希 GROUP BY（GB1、GB3）
 
-GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入是 GB2，见[规划](compute-operators-plan.md#2-group-bygpu-哈希聚合)。
+GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入（GB2）见 [SQL GROUP BY](sql-group-by.md)。
 
 ```rust
 use cuberel::{Aggregate, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema, col, prepare};

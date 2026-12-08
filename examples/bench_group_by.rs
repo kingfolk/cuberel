@@ -156,7 +156,8 @@ async fn datafusion_groups(
         Some(executor) => SessionContext::new_with_state(
             cuberel::datafusion::register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
-                cuberel::datafusion::AdapterOptions::throughput(executor.clone()),
+                cuberel::datafusion::AdapterOptions::throughput(executor.clone())
+                    .with_group_aggregate_placement(cuberel::datafusion::Placement::Device),
             )
             .build(),
         ),

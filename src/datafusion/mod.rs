@@ -214,6 +214,17 @@ impl AdapterOptions {
         }
         self
     }
+    /// Place single-key Int32 GROUP BY regions on the device as one
+    /// [`CubeGroupAggregateExec`], or keep them on CPU (default). Opt-in: on
+    /// Apple M1 it is still 1.2-4x slower than 4-partition DataFusion, because
+    /// it reads back a table sized by the row bound
+    /// (`docs/benchmarks/gpu-group-by-gb2.md`). Rebuild queries to apply it.
+    pub fn with_group_aggregate_placement(mut self, placement: Placement) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).group_aggregates = placement;
+        }
+        self
+    }
     /// Keep a fragment on CPU when its input has fewer than `rows` rows.
     /// Zero (default) places every eligible fragment. Only a proven row bound
     /// counts: an immutable memory-source snapshot, as global aggregates
