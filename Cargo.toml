@@ -69,6 +69,10 @@ name = "sql_concurrency"
 required-features = ["datafusion"]
 
 [[example]]
+name = "bench_group_by"
+required-features = ["datafusion"]
+
+[[example]]
 name = "execution_snapshot"
 required-features = ["datafusion"]
 
