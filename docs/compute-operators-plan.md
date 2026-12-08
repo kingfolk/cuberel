@@ -70,16 +70,16 @@ GROUP BY 排在第一位：它是 SQL 里最常见的计算密集算子，能直
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | **GB1（已完成）** | 设备哈希表（槽位连续存放）、初始化 / 累加 kernel、执行器 API（`group_table` → `accumulate[_selected]` → `materialize`）、单个 I32 键、上述 5 种聚合、相同参数去重、`max_groups` 上界与报错、预算接入 | CPU 与原生 Metal 上和独立 oracle 完全一致：NULL 键、键 -1、`i32::MIN/MAX`、全 NULL 组、多批累加、选择、溢出报错、checked 错误；微基准见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) |
-| **GB2（已完成）** | DataFusion `CubeGroupAggregateExec`：接受单个 Int32 分组列的 `Single` / `SinglePartitioned` 和 `Final(Partitioned) ← Partial` 区域；从 MemTable 快照证明行数上界；按请求判断表是否会溢出，可能溢出时先把表读回 host 合并、清空后继续，所以任意基数都正确；输入拼成 256K 行的请求 | SQL 结果与 DataFusion 一致（1 / 4 分区、过滤、空输入、溢出合并）；EXPLAIN 字段；筛选见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。契约见 [SQL GROUP BY](sql-group-by.md) |
+| **GB2（已完成）** | DataFusion `CubeGroupAggregateExec`：接受单个 Int32 分组列的 `Single` / `SinglePartitioned` 和 `Final(Partitioned) ← Partial` 区域；从 MemTable 快照证明行数上界；按请求判断表是否会溢出，可能溢出时先把表读回 host 合并、清空后继续，所以任意基数都正确；输入拼成 256K 行的请求。**需要显式开启**（`with_group_aggregate_placement(Placement::Device)`），默认仍在 CPU | SQL 结果与 DataFusion 一致（1 / 4 分区、过滤、空输入、溢出合并）；EXPLAIN 字段；筛选见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。契约见 [SQL GROUP BY](sql-group-by.md) |
 | **GB3（已完成）** | 线程组共享内存预聚合：`max_groups ≤ 64` 时先在 threadgroup 内合并，再一次性写全局表；全局探测先读键再 CAS。扫描显示从 128 组起预聚合不再有收益，所以阈值比原计划的 1K 低 | 低 / 中 / 高基数的筛选，见 [GB3 报告](benchmarks/gpu-group-by-gb3.md) |
-| GB4 | 设备端结果压缩（只读回存在的组）；键与参数的计算融合进哈希 kernel（复用 `emit_scalar`） | 读回字节、launch 数和 p50 |
+| **GB4（已完成）** | 设备端结果压缩（只读回存在的组）；设备端扩容（rehash 到更大的表，`MAX_GROUPS` 提高到 2^22）；SQL 表从 2^18 组开始按 2 的幂扩容、请求按剩余空间切块、只在接近上限时溢出；按实际组数自适应启用 GB3 的局部表；SQL 表大小按实际布局精确计算。键与参数融合进哈希 kernel 没有做，并入表达式融合 E3 | 读回字节、扩容 / 溢出次数和 p50，见 [GB4 报告](benchmarks/gpu-group-by-gb4.md) |
 | GB5 | 多列键（键打包或独立比较）、F32 MIN / MAX（用有序位键做原子 min / max） | 语义测试 |
 
 ### 2.5 风险与对策
 
 - **原子争用。** 低基数时大量线程更新同一个地址，Apple GPU 的全局原子吞吐会成为瓶颈。GB1 先测量低 / 中 / 高三档基数，再决定 GB3 的阈值。
-- **基数未知。** SQL 规划时不知道分组数。GB1 由调用方给 `max_groups`；GB2 用“表满时 flush 到 host”保证正确性，上界只影响性能，不影响结果。
-- **读回量。** GB1 读回整张表（C + 2 个槽位）。高基数时这部分开销不小（100 万组时约 11 ms），GB4 的压缩会解决。
+- **基数未知。** SQL 规划时不知道分组数。GB1 由调用方给 `max_groups`；GB2 用“表满时 flush 到 host”保证正确性，上界只影响性能，不影响结果；GB4 先在设备上扩容，只在接近上限时才 flush。
+- **读回量。** GB1 读回整张表（C + 2 个槽位）。高基数时这部分开销不小（100 万组时约 11 ms）。GB4 起改为设备端压缩，只读回存在的组。
 - **CPU 后端。** CubeCL CPU 后端经 LLVM 支持同样的原子操作。测试在两个后端都跑。
 - **确定性。** 槽位位置取决于线程调度，但每个组的状态是可交换运算的结果，与顺序无关。`sorted()` 之后完全确定。
 

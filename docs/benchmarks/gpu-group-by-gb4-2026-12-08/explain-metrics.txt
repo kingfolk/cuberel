@@ -1,0 +1,20 @@
+# GB_EXPLAIN=1 GB_CARDS=<c> bench_group_by metal 8388608 262144 2; one line per executed SQL device plan (p1/p4 x 3 samples, first is cold)
+12:11  up 88 days,  3:27, 10 users, load averages: 3.98 5.47 14.42
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=110.15ms stream_wall=130.07ms 
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=27.99ms stream_wall=38.71ms 
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=28.06ms stream_wall=36.35ms 
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=27.84ms stream_wall=39.39ms 
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=27.54ms stream_wall=35.82ms 
+16: group_grows=0 group_spills=0 observed_readback_bytes=1.34 K complete_export=28.28ms stream_wall=39.47ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=226.94ms stream_wall=264.37ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=161.18ms stream_wall=177.41ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=71.56ms stream_wall=84.29ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=71.36ms stream_wall=87.29ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=71.46ms stream_wall=84.50ms 
+65536: group_grows=1 group_spills=0 observed_readback_bytes=2.88 M complete_export=71.07ms stream_wall=87.71ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=274.90ms stream_wall=368.61ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=158.12ms stream_wall=227.44ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=191.47ms stream_wall=260.96ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=150.22ms stream_wall=221.01ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=189.14ms stream_wall=256.16ms 
+1000000: group_grows=2 group_spills=0 observed_readback_bytes=43.99 M complete_export=150.97ms stream_wall=218.85ms 
