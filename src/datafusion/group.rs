@@ -78,17 +78,18 @@ pub struct GroupAggregateInspection {
     /// Groups the table starts with.
     pub initial_groups: u32,
     /// Device bytes reserved for the table for the whole stream: the table at
-    /// its cap, plus the half-size table it grows from while rehashing.
+    /// its cap, plus the initial table it grows from while rehashing.
     pub table_bytes: u64,
 }
 
 /// Device bytes the table needs at its peak when it may grow to `max_groups`
-/// from `initial`: the last rehash holds both the final table and the one
-/// before it (at least half its size).
+/// from `initial`: it grows at most once, straight to the cap, and the rehash
+/// holds both tables. Compacted readback makes the cap's size cost only its
+/// one-time initialization.
 fn peak_bytes(max_groups: u32, initial: u32, kinds: &[Kind]) -> u64 {
     let last = table_bytes(max_groups, kinds);
     if max_groups > initial {
-        last + table_bytes(max_groups.div_ceil(2).max(initial), kinds)
+        last + table_bytes(initial, kinds)
     } else {
         last
     }
@@ -270,12 +271,8 @@ impl CubeGroupAggregateExec {
             let table = state.table.as_mut().expect("table");
             let current = table.stats().max_groups;
             if held + len > u64::from(current) {
-                // At least double, so growth costs O(groups) in total.
-                let target = (held + len)
-                    .next_power_of_two()
-                    .max(u64::from(current) * 2)
-                    .min(cap) as u32;
-                table.grow(target).map_err(execution)?;
+                // One rehash, straight to the cap (see `peak_bytes`).
+                table.grow(max_groups).map_err(execution)?;
                 observation.add("group_grows", 1);
             }
             let piece = batch.slice(start, len as usize);
@@ -592,6 +589,13 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     let mut start = 0;
                     while start < batch.num_rows() {
                         let len = slice.min(batch.num_rows() - start);
+                        if len < slice && next.is_some() {
+                            // A partial slice waits for more input rather
+                            // than becoming its own small request.
+                            pending.push(batch.slice(start, len));
+                            pending_rows = len;
+                            break;
+                        }
                         let part = batch.slice(start, len);
                         start += len;
                         let scratch = super::resources::aggregate_workspace(
