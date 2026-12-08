@@ -225,6 +225,17 @@ impl AdapterOptions {
         }
         self
     }
+    /// Evaluate a device GROUP BY's key, aggregate arguments and filters
+    /// inside its hash kernel (default, one launch per request) or as
+    /// separate expression and selection kernels whose planes the hash
+    /// kernel reads. Results and errors are the same; the unfused path exists
+    /// for comparison. Rebuild queries to apply it.
+    pub fn with_group_fusion(mut self, enabled: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).group_fusion = enabled;
+        }
+        self
+    }
     /// Keep a fragment on CPU when its input has fewer than `rows` rows.
     /// Zero (default) places every eligible fragment. Only a proven row bound
     /// counts: an immutable memory-source snapshot, as global aggregates

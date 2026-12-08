@@ -14,7 +14,10 @@
 //! makes unsigned atomic min/max order them as signed values.
 use crate::kernel_key::WithSettings;
 use crate::{
-    cubecl_abi::LauncherGuard,
+    ExprId, KernelProgram,
+    abi::{BindingLayout, BufferAccess, ScalarArgument},
+    cubecl_abi::{KernelDeclaration, LauncherGuard},
+    emitter::{ExpressionKernel, emit_scalar},
     ir_support::{barrier, branch, builtin, load, ptr, range_loop, store, uint, while_loop},
 };
 use cubecl::{
@@ -28,7 +31,7 @@ use cubecl::{
             bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
             branch::ReturnOp,
             cmp::{IEqualOp, INotEqualOp, UGreaterThanOp, ULessThanOp},
-            general::{BoolAndOp, BoolOrOp, CastOp, ReadScalarOp, SelectOp},
+            general::{BoolAndOp, BoolOrOp, CastOp, ReadScalarOp, ReinterpretCastOp, SelectOp},
             math::{IAddOp, IMulOp, ISubOp, URemOp},
             memory::{LoadOp, StoreOp},
         },
@@ -282,18 +285,51 @@ impl LocalPlan {
 /// Local probe bound: past it a row goes to the global table.
 pub(crate) const LOCAL_PROBES: u32 = 32;
 
+/// Where a row's key and arguments come from.
+#[derive(Clone)]
+pub(crate) enum GroupSource {
+    /// Evaluated key/argument planes (one expression kernel each, or one
+    /// selected projection). Selected reads are guarded by the device count.
+    Planes { key_nullable: bool, selected: bool },
+    /// E3: the key, the arguments and every predicate are evaluated in the
+    /// accumulate kernel from the batch columns; nothing is written per row.
+    Fused(Arc<FusedSource>),
+}
+
+/// Programs of a fused accumulate kernel, all bound to `layout`'s schema.
+pub(crate) struct FusedSource {
+    /// Input ABI of the union of every program (columns and parameters).
+    pub(crate) layout: BindingLayout,
+    /// The key and the distinct arguments, merged.
+    pub(crate) values: KernelProgram,
+    /// Roots in `values`: the key, then one per [`GroupLayout`] argument.
+    pub(crate) roots: Vec<ExprId>,
+    pub(crate) key_nullable: bool,
+    /// Conjuncts in order. A row is accumulated when each is TRUE (not NULL).
+    pub(crate) predicates: Vec<KernelProgram>,
+}
+impl FusedSource {
+    /// Error words: one per predicate, then one for the key and arguments.
+    /// Each holds the smallest overflowing row, or [`EMPTY`].
+    pub(crate) fn error_words(&self) -> usize {
+        self.predicates.len() + 1
+    }
+}
+
 /// Accumulates one batch: one lane per input row finds or claims the row's
 /// group slot, then updates the slot's state words with relaxed atomics. With
 /// a [`LocalPlan`] the rows go through a threadgroup table first.
 ///
-/// Private ABI, in order: key values, key validity (or a read-only dummy),
+/// Planes ABI, in order: key values, key validity (or a read-only dummy),
 /// selected count (or a dummy), control, keys, states; then per argument its
 /// values (if read) and validity (if read). Scalars: logical input rows,
 /// capacity.
+///
+/// Fused ABI: the union layout's read-only inputs, then control, keys,
+/// states and the error words. Scalars: the layout's scalars, then capacity.
 pub(crate) struct GroupAccumulateKernel {
     layout: GroupLayout,
-    key_nullable: bool,
-    selected: bool,
+    source: GroupSource,
     local: Option<LocalPlan>,
     client: Client,
     settings: KernelSettings,
@@ -302,8 +338,7 @@ pub(crate) struct GroupAccumulateKernel {
 impl GroupAccumulateKernel {
     pub(crate) fn new(
         layout: GroupLayout,
-        key_nullable: bool,
-        selected: bool,
+        source: GroupSource,
         local: Option<LocalPlan>,
         client: Client,
         settings: KernelSettings,
@@ -311,8 +346,7 @@ impl GroupAccumulateKernel {
     ) -> Self {
         Self {
             layout,
-            key_nullable,
-            selected,
+            source,
             local,
             client,
             settings,
@@ -320,12 +354,35 @@ impl GroupAccumulateKernel {
         }
     }
     fn io(&self) -> Vec<BufferIOAttr> {
-        let mut io = vec![BufferIOAttr::ReadOnly; 3];
-        io.extend([BufferIOAttr::ReadWrite; 3]);
-        io.resize(self.layout.buffer_count(), BufferIOAttr::ReadOnly);
-        io
+        match &self.source {
+            GroupSource::Planes { .. } => {
+                let mut io = vec![BufferIOAttr::ReadOnly; 3];
+                io.extend([BufferIOAttr::ReadWrite; 3]);
+                io.resize(self.layout.buffer_count(), BufferIOAttr::ReadOnly);
+                io
+            }
+            GroupSource::Fused(fused) => {
+                let inputs = fused
+                    .layout
+                    .buffers()
+                    .iter()
+                    .filter(|s| s.access() == BufferAccess::ReadOnly)
+                    .count();
+                let mut io = vec![BufferIOAttr::ReadOnly; inputs];
+                io.extend([BufferIOAttr::ReadWrite; 4]);
+                io
+            }
+        }
     }
-    pub(crate) fn launch(self, rows: u32, capacity: u32, buffers: &[Handle]) {
+    /// Launch over `rows` logical rows. `scalars` are the fused layout's
+    /// bound scalars (empty for planes).
+    pub(crate) fn launch(
+        self,
+        rows: u32,
+        capacity: u32,
+        buffers: &[Handle],
+        scalars: &[ScalarArgument],
+    ) {
         let io = self.io();
         assert_eq!(buffers.len(), io.len());
         assert!(capacity.is_power_of_two());
@@ -345,9 +402,10 @@ impl GroupAccumulateKernel {
             assert_eq!(handle.service, self.client.service_id());
             launcher.declare_io(attr);
             // SAFETY: inputs hold `rows` initialized words (selected reads are
-            // count-guarded); keys hold `capacity` and states
-            // `(capacity + 2) * stride` words initialized by the init kernel;
-            // control holds CONTROL_WORDS.
+            // count-guarded; fused inputs are validated batch columns); keys
+            // hold `capacity` and states `(capacity + 2) * stride` words
+            // initialized by the init kernel; control holds CONTROL_WORDS and
+            // the error words are initialized by the caller.
             launcher.register_buffer(
                 unsafe {
                     BufferArg::from_raw_parts(handle.clone(), handle.size_in_used() as usize / 4)
@@ -356,7 +414,21 @@ impl GroupAccumulateKernel {
                 1,
             );
         }
-        launcher.register_scalar(rows);
+        match &self.source {
+            GroupSource::Planes { .. } => {
+                assert!(scalars.is_empty());
+                launcher.register_scalar(rows);
+            }
+            GroupSource::Fused(_) => {
+                for scalar in scalars {
+                    match *scalar {
+                        ScalarArgument::U32(v) => launcher.register_scalar(v),
+                        ScalarArgument::F32(v) => launcher.register_scalar(v),
+                        ScalarArgument::I32(v) => launcher.register_scalar(v),
+                    }
+                }
+            }
+        }
         launcher.register_scalar(capacity);
         let client = self.client.clone();
         let blocks = rows.div_ceil(per_cube);
@@ -369,13 +441,40 @@ impl GroupAccumulateKernel {
 }
 impl KernelMetadata for GroupAccumulateKernel {
     fn id(&self) -> KernelId {
+        let source = match &self.source {
+            GroupSource::Planes {
+                key_nullable,
+                selected,
+            } => (Some((*key_nullable, *selected)), None),
+            GroupSource::Fused(fused) => {
+                let identity = |p: &KernelProgram| {
+                    ExpressionKernel::new(
+                        p.clone(),
+                        self.client.clone(),
+                        self.settings.clone(),
+                        self.definitions.clone(),
+                    )
+                    .identity()
+                };
+                (
+                    None,
+                    Some((
+                        "fused-v1",
+                        fused.layout.clone(),
+                        identity(&fused.values),
+                        fused.roots.clone(),
+                        fused.key_nullable,
+                        fused.predicates.iter().map(identity).collect::<Vec<_>>(),
+                    )),
+                )
+            }
+        };
         KernelId::new::<Self>()
             .with_info((
-                3u32,
+                4u32,
                 "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1",
                 self.layout.clone(),
-                self.key_nullable,
-                self.selected,
+                source,
                 self.local,
                 self.settings.clone(),
                 self.client.name().to_string(),
@@ -558,8 +657,29 @@ struct Tables {
     capacity: Value,
 }
 
-/// Per argument: its values and validity planes, if read.
-type Inputs = [(Option<Value>, Option<Value>)];
+/// One live row: the key bits, its validity (Bool) when nullable, and per
+/// argument its value bits (if read) and validity (Bool, if read).
+struct RowValues {
+    key: Value,
+    valid_key: Option<Value>,
+    arguments: Vec<(Option<Value>, Option<Value>)>,
+}
+
+/// Where one kernel definition reads rows from.
+enum Env<'a> {
+    Planes {
+        rows: Value,
+        selected_count: Value,
+        key_planes: (Value, Value),
+        /// Per argument: its values and validity planes, if read.
+        inputs: Vec<(Option<Value>, Option<Value>)>,
+    },
+    Fused {
+        declaration: &'a KernelDeclaration,
+        source: &'a FusedSource,
+        errors: Value,
+    },
+}
 
 impl GroupAccumulateKernel {
     fn apply(s: &Scope, states: Value, base: Value, op: GroupOp, value: Value) {
@@ -603,11 +723,11 @@ impl GroupAccumulateKernel {
         }
     }
 
-    /// Adds input row `row` to the slot whose words start at `base`.
-    fn update_row(&self, s: &Scope, states: Value, base: Value, inputs: &Inputs, row: Value) {
+    /// Adds one row to the slot whose words start at `base`.
+    fn update_row(&self, s: &Scope, states: Value, base: Value, row: &RowValues) {
         let one = uint(s, 1);
         atomic_add(s, states, base, one);
-        for (argument, &(values, validity)) in self.layout.arguments.iter().zip(inputs) {
+        for (argument, &(value, valid)) in self.layout.arguments.iter().zip(&row.arguments) {
             let update = |update: &Scope| {
                 if let Some(count) = argument.count {
                     let index = uint(update, count);
@@ -615,20 +735,14 @@ impl GroupAccumulateKernel {
                     let one = uint(update, 1);
                     atomic_add(update, states, index, one);
                 }
-                if let Some(values) = values {
-                    let value = load(update, values, row);
+                if let Some(value) = value {
                     for &op in &argument.ops {
                         Self::apply(update, states, base, op, value);
                     }
                 }
             };
-            match validity {
-                Some(validity) => {
-                    let v = load(s, validity, row);
-                    let z = uint(s, 0);
-                    let valid = ne(s, v, z);
-                    branch(s, valid, update);
-                }
+            match valid {
+                Some(valid) => branch(s, valid, update),
                 None => update(s),
             }
         }
@@ -689,30 +803,20 @@ impl GroupAccumulateKernel {
 
     /// The GB1 path: find or claim the global slot and update it, flagging
     /// overflow when the table has no room.
-    #[allow(clippy::too_many_arguments)]
-    fn global_row(
-        &self,
-        s: &Scope,
-        tables: Tables,
-        key: Value,
-        valid_key: Option<Value>,
-        slot_var: Value,
-        inputs: &Inputs,
-        row: Value,
-    ) {
+    fn global_row(&self, s: &Scope, tables: Tables, row: &RowValues, slot_var: Value) {
         find_slot(
             s,
             tables.keys,
             Some(tables.control),
-            key,
-            valid_key,
+            row.key,
+            row.valid_key,
             tables.capacity,
             tables.capacity,
             slot_var,
         );
         let slot = s.register_with_result(&LoadOp::new(s.ctx_mut(), slot_var));
         Self::place(&self.layout, s, tables, slot, |row_scope, base| {
-            self.update_row(row_scope, tables.states, base, inputs, row);
+            self.update_row(row_scope, tables.states, base, row);
         });
     }
 
@@ -739,54 +843,150 @@ impl GroupAccumulateKernel {
         });
     }
 
-    /// Runs `f` when `row` is a live input row: below the logical rows and,
-    /// when selected, below the device selection count.
-    fn guarded(
-        &self,
-        s: &Scope,
-        (row, rows, selected_count): (Value, Value, Value),
-        f: impl FnOnce(&Scope),
-    ) {
-        let in_range = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, rows));
-        if self.selected {
-            branch(s, in_range, |s| {
-                let zero = uint(s, 0);
-                let count = load(s, selected_count, zero);
-                let active = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, count));
-                branch(s, active, f);
-            });
-        } else {
-            branch(s, in_range, f);
+    /// Runs `f` with `row`'s values when it is a live input row: below the
+    /// logical rows and, when selected, below the device selection count; or,
+    /// fused, accepted by every predicate. Fused overflow is recorded as the
+    /// smallest row per predicate (each evaluated only where the earlier ones
+    /// hold), then for the key and arguments of accepted rows.
+    fn with_row(&self, s: &Scope, env: &Env, row: Value, f: impl FnOnce(&Scope, &RowValues)) {
+        match env {
+            Env::Planes {
+                rows,
+                selected_count,
+                key_planes: (key_values, key_validity),
+                inputs,
+            } => {
+                let GroupSource::Planes {
+                    key_nullable,
+                    selected,
+                } = self.source
+                else {
+                    unreachable!("planes environment");
+                };
+                let load_row = |s: &Scope| {
+                    let valid = |s: &Scope, plane: Value| {
+                        let v = load(s, plane, row);
+                        let z = uint(s, 0);
+                        ne(s, v, z)
+                    };
+                    let values = RowValues {
+                        key: load(s, *key_values, row),
+                        valid_key: key_nullable.then(|| valid(s, *key_validity)),
+                        arguments: inputs
+                            .iter()
+                            .map(|&(values, validity)| {
+                                (
+                                    values.map(|plane| load(s, plane, row)),
+                                    validity.map(|plane| valid(s, plane)),
+                                )
+                            })
+                            .collect(),
+                    };
+                    f(s, &values);
+                };
+                let in_range = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, *rows));
+                if selected {
+                    branch(s, in_range, |s| {
+                        let zero = uint(s, 0);
+                        let count = load(s, *selected_count, zero);
+                        let active =
+                            s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, count));
+                        branch(s, active, load_row);
+                    });
+                } else {
+                    branch(s, in_range, load_row);
+                }
+            }
+            Env::Fused {
+                declaration,
+                source,
+                errors,
+            } => {
+                let rows = declaration.row_count_raw();
+                let in_range = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, rows));
+                branch(s, in_range, |body| {
+                    let u32_ty = ElemType::UInt(UIntKind::U32).to_type(body.ctx());
+                    let index_ty = ElemType::Index.to_type(body.ctx());
+                    let index =
+                        body.register_with_result(&CastOp::new(body.ctx_mut(), index_ty, row));
+                    let record = |s: &Scope, flag: Value, word: usize| {
+                        branch(s, flag, |b| {
+                            let word = uint(b, word as u32);
+                            let p = ptr(b, *errors, word);
+                            b.register_with_result(&AtomicUMinOp::new(b.ctx_mut(), p, row));
+                        });
+                    };
+                    let mut active: Option<Value> = None;
+                    for (i, predicate) in source.predicates.iter().enumerate() {
+                        let emitted = emit_scalar(predicate, declaration, body, index);
+                        let flag = match active {
+                            Some(active) => body.register_with_result(&BoolAndOp::new(
+                                body.ctx_mut(),
+                                active,
+                                emitted.overflow,
+                            )),
+                            None => emitted.overflow,
+                        };
+                        record(body, flag, i);
+                        let root = predicate.root().index();
+                        let accepted = body.register_with_result(&BoolAndOp::new(
+                            body.ctx_mut(),
+                            emitted.values[root],
+                            emitted.validities[root],
+                        ));
+                        active = Some(match active {
+                            Some(active) => body.register_with_result(&BoolAndOp::new(
+                                body.ctx_mut(),
+                                active,
+                                accepted,
+                            )),
+                            None => accepted,
+                        });
+                    }
+                    let evaluate = |s: &Scope| {
+                        let emitted = emit_scalar(&source.values, declaration, s, index);
+                        record(s, emitted.overflow, source.predicates.len());
+                        let bits = |s: &Scope, root: ExprId| {
+                            s.register_with_result(&ReinterpretCastOp::new(
+                                s.ctx_mut(),
+                                u32_ty,
+                                emitted.values[root.index()],
+                            ))
+                        };
+                        let key_root = source.roots[0];
+                        let values = RowValues {
+                            key: bits(s, key_root),
+                            valid_key: source
+                                .key_nullable
+                                .then(|| emitted.validities[key_root.index()]),
+                            arguments: self
+                                .layout
+                                .arguments
+                                .iter()
+                                .zip(&source.roots[1..])
+                                .map(|(argument, &root)| {
+                                    (
+                                        argument.reads_values().then(|| bits(s, root)),
+                                        argument
+                                            .reads_validity()
+                                            .then(|| emitted.validities[root.index()]),
+                                    )
+                                })
+                                .collect(),
+                        };
+                        f(s, &values);
+                    };
+                    match active {
+                        Some(active) => branch(body, active, evaluate),
+                        None => evaluate(body),
+                    }
+                });
+            }
         }
     }
 
-    fn key(
-        &self,
-        s: &Scope,
-        (values, validity): (Value, Value),
-        row: Value,
-    ) -> (Value, Option<Value>) {
-        let key = load(s, values, row);
-        let valid_key = self.key_nullable.then(|| {
-            let v = load(s, validity, row);
-            let z = uint(s, 0);
-            ne(s, v, z)
-        });
-        (key, valid_key)
-    }
-
     /// Shared table, tile loop, then merge; every lane reaches both barriers.
-    #[allow(clippy::too_many_arguments)]
-    fn define_local(
-        &self,
-        s: &Scope,
-        plan: LocalPlan,
-        tables: Tables,
-        key_planes: (Value, Value),
-        (rows, selected_count): (Value, Value),
-        inputs: &Inputs,
-        slot_var: Value,
-    ) {
+    fn define_local(&self, s: &Scope, plan: LocalPlan, tables: Tables, env: &Env, slot_var: Value) {
         let ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
         let atomic: cubecl::ir::pliron::r#type::TypeHandle =
             AtomicType::get(s.ctx_mut(), ty).into();
@@ -827,12 +1027,18 @@ impl GroupAccumulateKernel {
             let cube = uint(t_scope, cube);
             let offset = mul(t_scope, t, cube);
             let row = add(t_scope, first, offset);
-            self.guarded(t_scope, (row, rows, selected_count), |active| {
-                let (key, valid_key) = self.key(active, key_planes, row);
+            self.with_row(t_scope, env, row, |active, values| {
                 let slots = uint(active, plan.slots);
                 let limit = uint(active, LOCAL_PROBES.min(plan.slots));
                 find_slot(
-                    active, local_keys, None, key, valid_key, slots, limit, slot_var,
+                    active,
+                    local_keys,
+                    None,
+                    values.key,
+                    values.valid_key,
+                    slots,
+                    limit,
+                    slot_var,
                 );
                 let slot = active.register_with_result(&LoadOp::new(active.ctx_mut(), slot_var));
                 let none = uint(active, EMPTY);
@@ -840,11 +1046,11 @@ impl GroupAccumulateKernel {
                 branch(active, hit, |hit| {
                     let stride = uint(hit, stride);
                     let base = mul(hit, slot, stride);
-                    self.update_row(hit, local_states, base, inputs, row);
+                    self.update_row(hit, local_states, base, values);
                 });
                 let miss = eq(active, slot, none);
                 branch(active, miss, |miss| {
-                    self.global_row(miss, tables, key, valid_key, slot_var, inputs, row);
+                    self.global_row(miss, tables, values, slot_var);
                 });
             });
         });
@@ -897,9 +1103,22 @@ impl GroupAccumulateKernel {
     }
 }
 
-impl CubeKernel for GroupAccumulateKernel {
-    fn define(&self) -> KernelDefinition {
-        self.definitions.fetch_add(1, Ordering::Relaxed);
+impl GroupAccumulateKernel {
+    /// Lanes run the local path, or one row each on the global table.
+    fn body(&self, s: &Scope, tables: Tables, env: &Env, slot_var: Value) {
+        match self.local {
+            Some(plan) => self.define_local(s, plan, tables, env, slot_var),
+            None => {
+                // Lanes past the logical rows (or the selected count) touch nothing.
+                let gid = builtin(s, Builtin::AbsolutePos);
+                self.with_row(s, env, gid, |active, values| {
+                    self.global_row(active, tables, values, slot_var);
+                });
+            }
+        }
+    }
+
+    fn define_planes(&self) -> KernelDefinition {
         let mut builder = KernelBuilder::new(
             self.settings
                 .clone()
@@ -941,30 +1160,79 @@ impl CubeKernel for GroupAccumulateKernel {
         let slot_var = s.create_local_mut(ty, None);
         let none = uint(s, EMPTY);
         s.register(&StoreOp::new(s.ctx_mut(), slot_var, none));
-        let key_planes = (key_values, key_validity);
-        match self.local {
-            Some(plan) => self.define_local(
-                s,
-                plan,
-                tables,
-                key_planes,
-                (rows, selected_count),
-                &inputs,
-                slot_var,
-            ),
-            None => {
-                // Lanes past the logical rows (or the selected count) touch nothing.
-                let gid = builtin(s, Builtin::AbsolutePos);
-                self.guarded(s, (gid, rows, selected_count), |active| {
-                    let (key, valid_key) = self.key(active, key_planes, gid);
-                    self.global_row(active, tables, key, valid_key, slot_var, &inputs, gid);
-                });
-            }
-        }
+        let env = Env::Planes {
+            rows,
+            selected_count,
+            key_planes: (key_values, key_validity),
+            inputs,
+        };
+        self.body(s, tables, &env, slot_var);
         s.register(&ReturnOp::new(s.ctx_mut()));
         verify_operation(s.state().module.get_operation(), s.ctx())
             .expect("invalid group accumulate IR");
         builder.build()
+    }
+
+    fn define_fused(&self, source: &FusedSource) -> KernelDefinition {
+        let mut declaration = source
+            .layout
+            .declare_inputs(
+                &self.client,
+                self.settings
+                    .clone()
+                    .kernel_name(self.id().entrypoint_name("cuberel_group_fused")),
+            )
+            .expect("trusted fused group layout");
+        let (control, keys, states, errors) = {
+            let builder = declaration.builder_mut();
+            let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
+            let atomic: cubecl::ir::pliron::r#type::TypeHandle =
+                AtomicType::get(builder.scope.ctx_mut(), ty).into();
+            (
+                builder.buffer(atomic),
+                builder.buffer(atomic),
+                builder.buffer(atomic),
+                builder.buffer(atomic),
+            )
+        };
+        let capacity_ordinal = declaration.builder_mut().scalar(UIntKind::U32.into());
+        let s = declaration.scope();
+        s.state_mut().modes.fp_math_mode = Default::default();
+        let ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+        let capacity =
+            s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, capacity_ordinal));
+        let tables = Tables {
+            control,
+            keys,
+            states,
+            capacity,
+        };
+        let slot_var = s.create_local_mut(ty, None);
+        let none = uint(s, EMPTY);
+        s.register(&StoreOp::new(s.ctx_mut(), slot_var, none));
+        let env = Env::Fused {
+            declaration: &declaration,
+            source,
+            errors,
+        };
+        self.body(s, tables, &env, slot_var);
+        s.register(&ReturnOp::new(s.ctx_mut()));
+        verify_operation(s.state().module.get_operation(), s.ctx())
+            .expect("invalid fused group accumulate IR");
+        declaration.build()
+    }
+}
+
+impl CubeKernel for GroupAccumulateKernel {
+    fn define(&self) -> KernelDefinition {
+        self.definitions.fetch_add(1, Ordering::Relaxed);
+        match &self.source {
+            GroupSource::Planes { .. } => self.define_planes(),
+            GroupSource::Fused(source) => {
+                let source = source.clone();
+                self.define_fused(&source)
+            }
+        }
     }
 }
 
