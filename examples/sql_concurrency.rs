@@ -24,7 +24,7 @@ use datafusion::{
 use std::{sync::Arc, time::Instant};
 use support::{Case, Fixture, Result, Workload, compare};
 
-const USAGE: &str = "usage: sql_concurrency datafusion|metal rows pass_percent null_percent batches partitions warm_samples session_batch_size streams [--shared-host-bytes N] [--shared-device-bytes N] [--input-cache-bytes N]";
+const USAGE: &str = "usage: sql_concurrency datafusion|metal rows pass_percent null_percent batches partitions warm_samples session_batch_size streams [--shared-host-bytes N] [--shared-device-bytes N] [--shared-requests N] [--input-cache-bytes N]";
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 fn executor(backend: &str) -> Result<Option<Executor>> {
@@ -118,12 +118,13 @@ async fn main() -> Result<()> {
     if flags.chunks(2).any(|f| {
         !matches!(
             f[0].as_str(),
-            "--shared-host-bytes" | "--shared-device-bytes" | "--input-cache-bytes"
+            "--shared-host-bytes"
+                | "--shared-device-bytes"
+                | "--shared-requests"
+                | "--input-cache-bytes"
         )
     }) {
-        return Err(
-            format!("only shared byte caps and the input cache are accepted; {USAGE}").into(),
-        );
+        return Err(format!("only shared caps and the input cache are accepted; {USAGE}").into());
     }
     let limits = limits::shared_limits(flags)?;
     let input_cache_bytes = limits::input_cache_bytes(flags)?;

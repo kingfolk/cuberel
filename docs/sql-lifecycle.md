@@ -2,7 +2,9 @@
 
 `AdapterOptions::with_executor` creates one shared resource group for all its
 clones, queries and partitions. Its defaults are 256 MiB logical device bytes,
-512 MiB logical host bytes, 16 in-flight/waiting requests and 64 polled streams.
+512 MiB logical host bytes, 72 in-flight/waiting requests (four full
+aggregate windows, each with a base window kept for another stream) and 64
+polled streams.
 The device gate is FIFO and permits one blocking request at a time. To share the
 same limits across independently registered adapters, pass a cloned controller:
 

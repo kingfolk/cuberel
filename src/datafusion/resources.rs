@@ -24,19 +24,26 @@ pub struct SharedLimits {
     pub max_streams: u64,
 }
 impl Default for SharedLimits {
-    /// 18 request slots: one largest Windowed completion (16 requests) plus the
-    /// base window (2) a growing window keeps free for another stream. Slots
-    /// are logical; byte limits bound memory.
+    /// 72 request slots: for each of four concurrent streams, one largest
+    /// Windowed completion (16 requests) plus the base window (2) a growing
+    /// window keeps free for another stream. Under the fair reserve, four
+    /// streams can then each grow to a full window while a newcomer's base
+    /// window still fits. Slots are logical; byte limits bound memory.
     fn default() -> Self {
         Self {
             max_device_bytes: 256 * 1024 * 1024,
             max_host_bytes: 512 * 1024 * 1024,
-            max_requests: (super::completion_mode::MAX_WINDOW_REQUESTS
-                + super::completion_mode::DEFAULT_WINDOW_REQUESTS) as u64,
+            max_requests: (DEFAULT_FULL_WINDOWS
+                * (super::completion_mode::MAX_WINDOW_REQUESTS
+                    + super::completion_mode::DEFAULT_WINDOW_REQUESTS))
+                as u64,
             max_streams: 64,
         }
     }
 }
+/// Concurrent streams the default request slots let grow to a full window.
+const DEFAULT_FULL_WINDOWS: usize = 4;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SharedResourceError {
     Exhausted {
