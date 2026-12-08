@@ -10,8 +10,8 @@ publish = false
 [features]
 default = ["cpu"]
 cpu = ["cubecl/cpu"]
-# Native Metal runtime, rather than CubeCL's wgpu-based `metal` alias.
-metal = ["cubecl/metal-native"]
+# CubeCL's native Metal runtime (`wgpu-msl` would be wgpu compiling MSL).
+metal = ["cubecl/metal"]
 # Host Arrow adapters are independent of runtime selection.
 arrow = [
     "dep:arrow-array",
@@ -24,8 +24,12 @@ arrow = [
 datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json"]
 
 [dependencies]
-# This revision is on kingfolk's fork; it is not an upstream release.
-cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "0ca7d1b37f079cdf063e56b14d738991e4e73fbb", default-features = false, features = ["std"] }
+# kingfolk/cubecl: `main` mirrors upstream, `main-rel` carries cuberel's changes.
+# This revision is main-rel: upstream 2c41120 plus kingfolk/cubecl#2-#4
+# (non-blocking commit, range-aware host writes, concurrent dispatch), #6
+# (Client::queue_compile) and #7 (Metal host copies in place); it is not an
+# upstream release.
+cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["std"] }
 
 # Pin the public adapter types and bitmap semantics to one Arrow release.
 arrow-array = { version = "=59.2.0", default-features = false, optional = true }
@@ -33,7 +37,7 @@ arrow-buffer = { version = "=59.2.0", default-features = false, optional = true 
 arrow-schema = { version = "=59.2.0", default-features = false, optional = true }
 # Same pinned CubeCL revision; only enables shared (refcounted) upload Bytes so
 # immutable Arrow value buffers can be uploaded without an extra host copy.
-cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "0ca7d1b37f079cdf063e56b14d738991e4e73fbb", default-features = false, features = ["shared-bytes"], optional = true }
+cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }

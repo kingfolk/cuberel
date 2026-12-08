@@ -187,7 +187,7 @@ impl BindingLayout {
         validate_settings(self, &settings)?;
         let mut builder = KernelBuilder::new(settings);
         builder.runtime_properties(client.target_properties().clone());
-        builder.device_properties(client.properties());
+        builder.device_properties(client.properties_shared());
         let mut buffers = Vec::new();
         for slot in self
             .buffers()
@@ -383,14 +383,14 @@ impl ValidatedBindings {
             });
         }
         let id = kernel.id();
-        if id.address_type != settings.address_type
+        if id.address_type() != settings.address_type
             || kernel.address_type() != settings.address_type.unsigned_type()
         {
             return Err(BindingError::SettingsMismatch {
                 field: "kernel address_type",
             });
         }
-        if id.cube_dim != settings.cube_dim || id.mode != settings.execution_mode {
+        if id.cube_dim() != settings.cube_dim || id.mode() != settings.execution_mode {
             return Err(BindingError::SettingsMismatch {
                 field: "kernel dimensions/execution_mode",
             });
@@ -425,7 +425,7 @@ impl ValidatedBindings {
                         as usize,
                 )
             };
-            launcher.register_buffer(buffer, slot.element_type().size_bytes() as usize);
+            launcher.register_buffer(buffer, slot.element_type().size_bytes() as usize, 1);
         }
         if let Some((indices, selected_count)) = selected {
             for (handle, len) in [
@@ -434,7 +434,7 @@ impl ValidatedBindings {
             ] {
                 launcher.declare_io(BufferIOAttr::ReadOnly);
                 // SAFETY: private initialized count and count-guarded index prefix.
-                launcher.register_buffer(unsafe { BufferArg::from_raw_parts(handle, len) }, 4);
+                launcher.register_buffer(unsafe { BufferArg::from_raw_parts(handle, len) }, 4, 1);
             }
         }
         for scalar in self.scalars {

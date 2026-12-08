@@ -631,6 +631,7 @@ mod tests {
     any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
 ))]
 pub(crate) mod completion_tests {
+    use crate::kernel_key::WithSettings;
     use crate::{ExecutionError, Executor, cubecl_abi::LauncherGuard};
     use cubecl::{
         Device,
@@ -647,10 +648,7 @@ pub(crate) mod completion_tests {
     }
     impl KernelMetadata for RejectedOutput {
         fn id(&self) -> KernelId {
-            KernelId::new::<Self>()
-                .cube_dim(self.settings.cube_dim)
-                .address_type(self.settings.address_type)
-                .mode(self.settings.execution_mode)
+            KernelId::new::<Self>().with_settings(&self.settings)
         }
         fn address_type(&self) -> ElemType {
             self.settings.address_type.unsigned_type()
@@ -660,7 +658,7 @@ pub(crate) mod completion_tests {
         fn define(&self) -> KernelDefinition {
             let mut builder = KernelBuilder::new(self.settings.clone());
             builder.runtime_properties(self.client.target_properties().clone());
-            builder.device_properties(self.client.properties());
+            builder.device_properties(self.client.properties_shared());
             let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
             builder.buffer(ty);
             builder
@@ -693,7 +691,11 @@ pub(crate) mod completion_tests {
         let launcher = guard.0.as_mut().unwrap();
         launcher.declare_io(BufferIOAttr::WriteOnly);
         // SAFETY: fresh write-only U32 allocation of exactly one element.
-        launcher.register_buffer(unsafe { BufferArg::from_raw_parts(marker.clone(), 1) }, 4);
+        launcher.register_buffer(
+            unsafe { BufferArg::from_raw_parts(marker.clone(), 1) },
+            4,
+            1,
+        );
         guard
             .0
             .take()

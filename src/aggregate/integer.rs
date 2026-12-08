@@ -1,6 +1,7 @@
 //! Exact integer-state multi-row accumulation with grouped merge dispatches.
 //! F32 reduction trees and the Pairwise kernels live in the parent/reference path.
 use super::{AggregateState, Dependency, DeviceAggregates, Entry, FusedPlan, Spec};
+use crate::kernel_key::WithSettings;
 use crate::{
     Aggregate, DeviceBatch, ExecutionError, Executor, Parameters,
     abi::{BufferAccess, BufferSource, ScalarArgument},
@@ -149,7 +150,7 @@ pub(super) fn submit(
             // SAFETY: preflight sizes every owned word plane; first-stage row
             // loads are independently guarded, merge inputs are fully initialized.
             let len = h.size_in_used() as usize / 4;
-            launcher.register_buffer(unsafe { BufferArg::from_raw_parts(h, len) }, 4);
+            launcher.register_buffer(unsafe { BufferArg::from_raw_parts(h, len) }, 4, 1);
         }
         if level == 0 {
             for scalar in plan
@@ -324,7 +325,7 @@ impl OwnedKernel {
     }
     fn full_id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .info((
+            .with_info((
                 2u32,
                 "integer-multirow8-runtime-loops-shared-counts-grouped-merge",
                 self.merge,
@@ -339,9 +340,7 @@ impl OwnedKernel {
                 self.specs.clone(),
                 self.shape.clone(),
             ))
-            .cube_dim(self.executor.settings().cube_dim)
-            .address_type(self.executor.settings().address_type)
-            .mode(self.executor.settings().execution_mode)
+            .with_settings(&self.executor.settings())
     }
 }
 impl KernelMetadata for OwnedKernel {
@@ -362,7 +361,7 @@ impl CubeKernel for OwnedKernel {
                     .kernel_name(self.id().entrypoint_name("cuberel_integer_merge")),
             );
             builder.runtime_properties(self.executor.client.target_properties().clone());
-            builder.device_properties(self.executor.client.properties());
+            builder.device_properties(self.executor.client.properties_shared());
             let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
             let input: Vec<_> = (0..self.shape.words).map(|_| builder.buffer(ty)).collect();
             let output: Vec<_> = (0..self.shape.words).map(|_| builder.buffer(ty)).collect();

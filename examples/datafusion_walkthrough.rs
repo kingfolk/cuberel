@@ -252,7 +252,7 @@ mod runtime {
         if let Some(out) = out {
             if !cubecl::environment::namespaces()
                 .iter()
-                .any(|n| n.namespace == "records/v1/compilation" && n.entries != 0)
+                .any(|n| n.namespace == "records/v1/compilation" && n.entry_count != 0)
             {
                 snapshot(
                     &Some(out),

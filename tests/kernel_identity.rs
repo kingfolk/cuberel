@@ -282,10 +282,13 @@ struct IllegalIrKernel {
 impl KernelMetadata for IllegalIrKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .info((self.layout.clone(), self.kind))
-            .cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+            .with_info((self.layout.clone(), self.kind))
+            .with_cube_dim(self.settings.cube_dim)
+            .with_address_type(self.settings.address_type)
+            .with_mode(self.settings.execution_mode)
+            .with_debug_info(self.settings.debug_info)
+            .with_float_contraction(self.settings.float_contraction)
+            .with_narrow_bindings(self.settings.narrow_bindings)
     }
     fn address_type(&self) -> ElemType {
         self.settings.address_type.unsigned_type()

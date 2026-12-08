@@ -13,7 +13,7 @@ fn peak_pages(pools: &MemoryPoolsReport) -> u64 {
         .dynamic
         .iter()
         .chain([&pools.persistent, &pools.dedicated])
-        .map(|p| p.pages_peak)
+        .map(|p| p.peak_page_count)
         .sum()
 }
 fn main() -> Result<(), Box<dyn Error>> {
@@ -125,7 +125,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .sum();
     println!(
         "# runtime_in_use={},runtime_reserved={},sum_pool_page_peaks={peaks}",
-        usage.bytes_in_use, usage.bytes_reserved
+        usage.in_use_bytes, usage.reserved_bytes
     );
     eprintln!("memory_report={report:#?}");
     black_box(last);

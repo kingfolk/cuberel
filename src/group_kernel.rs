@@ -12,6 +12,7 @@
 //! lines. Word 0 is the slot's row count (COUNT(*)); see [`GroupLayout`] for
 //! the rest. MIN/MAX words hold the I32 bits with the sign bit flipped, which
 //! makes unsigned atomic min/max order them as signed values.
+use crate::kernel_key::WithSettings;
 use crate::{
     cubecl_abi::LauncherGuard,
     ir_support::{branch, builtin, load, ptr, uint, while_loop},
@@ -166,6 +167,7 @@ impl GroupInitKernel {
                     BufferArg::from_raw_parts(handle.clone(), handle.size_in_used() as usize / 4)
                 },
                 4,
+                1,
             );
         }
         for &(_, len) in planes {
@@ -183,16 +185,14 @@ impl GroupInitKernel {
 impl KernelMetadata for GroupInitKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .info((
+            .with_info((
                 2u32,
                 self.patterns.clone(),
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
             ))
-            .cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+            .with_settings(&self.settings)
     }
     fn address_type(&self) -> ElemType {
         self.settings.address_type.unsigned_type()
@@ -207,7 +207,7 @@ impl CubeKernel for GroupInitKernel {
                 .kernel_name(self.id().entrypoint_name("cuberel_group_init")),
         );
         builder.runtime_properties(self.client.target_properties().clone());
-        builder.device_properties(self.client.properties());
+        builder.device_properties(self.client.properties_shared());
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let buffers: Vec<_> = self.patterns.iter().map(|_| builder.buffer(ty)).collect();
         let lengths: Vec<_> = self
@@ -309,6 +309,7 @@ impl GroupAccumulateKernel {
                     BufferArg::from_raw_parts(handle.clone(), handle.size_in_used() as usize / 4)
                 },
                 4,
+                1,
             );
         }
         launcher.register_scalar(rows);
@@ -325,7 +326,7 @@ impl GroupAccumulateKernel {
 impl KernelMetadata for GroupAccumulateKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .info((
+            .with_info((
                 2u32,
                 "open-addressing-linear-probe-fmix32;slot-major;sum-i64-carry-words-v2",
                 self.layout.clone(),
@@ -335,9 +336,7 @@ impl KernelMetadata for GroupAccumulateKernel {
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
             ))
-            .cube_dim(self.settings.cube_dim)
-            .address_type(self.settings.address_type)
-            .mode(self.settings.execution_mode)
+            .with_settings(&self.settings)
     }
     fn address_type(&self) -> ElemType {
         self.settings.address_type.unsigned_type()
@@ -517,7 +516,7 @@ impl CubeKernel for GroupAccumulateKernel {
                 .kernel_name(self.id().entrypoint_name("cuberel_group_accumulate")),
         );
         builder.runtime_properties(self.client.target_properties().clone());
-        builder.device_properties(self.client.properties());
+        builder.device_properties(self.client.properties_shared());
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let atomic = AtomicType::get(builder.scope.ctx_mut(), ty).into();
         let key_values = builder.buffer(ty);
