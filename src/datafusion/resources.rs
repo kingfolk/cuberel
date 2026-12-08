@@ -270,6 +270,7 @@ impl SharedResources {
         Ok(StreamLease {
             resources: self.clone(),
             scratch,
+            device: 0,
             finished: false,
             failed: false,
         })
@@ -347,10 +348,46 @@ pub(crate) const AGGREGATE_INPUT_ROW_BYTES: u64 = 12;
 pub(crate) struct StreamLease {
     resources: SharedResources,
     scratch: u64,
+    /// Device bytes held for the whole stream (a grouped aggregate's table).
+    device: u64,
     finished: bool,
     failed: bool,
 }
 impl StreamLease {
+    /// Hold `bytes` more device memory until the stream ends.
+    pub(crate) fn device(&mut self, bytes: u64) -> Result<()> {
+        let mut state = self.resources.0.state.lock().unwrap();
+        let required = add(state.snapshot.device_bytes, bytes)?;
+        if let Err(e) = check(
+            "device_bytes",
+            required,
+            self.resources.0.limits.max_device_bytes,
+        ) {
+            state.snapshot.rejected_reservations += 1;
+            return Err(e);
+        }
+        state.snapshot.device_bytes = required;
+        self.device = add(self.device, bytes)?;
+        state.update();
+        Ok(())
+    }
+    /// Reserve `bytes` more host workspace (later converted into output
+    /// ownership by [`output`](Self::output)).
+    pub(crate) fn workspace(&mut self, bytes: u64) -> Result<()> {
+        let mut state = self.resources.0.state.lock().unwrap();
+        if let Err(e) = check(
+            "host_bytes",
+            add(state.host(), bytes)?,
+            self.resources.0.limits.max_host_bytes,
+        ) {
+            state.snapshot.rejected_reservations += 1;
+            return Err(e);
+        }
+        state.scratch += bytes;
+        self.scratch = add(self.scratch, bytes)?;
+        state.update();
+        Ok(())
+    }
     pub(crate) fn finish(&mut self, failed: bool) {
         self.finished = true;
         self.failed = failed;
@@ -363,6 +400,7 @@ impl Drop for StreamLease {
     fn drop(&mut self) {
         let mut state = self.resources.0.state.lock().unwrap();
         state.scratch -= self.scratch;
+        state.snapshot.device_bytes -= self.device;
         state.snapshot.active_streams -= 1;
         if !self.finished {
             state.snapshot.canceled_streams += 1;

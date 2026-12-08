@@ -11,6 +11,7 @@ mod diagnostics;
 mod exec;
 mod fragment;
 mod global;
+mod group;
 mod input_cache;
 mod observation;
 mod resources;
@@ -26,6 +27,7 @@ pub use diagnostics::{
 pub use exec::CubeExec;
 pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
+pub use group::{CubeGroupAggregateExec, GroupAggregateInspection};
 pub use input_cache::{InputCache, InputCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
@@ -209,6 +211,17 @@ impl AdapterOptions {
     pub fn with_row_fragment_placement(mut self, placement: Placement) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).row_fragments = placement;
+        }
+        self
+    }
+    /// Place single-key Int32 GROUP BY regions on the device as one
+    /// [`CubeGroupAggregateExec`], or keep them on CPU (default). Opt-in: on
+    /// Apple M1 it is still 1.2-4x slower than 4-partition DataFusion, because
+    /// it reads back a table sized by the row bound
+    /// (`docs/benchmarks/gpu-group-by-gb2.md`). Rebuild queries to apply it.
+    pub fn with_group_aggregate_placement(mut self, placement: Placement) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).group_aggregates = placement;
         }
         self
     }

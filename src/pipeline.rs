@@ -31,6 +31,9 @@ impl Pipeline {
     pub fn new() -> Self {
         Self::default()
     }
+    pub(crate) fn filter_programs(&self) -> Vec<KernelProgram> {
+        self.filters.clone()
+    }
     pub fn filter(mut self, predicate: KernelProgram) -> Self {
         self.filters.push(predicate);
         self

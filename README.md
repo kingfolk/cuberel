@@ -336,7 +336,11 @@ Arrow export adds Int64 output without extending input types. See the
 hash table for one nullable I32 key and COUNT(*)/COUNT/SUM(I32→I64)/MIN/MAX(I32).
 `accumulate` / `accumulate_selected` update it in place across any number of
 resident batches with device atomics; `materialize` checks errors and the group
-limit, then reads the table back once. See the [GROUP BY contract](docs/gpu-group-by.md),
+limit, then reads the table back once. On GPUs, tables of at most 64 groups
+pre-aggregate each threadgroup's rows in shared memory before touching the
+global table. With the DataFusion adapter, single-key Int32 `GROUP BY` regions
+can run as one `CubeGroupAggregateExec` (opt-in via
+`with_group_aggregate_placement`; see [SQL GROUP BY](docs/sql-group-by.md)). See the [GROUP BY contract](docs/gpu-group-by.md),
 the [compute-operator plan](docs/compute-operators-plan.md) and
 `cargo run --release --all-features --example bench_group_by -- metal`.
 

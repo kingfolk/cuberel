@@ -144,7 +144,38 @@ fn random_rows(rng: &mut Rng, len: usize, distinct: u64) -> Vec<(Option<i32>, Op
         .collect()
 }
 
-fn random_batches(device: Device) {
+/// How a test table accumulates: the size heuristic, always global, or a
+/// forced local table (tiny ones spill most rows to the global path).
+#[derive(Clone, Copy, Debug)]
+enum Plan {
+    Auto,
+    Global,
+    Local(u32, u32),
+}
+const PLANS: [Plan; 4] = [
+    Plan::Auto,
+    Plan::Global,
+    Plan::Local(4, 3),
+    Plan::Local(256, 16),
+];
+
+fn group(
+    e: &Executor,
+    plan: Plan,
+    key: &crate::KernelProgram,
+    aggregates: &[(&str, Aggregate)],
+    max_groups: u32,
+) -> Result<crate::DeviceGroupTable, ExecutionError> {
+    let mut table = e.group_table(key, aggregates, max_groups)?;
+    match plan {
+        Plan::Auto => {}
+        Plan::Global => table.set_local_plan(0, 0),
+        Plan::Local(slots, tiles) => table.set_local_plan(slots, tiles),
+    }
+    Ok(table)
+}
+
+fn random_batches(device: Device, plan: Plan) {
     let e = Executor::new(device.client()).unwrap();
     let schema = schema();
     let key = prepare(&col("k"), &schema).unwrap();
@@ -157,7 +188,7 @@ fn random_batches(device: Device) {
         .collect();
     let all: Vec<_> = batches.iter().flatten().copied().collect();
     let expected = oracle(&all);
-    let mut table = e.group_table(&key, &aggregates(&schema), 400).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 400).unwrap();
     for rows in &batches {
         let columns = Columns::new(rows);
         let batch = e.upload(&columns.batch()).unwrap();
@@ -175,7 +206,7 @@ fn random_batches(device: Device) {
     assert_eq!(table.materialize().unwrap().sorted(), result);
 }
 
-fn selected(device: Device) {
+fn selected(device: Device, plan: Plan) {
     let e = Executor::new(device.client()).unwrap();
     let schema = schema();
     let key = prepare(&col("k"), &schema).unwrap();
@@ -192,7 +223,7 @@ fn selected(device: Device) {
     let columns = Columns::new(&rows);
     let batch = e.upload(&columns.batch()).unwrap();
     let selection = e.select_resident(&predicate, &batch, &parameters).unwrap();
-    let mut table = e.group_table(&key, &aggregates(&schema), 64).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 64).unwrap();
     table
         .accumulate_selected(&batch, &selection, &parameters)
         .unwrap();
@@ -204,7 +235,7 @@ fn selected(device: Device) {
     assert_eq!(result.columns, expected_columns(&expected));
 }
 
-fn one_hot_group(device: Device) {
+fn one_hot_group(device: Device, plan: Plan) {
     // Every row updates the same slot: maximal contention, and SUM carries
     // across the low word many times in both directions.
     let e = Executor::new(device.client()).unwrap();
@@ -217,14 +248,19 @@ fn one_hot_group(device: Device) {
     let expected = oracle(&rows);
     let columns = Columns::new(&rows);
     let batch = e.upload(&columns.batch()).unwrap();
-    let mut table = e.group_table(&key, &aggregates(&schema), 1).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 1).unwrap();
+    if matches!(plan, Plan::Auto) {
+        // One group fits the smallest local table on a GPU.
+        let local = if e.client.name() == "cpu" { 0 } else { 64 };
+        assert_eq!(table.stats().local_slots, local);
+    }
     table.accumulate(&batch, &parameters).unwrap();
     let result = table.materialize().unwrap().sorted();
     assert_eq!(result.keys, [Some(7)]);
     assert_eq!(result.columns, expected_columns(&expected));
 }
 
-fn many_groups(device: Device) {
+fn many_groups(device: Device, plan: Plan) {
     let e = Executor::new(device.client()).unwrap();
     let schema = Schema::from_fields(
         &[
@@ -254,19 +290,20 @@ fn many_groups(device: Device) {
         .collect();
     let expected = oracle(&rows);
     let batch = e.upload(&host).unwrap();
-    let mut table = e
-        .group_table(
-            &key,
-            &[
-                ("n", Aggregate::CountStar),
-                ("valid", Aggregate::Count(x.clone())),
-                ("sum", Aggregate::Sum(x.clone())),
-                ("min", Aggregate::Min(x.clone())),
-                ("max", Aggregate::Max(x)),
-            ],
-            n as u32,
-        )
-        .unwrap();
+    let mut table = group(
+        &e,
+        plan,
+        &key,
+        &[
+            ("n", Aggregate::CountStar),
+            ("valid", Aggregate::Count(x.clone())),
+            ("sum", Aggregate::Sum(x.clone())),
+            ("min", Aggregate::Min(x.clone())),
+            ("max", Aggregate::Max(x)),
+        ],
+        n as u32,
+    )
+    .unwrap();
     // Non-nullable arguments share the rows plane: only SUM and MIN/MAX own planes.
     assert_eq!(table.stats().capacity, (2 * n as u32).next_power_of_two());
     table.accumulate(&batch, &Parameters::new()).unwrap();
@@ -279,7 +316,7 @@ fn many_groups(device: Device) {
     assert_eq!(result.columns, expected_columns(&expected));
 }
 
-fn limits_and_errors(device: Device) {
+fn limits_and_errors(device: Device, plan: Plan) {
     let e = Executor::new(device.client()).unwrap();
     let schema = schema();
     let key = prepare(&col("k"), &schema).unwrap();
@@ -288,7 +325,7 @@ fn limits_and_errors(device: Device) {
     let rows: Vec<_> = (0..10).map(|i| (Some(i), Some(i))).collect();
     let columns = Columns::new(&rows);
     let batch = e.upload(&columns.batch()).unwrap();
-    let mut table = e.group_table(&key, &aggregates(&schema), 4).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 4).unwrap();
     table.accumulate(&batch, &parameters).unwrap();
     assert!(matches!(
         table.materialize(),
@@ -302,13 +339,13 @@ fn limits_and_errors(device: Device) {
     let rows = [(Some(1), None), (Some(-1), Some(3)), (None, Some(4))];
     let columns = Columns::new(&rows);
     let batch = e.upload(&columns.batch()).unwrap();
-    let mut table = e.group_table(&key, &aggregates(&schema), 2).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 2).unwrap();
     table.accumulate(&batch, &parameters).unwrap();
     assert!(matches!(
         table.materialize(),
         Err(ExecutionError::GroupLimitExceeded { max_groups: 2 })
     ));
-    let mut table = e.group_table(&key, &aggregates(&schema), 3).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 3).unwrap();
     table.accumulate(&batch, &parameters).unwrap();
     let result = table.materialize().unwrap().sorted();
     assert_eq!(result.keys, [Some(-1), Some(1), None]);
@@ -323,9 +360,7 @@ fn limits_and_errors(device: Device) {
     ];
     let columns = Columns::new(&rows);
     let batch = e.upload(&columns.batch()).unwrap();
-    let mut table = e
-        .group_table(&key, &[("s", Aggregate::Sum(doubled))], 1)
-        .unwrap();
+    let mut table = group(&e, plan, &key, &[("s", Aggregate::Sum(doubled))], 1).unwrap();
     table.accumulate(&batch, &parameters).unwrap();
     assert!(matches!(
         table.complete(),
@@ -352,7 +387,7 @@ fn limits_and_errors(device: Device) {
         ),
     ] {
         assert!(matches!(
-            e.group_table(key, &aggregates, max_groups),
+            group(&e, plan, key, &aggregates, max_groups),
             Err(ExecutionError::InvalidAggregation { .. })
         ));
     }
@@ -365,7 +400,12 @@ macro_rules! backends {
                 #[cfg(feature = "cpu")]
                 #[test]
                 fn $name() {
-                    super::$name(cubecl::Device::cpu().unwrap());
+                    // The CPU backend's shared atomics are very slow: the
+                    // forced local plans run in `cpu_local_paths` on small
+                    // inputs only.
+                    for plan in [super::Plan::Auto, super::Plan::Global] {
+                        super::$name(cubecl::Device::cpu().unwrap(), plan);
+                    }
                 }
             )*
         }
@@ -374,7 +414,9 @@ macro_rules! backends {
                 #[cfg(all(feature = "metal", target_vendor = "apple"))]
                 #[test]
                 fn $name() {
-                    super::$name(cubecl::Device::metal(Default::default()).unwrap());
+                    for plan in super::PLANS {
+                        super::$name(cubecl::Device::metal(Default::default()).unwrap(), plan);
+                    }
                 }
             )*
         }
@@ -387,3 +429,13 @@ backends!(
     many_groups,
     limits_and_errors
 );
+
+/// The local path, including spills to the global table, on the CPU backend.
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_local_paths() {
+    for plan in [Plan::Local(4, 3), Plan::Local(256, 16)] {
+        random_batches(Device::cpu().unwrap(), plan);
+        limits_and_errors(Device::cpu().unwrap(), plan);
+    }
+}

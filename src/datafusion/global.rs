@@ -63,7 +63,7 @@ pub fn inspect_global_aggregate(
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Count,
     Min,
     Max,
@@ -106,9 +106,25 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
     Err(reject("unknown_aggregate_bound", plan.name()))
 }
 
-fn validate_shape(agg: &AggregateExec) -> Placement<()> {
-    if !agg.group_expr().is_true_no_grouping()
-        || agg.limit_options().is_some()
+fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
+    let group = agg.group_expr();
+    let grouping = if grouped {
+        // One plain key: no grouping sets, CUBE or ROLLUP.
+        group.expr().len() == 1 && group.null_expr().is_empty() && group.groups().len() == 1
+    } else {
+        group.is_true_no_grouping()
+    };
+    if !grouping {
+        return Err(reject(
+            "unsupported_aggregate",
+            if grouped {
+                "GROUP BY needs exactly one plain key"
+            } else {
+                "global only"
+            },
+        ));
+    }
+    if agg.limit_options().is_some()
         || agg.aggr_expr().is_empty()
         || agg.aggr_expr().len() > 32
         || agg.filter_expr().iter().any(Option::is_some)
@@ -118,7 +134,7 @@ fn validate_shape(agg: &AggregateExec) -> Placement<()> {
     {
         return Err(reject(
             "unsupported_aggregate",
-            "global only; no DISTINCT/FILTER/ORDER BY/limit/modifiers",
+            "no DISTINCT/FILTER/ORDER BY/limit/modifiers",
         ));
     }
     Ok(())
@@ -132,45 +148,69 @@ pub(crate) struct GlobalPlan {
     properties: Arc<PlanProperties>,
     pub(crate) inspection: GlobalAggregateInspection,
     pipeline: Pipeline,
-    parameters: Parameters,
-    kinds: Vec<Kind>,
-    columns: Vec<usize>,
-    input_schema: SchemaRef,
-    input_program: KernelProgram,
-    roots: Vec<Arc<dyn PhysicalExpr>>,
+    pub(crate) parameters: Parameters,
+    pub(crate) kinds: Vec<Kind>,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) input_schema: SchemaRef,
+    pub(crate) input_program: KernelProgram,
+    /// GROUP BY key program (grouped plans only).
+    pub(crate) key: Option<KernelProgram>,
+    /// Filter programs in application order.
+    pub(crate) filter_programs: Vec<KernelProgram>,
+    /// Named aggregates in SQL output order.
+    pub(crate) specs: Vec<(String, Aggregate)>,
+    pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
     /// Belongs to `pipeline`; shared by every batch and execution of this plan.
     cache: PipelineCache,
 }
 impl GlobalPlan {
     pub(crate) fn compile(root: Arc<dyn ExecutionPlan>) -> Placement<Self> {
+        Self::compile_with(root, false)
+    }
+    /// `grouped` accepts exactly one GROUP BY key instead of none; its SQL
+    /// output field comes first.
+    pub(crate) fn compile_with(root: Arc<dyn ExecutionPlan>, grouped: bool) -> Placement<Self> {
         let agg = root
             .downcast_ref::<AggregateExec>()
             .ok_or_else(|| reject("unsupported_aggregate", "not AggregateExec"))?;
-        validate_shape(agg)?;
+        validate_shape(agg, grouped)?;
         let mut nodes = vec![root.clone()];
         let mut raw = agg.input().clone();
         // A Final's inputs are accumulator states. Remove the ENTIRE proven
         // Final -> [Coalesce] -> Partial region before consuming original rows.
         let original = match agg.mode() {
             AggregateMode::Single if raw.output_partitioning().partition_count() == 1 => agg,
-            AggregateMode::Final => {
-                if raw.output_partitioning().partition_count() != 1 {
+            // Grouped plans coalesce every raw partition themselves.
+            AggregateMode::SinglePartitioned if grouped => agg,
+            AggregateMode::Final | AggregateMode::FinalPartitioned
+                if grouped || *agg.mode() == AggregateMode::Final =>
+            {
+                if !grouped && raw.output_partitioning().partition_count() != 1 {
                     return Err(reject(
                         "partition_contract",
                         "Final must receive one state partition",
                     ));
                 }
-                if let Some(exchange) = raw.downcast_ref::<CoalescePartitionsExec>() {
-                    if exchange.fetch().is_some() {
-                        return Err(reject("partition_contract", "fetch on final merge"));
+                // Grouped Final(Partitioned) states arrive through a hash
+                // repartition; the global Final through one coalesce.
+                while nodes.len() < 8 {
+                    if let Some(exchange) = raw.downcast_ref::<CoalescePartitionsExec>() {
+                        if exchange.fetch().is_some() {
+                            return Err(reject("partition_contract", "fetch on final merge"));
+                        }
+                        nodes.push(raw.clone());
+                        raw = exchange.input().clone();
+                    } else if grouped && raw.is::<RepartitionExec>() {
+                        nodes.push(raw.clone());
+                        raw = raw.children()[0].clone();
+                    } else {
+                        break;
                     }
-                    nodes.push(raw.clone());
-                    raw = exchange.input().clone();
                 }
                 let partial = raw
                     .downcast_ref::<AggregateExec>()
                     .ok_or_else(|| reject("partition_contract", "Final needs matching Partial"))?;
-                validate_shape(partial)?;
+                validate_shape(partial, grouped)?;
                 if *partial.mode() != AggregateMode::Partial
                     || agg.aggr_expr() != partial.aggr_expr()
                     || agg.input_schema() != partial.input_schema()
@@ -260,6 +300,38 @@ impl GlobalPlan {
         for (i, p) in predicates.iter().enumerate() {
             pipeline = pipeline.filter(translate(p, format!("f{i}"))?);
         }
+        // The grouped key: one I32 expression over the raw rows, SQL field 0.
+        let key = if grouped {
+            let (expr, _) = &original.group_expr().expr()[0];
+            let field = root.schema().field(0).clone();
+            if field.data_type() != &ArrowType::Int32
+                || field
+                    .metadata()
+                    .keys()
+                    .any(|k| k.starts_with("ARROW:extension:"))
+            {
+                return Err(reject("unsupported_type", "GROUP BY key must be Int32"));
+            }
+            let expr = remap(expr, &positions, &argument_schema, &source)?;
+            if expr
+                .data_type(&source)
+                .map_err(|e| reject("binding", e.to_string()))?
+                != ArrowType::Int32
+            {
+                return Err(reject("unsupported_type", "GROUP BY key must be Int32"));
+            }
+            let program = translate(&expr, "k".into())?;
+            roots.push(expr);
+            Some(program)
+        } else {
+            None
+        };
+        let offset = usize::from(grouped);
+        if root.schema().fields().len() != offset + original.aggr_expr().len() {
+            return Err(reject("semantic_mismatch", "aggregate output width"));
+        }
+        let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
+        let mut specs = Vec::new();
         let mut kinds = Vec::new();
         for (i, a) in original.aggr_expr().iter().enumerate() {
             let udf = a.fun().inner();
@@ -287,7 +359,7 @@ impl GlobalPlan {
                 return Err(reject("unsupported_aggregate", "one argument required"));
             }
             check_expression_limits(&args[0])?;
-            let field = root.schema().field(i).clone();
+            let field = root.schema().field(i + offset).clone();
             let expected = match kind {
                 Kind::Count | Kind::Sum => ArrowType::Int64,
                 _ => ArrowType::Int32,
@@ -360,6 +432,7 @@ impl GlobalPlan {
                 }
             };
             kinds.push(kind);
+            specs.push((format!("a{i}"), spec.clone()));
             pipeline = pipeline.aggregate(format!("a{i}"), spec);
         }
         let columns: Vec<_> = columns.into_iter().collect();
@@ -428,6 +501,9 @@ impl GlobalPlan {
             columns,
             input_schema: Arc::new(ArrowSchema::new(fields)),
             input_program,
+            key,
+            filter_programs,
+            specs,
             roots,
             cache: PipelineCache::default(),
         })
@@ -528,7 +604,11 @@ impl GlobalPlan {
     }
 }
 
-fn merge(kinds: &[Kind], states: &mut [AggregateValue], batch: Vec<AggregateValue>) -> Result<()> {
+pub(crate) fn merge(
+    kinds: &[Kind],
+    states: &mut [AggregateValue],
+    batch: Vec<AggregateValue>,
+) -> Result<()> {
     if states.len() != batch.len() {
         return Err(execution("aggregate state width"));
     }

@@ -1,0 +1,600 @@
+//! Bounded single-key SQL GROUP BY (GB2): raw rows accumulate into one device
+//! hash table per stream; the host only merges spilled tables. See
+//! `docs/sql-group-by.md`.
+use super::{
+    Unsupported,
+    exec::{CancelOnDrop, Engine, execution},
+    fragment::reject,
+    global::{GlobalPlan, Kind, merge},
+};
+use crate::{
+    AggregateValue, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
+    group::MAX_GROUP_INPUT_ROWS,
+};
+use ::datafusion::{
+    common::{Result, tree_node::TreeNodeRecursion},
+    execution::TaskContext,
+    physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr},
+    physical_plan::{
+        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
+        PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        execution_plan::{Boundedness, EmissionType},
+        metrics::{ExecutionPlanMetricsSet, MetricsSet},
+        stream::RecordBatchStreamAdapter,
+    },
+};
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions};
+use futures::TryStreamExt;
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+
+type Placement<T> = std::result::Result<T, Unsupported>;
+
+/// Smallest group capacity worth placing; smaller budgets stay on CPU.
+const MIN_GROUPS: u32 = 1024;
+/// Input rows gathered on the host into one device request. DataFusion
+/// sources often yield 8K-row batches; one request (upload, kernels, one
+/// completion wait) per 256K rows amortizes the per-request round trip.
+const REQUEST_ROWS: usize = 1 << 18;
+
+/// Device bytes a table for `max_groups` groups and these aggregates can
+/// occupy, from an upper bound on its words per slot: the row count, one
+/// valid count per aggregate, and its state words.
+fn table_bytes(max_groups: u32, kinds: &[Kind]) -> u64 {
+    let stride: u64 = 1 + kinds
+        .iter()
+        .map(|k| match k {
+            Kind::Count => 1,
+            Kind::Sum => 3,
+            Kind::Min | Kind::Max => 2,
+        })
+        .sum::<u64>();
+    let capacity = (u64::from(max_groups) * 2).next_power_of_two();
+    (capacity + (capacity + 2) * stride + 4) * 4
+}
+
+/// Planning-only evidence for a grouped region.
+#[derive(Clone, Debug)]
+pub struct GroupAggregateInspection {
+    pub input_upper_bound: u64,
+    pub aggregates: usize,
+    pub filters: usize,
+    /// Distinct groups one device table holds before spilling to the host.
+    pub max_groups: u32,
+    /// Device bytes reserved for the table for the whole stream.
+    pub table_bytes: u64,
+}
+
+/// The largest table (at most the proven row bound and [`MAX_GROUPS`]) whose
+/// conservative size fits half the shared device limit and the executor
+/// budget's device bytes and output rows.
+fn capacity(plan: &GlobalPlan, (device_limit, output_rows): (u64, u64)) -> Placement<(u32, u64)> {
+    let mut groups = plan
+        .inspection
+        .input_upper_bound
+        .clamp(1, u64::from(MAX_GROUPS))
+        .min(output_rows) as u32;
+    while groups >= MIN_GROUPS.min(plan.inspection.input_upper_bound.max(1) as u32) {
+        let bytes = table_bytes(groups, &plan.kinds);
+        if bytes <= device_limit {
+            return Ok((groups, bytes));
+        }
+        groups /= 2;
+    }
+    Err(reject(
+        "resource_budget",
+        "group table does not fit the device limits",
+    ))
+}
+
+/// Per-stream device table and host spill, owned by the worker requests.
+struct State {
+    table: Option<DeviceGroupTable>,
+    /// Rows accumulated since the table was last emptied; bounds its groups.
+    since_reset: u64,
+    spilled: HashMap<Option<i32>, Vec<AggregateValue>>,
+    spills: u64,
+}
+impl State {
+    /// Fold a materialized table into the host map.
+    fn spill(&mut self, kinds: &[Kind]) -> Result<()> {
+        let table = self.table.as_mut().expect("table");
+        let groups = table.materialize().map_err(execution)?;
+        for (row, key) in groups.keys.iter().enumerate() {
+            let values: Vec<AggregateValue> = groups
+                .columns
+                .iter()
+                .map(|(_, column)| column[row].clone())
+                .collect();
+            match self.spilled.get_mut(key) {
+                Some(states) => merge(kinds, states, values)?,
+                None => {
+                    self.spilled.insert(*key, values);
+                }
+            }
+        }
+        table.reset().map_err(execution)?;
+        self.since_reset = 0;
+        self.spills += 1;
+        Ok(())
+    }
+}
+
+/// One I32 GROUP BY key and COUNT/SUM/MIN/MAX over raw rows on the device.
+/// Emits every group at EOF, in unspecified order, as one partition.
+#[derive(Debug)]
+pub struct CubeGroupAggregateExec {
+    pub(crate) plan: Arc<GlobalPlan>,
+    pub(crate) id: String,
+    max_groups: u32,
+    table_bytes: u64,
+    properties: Arc<PlanProperties>,
+    engine: Arc<Engine>,
+    metrics: ExecutionPlanMetricsSet,
+    observations: super::observation::ObservationCache,
+}
+impl CubeGroupAggregateExec {
+    /// Original DataFusion region, including its input subtree.
+    pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.plan.nodes[0].clone()
+    }
+    pub fn inspection(&self) -> GroupAggregateInspection {
+        GroupAggregateInspection {
+            input_upper_bound: self.plan.inspection.input_upper_bound,
+            aggregates: self.plan.kinds.len(),
+            filters: self.plan.inspection.filters,
+            max_groups: self.max_groups,
+            table_bytes: self.table_bytes,
+        }
+    }
+    fn limits(engine: &Engine) -> (u64, u64) {
+        let budget = engine.executor.budget();
+        (
+            budget
+                .max_device_bytes
+                .min(engine.resources.limits().max_device_bytes / 2),
+            budget.max_output_rows,
+        )
+    }
+    pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
+        let plan = GlobalPlan::compile_with(root, true)?;
+        let (max_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
+        let schema = plan.nodes[0].schema();
+        let properties = Arc::new(PlanProperties::new(
+            EquivalenceProperties::new(schema),
+            Partitioning::UnknownPartitioning(1),
+            EmissionType::Final,
+            Boundedness::Bounded,
+        ));
+        Ok(Self {
+            plan: Arc::new(plan),
+            id: "root".into(),
+            max_groups,
+            table_bytes,
+            properties,
+            engine,
+            metrics: ExecutionPlanMetricsSet::new(),
+            observations: Default::default(),
+        })
+    }
+
+    /// Upload one slice (at most `max_groups - 2` rows), apply the filters,
+    /// and accumulate it, spilling first when the table could overflow.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        plan: &GlobalPlan,
+        max_groups: u32,
+        state: &Mutex<State>,
+        executor: &Executor,
+        batch: &RecordBatch,
+        lease: &mut super::resources::RequestLease,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
+        let mut state = state
+            .lock()
+            .map_err(|_| execution("group state poisoned"))?;
+        let rows = batch.num_rows() as u64;
+        if state.table.is_none() {
+            let aggregates: Vec<_> = plan
+                .specs
+                .iter()
+                .map(|(name, spec)| (name.as_str(), spec.clone()))
+                .collect();
+            let key = plan.key.as_ref().expect("grouped plan");
+            state.table = Some(
+                executor
+                    .group_table(key, &aggregates, max_groups)
+                    .map_err(execution)?,
+            );
+        }
+        // Groups after this slice <= groups now + rows. Rows since the reset
+        // bound the groups now without a readback; otherwise read the claim.
+        let input_rows = state.table.as_ref().expect("table").stats().input_rows;
+        if state.since_reset + rows > u64::from(max_groups)
+            || input_rows + rows > MAX_GROUP_INPUT_ROWS
+        {
+            let held = state
+                .table
+                .as_mut()
+                .expect("table")
+                .groups_upper_bound()
+                .map_err(execution)?;
+            if held + rows > u64::from(max_groups) || input_rows + rows > MAX_GROUP_INPUT_ROWS {
+                state.spill(&plan.kinds)?;
+                observation.add("group_spills", 1);
+            }
+        }
+        let _prepare = observation.prepare.timer();
+        let input = RecordBatch::try_new_with_options(
+            plan.input_schema.clone(),
+            plan.columns
+                .iter()
+                .map(|&i| batch.column(i).clone())
+                .collect(),
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)?;
+        let arrow = ArrowBatch::try_new_with_mode(
+            &plan.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .map_err(execution)?;
+        let host = arrow.as_batch().map_err(execution)?;
+        // Conservative: every input column and evaluated program as two
+        // 4-byte planes per row (values and validity).
+        let programs = plan.filter_programs.len() + plan.specs.len() + 1;
+        let device = rows * 8 * (plan.columns.len() + programs) as u64 + 4096;
+        lease.device(device)?;
+        drop(_prepare);
+        let _submit = observation.upload_submit.timer();
+        let resident = executor.upload(&host).map_err(execution)?;
+        let mut selection: Option<crate::DeviceSelection> = None;
+        for filter in &plan.filter_programs {
+            let next = match &selection {
+                None => executor.select_resident(filter, &resident, &plan.parameters),
+                Some(selected) => {
+                    executor.filter_selected(filter, &resident, selected, &plan.parameters)
+                }
+            }
+            .map_err(execution)?;
+            selection = Some(next);
+        }
+        let table = state.table.as_mut().expect("table");
+        match &selection {
+            Some(selected) => table.accumulate_selected(&resident, selected, &plan.parameters),
+            None => table.accumulate(&resident, &plan.parameters),
+        }
+        .map_err(execution)?;
+        drop(_submit);
+        let _complete = observation.complete_export.timer();
+        // Per-slice completion keeps checked-error order and releases the
+        // slice's planes before its lease ends.
+        table.complete().map_err(execution)?;
+        state.since_reset += rows;
+        Ok(())
+    }
+
+    /// Materialize the table and merge any spills into one host map.
+    fn finish(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
+        let mut state = state
+            .lock()
+            .map_err(|_| execution("group state poisoned"))?;
+        let spills = state.spills;
+        let Some(table) = state.table.as_mut() else {
+            return Ok(GroupRows::default());
+        };
+        if spills == 0 {
+            let groups = table.materialize().map_err(execution)?;
+            let mut values = vec![Vec::with_capacity(groups.keys.len()); plan.kinds.len()];
+            for (column, (_, out)) in values.iter_mut().zip(groups.columns) {
+                *column = out;
+            }
+            return Ok(GroupRows {
+                keys: groups.keys,
+                values,
+                spills: 0,
+            });
+        }
+        state.spill(&plan.kinds)?;
+        let spills = state.spills - 1;
+        let mut rows = GroupRows {
+            spills,
+            values: vec![Vec::with_capacity(state.spilled.len()); plan.kinds.len()],
+            ..GroupRows::default()
+        };
+        for (key, states) in state.spilled.drain() {
+            rows.keys.push(key);
+            for (column, value) in rows.values.iter_mut().zip(states) {
+                column.push(value);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
+        let mut arrays: Vec<ArrayRef> =
+            vec![Arc::new(Int32Array::from(rows.keys[start..end].to_vec()))];
+        for (kind, column) in self.plan.kinds.iter().zip(&rows.values) {
+            let column = &column[start..end];
+            let state = || execution("aggregate state type");
+            arrays.push(match kind {
+                Kind::Count => Arc::new(Int64Array::from(
+                    column
+                        .iter()
+                        .map(|v| match v {
+                            AggregateValue::Count(n) => i64::try_from(*n).map_err(execution),
+                            _ => Err(state()),
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )),
+                Kind::Sum => Arc::new(Int64Array::from(
+                    column
+                        .iter()
+                        .map(|v| match v {
+                            AggregateValue::I64(n) => Ok(*n),
+                            _ => Err(state()),
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )),
+                Kind::Min | Kind::Max => Arc::new(Int32Array::from(
+                    column
+                        .iter()
+                        .map(|v| match v {
+                            AggregateValue::I32(n) => Ok(*n),
+                            _ => Err(state()),
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )),
+            });
+        }
+        RecordBatch::try_new(self.plan.nodes[0].schema(), arrays).map_err(execution)
+    }
+}
+
+/// Completed groups, column-major, in unspecified order.
+#[derive(Default)]
+struct GroupRows {
+    keys: Vec<Option<i32>>,
+    values: Vec<Vec<AggregateValue>>,
+    spills: u64,
+}
+
+impl DisplayAs for CubeGroupAggregateExec {
+    fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, table_bytes={}, local_preaggregation={}, merge=device_table+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
+            self.plan.kinds.len(),
+            self.plan.inspection.filters,
+            self.plan.inspection.input_upper_bound,
+            self.max_groups,
+            self.table_bytes,
+            self.engine.executor.client.name() != "cpu" && self.max_groups <= 64,
+            self.id,
+            self.engine.executor.client.name(),
+        )
+    }
+}
+
+impl ExecutionPlan for CubeGroupAggregateExec {
+    fn name(&self) -> &'static str {
+        "CubeGroupAggregateExec"
+    }
+    fn properties(&self) -> &Arc<PlanProperties> {
+        &self.properties
+    }
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.plan.input]
+    }
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        for root in &self.plan.roots {
+            if f(root)? == TreeNodeRecursion::Stop {
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    }
+    fn required_input_distribution(&self) -> Vec<Distribution> {
+        vec![Distribution::SinglePartition]
+    }
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.replace_children(
+            children,
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        )
+    }
+    fn replace_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+        _options: ReplaceChildrenOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        if children.len() != 1 || children[0].schema() != self.plan.input.schema() {
+            return Err(execution("group aggregate replacement child schema/arity"));
+        }
+        let mut root = children[0].clone();
+        for node in self.plan.nodes.iter().rev() {
+            root = node.clone().replace_children(
+                vec![root],
+                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+            )?;
+        }
+        let mut rebuilt = Self::try_new(root, self.engine.clone()).map_err(execution)?;
+        rebuilt.id = self.id.clone();
+        Ok(Arc::new(rebuilt))
+    }
+    fn metrics(&self) -> Option<MetricsSet> {
+        Some(self.metrics.clone_inner())
+    }
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        if partition != 0 {
+            return Err(execution("grouped aggregate requires partition 0"));
+        }
+        let batch_size = context.session_config().batch_size().max(1);
+        let mut input = self.plan.input.execute(0, context)?;
+        let exec = Arc::new(Self {
+            plan: self.plan.clone(),
+            id: self.id.clone(),
+            max_groups: self.max_groups,
+            table_bytes: self.table_bytes,
+            properties: self.properties.clone(),
+            engine: self.engine.clone(),
+            metrics: self.metrics.clone(),
+            observations: Default::default(),
+        });
+        let engine = self.engine.clone();
+        let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+        let observation = super::observation::Observation::cached(
+            &self.observations,
+            &self.metrics,
+            0,
+            self.engine.profiling_mode,
+            self.engine.stage_graph_limit,
+            &self.id,
+        );
+        let stream_observation = observation.clone();
+        let fragment_id = self.id.clone();
+        let stream = futures::stream::once(async move {
+            let context = |e| {
+                ::datafusion::common::DataFusionError::Context(
+                    format!("Cuberel fragment={fragment_id} partition=0"),
+                    Box::new(e),
+                )
+            };
+            let mut lease = engine
+                .resources
+                .stream(exec.plan.kinds.len() + 1)
+                .map_err(context)?;
+            let result = async {
+                lease.device(exec.table_bytes)?;
+                let state = Arc::new(Mutex::new(State {
+                    table: None,
+                    since_reset: 0,
+                    spilled: HashMap::new(),
+                    spills: 0,
+                }));
+                // Slices keep every request within one table's group capacity.
+                let slice = (exec.max_groups as usize)
+                    .saturating_sub(2)
+                    .clamp(1, REQUEST_ROWS);
+                let mut seen = 0_u64;
+                let mut pending: Vec<RecordBatch> = Vec::new();
+                let mut pending_rows = 0;
+                loop {
+                    let next = input.try_next().await?;
+                    if let Some(batch) = &next {
+                        stream_observation.input(batch.num_rows());
+                        seen = seen
+                            .checked_add(batch.num_rows() as u64)
+                            .ok_or_else(|| execution("input count overflow"))?;
+                        if seen > exec.plan.inspection.input_upper_bound {
+                            return Err(execution("input violated proven aggregate row bound"));
+                        }
+                        if batch.num_rows() != 0 {
+                            pending_rows += batch.num_rows();
+                            pending.push(batch.clone());
+                        }
+                    }
+                    if pending_rows < slice && next.is_some() {
+                        continue;
+                    }
+                    let batch = match pending.len() {
+                        0 => RecordBatch::new_empty(exec.plan.input.schema()),
+                        1 => pending.pop().expect("one batch"),
+                        _ => ::datafusion::arrow::compute::concat_batches(
+                            &exec.plan.input.schema(),
+                            &pending,
+                        )
+                        .map_err(execution)?,
+                    };
+                    pending.clear();
+                    pending_rows = 0;
+                    let mut start = 0;
+                    while start < batch.num_rows() {
+                        let len = slice.min(batch.num_rows() - start);
+                        let part = batch.slice(start, len);
+                        start += len;
+                        let scratch = super::resources::aggregate_workspace(
+                            len,
+                            exec.plan.columns.len(),
+                            exec.plan.kinds.len() + 1,
+                        )?;
+                        let worker = exec.clone();
+                        let worker_state = state.clone();
+                        let worker_observation = stream_observation.clone();
+                        engine
+                            .run_observed(
+                                part,
+                                scratch,
+                                cancellation.0.clone(),
+                                Some(stream_observation.clone()),
+                                move |executor, batch, lease| {
+                                    Self::run(
+                                        &worker.plan,
+                                        worker.max_groups,
+                                        &worker_state,
+                                        executor,
+                                        batch,
+                                        lease,
+                                        &worker_observation,
+                                    )
+                                },
+                            )
+                            .await?;
+                    }
+                    if next.is_none() {
+                        break;
+                    }
+                }
+                let worker = exec.clone();
+                let worker_state = state.clone();
+                let empty = RecordBatch::new_empty(exec.plan.input.schema());
+                let rows = engine
+                    .run_observed(
+                        empty,
+                        0,
+                        cancellation.0.clone(),
+                        Some(stream_observation.clone()),
+                        move |_, _, _| Self::finish(&worker.plan, &worker_state),
+                    )
+                    .await?;
+                stream_observation.add("group_spills", rows.spills);
+                stream_observation.add("output_groups", rows.keys.len() as u64);
+                let mut batches = Vec::new();
+                let mut start = 0;
+                while start < rows.keys.len() {
+                    let end = (start + batch_size).min(rows.keys.len());
+                    let batch = exec.output(&rows, start, end)?;
+                    lease.workspace(batch.get_array_memory_size() as u64)?;
+                    batches.push(lease.output(batch)?);
+                    start = end;
+                }
+                Ok(batches)
+            }
+            .await;
+            lease.finish(result.is_err());
+            result
+        });
+        let stream = futures::TryStreamExt::map_ok(stream, |batches| {
+            futures::stream::iter(batches.into_iter().map(Ok))
+        })
+        .try_flatten();
+        Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(
+            self.schema(),
+            stream,
+        ))))
+    }
+}

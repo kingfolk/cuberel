@@ -1,4 +1,5 @@
-//! GB1 micro benchmark: device hash GROUP BY against CPU hash aggregation.
+//! GROUP BY benchmark: device hash GROUP BY (executor API and SQL) against
+//! CPU hash aggregation.
 //!
 //! `cargo run --release --locked --all-features --example bench_group_by -- metal [rows] [batch] [warm]`
 //!
@@ -12,6 +13,8 @@
 //!   host slices (a lower bound for any CPU engine's per-row work).
 //! - `datafusion_p1` / `datafusion_p4`: the SQL above on DataFusion 55 with 1
 //!   and 4 target partitions, MemTable input, including planning.
+//! - `sql_device_p1` / `sql_device_p4`: the same SQL with the Cuberel adapter
+//!   (throughput preset), which places it as one `CubeGroupAggregateExec`.
 //!
 //! Every sample's result is checked against the host hash result. Reported
 //! values are the median and min/max over `warm` samples after one warm-up.
@@ -27,6 +30,8 @@ use datafusion::{
         record_batch::RecordBatch,
     },
     datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    physical_plan::{collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use std::{collections::BTreeMap, env, error::Error, sync::Arc, time::Instant};
@@ -144,9 +149,20 @@ fn arrow_batches(data: &Data, batch: usize) -> Vec<RecordBatch> {
 async fn datafusion_groups(
     batches: &[RecordBatch],
     partitions: usize,
+    adapter: Option<&Executor>,
 ) -> Result<Groups, Box<dyn Error>> {
-    let ctx =
-        SessionContext::new_with_config(SessionConfig::new().with_target_partitions(partitions));
+    let config = SessionConfig::new().with_target_partitions(partitions);
+    let ctx = match adapter {
+        Some(executor) => SessionContext::new_with_state(
+            cuberel::datafusion::register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                cuberel::datafusion::AdapterOptions::throughput(executor.clone())
+                    .with_group_aggregate_placement(cuberel::datafusion::Placement::Device),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
     let mut parts = vec![Vec::new(); partitions];
     for (i, b) in batches.iter().enumerate() {
         parts[i % partitions].push(b.clone());
@@ -155,11 +171,27 @@ async fn datafusion_groups(
         "t",
         Arc::new(MemTable::try_new(batches[0].schema(), parts)?),
     )?;
-    let out = ctx
+    let plan = ctx
         .sql("SELECT k, count(*), count(x), sum(x), min(x), max(x) FROM t GROUP BY k")
         .await?
-        .collect()
+        .create_physical_plan()
         .await?;
+    let shown = displayable(plan.as_ref()).indent(true).to_string();
+    assert_eq!(
+        adapter.is_some(),
+        shown.contains("CubeGroupAggregateExec"),
+        "{shown}"
+    );
+    let out = collect(plan.clone(), ctx.task_ctx()).await?;
+    if adapter.is_some() && env::var("GB_EXPLAIN").is_ok() {
+        eprintln!(
+            "{}",
+            datafusion::physical_plan::display::DisplayableExecutionPlan::with_metrics(
+                plan.as_ref()
+            )
+            .indent(true)
+        );
+    }
     let mut groups = Groups::new();
     for b in out {
         let k = b.column(0).as_any().downcast_ref::<Int32Array>().unwrap();
@@ -232,7 +264,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let parameters = Parameters::new();
     println!("rows={rows} batch={batch_rows} warm={warm}");
     println!("cardinality,variant,groups,p50_ms,min_ms,max_ms");
-    for cardinality in [16_u64, 1024, 65_536, 1_000_000] {
+    // Tuning knobs: `GB_CARDS=16,256` picks cardinalities, `GB_LOCAL=slots,tiles`
+    // (or `0`) forces the local pre-aggregation plan, `GB_DEVICE_ONLY=1` skips
+    // the CPU variants.
+    let cards: Vec<u64> = env::var("GB_CARDS").map_or_else(
+        |_| vec![1, 16, 32, 1024, 65_536, 1_000_000],
+        |v| v.split(',').map(|c| c.parse().expect("GB_CARDS")).collect(),
+    );
+    let local: Option<(u32, u32)> = env::var("GB_LOCAL").ok().map(|v| {
+        let mut it = v.split(',').map(|n| n.parse().expect("GB_LOCAL"));
+        (it.next().unwrap(), it.next().unwrap_or(16))
+    });
+    let device_only = env::var("GB_DEVICE_ONLY").is_ok();
+    let new_table = |max_groups: u32| -> Result<cuberel::DeviceGroupTable, Box<dyn Error>> {
+        let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+        if let Some((slots, tiles)) = local {
+            table.set_local_plan(slots, tiles);
+        }
+        Ok(table)
+    };
+    for cardinality in cards {
         let data = generate(rows, cardinality);
         // NULL keys form one more group.
         let max_groups = cardinality as u32 + 1;
@@ -278,9 +329,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let mut host = Vec::new();
         let mut p1 = Vec::new();
         let mut p4 = Vec::new();
+        let mut s1 = Vec::new();
+        let mut s4 = Vec::new();
         for sample in 0..=warm {
             let t = Instant::now();
-            let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+            let mut table = new_table(max_groups)?;
             for b in &host_batches {
                 table.accumulate(&executor.upload(b)?, &parameters)?;
             }
@@ -289,7 +342,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             assert_eq!(device_groups(&out), expected, "device_e2e");
 
             let t = Instant::now();
-            let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+            let mut table = new_table(max_groups)?;
             for b in &resident {
                 table.accumulate(b, &parameters)?;
             }
@@ -297,34 +350,55 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let res_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!(device_groups(&out), expected, "device_resident");
 
+            if sample != 0 {
+                e2e.push(e2e_ms);
+                res.push(res_ms);
+            }
+            if device_only {
+                continue;
+            }
             let t = Instant::now();
             let out = host_hash(&data, max_groups as usize);
             let host_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!(out, expected, "host_hash");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 1).await?;
+            let out = datafusion_groups(&arrow, 1, None).await?;
             let p1_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!(out, expected, "datafusion_p1");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 4).await?;
+            let out = datafusion_groups(&arrow, 4, None).await?;
             let p4_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!(out, expected, "datafusion_p4");
 
+            let t = Instant::now();
+            let out = datafusion_groups(&arrow, 1, Some(&executor)).await?;
+            let s1_ms = t.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(out, expected, "sql_device_p1");
+
+            let t = Instant::now();
+            let out = datafusion_groups(&arrow, 4, Some(&executor)).await?;
+            let s4_ms = t.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(out, expected, "sql_device_p4");
+
             if sample != 0 {
-                e2e.push(e2e_ms);
-                res.push(res_ms);
                 host.push(host_ms);
                 p1.push(p1_ms);
                 p4.push(p4_ms);
+                s1.push(s1_ms);
+                s4.push(s4_ms);
             }
         }
         report("device_e2e", &mut e2e);
         report("device_resident", &mut res);
-        report("host_hash", &mut host);
-        report("datafusion_p1", &mut p1);
-        report("datafusion_p4", &mut p4);
+        if !device_only {
+            report("host_hash", &mut host);
+            report("datafusion_p1", &mut p1);
+            report("datafusion_p4", &mut p4);
+            report("sql_device_p1", &mut s1);
+            report("sql_device_p4", &mut s4);
+        }
     }
     Ok(())
 }

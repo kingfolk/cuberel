@@ -1,0 +1,49 @@
+== GB_LOCAL=0 { 7.04 45.03 107.05 }
+1,device_resident,2,57.669,57.654,57.860
+8,device_resident,9,22.181,22.140,22.479
+16,device_resident,17,14.115,13.643,15.850
+32,device_resident,33,13.395,12.871,14.204
+64,device_resident,65,13.562,12.837,14.959
+128,device_resident,129,13.191,12.546,14.433
+== GB_LOCAL=64,16 { 7.27 44.45 106.48 }
+1,device_resident,2,10.394,10.260,10.820
+8,device_resident,9,9.739,9.461,9.924
+16,device_resident,17,9.851,9.400,10.254
+32,device_resident,33,9.970,9.590,10.701
+64,device_resident,65,13.999,13.308,14.738
+128,device_resident,129,13.311,13.123,14.056
+== GB_LOCAL=64,32 { 7.27 44.45 106.48 }
+1,device_resident,2,10.533,10.357,11.561
+8,device_resident,9,8.786,8.650,8.843
+16,device_resident,17,8.999,8.639,9.303
+32,device_resident,33,9.371,9.123,9.623
+64,device_resident,65,13.455,12.377,15.346
+128,device_resident,129,12.617,12.233,12.781
+== GB_LOCAL=64,64 { 7.01 43.78 105.88 }
+1,device_resident,2,10.275,9.024,11.406
+8,device_resident,9,9.776,9.667,9.977
+16,device_resident,17,8.626,8.543,9.046
+32,device_resident,33,9.358,8.863,10.280
+64,device_resident,65,16.125,16.085,17.378
+128,device_resident,129,17.322,17.303,17.703
+== GB_LOCAL=128,16 { 7.01 43.78 105.88 }
+1,device_resident,2,9.957,8.966,11.290
+8,device_resident,9,9.459,9.366,9.772
+16,device_resident,17,9.211,9.159,10.079
+32,device_resident,33,9.094,8.747,9.914
+64,device_resident,65,8.957,8.466,9.941
+128,device_resident,129,13.878,13.799,14.747
+== GB_LOCAL=128,32 { 6.85 43.13 105.28 }
+1,device_resident,2,10.526,10.239,11.199
+8,device_resident,9,9.797,9.185,9.956
+16,device_resident,17,10.404,10.109,13.832
+32,device_resident,33,9.925,9.596,10.275
+64,device_resident,65,10.091,9.796,10.493
+128,device_resident,129,17.150,16.840,18.421
+== GB_LOCAL=256,32 { 6.85 43.13 105.28 }
+1,device_resident,2,11.075,10.670,12.199
+8,device_resident,9,12.093,11.164,12.608
+16,device_resident,17,11.685,11.247,12.410
+32,device_resident,33,11.216,10.887,11.698
+64,device_resident,65,12.636,11.385,12.812
+128,device_resident,129,12.038,11.731,13.357

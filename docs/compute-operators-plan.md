@@ -69,9 +69,9 @@ GROUP BY 排在第一位：它是 SQL 里最常见的计算密集算子，能直
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **GB1（本 PR）** | 设备哈希表（槽位连续存放）、初始化 / 累加 kernel、执行器 API（`group_table` → `accumulate[_selected]` → `materialize`）、单个 I32 键、上述 5 种聚合、相同参数去重、`max_groups` 上界与报错、预算接入 | CPU 与原生 Metal 上和独立 oracle 完全一致：NULL 键、键 -1、`i32::MIN/MAX`、全 NULL 组、多批累加、选择、溢出报错、checked 错误；微基准见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) |
-| GB2 | DataFusion `CubeGroupAggregateExec`：接受单个 Int32 分组列的 `Single` 和 `Final ← Partial` 区域；从 MemTable 快照证明行数上界；表满时把设备表读回 host 合并后清空继续（host 端 partial 合并），保证任意基数都正确 | SQL 结果与 DataFusion 一致；EXPLAIN / 诊断字段；按 §6 协议做筛选 |
-| GB3 | 线程组共享内存预聚合：低基数（如 ≤ 1K 组）时先在 threadgroup 内合并，再一次性写全局表，降低原子争用 | 低 / 中 / 高基数三档的筛选 |
+| **GB1（已完成）** | 设备哈希表（槽位连续存放）、初始化 / 累加 kernel、执行器 API（`group_table` → `accumulate[_selected]` → `materialize`）、单个 I32 键、上述 5 种聚合、相同参数去重、`max_groups` 上界与报错、预算接入 | CPU 与原生 Metal 上和独立 oracle 完全一致：NULL 键、键 -1、`i32::MIN/MAX`、全 NULL 组、多批累加、选择、溢出报错、checked 错误；微基准见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) |
+| **GB2（已完成）** | DataFusion `CubeGroupAggregateExec`：接受单个 Int32 分组列的 `Single` / `SinglePartitioned` 和 `Final(Partitioned) ← Partial` 区域；从 MemTable 快照证明行数上界；按请求判断表是否会溢出，可能溢出时先把表读回 host 合并、清空后继续，所以任意基数都正确；输入拼成 256K 行的请求 | SQL 结果与 DataFusion 一致（1 / 4 分区、过滤、空输入、溢出合并）；EXPLAIN 字段；筛选见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。契约见 [SQL GROUP BY](sql-group-by.md) |
+| **GB3（已完成）** | 线程组共享内存预聚合：`max_groups ≤ 64` 时先在 threadgroup 内合并，再一次性写全局表；全局探测先读键再 CAS。扫描显示从 128 组起预聚合不再有收益，所以阈值比原计划的 1K 低 | 低 / 中 / 高基数的筛选，见 [GB3 报告](benchmarks/gpu-group-by-gb3.md) |
 | GB4 | 设备端结果压缩（只读回存在的组）；键与参数的计算融合进哈希 kernel（复用 `emit_scalar`） | 读回字节、launch 数和 p50 |
 | GB5 | 多列键（键打包或独立比较）、F32 MIN / MAX（用有序位键做原子 min / max） | 语义测试 |
 

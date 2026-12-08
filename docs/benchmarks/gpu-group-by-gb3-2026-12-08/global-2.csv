@@ -1,0 +1,8 @@
+rows=8388608 batch=262144 warm=10
+cardinality,variant,groups,p50_ms,min_ms,max_ms
+1,device_e2e,2,69.624,69.155,73.262
+1,device_resident,2,57.794,57.711,59.111
+16,device_e2e,17,26.482,25.798,28.800
+16,device_resident,17,13.747,13.611,15.507
+32,device_e2e,33,24.357,24.018,26.521
+32,device_resident,33,11.882,11.818,13.334

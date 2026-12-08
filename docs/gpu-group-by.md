@@ -1,6 +1,6 @@
-# 设备哈希 GROUP BY（GB1）
+# 设备哈希 GROUP BY（GB1、GB3）
 
-GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入是 GB2，见[规划](compute-operators-plan.md#2-group-bygpu-哈希聚合)。
+GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入（GB2）见 [SQL GROUP BY](sql-group-by.md)。
 
 ```rust
 use cuberel::{Aggregate, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema, col, prepare};
@@ -50,25 +50,35 @@ let groups = table.materialize()?.sorted();
 
 ## 设备布局与算法
 
-- **键平面**：`C` 个字，初值 `0xFFFF_FFFF`。一行从 `fmix32(key) & (C − 1)` 开始线性探测，用一次 compare-exchange 认领空槽或匹配已有的键。键写入后不再改变，所以不需要等待其他线程，也就不会出现 SIMD 组内自旋死锁。最多探测 `C` 次。
+- **键平面**：`C` 个字，初值 `0xFFFF_FFFF`。一行从 `fmix32(key) & (C − 1)` 开始线性探测。每个槽位先读键字：已经是自己的键就直接使用，是别的键就继续探测，只有空槽才做一次 compare-exchange 去认领（GB3 起）。已有组的行因此从不写键字，热点键上没有 CAS 争用。键写入后不再改变，所以不需要等待其他线程，也就不会出现 SIMD 组内自旋死锁。最多探测 `C` 次。
 - **状态平面**：按槽位连续存放，每个槽位 `stride` 个字。第 0 字是行数；每个不同的可空参数一个有效计数字；SUM 占两字（低、高），MIN / MAX 各占一字。
 - **SUM**：低字原子加上值，从返回的旧值判断是否进位；高字原子加上符号扩展加进位。结果按 2^64 取模精确。
 - **MIN / MAX**：存 I32 位模式异或 `0x8000_0000`，用无符号原子 min / max。初值分别为翻转后的 `i32::MAX` 和 `i32::MIN`。
 - **参数去重**：同一个准备好的程序（克隆）只求值一次，并共享有效计数。不同时间分别准备的等价程序不会合并。
 - **初始化**：一个 kernel 写入所有初值，不经过 host 上传。
+- **线程组预聚合（GB3）**：在 GPU 上，`max_groups ≤ 64` 时启用（CPU 后端从不启用）。
+  - 每个线程组负责连续 16 个 tile，即 `16 × cube_dim` 行。
+  - 先把这些行累加到共享内存里的局部表：64 或 128 个哈希槽位，外加 -1 和 NULL 两个固定槽位。局部表的结构与全局表相同，也使用同样的原子操作。
+  - 一个 barrier 之后，每个非空的局部槽位只合并进全局表一次：
+    - 计数直接相加；
+    - SUM 的低字相加后，把进位加到高字；
+    - MIN / MAX 做一次原子 min / max。
+  - 局部表最多探测 32 次。仍找不到位置的行直接走全局路径，所以局部表只影响全局原子的次数，不影响结果。
+  - 阈值来自 M1 上的扫描：1–32 组时局部表把耗时降到 9–10 ms（全局路径为 13–58 ms）；从 128 组开始没有收益，更大的局部表只会增加每个线程组的初始化和合并开销。见 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。
 - **每批的工作**：每个不同的表达式（键和参数）一个 kernel，再加一个累加 kernel。中间平面保留到完成时检查错误，完成后释放。
 
 ## 预算与计数
 
 - 建表时按整张表计入预算：`partial_bytes = device_bytes = (C + (C + 2) × stride + 4) × 4`，`output_rows = max_groups`。每批另按现有规则计入表达式平面。
-- `GroupTableStats` 报告容量、表字节数、批次数和输入行数。
+- `GroupTableStats` 报告容量、表字节数、批次数、输入行数，以及局部表的槽位数（`local_slots`，0 表示不使用）。局部表只占共享内存，不计入设备预算。
 - 读回是一次 API 调用，读两个平面（键、状态）。控制字在完成时单独读一次。
 
 ## 限制
 
 - 只支持单个 I32 键，不支持 F32 SUM / MIN / MAX、多列键、DISTINCT。
 - 读回整张表，读回量与 `C × stride` 成正比，与实际组数无关。
-- 低基数时，大量行更新同一个槽位，全局原子争用会成为瓶颈（GB3 用线程组预聚合解决）。
+- 65 到约 128 组之间不使用局部表（槽位按负载 0.5 计算要 256 个），这一段仍有一些全局原子争用。
+- CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
 - 键、参数的求值与哈希累加是分开的 kernel（GB4 融合）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) 和 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。

@@ -12,7 +12,7 @@ use crate::{
     executor::SubmittedExpression,
     group_kernel::{
         CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, GroupAccumulateKernel,
-        GroupArgument, GroupInitKernel, GroupLayout, GroupOp, SIGN,
+        GroupArgument, GroupInitKernel, GroupLayout, GroupOp, LocalPlan, SIGN,
     },
     resident::ExecutionCounters,
 };
@@ -26,6 +26,43 @@ pub const MAX_GROUPS: u32 = 1 << 20;
 /// Largest number of input rows one table accepts across all batches. Keeps
 /// U32 counts exact and every I64 SUM inside its range, as for global SUM.
 pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
+
+/// Largest local table. On M1, tables of 64 / 128 slots for up to 32 / 64
+/// groups cut 1-64 group batches from 13-58 ms to 9-10 ms per 8M rows, while
+/// from 128 groups on the global table is as fast (contention is spread) and
+/// larger local tables only add per-cube initialization and merge work. See
+/// `docs/benchmarks/gpu-group-by-gb3.md`.
+const LOCAL_MAX_SLOTS: u32 = 128;
+/// Shared memory one cube's local table may use.
+const LOCAL_BUDGET: u64 = 16 * 1024;
+/// Row tiles per cube on the local path (`tiles * cube_dim` rows per cube).
+const LOCAL_TILES: u32 = 16;
+
+/// The threadgroup pre-aggregation plan for a table, if it pays off: a GPU
+/// client, and a local table that fits [`LOCAL_BUDGET`] with every possible
+/// group at most half full, so no row spills to the global table and each
+/// cube merges at most `max_groups + 2` slots instead of issuing one update
+/// per row. The CPU backend emulates shared-memory atomics and barriers
+/// orders of magnitude slower than its global atomics, so it never uses it.
+fn local_plan(
+    client: &Client,
+    max_groups: u32,
+    stride: u32,
+    shared_limit: usize,
+) -> Option<LocalPlan> {
+    if client.name() == "cpu" {
+        return None;
+    }
+    let slots = (u64::from(max_groups) * 2).next_power_of_two().max(64);
+    if slots > u64::from(LOCAL_MAX_SLOTS) {
+        return None;
+    }
+    let plan = LocalPlan {
+        slots: slots as u32,
+        tiles: LOCAL_TILES,
+    };
+    (plan.shared_bytes(stride) <= LOCAL_BUDGET.min(shared_limit as u64)).then_some(plan)
+}
 
 /// Completed groups, one row per distinct key, in unspecified order (as SQL
 /// GROUP BY). Use [`sorted`](Self::sorted) for a deterministic order.
@@ -63,6 +100,9 @@ pub struct GroupTableStats {
     pub batches: u64,
     /// Logical input rows submitted (before any selection).
     pub input_rows: u64,
+    /// Hashed slots of each cube's shared-memory pre-aggregation table, or 0
+    /// when rows update the global table directly.
+    pub local_slots: u32,
 }
 
 /// How one aggregate decodes from its slot words.
@@ -113,6 +153,7 @@ pub struct DeviceGroupTable {
     entries: Vec<Entry>,
     capacity: u32,
     max_groups: u32,
+    local: Option<LocalPlan>,
     control: Handle,
     keys: Handle,
     states: Handle,
@@ -259,6 +300,12 @@ impl Executor {
             (states.clone(), state_words as u32),
         ]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        let local = local_plan(
+            &self.client,
+            max_groups,
+            layout.stride,
+            hw.max_shared_memory_size,
+        );
         Ok(DeviceGroupTable {
             executor: self.clone(),
             client: self.client.clone(),
@@ -269,6 +316,7 @@ impl Executor {
             entries,
             capacity,
             max_groups,
+            local,
             control,
             keys,
             states,
@@ -278,6 +326,7 @@ impl Executor {
                 capacity,
                 max_groups,
                 table_bytes,
+                local_slots: local.map_or(0, |plan| plan.slots),
                 ..GroupTableStats::default()
             },
             poisoned: false,
@@ -288,6 +337,59 @@ impl Executor {
 impl DeviceGroupTable {
     pub fn stats(&self) -> GroupTableStats {
         self.stats
+    }
+
+    /// Complete, then bound the groups the table holds: claimed hash slots
+    /// plus the two fixed slots. One small control-word readback.
+    pub fn groups_upper_bound(&mut self) -> Result<u64, ExecutionError> {
+        self.complete()?;
+        let control = self
+            .counters
+            .read(&self.client, self.control.clone(), CONTROL_WORDS * 4)?;
+        let claimed = u32::from_ne_bytes(
+            control[CONTROL_GROUPS * 4..CONTROL_GROUPS * 4 + 4]
+                .try_into()
+                .expect("control word"),
+        );
+        Ok(u64::from(claimed) + 2)
+    }
+
+    /// Complete, then empty the table in place (one init kernel) so it can
+    /// accumulate again; input-row accounting restarts. Callers materialize
+    /// first to keep the groups.
+    pub fn reset(&mut self) -> Result<(), ExecutionError> {
+        self.complete()?;
+        let state_words = (self.capacity + 2) * self.layout.stride;
+        GroupInitKernel::new(
+            vec![vec![0], vec![EMPTY], self.layout.init()],
+            self.client.clone(),
+            self.executor.settings(),
+            self.executor.define_count.clone(),
+        )
+        .launch(&[
+            (self.control.clone(), CONTROL_WORDS as u32),
+            (self.keys.clone(), self.capacity),
+            (self.states.clone(), state_words),
+        ]);
+        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        self.stats.input_rows = 0;
+        Ok(())
+    }
+
+    /// Force (or disable) the local path for tests and benchmarks.
+    #[doc(hidden)]
+    pub fn set_local_plan(&mut self, slots: u32, tiles: u32) {
+        assert!(slots == 0 || (slots.is_power_of_two() && tiles > 0));
+        let plan = (slots > 0).then_some(LocalPlan { slots, tiles });
+        if let Some(plan) = plan {
+            let limit = self.client.properties().hardware.max_shared_memory_size as u64;
+            assert!(
+                plan.shared_bytes(self.layout.stride) <= limit,
+                "local table exceeds the device's shared memory"
+            );
+        }
+        self.local = plan;
+        self.stats.local_slots = slots;
     }
 
     /// Accumulate every logical row of a resident batch. Nothing is read back.
@@ -418,12 +520,19 @@ impl DeviceGroupTable {
                 })?);
             }
         }
+        let settings = executor.settings();
+        // Row indices of the local path must not wrap past U32.
+        let local = self.local.filter(|plan| {
+            u64::from(rows) + u64::from(plan.rows_per_cube(settings.cube_dim.x))
+                <= u64::from(u32::MAX)
+        });
         GroupAccumulateKernel::new(
             self.layout.clone(),
             self.key.output_nullable(),
             selection.is_some(),
+            local,
             self.client.clone(),
-            executor.settings(),
+            settings,
             executor.define_count.clone(),
         )
         .launch(rows, self.capacity, &buffers);
