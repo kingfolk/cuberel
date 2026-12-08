@@ -241,6 +241,63 @@ and a read API duration is not pure copy time. Parent/child intervals overlap an
 must not be added. Descriptions should be checked against the captured build's
 source when interpreting old or custom traces.
 
+## Perfetto export
+
+`scripts/timeline_perfetto.py` converts the same `cuberel-timeline-v1` file
+(application-only or with the correlated runtime extension) into Chrome Trace
+Event JSON. Open it at [ui.perfetto.dev](https://ui.perfetto.dev) with **Open
+trace file**; Perfetto parses it locally in the browser. This gives SQL queries
+over spans (`slice`, `args`), area selection with aggregated durations, search
+and pinning without extending the custom viewer.
+
+```sh
+python3 -B scripts/timeline_perfetto.py \
+  artifacts/execution-viewer/query-flamechart/example.json \
+  --out artifacts/execution-viewer/query-flamechart/example.perfetto.json
+# --sample ID (repeatable) / --default-only to pick samples;
+# --tracks threads for original ThreadIds instead of execution roles.
+```
+
+Mapping rules:
+
+- One Perfetto process per traced sample; samples all start at their own
+  query-clock origin, so they overlap on the x axis for side-by-side comparison.
+  Off samples have no trace and are listed in the output metadata only.
+- Application spans and runtime events share the query host clock and live in
+  the same process. Runtime queue intervals get their own tracks plus a
+  `队列深度` counter (number of simultaneously queued tasks).
+- GPU command buffers get a separate process labelled
+  `独立 GPU 时钟，未与主机对齐`; its x axis is relative to the native origin.
+  Do not read host/GPU overlap across the two processes.
+- A slice nests only under its **recorded** parent. Overlapping siblings and
+  spans whose parent lives on another track get extra lanes (`#2`, `#3`…), so
+  Perfetto depth never invents a parent/child relation. Begin/End events keep
+  ns-exact durations after Perfetto's import rounding.
+- Unfinished spans become instant markers named `…（未结束）`; they are never
+  stretched to the query end.
+- Slice args carry span/event IDs, parent IDs, request/partition/fragment, the
+  recorded source function and file:line, the help-catalog summary (`说明`),
+  bytes and derived `GB_per_s` for runtime copies, and kernel names on GPU
+  command buffers. The root slice carries the sample's wall time, result and
+  `work.*` counters.
+
+Example queries in Perfetto's Query (SQL) page:
+
+```sql
+-- Largest host intervals across the selected samples
+select name, dur, extract_arg(arg_set_id, 'args.function') as function
+from slice order by dur desc limit 20;
+-- Total observed time per runtime operation (overlaps not removed)
+select name, count(*) as n, sum(dur) as total_ns
+from slice where category like 'runtime.%' group by name order by total_ns desc;
+```
+
+Checked with `python3 -B -m unittest scripts/test_timeline_perfetto.py -v`,
+including both recorded evidence files. Loading the correlated evidence into
+the Perfetto UI imported all 2630 slices with no import errors; every nested
+slice's Perfetto parent equalled its recorded parent and every duration matched
+the recorded nanoseconds exactly.
+
 ## Correlated runtime and Metal layers
 
 The optional [correlated diagnostic probe](correlated-observation.md) adds actual
