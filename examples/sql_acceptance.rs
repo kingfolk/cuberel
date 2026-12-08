@@ -7,8 +7,8 @@ use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, ExecutionStats, Executor, InputUploadMode,
     InputValidityMode,
     datafusion::{
-        AdapterOptions, AggregateCompletionMode, CubeAggregateExec, CubeExec, Placement,
-        ProfilingMode, SharedResources, register,
+        AdapterOptions, AggregateCompletionMode, CubeAggregateExec, CubeExec, InputCache,
+        Placement, ProfilingMode, SharedResources, register,
     },
 };
 use datafusion::{
@@ -271,7 +271,7 @@ async fn main() -> Result<()> {
         .unwrap_or(all_args.len());
     let (args, flags) = all_args.split_at(flag_start);
     if !(9..=11).contains(&args.len()) {
-        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--min-device-rows N] [--preset throughput]".into());
+        return Err("usage: sql_acceptance datafusion|cpu|metal sql|dsl project|aggregate|mixed rows pass_percent null_percent batches partitions warm_samples [session_batch_size [aggregate_readback_mode]] [--shared-host-bytes N] [--shared-device-bytes N] [--shared-requests N] [--profiling off|host|device] [--input-upload separate|batched] [--input-validity dense|compact] [--aggregate-reduction pairwise|multirow] [--aggregate-completion per-batch|windowed] [--aggregate-window-requests N] [--row-fragments device|cpu] [--min-device-rows N] [--preset throughput]".into());
     }
     let limits = limits::shared_limits(flags)?;
     let profiling_mode = limits::profiling_mode(flags)?;
@@ -287,6 +287,7 @@ async fn main() -> Result<()> {
     let row_fragments = limits::row_fragment_placement(flags)?;
     let preset = limits::throughput_preset(flags)?;
     let min_device_rows = limits::min_device_rows(flags)?;
+    let input_cache_bytes = limits::input_cache_bytes(flags)?;
     if preset
         && (min_device_rows.is_some()
             || input_upload_requested
@@ -326,6 +327,9 @@ async fn main() -> Result<()> {
     }
     if preset && (path != "sql" || backend == "datafusion") {
         return Err("preset requires a SQL device backend".into());
+    }
+    if input_cache_bytes.is_some() && (path != "sql" || backend == "datafusion") {
+        return Err("input-cache-bytes requires a SQL device backend".into());
     }
     // The preset's settings, applied through AdapterOptions::throughput below
     // and mirrored here for the executor and the reported CSV fields.
@@ -433,6 +437,8 @@ async fn main() -> Result<()> {
         }
     });
     let init_ms = ms(start);
+    // One cache for the whole process, so later samples reuse earlier uploads.
+    let input_cache = input_cache_bytes.map(InputCache::new);
     let sql = workload.sql(case.pass);
     eprintln!("sql={sql}\ncase={case:?}\nbackend={backend} path={path} init_ms={init_ms:.6}");
     println!(
@@ -458,19 +464,21 @@ async fn main() -> Result<()> {
             let options = e
                 .as_ref()
                 .map(|e| {
-                    if preset {
-                        return AdapterOptions::throughput_with_resources(
-                            e.clone(),
-                            resources.clone(),
-                        )
-                        .with_profiling_mode(profiling_mode);
+                    let options = if preset {
+                        AdapterOptions::throughput_with_resources(e.clone(), resources.clone())
+                            .with_profiling_mode(profiling_mode)
+                    } else {
+                        AdapterOptions::with_resources(e.clone(), resources.clone())
+                            .with_profiling_mode(profiling_mode)
+                            .with_aggregate_completion_mode(aggregate_completion_mode)
+                            .with_aggregate_window_requests(aggregate_window_requests.unwrap_or(2))
+                            .with_row_fragment_placement(row_fragments.unwrap_or(Placement::Device))
+                            .with_min_device_rows(min_device_rows.unwrap_or(0))
+                    };
+                    match &input_cache {
+                        Some(cache) => options.with_input_cache(cache.clone()),
+                        None => options,
                     }
-                    AdapterOptions::with_resources(e.clone(), resources.clone())
-                        .with_profiling_mode(profiling_mode)
-                        .with_aggregate_completion_mode(aggregate_completion_mode)
-                        .with_aggregate_window_requests(aggregate_window_requests.unwrap_or(2))
-                        .with_row_fragment_placement(row_fragments.unwrap_or(Placement::Device))
-                        .with_min_device_rows(min_device_rows.unwrap_or(0))
                 })
                 .unwrap_or_default();
             let start = Instant::now();
@@ -795,6 +803,9 @@ async fn main() -> Result<()> {
             });
         }
         println!("{csv_row}");
+    }
+    if let Some(cache) = &input_cache {
+        eprintln!("input_cache={:?}", cache.stats());
     }
     Ok(())
 }

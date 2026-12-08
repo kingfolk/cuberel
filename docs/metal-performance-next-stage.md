@@ -159,6 +159,72 @@ R1a 之后的关键路径是：窗口编码约 6.5 ms 和 sync 等待约 5 ms �
 
   适用范围仍限于 H3 指出的单分区 CPU、单查询。
 
+**I 阶段（2026-12-07）**：目标是让 Metal 在 CPU 用多核时仍然有用。计划顺序为：
+
+- I1 多分区 CPU 基线；
+- I2 设备忙时让新查询在 CPU 上执行；
+- I3 一个查询同时用 CPU 和 GPU；
+- I4 对多分区 CPU 重新验收。
+
+[I1](benchmarks/sql-multi-partition.md) 的结果：DataFusion 用 4 / 8 个分区时，四个聚合场景都是 Metal 更慢。
+
+- 单个查询，P = 8：1M 为 1.83x，8M 为 1.62x，1M / 64K 批为 1.91x，无 NULL 为 1.94x；
+- P = 8、4 个查询同时运行：8M 为 2.28x，1M 为 3.82x。
+
+CPU 随分区数变快（8M 从 22.4 ms 降到 6.7 ms），Metal 始终约 10.5 ms。I2 的前提（单个查询时 Metal 比 CPU 快）在多分区下不成立；剩下能让 Metal 有用的只有 I3。
+
+[I3 可行性](benchmarks/sql-hybrid-feasibility.md)：同一进程里，CPU 和 Metal 同时各算一部分数据，测上限：
+
+- 8M 时，10 种配置中只有一种比纯 CPU 8 分区快约 5%（单进程诊断），其余持平或更慢；
+- 1M 没有一种配置更快。
+
+原因是 Metal 路径本身每个 8M 查询约用 7.6 ms 的 CPU 时间，与 CPU 分区争抢核。混合执行的合并语义风险高、收益小，所以不实现。只改 cuberel 时，这个工作负载上 Metal 只在 CPU 能用的核很少时有优势；要进一步改善，需要修改 CubeCL runtime（设备线程上的复制和 launch、多个流在设备上并行、零拷贝输入）。
+
+[本地 CubeCL 零拷贝实验](benchmarks/sql-cubecl-zero-copy.md)（只在本地修改 CubeCL，不提交）：
+
+- 每个查询新建 no-copy buffer 比复制更慢；
+- 加上跨查询的 buffer 缓存后，P = 8 时：8M 单查询 10.47 → 8.25 ms（CPU 6.74 ms，仍慢 1.22 倍），1M 不变，8M 4 个查询同时 48.0 → 40.8 ms；
+- 8M 单查询约 9.5 ms 中，GPU 约 1.8 ms，设备线程上的复制约 2.2 ms，其余大部分在 host 路径上，尚未拆开。
+
+下一步先做 host 端归因。跨查询复用的收益也可以在 cuberel 里通过缓存已上传的输入得到，不需要改 CubeCL。
+
+[端到端归因](benchmarks/sql-host-attribution.md)：8M 预设查询的每个窗口里，以下几段完全串行：
+
+- worker 编码 16 批（约 0.8 ms）；
+- 设备线程复制（1.1 ms）；
+- launch；
+- 提交后等 GPU 开始（约 0.35 ms）；
+- GPU 执行（1.2–1.36 ms）；
+- 唤醒。
+
+复制晚开始的原因是 CubeCL 通道攒满 32 个任务才交给设备线程。本地实验在每次上传后调用非阻塞的 `flush_queue`：
+
+- 筛选：中位数 0.806x；
+- P = 8：8M 10.97 → 9.12 ms，1M 3.01 → 2.67 ms。
+
+仍比 CPU 8 分区慢（1.34x / 1.60x）。合入需要 CubeCL 新增 API；要继续缩小差距，需要 R1（写入不等整个 stream）和 R4（跨窗口流水线）一起做。
+
+[跨查询输入缓存](benchmarks/sql-input-cache.md)（只改 cuberel，可选，默认关闭）：同一批 Arrow 数组被重复查询时，windowed 聚合直接复用驻留的上传。
+
+- 筛选（8M F6，P = 1）：9.33 → 5.10 ms，中位数 0.546x；不开缓存时与父版本持平。
+- P = 8：8M 单查询 6.67 ms，CPU 6.85 ms，逐轮 0.97–1.00x，第一次与 CPU 8 分区持平；1M 2.18 ms（1.19–1.25x）；8M 4 个查询同时 36.1 ms（1.60–1.65x）。
+- 只对重复查询同一批数据有效。命中时没有写入，所以 flush_queue / R1 只影响未命中的上传；命中路径剩下窗口往返和 GPU 执行。
+
+[缓存命中提前 launch 与分段提交](benchmarks/sql-hit-commit.md)（只改 cuberel）：窗口还没有上传时，命中请求一准备好就 launch，每 4 次提交一次。
+
+- 筛选（8M F6，P = 1，开缓存）：5.02 → 4.41 ms（0.80 / 1.00 / 0.88）；不开缓存时不变。
+- P = 8：8M 单查询 5.53 ms，CPU 6.76 ms，逐轮 **0.81–0.85x**，重复查询时第一次明显快于 CPU 8 分区；1M 1.99 ms（1.16–1.22x），仍慢。
+
+[默认请求槽改为 72](benchmarks/sql-shared-request-slots.md)（只改 cuberel）：原来的 18 个槽只够一个流开到完整窗口，4 个查询同时运行时大部分流停在小窗口，窗口数约为依次运行时的 3.5 倍。改为 4 ×（16 + 2）后：
+
+- P = 8，8M，4 个查询同时：开缓存 35.91 → 21.93 ms（0.60–0.61x），为 CPU 的 1.02–1.04x（原来 1.70x）；不开缓存 47.49 → 41.43 ms（0.84–0.88x），仍为 CPU 的约 2 倍。
+- 单流不变；峰值 host 字节变大，仍受字节上限约束。
+
+[本地 CubeCL 实验：R1、并发 dispatch 与 merge 延后](benchmarks/sql-cubecl-local-pipeline.md)（只在本地，不对 CubeCL 开 PR）：
+
+- 不开缓存：flush_queue + R1（写入不等整条 stream）+ 逐请求 launch，9.42 → 6.03 ms（0.59–0.64x）；
+- 开缓存（在缓存命中提前提交之上）：并发 dispatch 加上把 merge 延后到整个窗口的 partial 之后，4.39 → 3.73 ms（0.84–0.85x）。
+
 原计划的后续顺序：R2 单次复制 owned upload（去掉 worker 上约 3.5 ms 的 owned 复制，或 runtime 上约 2 ms 的第二次复制）；R4 让 worker 编码下一窗口与当前 GPU/等待重叠（约 7 ms 的编码与约 8 ms 的等待目前完全串行，但先要满足 host workspace 上界）。R3 归约算法只影响约 1.7 ms 的 GPU 区间，在本场景排后。
 
 ## 5. 后续实现必须回答的设计问题

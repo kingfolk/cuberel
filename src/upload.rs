@@ -2,7 +2,7 @@
 use crate::{BudgetError, ExecutionError, Executor};
 
 /// Host input transport. Both modes retain dense value/U32-validity planes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InputUploadMode {
     /// One independent allocation and create call per input plane.
     #[default]

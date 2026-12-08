@@ -55,6 +55,12 @@ pub fn aggregate_window_requests(args: &[String]) -> Result<Option<usize>> {
     Ok(parse_measurement_flags(args)?.6)
 }
 
+/// Parse the optional cross-query input cache capacity (`--input-cache-bytes`).
+#[allow(dead_code)]
+pub fn input_cache_bytes(args: &[String]) -> Result<Option<u64>> {
+    Ok(parse_measurement_flags(args)?.10)
+}
+
 #[allow(clippy::type_complexity)]
 fn parse_measurement_flags(
     args: &[String],
@@ -69,10 +75,12 @@ fn parse_measurement_flags(
     Option<Placement>,
     bool,
     Option<u64>,
+    Option<u64>,
 )> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     let mut host = false;
     let mut device = false;
+    let mut requests = false;
     let mut profiling = None;
     let mut input_upload = None;
     let mut input_validity = None;
@@ -82,6 +90,7 @@ fn parse_measurement_flags(
     let mut row_fragments = None;
     let mut preset = None;
     let mut min_rows = None;
+    let mut cache_bytes = None;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -89,6 +98,17 @@ fn parse_measurement_flags(
             .get(index + 1)
             .ok_or_else(|| format!("measurement flag {flag} requires a value"))?;
         match flag {
+            "--shared-requests" => {
+                if requests {
+                    return Err(format!("duplicate measurement flag: {flag}").into());
+                }
+                let parsed = value.parse::<u64>()?;
+                if parsed == 0 {
+                    return Err("shared request slots must be positive".into());
+                }
+                requests = true;
+                limits.max_requests = parsed;
+            }
             "--shared-host-bytes" | "--shared-device-bytes" => {
                 let (seen, target) = if flag == "--shared-host-bytes" {
                     (&mut host, &mut limits.max_host_bytes)
@@ -198,6 +218,18 @@ fn parse_measurement_flags(
                     format!("min-device-rows must be a non-negative integer, got {value}")
                 })?);
             }
+            "--input-cache-bytes" => {
+                if cache_bytes.is_some() {
+                    return Err("duplicate measurement flag: --input-cache-bytes".into());
+                }
+                let parsed = value.parse::<u64>().map_err(|_| {
+                    format!("input-cache-bytes must be a positive integer, got {value}")
+                })?;
+                if parsed == 0 {
+                    return Err("input-cache-bytes must be positive".into());
+                }
+                cache_bytes = Some(parsed);
+            }
             "--row-fragments" => {
                 if row_fragments.is_some() {
                     return Err("duplicate measurement flag: --row-fragments".into());
@@ -242,5 +274,6 @@ fn parse_measurement_flags(
         row_fragments,
         preset.is_some(),
         min_rows,
+        cache_bytes,
     ))
 }

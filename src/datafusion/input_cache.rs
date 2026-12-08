@@ -1,0 +1,345 @@
+//! Opt-in, bounded cross-query cache of uploaded global-aggregate inputs.
+//!
+//! A global aggregate over an immutable memory source (the only source it is
+//! placed on) receives the same Arrow arrays on every query. Without a cache,
+//! each query encodes and uploads them again. With one, a windowed aggregate
+//! request whose input columns are exactly the arrays of an earlier successful
+//! upload launches on that resident [`DeviceBatch`] instead.
+//!
+//! # Why a hit is the same input
+//!
+//! An entry keeps clones of the [`ArrayRef`]s it was uploaded from. Arrow
+//! buffers are immutable once shared (mutation requires unique ownership), so
+//! while the entry lives its buffers can be neither changed nor freed, and no
+//! other buffer can occupy the same addresses. The key records, per uploaded
+//! column, its name, Arrow type, value buffer address and length, array offset
+//! and length, and the same for its null buffer. Equal keys therefore denote
+//! the same bytes. The upload is a function of those bytes and the executor's
+//! input validity/upload modes and device, which the key also records. A hit
+//! is the upload the miss would perform again; nothing is inferred from
+//! equal contents of different buffers.
+//!
+//! # Bounds and lifetime
+//!
+//! - Device: the entries' upload bytes (as charged by the upload itself)
+//!   never exceed the capacity. They are held in addition to, and outside,
+//!   [`SharedResources`](super::SharedResources) limits, which still admit
+//!   every request with its full estimate, cached input included.
+//! - Host: each entry keeps its source arrays (and the buffers they slice)
+//!   alive until it is evicted or [`InputCache::clear`] is called, even after
+//!   the table that produced them is dropped.
+//! - Least recently used entries are evicted to make room. An upload larger
+//!   than the capacity is not retained.
+//! - An entry is inserted only after its whole window completed successfully.
+//!   Any window error or panic removes every entry that window used or was
+//!   about to insert, before later requests can see it.
+use crate::{DeviceBatch, Executor};
+use arrow_array::{Array, ArrayRef, RecordBatch};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex},
+};
+
+/// Shared handle to one input cache; clones share entries and statistics.
+/// Attach with [`AdapterOptions::with_input_cache`](super::AdapterOptions::with_input_cache).
+#[derive(Clone)]
+pub struct InputCache {
+    inner: Arc<Inner>,
+}
+
+/// Cumulative counters and current occupancy of an [`InputCache`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputCacheStats {
+    pub capacity_bytes: u64,
+    pub entries: u64,
+    pub bytes: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub inserts: u64,
+    /// Entries removed to make room for a newer upload.
+    pub evictions: u64,
+    /// Entries removed because a window that used them failed.
+    pub invalidations: u64,
+    /// Uploads not retained because they alone exceed the capacity.
+    pub oversized: u64,
+}
+
+struct Inner {
+    capacity: u64,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<Key, Entry>,
+    bytes: u64,
+    tick: u64,
+    stats: InputCacheStats,
+}
+
+struct Entry {
+    batch: DeviceBatch,
+    bytes: u64,
+    last_use: u64,
+    /// Keeps the keyed buffers alive and immutable; see the module docs.
+    _pins: Vec<ArrayRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Key {
+    service: cubecl_common::device::ServiceId,
+    validity: crate::InputValidityMode,
+    upload: crate::InputUploadMode,
+    rows: usize,
+    columns: Vec<ColumnKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ColumnKey {
+    name: String,
+    data_type: arrow_schema::DataType,
+    /// Address and length of the whole value buffer, then the array's offset
+    /// and length within it.
+    values: (usize, usize),
+    offset: usize,
+    len: usize,
+    /// Null buffer address and byte length, then bit offset and bit length.
+    nulls: Option<(usize, usize, usize, usize)>,
+}
+
+/// A key and the arrays that keep it valid.
+pub(crate) struct Pinned {
+    pub(crate) key: Key,
+    arrays: Vec<ArrayRef>,
+}
+
+impl InputCache {
+    /// A cache holding at most `capacity_bytes` of uploaded input. Zero keeps
+    /// nothing.
+    pub fn new(capacity_bytes: u64) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                capacity: capacity_bytes,
+                state: Mutex::new(State {
+                    stats: InputCacheStats {
+                        capacity_bytes,
+                        ..InputCacheStats::default()
+                    },
+                    ..State::default()
+                }),
+            }),
+        }
+    }
+    pub fn stats(&self) -> InputCacheStats {
+        let state = self.lock();
+        InputCacheStats {
+            entries: state.entries.len() as u64,
+            bytes: state.bytes,
+            ..state.stats
+        }
+    }
+    /// Drop every entry, releasing its device memory once no in-flight request
+    /// uses it, and its source arrays. Counters are kept.
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.entries.clear();
+        state.bytes = 0;
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        // Entries are only ever inserted or removed whole; a panic while the
+        // lock was held cannot leave a partially built entry behind.
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Key the named columns of `input` as `executor` would upload them.
+    /// `None` (never cached) for a batch without columns or with a column
+    /// that is not a single-buffer primitive array.
+    pub(crate) fn pin<'a>(
+        executor: &Executor,
+        input: &RecordBatch,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Pinned> {
+        let mut columns = Vec::new();
+        let mut arrays = Vec::new();
+        for name in names {
+            let array = input.column_by_name(name)?;
+            let data = array.to_data();
+            let [values] = data.buffers() else {
+                return None;
+            };
+            if !data.child_data().is_empty() {
+                return None;
+            }
+            columns.push(ColumnKey {
+                name: name.to_owned(),
+                data_type: data.data_type().clone(),
+                values: (values.as_ptr() as usize, values.len()),
+                offset: data.offset(),
+                len: data.len(),
+                nulls: data.nulls().map(|n| {
+                    (
+                        n.buffer().as_ptr() as usize,
+                        n.buffer().len(),
+                        n.offset(),
+                        n.len(),
+                    )
+                }),
+            });
+            arrays.push(array.clone());
+        }
+        if columns.is_empty() {
+            return None;
+        }
+        Some(Pinned {
+            key: Key {
+                service: executor.client.service_id(),
+                validity: executor.input_validity_mode(),
+                upload: executor.input_upload_mode(),
+                rows: input.num_rows(),
+                columns,
+            },
+            arrays,
+        })
+    }
+
+    pub(crate) fn get(&self, key: &Key) -> Option<DeviceBatch> {
+        let mut state = self.lock();
+        state.tick += 1;
+        let tick = state.tick;
+        match state.entries.get_mut(key) {
+            Some(entry) => {
+                entry.last_use = tick;
+                let batch = entry.batch.clone();
+                state.stats.hits += 1;
+                Some(batch)
+            }
+            None => {
+                state.stats.misses += 1;
+                None
+            }
+        }
+    }
+
+    /// Retain a successful upload of `pinned`. An existing entry for the same
+    /// key (a concurrent miss) is kept.
+    pub(crate) fn insert(&self, pinned: Pinned, batch: DeviceBatch) {
+        let Ok(bytes) = batch.logical_bytes() else {
+            return;
+        };
+        let mut state = self.lock();
+        if state.entries.contains_key(&pinned.key) {
+            return;
+        }
+        if bytes > self.inner.capacity {
+            state.stats.oversized += 1;
+            return;
+        }
+        while state.bytes + bytes > self.inner.capacity {
+            let oldest = state
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_use)
+                .map(|(k, _)| k.clone())
+                .expect("bytes over zero imply an entry");
+            let entry = state.entries.remove(&oldest).expect("present");
+            state.bytes -= entry.bytes;
+            state.stats.evictions += 1;
+        }
+        state.tick += 1;
+        let tick = state.tick;
+        state.bytes += bytes;
+        state.stats.inserts += 1;
+        state.entries.insert(
+            pinned.key,
+            Entry {
+                batch,
+                bytes,
+                last_use: tick,
+                _pins: pinned.arrays,
+            },
+        );
+    }
+
+    pub(crate) fn invalidate<'a>(&self, keys: impl IntoIterator<Item = &'a Key>) {
+        let mut state = self.lock();
+        for key in keys {
+            if let Some(entry) = state.entries.remove(key) {
+                state.bytes -= entry.bytes;
+                state.stats.invalidations += 1;
+            }
+        }
+    }
+}
+
+impl fmt::Debug for InputCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InputCache")
+            .field("stats", &self.stats())
+            .finish()
+    }
+}
+
+/// Cache use of one window: inserts happen only through [`Self::commit`];
+/// dropping it uncommitted (an error or a panic) invalidates every key used.
+pub(crate) struct WindowCache<'a> {
+    cache: &'a InputCache,
+    used: Vec<Key>,
+    pending: Vec<(Pinned, DeviceBatch)>,
+}
+impl<'a> WindowCache<'a> {
+    pub(crate) fn new(cache: &'a InputCache) -> Self {
+        Self {
+            cache,
+            used: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+    pub(crate) fn cache(&self) -> &InputCache {
+        self.cache
+    }
+    pub(crate) fn hit(&mut self, key: Key) {
+        self.used.push(key);
+    }
+    pub(crate) fn miss(&mut self, pinned: Pinned, batch: DeviceBatch) {
+        self.used.push(pinned.key.clone());
+        self.pending.push((pinned, batch));
+    }
+    pub(crate) fn commit(mut self) {
+        self.used.clear();
+        for (pinned, batch) in std::mem::take(&mut self.pending) {
+            self.cache.insert(pinned, batch);
+        }
+    }
+}
+impl Drop for WindowCache<'_> {
+    fn drop(&mut self) {
+        if !self.used.is_empty() {
+            self.cache.invalidate(&self.used);
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    any(feature = "cpu", all(feature = "metal", target_vendor = "apple"))
+))]
+#[path = "input_cache_tests.rs"]
+mod sql_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_capacity_reports_and_keeps_nothing() {
+        let cache = InputCache::new(0);
+        assert_eq!(
+            cache.stats(),
+            InputCacheStats {
+                capacity_bytes: 0,
+                ..InputCacheStats::default()
+            }
+        );
+    }
+}

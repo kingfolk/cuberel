@@ -12,7 +12,9 @@ mod limits;
 mod support;
 use cuberel::{
     ExecutionStats, Executor,
-    datafusion::{AdapterOptions, CubeAggregateExec, CubeExec, SharedResources, register},
+    datafusion::{
+        AdapterOptions, CubeAggregateExec, CubeExec, InputCache, SharedResources, register,
+    },
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
@@ -22,7 +24,7 @@ use datafusion::{
 use std::{sync::Arc, time::Instant};
 use support::{Case, Fixture, Result, Workload, compare};
 
-const USAGE: &str = "usage: sql_concurrency datafusion|metal rows pass_percent null_percent batches partitions warm_samples session_batch_size streams [--shared-host-bytes N] [--shared-device-bytes N]";
+const USAGE: &str = "usage: sql_concurrency datafusion|metal rows pass_percent null_percent batches partitions warm_samples session_batch_size streams [--shared-host-bytes N] [--shared-device-bytes N] [--shared-requests N] [--input-cache-bytes N]";
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 fn executor(backend: &str) -> Result<Option<Executor>> {
@@ -116,12 +118,16 @@ async fn main() -> Result<()> {
     if flags.chunks(2).any(|f| {
         !matches!(
             f[0].as_str(),
-            "--shared-host-bytes" | "--shared-device-bytes"
+            "--shared-host-bytes"
+                | "--shared-device-bytes"
+                | "--shared-requests"
+                | "--input-cache-bytes"
         )
     }) {
-        return Err(format!("only shared byte caps are accepted; {USAGE}").into());
+        return Err(format!("only shared caps and the input cache are accepted; {USAGE}").into());
     }
     let limits = limits::shared_limits(flags)?;
+    let input_cache_bytes = limits::input_cache_bytes(flags)?;
     let backend = args[0].as_str();
     let case = Case {
         rows: args[1].parse()?,
@@ -142,6 +148,11 @@ async fn main() -> Result<()> {
     let start = Instant::now();
     let e = executor(backend)?;
     let init_ms = ms(start);
+    if input_cache_bytes.is_some() && e.is_none() {
+        return Err("input-cache-bytes requires a device backend".into());
+    }
+    // One cache for the whole process, shared by every stream and sample.
+    let input_cache = input_cache_bytes.map(InputCache::new);
     let sql = workload.sql(case.pass);
     eprintln!("sql={sql}\ncase={case:?}\nbackend={backend} streams={streams} init_ms={init_ms:.6}");
     println!(
@@ -151,7 +162,14 @@ async fn main() -> Result<()> {
         let resources = SharedResources::new(limits);
         let options = e
             .as_ref()
-            .map(|e| AdapterOptions::throughput_with_resources(e.clone(), resources.clone()))
+            .map(|e| {
+                let options =
+                    AdapterOptions::throughput_with_resources(e.clone(), resources.clone());
+                match &input_cache {
+                    Some(cache) => options.with_input_cache(cache.clone()),
+                    None => options,
+                }
+            })
             .unwrap_or_default();
         let before = e.as_ref().map(Executor::stats).unwrap_or_default();
         let start = Instant::now();
@@ -217,6 +235,9 @@ async fn main() -> Result<()> {
             snapshot.rejected_reservations,
             snapshot.failed_streams,
         );
+    }
+    if let Some(cache) = &input_cache {
+        eprintln!("input_cache={:?}", cache.stats());
     }
     Ok(())
 }

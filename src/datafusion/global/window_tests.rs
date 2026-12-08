@@ -40,6 +40,11 @@ fn input_batch(values: Vec<i32>) -> RecordBatch {
 }
 
 async fn checked_min_plan(batch: &RecordBatch) -> Arc<GlobalPlan> {
+    min_plan(batch, true).await
+}
+
+/// MIN(x + 1) with the addition checked for overflow, or MIN(x).
+async fn min_plan(batch: &RecordBatch, checked: bool) -> Arc<GlobalPlan> {
     let context = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     context.register_batch("t", batch.clone()).unwrap();
     let input = context
@@ -50,14 +55,18 @@ async fn checked_min_plan(batch: &RecordBatch) -> Arc<GlobalPlan> {
         .await
         .unwrap();
     let column: Arc<dyn PhysicalExpr> = Arc::new(Column::new("x", 0));
-    let checked: Arc<dyn PhysicalExpr> = Arc::new(
-        BinaryExpr::new(
-            column,
-            ::datafusion::logical_expr::Operator::Plus,
-            Arc::new(Literal::new(ScalarValue::Int32(Some(1)))),
+    let checked: Arc<dyn PhysicalExpr> = if !checked {
+        column
+    } else {
+        Arc::new(
+            BinaryExpr::new(
+                column,
+                ::datafusion::logical_expr::Operator::Plus,
+                Arc::new(Literal::new(ScalarValue::Int32(Some(1)))),
+            )
+            .with_fail_on_overflow(true),
         )
-        .with_fail_on_overflow(true),
-    );
+    };
     let aggregate = AggregateExprBuilder::new(
         ::datafusion::functions_aggregate::min_max::min_udaf(),
         vec![checked],
@@ -388,16 +397,19 @@ async fn extended_window_cases(executor: crate::Executor) {
     assert_eq!(held, [0, 1, 2, 3], "{held:?}");
 }
 
-/// Runs a growing window while, before every child poll, another query tries
-/// to admit a base window (two requests) of the same size and releases it.
-/// Returns how many requests the window held at each poll and whether every
-/// such admission succeeded.
+/// Runs a growing window of up to `window` requests while `other_streams`
+/// other streams are active and together hold `others_hold` requests and,
+/// before every child poll, another query tries to admit a base window (two
+/// requests) of the same size and releases it. Returns the shared active
+/// requests at each poll and whether every such admission succeeded.
 async fn run_with_newcomer(
     executor: &crate::Executor,
     max_requests: u64,
     other_streams: usize,
+    others_hold: usize,
+    window: usize,
 ) -> (Vec<u64>, bool) {
-    let batches: Vec<_> = (0..10)
+    let batches: Vec<_> = (0..20)
         .map(|b| input_batch((0..1000).map(|i| 1000 * b + i).collect()))
         .collect();
     let plan = checked_min_plan(
@@ -413,8 +425,12 @@ async fn run_with_newcomer(
     let leases: Vec<_> = (0..=other_streams)
         .map(|_| resources.stream(1).unwrap())
         .collect();
+    let newcomer = input_batch((0..1000).collect());
+    let others: Vec<_> = (0..others_hold)
+        .map(|_| resources.request(&newcomer, 0).unwrap())
+        .collect();
     let mut engine = Engine::with_resources(executor.clone(), resources.clone());
-    engine.aggregate_window_requests = 8;
+    engine.aggregate_window_requests = window;
     let engine = Arc::new(engine);
     let observation = Observation::new(
         &ExecutionPlanMetricsSet::new(),
@@ -426,7 +442,6 @@ async fn run_with_newcomer(
     let held = Arc::new(std::sync::Mutex::new(Vec::new()));
     let admitted = Arc::new(AtomicBool::new(true));
     let (observed, ok, probe) = (held.clone(), admitted.clone(), resources.clone());
-    let newcomer = input_batch((0..1000).collect());
     let schema = batches[0].schema();
     let mut source = batches.into_iter();
     let stream = futures::stream::poll_fn(move |_cx| {
@@ -457,6 +472,7 @@ async fn run_with_newcomer(
     .unwrap();
     // The plan computes MIN(x + 1).
     assert_eq!(states, [AggregateValue::I32(Some(1))]);
+    drop(others);
     drop(leases);
     assert_eq!(resources.snapshot().active_requests, 0);
     let held = held.lock().unwrap().clone();
@@ -486,18 +502,25 @@ fn fair_reserve_counts_other_streams_and_one_newcomer() {
 async fn fair_window_cases(executor: crate::Executor) {
     // Alone: six slots less a base window for a newcomer. The window polls
     // its fourth batch while holding three and stops at four.
-    let (held, admitted) = run_with_newcomer(&executor, 6, 0).await;
+    let (held, admitted) = run_with_newcomer(&executor, 6, 0, 0, 8).await;
     assert!(admitted, "newcomer rejected: {held:?}");
     assert_eq!(held.iter().max(), Some(&3), "{held:?}");
     // One more active stream: its base window is reserved too, so this
     // window stays at the base two requests.
-    let (held, admitted) = run_with_newcomer(&executor, 6, 1).await;
+    let (held, admitted) = run_with_newcomer(&executor, 6, 1, 0, 8).await;
     assert!(admitted, "newcomer rejected: {held:?}");
     assert_eq!(held.iter().max(), Some(&1), "{held:?}");
     // Ample slots: growth up to the configured window is unaffected.
-    let (held, admitted) = run_with_newcomer(&executor, 16, 1).await;
+    let (held, admitted) = run_with_newcomer(&executor, 16, 1, 0, 8).await;
     assert!(admitted, "newcomer rejected: {held:?}");
     assert_eq!(held.iter().max(), Some(&7), "{held:?}");
+    // Default limits while three other streams each hold a full window of 16
+    // (48 requests): this stream still polls its sixteenth batch while
+    // holding fifteen, and a newcomer's base window is still admitted.
+    let (held, admitted) =
+        run_with_newcomer(&executor, SharedLimits::default().max_requests, 3, 48, 16).await;
+    assert!(admitted, "newcomer rejected: {held:?}");
+    assert_eq!(held.iter().max(), Some(&(48 + 15)), "{held:?}");
 }
 
 #[cfg(feature = "cpu")]
@@ -665,4 +688,135 @@ fn metal_aggregate_workspace_bounds_staged_host_bytes() {
     workspace_bound_cases(
         crate::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
     );
+}
+
+/// Run `batches` through `consume` on an engine sharing `cache`.
+async fn run_cached(
+    executor: &crate::Executor,
+    cache: &crate::datafusion::InputCache,
+    plan_rows: &RecordBatch,
+    batches: Vec<RecordBatch>,
+) -> (::datafusion::common::Result<()>, [AggregateValue; 1]) {
+    run_cached_plan(executor, cache, checked_min_plan(plan_rows).await, batches).await
+}
+
+async fn run_cached_plan(
+    executor: &crate::Executor,
+    cache: &crate::datafusion::InputCache,
+    plan: Arc<GlobalPlan>,
+    batches: Vec<RecordBatch>,
+) -> (::datafusion::common::Result<()>, [AggregateValue; 1]) {
+    let resources = SharedResources::default();
+    let mut engine = Engine::with_resources(executor.clone(), resources.clone());
+    engine.input_cache = Some(cache.clone());
+    let engine = Arc::new(engine);
+    let observation = Observation::new(
+        &ExecutionPlanMetricsSet::new(),
+        0,
+        super::super::super::ProfilingMode::Off,
+        0,
+        "window-cache",
+    );
+    let (mut input, _) = recorded_child(batches.into_iter().map(Ok).collect(), &engine, &resources);
+    let mut states = [AggregateValue::I32(None)];
+    let result = consume(
+        &mut input,
+        plan,
+        engine,
+        observation,
+        Arc::new(AtomicBool::new(false)),
+        "window-cache",
+        &mut states,
+    )
+    .await;
+    assert_eq!(resources.snapshot().device_bytes, 0);
+    (result, states)
+}
+
+async fn cache_invalidation_cases(executor: crate::Executor) {
+    use crate::datafusion::InputCache;
+    let valid = input_batch(vec![2, 4, 6]);
+    let overflow = input_batch(vec![i32::MAX]);
+    let both =
+        ::datafusion::arrow::compute::concat_batches(&valid.schema(), [&valid, &overflow]).unwrap();
+    let cache = InputCache::new(1 << 20);
+
+    // A successful window inserts its upload.
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    let stats = cache.stats();
+    assert_eq!((stats.misses, stats.inserts, stats.entries), (1, 1, 1));
+
+    // A window failing with a checked error removes the entry it used and
+    // inserts nothing from its own uploads.
+    let (result, _) = run_cached(
+        &executor,
+        &cache,
+        &both,
+        vec![valid.clone(), overflow.clone()],
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.to_lowercase().contains("overflow"), "{error}");
+    let stats = cache.stats();
+    assert_eq!(stats.hits, 1, "{stats:?}");
+    assert_eq!(stats.misses, 2);
+    assert_eq!(stats.inserts, 1);
+    assert_eq!(stats.invalidations, 1);
+    assert_eq!((stats.entries, stats.bytes), (0, 0));
+
+    // The next query uploads again and is still correct.
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    let stats = cache.stats();
+    assert_eq!((stats.misses, stats.inserts, stats.entries), (3, 2, 1));
+    let (result, states) = run_cached(&executor, &cache, &valid, vec![valid.clone()]).await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(3))]);
+    assert_eq!(cache.stats().hits, 2);
+
+    // Both inputs cached (an unchecked plan cannot fail on them), then a
+    // checked window over the same inputs: every request is a hit and is
+    // launched early, and the overflow still fails the query and removes
+    // both entries.
+    cache.clear();
+    let (result, states) = run_cached_plan(
+        &executor,
+        &cache,
+        min_plan(&both, false).await,
+        vec![valid.clone(), overflow.clone()],
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(2))]);
+    assert_eq!(cache.stats().entries, 2);
+    let before = cache.stats();
+    let (result, _) = run_cached(&executor, &cache, &both, vec![valid, overflow]).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.to_lowercase().contains("overflow"), "{error}");
+    let stats = cache.stats();
+    assert_eq!(stats.hits, before.hits + 2, "{stats:?}");
+    assert_eq!(stats.invalidations, before.invalidations + 2);
+    assert_eq!((stats.entries, stats.bytes), (0, 0));
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test]
+async fn cpu_failed_window_invalidates_cached_inputs() {
+    let executor =
+        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    cache_invalidation_cases(executor).await;
+}
+
+#[cfg(feature = "metal")]
+#[tokio::test]
+async fn metal_failed_window_invalidates_cached_inputs() {
+    let executor = crate::Executor::with_cube_size(
+        cubecl::Device::metal(Default::default()).unwrap().client(),
+        64,
+    )
+    .unwrap();
+    cache_invalidation_cases(executor).await;
 }

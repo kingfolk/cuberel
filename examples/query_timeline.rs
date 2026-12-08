@@ -6,7 +6,7 @@ mod support;
 use cuberel::{AggregateReadbackMode, InputUploadMode, InputValidityMode};
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, CubeAggregateExec, SharedResources, register},
+    datafusion::{AdapterOptions, CubeAggregateExec, SharedLimits, SharedResources, register},
     trace::QueryTrace,
 };
 use datafusion::{
@@ -51,10 +51,20 @@ fn executor(_backend: &str) -> support::Result<Executor> {
 
 #[tokio::main]
 async fn main() -> support::Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    // `--preset throughput` uses `AdapterOptions::throughput_with_resources` with the
+    // F7 caps (256 MiB host / 64 MiB device) instead of the default modes and limits.
+    let preset = match args.iter().position(|a| a == "--preset") {
+        Some(i) if args.get(i + 1).map(String::as_str) == Some("throughput") => {
+            args.drain(i..i + 2);
+            true
+        }
+        Some(_) => return Err("--preset must be throughput".into()),
+        None => false,
+    };
     if args.len() < 3 || args.len() > 7 {
         return Err(
-            "usage: query_timeline cpu|metal on|off OUTPUT.json [ROWS WARM PARTITIONS BATCH_ROWS]"
+            "usage: query_timeline cpu|metal on|off OUTPUT.json [ROWS WARM PARTITIONS BATCH_ROWS] [--preset throughput]"
                 .into(),
         );
     }
@@ -107,7 +117,15 @@ async fn main() -> support::Result<()> {
                 QueryTrace::new(20_000)
             }
         });
-        let resources = SharedResources::default();
+        let resources = if preset {
+            SharedResources::new(SharedLimits {
+                max_host_bytes: 256 * 1024 * 1024,
+                max_device_bytes: 64 * 1024 * 1024,
+                ..SharedLimits::default()
+            })
+        } else {
+            SharedResources::default()
+        };
         let before = executor.stats();
         let uploads_before = executor.upload_buffers();
         let reads_before = executor.readback_buffers();
@@ -139,7 +157,11 @@ async fn main() -> support::Result<()> {
         // Placement is deliberately inside execution setup because the execution
         // parent starts after CPU planning; this interval is measured, not shifted.
         let placement = span!(&execute_context, "设备计划放置与 lowering");
-        let mut options = AdapterOptions::with_resources(executor.clone(), resources.clone());
+        let mut options = if preset {
+            AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
+        } else {
+            AdapterOptions::with_resources(executor.clone(), resources.clone())
+        };
         if let Some(context) = &execute_context {
             options = options.with_trace_context(context.clone());
         }
@@ -193,7 +215,7 @@ async fn main() -> support::Result<()> {
         }
         samples.push(json!({"id":format!("{}-{}-{sample}",backend,args[1]),"phase":if sample==0 {"first"} else {"warm"},"mode":args[1],"wall_ns":wall_ns,"trace":data,"work":work,"result":"typed host oracle matched; resources drained"}));
     }
-    let data = json!({"format":"cuberel-timeline-v1","metadata":{"backend":backend,"sql":sql,"rows":rows,"source_batch_rows":batch,"partitions":partitions,"null_percent":20,"pass_percent":50,"profiling":"Off (timeline independently enabled)","input_validity":"Compact","upload":"Batched","readback":"Batched","clock":"one process-local Instant, nanoseconds since query capture creation","gpu_kernel_timing":"unavailable","thread_cpu_time":if thread_cpu {"per thread-bound span (CLOCK_THREAD_CPUTIME_ID)"} else {"not captured"},"first_semantics":"first query in fresh process; driver/disk caches not cleared","timed_boundary":"session/SQL/CPU plan preparation + device placement/lowering + completed collect/merge/Arrow output; excludes runtime/fixture/oracle construction, checks and serialization"},"samples":samples});
+    let data = json!({"format":"cuberel-timeline-v1","metadata":{"backend":backend,"sql":sql,"rows":rows,"source_batch_rows":batch,"partitions":partitions,"null_percent":20,"pass_percent":50,"profiling":"Off (timeline independently enabled)","preset":if preset {"throughput"} else {"none"},"input_validity":"Compact","upload":"Batched","readback":"Batched","clock":"one process-local Instant, nanoseconds since query capture creation","gpu_kernel_timing":"unavailable","thread_cpu_time":if thread_cpu {"per thread-bound span (CLOCK_THREAD_CPUTIME_ID)"} else {"not captured"},"first_semantics":"first query in fresh process; driver/disk caches not cleared","timed_boundary":"session/SQL/CPU plan preparation + device placement/lowering + completed collect/merge/Arrow output; excludes runtime/fixture/oracle construction, checks and serialization"},"samples":samples});
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

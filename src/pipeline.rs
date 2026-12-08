@@ -280,6 +280,20 @@ impl HostPlan {
 pub(crate) struct StagedPipeline {
     plan: PreparedPipeline,
     uploaded: DeviceBatch,
+    /// Reuses an earlier upload rather than this request's own.
+    resident: bool,
+}
+impl StagedPipeline {
+    /// The request's input on the device.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn input(&self) -> &DeviceBatch {
+        &self.uploaded
+    }
+    /// Whether the request reuses an earlier upload and writes nothing.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn is_resident(&self) -> bool {
+        self.resident
+    }
 }
 impl Executor {
     /// Allocation-free validated estimate of the selected device plan. Does not
@@ -373,7 +387,38 @@ impl Executor {
             self.enforce(plan.estimate)?;
         }
         let uploaded = self.without_budget().upload(batch)?;
-        Ok(StagedPipeline { plan, uploaded })
+        Ok(StagedPipeline {
+            plan,
+            uploaded,
+            resident: false,
+        })
+    }
+    /// Budget-check a request whose input is already resident: `resident`
+    /// must be an upload of exactly the host batch `plan` was prepared from,
+    /// by this executor. Nothing is uploaded; the request launches on
+    /// `resident` and is reported as a resident input, not an upload.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn stage_prepared_resident(
+        &self,
+        resident: DeviceBatch,
+        plan: HostPlan,
+    ) -> Result<StagedPipeline, ExecutionError> {
+        let HostPlan { plan, rows } = plan;
+        resident.validate_client(&self.client)?;
+        if resident.row_count() != rows {
+            return Err(ExecutionError::InvalidPipeline {
+                reason: "resident input row count differs from the prepared batch",
+            });
+        }
+        {
+            let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelinePrepareNs);
+            self.enforce(plan.estimate)?;
+        }
+        Ok(StagedPipeline {
+            plan,
+            uploaded: resident,
+            resident: true,
+        })
     }
     /// Launch a request staged by [`Self::stage_prepared_host`] with the same
     /// pipeline and parameters. Dropping a staged request releases its upload.
@@ -383,9 +428,13 @@ impl Executor {
         staged: StagedPipeline,
         parameters: &Parameters,
     ) -> Result<DevicePipeline, ExecutionError> {
-        let StagedPipeline { plan, uploaded } = staged;
+        let StagedPipeline {
+            plan,
+            uploaded,
+            resident,
+        } = staged;
         let _profile = crate::profiling::scope!(crate::profiling::Metric::PipelineSubmitNs);
-        self.submit_pipeline(pipeline, &uploaded, parameters, plan, true)
+        self.submit_pipeline(pipeline, &uploaded, parameters, plan, !resident)
     }
     fn prepare_pipeline(
         &self,
