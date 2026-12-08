@@ -1,0 +1,19 @@
+Apple M1
+15.5
+breadth/group-by: 77abb3e; depth: 6ca6615; depth-plan: 7bb297e (cubecl kingfolk/cubecl main-rel d08c133)
+608c55cc3abdc56a008b5fd15373494ffeeed3761f76c700dc9366dd6c1c6eb9  bin/bench_group_by
+9ec8a3e0e365a327833561ca4b22788be90d008dbc3933dd835c65c75534936c  bin/bench_group_by_intensity
+6b72ec2808c26e549f773e1b3e9be8734b4f3a57ea8e92300adbad1c8b0a5912  bin/bench_group_by_intensity_depth
+920f1178be409ed2fb216314e5882ef79ffc496c5ea887f7acc0ae12279a51f7  bin/bench_group_by_intensity_plan
+gbint/r0-gb.json load_before { 4.99 25.86 39.86 } load_after { 2.86 19.65 36.05 } exit 0
+gbint/r0-int.json load_before { 2.86 19.65 36.05 } load_after { 2.72 18.26 35.07 } exit 0
+gbint/r1-gb.json load_before { 2.67 17.25 34.32 } load_after { 1.87 13.42 31.23 } exit 0
+gbint/r1-int.json load_before { 2.72 18.26 35.07 } load_after { 2.67 17.25 34.32 } exit 0
+gbint/r2-gb.json load_before { 1.87 13.42 31.23 } load_after { 3.41 10.66 28.27 } exit 0
+gbint/r2-int.json load_before { 2.24 7.45 24.29 } load_after { 2.25 7.11 23.77 } exit 0
+gbdepth/r0.json load_before { 2.02 5.29 14.84 } load_after { 3.62 5.31 14.21 } exit 0
+gbdepth/r1.json load_before { 3.62 5.31 14.21 } load_after { 20.96 9.22 14.87 } exit 0
+gbdepth/r2.json load_before { 4.88 14.22 16.08 } load_after { 3.11 12.30 15.26 } exit 0
+gbplan/r0.json load_before { 1.06 1.02 1.16 } load_after { 1.22 1.07 1.17 } exit 0
+gbplan/r1.json load_before { 1.22 1.07 1.17 } load_after { 1.47 1.14 1.20 } exit 0
+gbplan/r2.json load_before { 1.47 1.14 1.20 } load_after { 1.43 1.17 1.20 } exit 0
