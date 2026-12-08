@@ -1,8 +1,8 @@
-# SQL GROUP BY 接入（GB2）
+# SQL GROUP BY 接入（GB2、GB4）
 
 DataFusion 适配器可以把单键的分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
 
-**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它还比 4 分区的 DataFusion 慢 1.2–4 倍，见[限制](#限制)和 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。GB4 解决这些问题之后再改为默认开启。
+**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它仍比 4 分区的 DataFusion 慢：GB4 之后是 1.0–2.0 倍（GB2 时是 2.0–4.4 倍），只比 1 分区的 DataFusion 快。见[限制](#限制)和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
 
 ```sql
 SELECT k, count(*), count(x), sum(x), min(x), max(x)
@@ -13,7 +13,7 @@ GROUP BY k;
 放置后，这一段计划变成一个 `CubeGroupAggregateExec`，在 EXPLAIN 里可以看到：
 
 ```
-CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., table_bytes=..., merge=device_table+host_spill, partitions=1, ...
+CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., initial_groups=..., table_bytes=..., local_preaggregation=adaptive, merge=device_table+device_grow+host_spill, partitions=1, ...
 ```
 
 ## 接受的形状
@@ -34,25 +34,25 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
 
 ## 执行
 
-1. **建表**：每个流在第一个请求里创建一张设备表，容量 `max_groups = min(行数上界, 2^20)`。如果按保守的表大小，放不进共享设备上限的一半，或者超出执行器预算的设备字节和输出行数，就把容量减半，直到放得下（最少 1024，否则留在 CPU）。表的字节从流开始到结束一直挂在流的 lease 上。
-2. **合并输入**：DataFusion 的输入批次通常只有 8K 行，在 host 上先拼成最多 256K 行的请求。每个请求的工作是：上传、过滤选择、累加，然后一次完成等待，在这里检查错误，并释放这一批的中间平面。
-3. **溢出**：在累加之前先判断这个请求会不会让表溢出。
-   - 从上次清空以来累计的行数加上本请求的行数，是组数的上界；这个上界没超过容量时，不需要读回任何东西。
-   - 超过时，读一次控制字，得到“已认领的槽位数 + 2”这个更紧的上界。
-   - 如果仍可能超过容量，就把表 materialize 到 host 的哈希表里合并，然后清空设备表（一次 init kernel），再继续。
-   - 所以任何基数下结果都是精确的。只有当表的容量被预算压到小于输入行数时，才会发生溢出（EXPLAIN 里 `max_groups` 显示实际容量）。
-4. **输出**：EOF 时把设备表读回一次。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
-5. **指标**：新增 `group_spills` 和 `output_groups`。
+1. **表的上限和初始大小**：`max_groups`（EXPLAIN 里的上限）取 `min(行数上界, 2^22)`。如果按表的实际布局算出的峰值放不进共享设备上限的一半，或者超出执行器预算的设备字节和输出行数，就把上限减半，直到放得下（最少 1024，否则留在 CPU）。峰值是上限那张表，加上它扩容之前那张容量最多一半的表（rehash 时两张表同时存在）。GB2 用每个聚合的最坏字数估算表大小，比实际大约 1.6 倍；GB4 按表自己的布局精确计算，所以 8M 行时上限仍是 2^20。这个峰值从流开始到结束一直挂在流的 lease 上。表一开始只建 `initial_groups = min(上限, 2^18)` 个组。
+2. **合并输入**：DataFusion 的输入批次通常只有 8K 行，在 host 上先拼成请求，每个请求最多 `2^18 − 4096` 行；凑不满一个请求的余数留到下一个请求，不单独提交。少留的 4096 行，是给已有的组预留的空间：已有组数不超过约 4096 时，一个完整的请求仍然放得进初始表，不会因为请求大小就触发扩容。
+3. **按剩余空间切块（GB4）**：累加之前，用“已认领的槽位数 + 2”和“自上次清空以来的行数”中较小的一个，作为表里现有组数的上界。完成时已经读过控制字并缓存，所以这一步不读回任何东西。
+   - 如果“现有组数 + 剩余行数”超过当前表的上限，但没超过 `max_groups`，就在设备上把表扩容到能放下的最小的 2 的幂（不超过 `max_groups`；`grow`，一次 init 和一次 rehash kernel，不读回），然后继续。表越紧凑，探测和缓存越好：65536 组时，扩到 2^19 比直接扩到上限 2^20 快约 40%。
+   - 如果超过了 `max_groups`，这个请求就只累加放得下的那一块行，剩下的行重新判断。
+   - 只有当离上限的剩余空间小于 16K 行（并且小于剩下的行数）时，才把表 materialize 到 host 的哈希表里合并、清空后继续（溢出）。所以任何基数下结果都是精确的，而溢出只在组数真的接近上限时发生。
+   - 每一块的工作是：上传、过滤选择、累加，然后一次完成等待，在这里检查错误，并释放这一块的中间平面。
+4. **自适应局部预聚合（GB4）**：每块完成后，按已认领的组数重新选择 GB3 的局部表。实际组数不超过 64 时，后面的块先在共享内存里预聚合（只在 GPU 上）。
+5. **输出**：EOF 时用设备端压缩读回存在的组（GB4），读回量与组数成正比。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
+6. **指标**：`group_spills`、`group_grows` 和 `output_groups`。
 
 ## 限制
 
-- **低基数时仍有原子争用。**SQL 的表容量远大于 64，所以 GB3 的局部预聚合不会启用。1 组时只能走全局原子。
-- **高基数时溢出太频繁。**“已有组数 + 本请求行数 > 容量”这个判断很保守。1M 组、容量 2^20 时，从第 5 个请求起每次都会溢出，host 合并成了主要开销。
-- **读回整张表。**容量按行数上界决定。8M 行时是 2^20 组，表约 92 MB，即使实际只有 16 组，也要整张读回。GB4 的设备端压缩会解决这个问题，见[规划](compute-operators-plan.md#2-group-bygpu-哈希聚合)。
-- **不支持 windowed 完成模式**：每个请求都单独等待完成。
+- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 36–40 ms，而执行器 API 含上传只要 17–18 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
+- **表至少要能放下一个请求的新组。**安全条件“已有组数 + 本请求行数 ≤ 上限”让表比实际组数大不少（65536 组时扩到 2^19 组），稀疏的表探测和缓存都更差。
+- **溢出仍然可能发生。**组数接近上限（行数上界、2^22 或预算决定）时，剩余空间不足 16K 行就会溢出到 host 合并。
 - **单分区输出**：只输出一个分区，上层需要的话由 DataFusion 重新分区。
 
-性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。
+性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
 
 ```sh
 cargo test --release --locked --all-features --test datafusion_group

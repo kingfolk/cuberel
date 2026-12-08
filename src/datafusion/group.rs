@@ -1,6 +1,6 @@
-//! Bounded single-key SQL GROUP BY (GB2): raw rows accumulate into one device
-//! hash table per stream; the host only merges spilled tables. See
-//! `docs/sql-group-by.md`.
+//! Bounded single-key SQL GROUP BY (GB2, GB4): raw rows accumulate into one
+//! device hash table per stream, which grows on the device up to its cap; the
+//! host only merges tables spilled at the cap. See `docs/sql-group-by.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
@@ -39,21 +39,27 @@ const MIN_GROUPS: u32 = 1024;
 /// sources often yield 8K-row batches; one request (upload, kernels, one
 /// completion wait) per 256K rows amortizes the per-request round trip.
 const REQUEST_ROWS: usize = 1 << 18;
+/// Rows a request leaves unused below [`REQUEST_ROWS`]: with up to this many
+/// groups held, a full request still fits the initial table.
+const REQUEST_SLACK: usize = 1 << 12;
+/// Groups the stream's table starts with: one request's rows plus the slack.
+/// The table grows on the device from here.
+const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
+/// Smallest piece of a request worth accumulating before a spill: when less
+/// room than this (or than the rows left) remains under the cap, the table
+/// spills to the host instead of being filled in ever smaller pieces.
+const MIN_PIECE: u64 = 1 << 14;
 
-/// Device bytes a table for `max_groups` groups and these aggregates can
-/// occupy, from an upper bound on its words per slot: the row count, one
-/// valid count per aggregate, and its state words.
-fn table_bytes(max_groups: u32, kinds: &[Kind]) -> u64 {
-    let stride: u64 = 1 + kinds
+/// Exact device bytes of a table for `max_groups` groups of the plan's
+/// aggregates (the layout the table itself will use).
+fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
+    let aggregates: Vec<_> = plan
+        .specs
         .iter()
-        .map(|k| match k {
-            Kind::Count => 1,
-            Kind::Sum => 3,
-            Kind::Min | Kind::Max => 2,
-        })
-        .sum::<u64>();
-    let capacity = (u64::from(max_groups) * 2).next_power_of_two();
-    (capacity + (capacity + 2) * stride + 4) * 4
+        .map(|(name, spec)| (name.as_str(), spec.clone()))
+        .collect();
+    crate::group::group_table_bytes(&aggregates, max_groups)
+        .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
 /// Planning-only evidence for a grouped region.
@@ -62,25 +68,45 @@ pub struct GroupAggregateInspection {
     pub input_upper_bound: u64,
     pub aggregates: usize,
     pub filters: usize,
-    /// Distinct groups one device table holds before spilling to the host.
+    /// Distinct groups the device table may grow to before spilling to the
+    /// host.
     pub max_groups: u32,
-    /// Device bytes reserved for the table for the whole stream.
+    /// Groups the table starts with.
+    pub initial_groups: u32,
+    /// Device bytes reserved for the table for the whole stream: the table at
+    /// its cap, plus the at most half-capacity table it last grows from.
     pub table_bytes: u64,
 }
 
-/// The largest table (at most the proven row bound and [`MAX_GROUPS`]) whose
-/// conservative size fits half the shared device limit and the executor
-/// budget's device bytes and output rows.
-fn capacity(plan: &GlobalPlan, (device_limit, output_rows): (u64, u64)) -> Placement<(u32, u64)> {
+/// Device bytes the table needs at its peak when it may grow to `max_groups`
+/// from `initial`: growth goes through power-of-two limits, and the last
+/// rehash holds the cap's table and one of at most half its capacity.
+fn peak_bytes(plan: &GlobalPlan, max_groups: u32, initial: u32) -> Placement<u64> {
+    let last = table_bytes(plan, max_groups)?;
+    Ok(if max_groups > initial {
+        last + table_bytes(plan, max_groups.div_ceil(2).max(initial))?
+    } else {
+        last
+    })
+}
+
+/// The largest table cap (at most the proven row bound and [`MAX_GROUPS`])
+/// whose conservative peak size fits half the shared device limit and the
+/// executor budget's device bytes and output rows, with its initial groups.
+fn capacity(
+    plan: &GlobalPlan,
+    (device_limit, output_rows): (u64, u64),
+) -> Placement<(u32, u32, u64)> {
     let mut groups = plan
         .inspection
         .input_upper_bound
         .clamp(1, u64::from(MAX_GROUPS))
         .min(output_rows) as u32;
     while groups >= MIN_GROUPS.min(plan.inspection.input_upper_bound.max(1) as u32) {
-        let bytes = table_bytes(groups, &plan.kinds);
+        let initial = groups.min(INITIAL_GROUPS);
+        let bytes = peak_bytes(plan, groups, initial)?;
         if bytes <= device_limit {
-            return Ok((groups, bytes));
+            return Ok((groups, initial, bytes));
         }
         groups /= 2;
     }
@@ -93,8 +119,6 @@ fn capacity(plan: &GlobalPlan, (device_limit, output_rows): (u64, u64)) -> Place
 /// Per-stream device table and host spill, owned by the worker requests.
 struct State {
     table: Option<DeviceGroupTable>,
-    /// Rows accumulated since the table was last emptied; bounds its groups.
-    since_reset: u64,
     spilled: HashMap<Option<i32>, Vec<AggregateValue>>,
     spills: u64,
 }
@@ -117,7 +141,6 @@ impl State {
             }
         }
         table.reset().map_err(execution)?;
-        self.since_reset = 0;
         self.spills += 1;
         Ok(())
     }
@@ -130,6 +153,7 @@ pub struct CubeGroupAggregateExec {
     pub(crate) plan: Arc<GlobalPlan>,
     pub(crate) id: String,
     max_groups: u32,
+    initial_groups: u32,
     table_bytes: u64,
     properties: Arc<PlanProperties>,
     engine: Arc<Engine>,
@@ -147,6 +171,7 @@ impl CubeGroupAggregateExec {
             aggregates: self.plan.kinds.len(),
             filters: self.plan.inspection.filters,
             max_groups: self.max_groups,
+            initial_groups: self.initial_groups,
             table_bytes: self.table_bytes,
         }
     }
@@ -161,7 +186,7 @@ impl CubeGroupAggregateExec {
     }
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let plan = GlobalPlan::compile_with(root, true)?;
-        let (max_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
+        let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
         let schema = plan.nodes[0].schema();
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(schema),
@@ -173,6 +198,7 @@ impl CubeGroupAggregateExec {
             plan: Arc::new(plan),
             id: "root".into(),
             max_groups,
+            initial_groups,
             table_bytes,
             properties,
             engine,
@@ -181,12 +207,15 @@ impl CubeGroupAggregateExec {
         })
     }
 
-    /// Upload one slice (at most `max_groups - 2` rows), apply the filters,
-    /// and accumulate it, spilling first when the table could overflow.
+    /// Accumulate one request (at most `max_groups - 2` rows) in pieces that
+    /// each fit the table's remaining room. Before a piece the table grows on
+    /// the device when needed, or spills to the host when the room left under
+    /// the cap is below [`MIN_PIECE`]. After each piece the local
+    /// pre-aggregation plan follows the groups seen so far.
     #[allow(clippy::too_many_arguments)]
     fn run(
         plan: &GlobalPlan,
-        max_groups: u32,
+        (initial_groups, max_groups): (u32, u32),
         state: &Mutex<State>,
         executor: &Executor,
         batch: &RecordBatch,
@@ -196,7 +225,6 @@ impl CubeGroupAggregateExec {
         let mut state = state
             .lock()
             .map_err(|_| execution("group state poisoned"))?;
-        let rows = batch.num_rows() as u64;
         if state.table.is_none() {
             let aggregates: Vec<_> = plan
                 .specs
@@ -206,27 +234,59 @@ impl CubeGroupAggregateExec {
             let key = plan.key.as_ref().expect("grouped plan");
             state.table = Some(
                 executor
-                    .group_table(key, &aggregates, max_groups)
+                    .group_table(key, &aggregates, initial_groups)
                     .map_err(execution)?,
             );
         }
-        // Groups after this slice <= groups now + rows. Rows since the reset
-        // bound the groups now without a readback; otherwise read the claim.
-        let input_rows = state.table.as_ref().expect("table").stats().input_rows;
-        if state.since_reset + rows > u64::from(max_groups)
-            || input_rows + rows > MAX_GROUP_INPUT_ROWS
-        {
-            let held = state
-                .table
-                .as_mut()
-                .expect("table")
+        // Conservative: every input column and evaluated program as two
+        // 4-byte planes per row (values and validity). Pieces run one after
+        // another, each within this estimate.
+        let total = batch.num_rows();
+        let programs = plan.filter_programs.len() + plan.specs.len() + 1;
+        lease.device(total as u64 * 8 * (plan.columns.len() + programs) as u64 + 4096)?;
+        let cap = u64::from(max_groups);
+        let mut start = 0;
+        while start < total {
+            let remaining = (total - start) as u64;
+            let table = state.table.as_mut().expect("table");
+            let input_overflow = table.stats().input_rows + remaining > MAX_GROUP_INPUT_ROWS;
+            // Groups after a piece <= groups now + its rows. Groups now are
+            // at most the claimed slots plus the fixed ones (cached at each
+            // completion) and at most the rows since the last reset.
+            let mut held = table
                 .groups_upper_bound()
-                .map_err(execution)?;
-            if held + rows > u64::from(max_groups) || input_rows + rows > MAX_GROUP_INPUT_ROWS {
+                .map_err(execution)?
+                .min(table.stats().input_rows);
+            if cap.saturating_sub(held) < remaining.min(MIN_PIECE) || input_overflow {
                 state.spill(&plan.kinds)?;
                 observation.add("group_spills", 1);
+                held = 0;
             }
+            let len = remaining.min(cap - held);
+            let table = state.table.as_mut().expect("table");
+            let current = table.stats().max_groups;
+            if held + len > u64::from(current) {
+                // The smallest power-of-two limit that fits: a dense table
+                // probes and caches better than one sized for the cap.
+                let target = (held + len).next_power_of_two().min(cap) as u32;
+                table.grow(target).map_err(execution)?;
+                observation.add("group_grows", 1);
+            }
+            let piece = batch.slice(start, len as usize);
+            Self::accumulate(plan, table, executor, &piece, observation)?;
+            start += len as usize;
         }
+        Ok(())
+    }
+
+    /// Upload one piece, apply the filters, accumulate and complete it.
+    fn accumulate(
+        plan: &GlobalPlan,
+        table: &mut DeviceGroupTable,
+        executor: &Executor,
+        batch: &RecordBatch,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
         let _prepare = observation.prepare.timer();
         let input = RecordBatch::try_new_with_options(
             plan.input_schema.clone(),
@@ -244,11 +304,6 @@ impl CubeGroupAggregateExec {
         )
         .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
-        // Conservative: every input column and evaluated program as two
-        // 4-byte planes per row (values and validity).
-        let programs = plan.filter_programs.len() + plan.specs.len() + 1;
-        let device = rows * 8 * (plan.columns.len() + programs) as u64 + 4096;
-        lease.device(device)?;
         drop(_prepare);
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
@@ -263,7 +318,6 @@ impl CubeGroupAggregateExec {
             .map_err(execution)?;
             selection = Some(next);
         }
-        let table = state.table.as_mut().expect("table");
         match &selection {
             Some(selected) => table.accumulate_selected(&resident, selected, &plan.parameters),
             None => table.accumulate(&resident, &plan.parameters),
@@ -271,10 +325,10 @@ impl CubeGroupAggregateExec {
         .map_err(execution)?;
         drop(_submit);
         let _complete = observation.complete_export.timer();
-        // Per-slice completion keeps checked-error order and releases the
-        // slice's planes before its lease ends.
+        // Per-piece completion keeps checked-error order, caches the claim
+        // count, and releases the piece's planes before its lease ends.
         table.complete().map_err(execution)?;
-        state.since_reset += rows;
+        table.adapt_local_plan();
         Ok(())
     }
 
@@ -367,13 +421,18 @@ impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, table_bytes={}, local_preaggregation={}, merge=device_table+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
+            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
             self.max_groups,
+            self.initial_groups,
             self.table_bytes,
-            self.engine.executor.client.name() != "cpu" && self.max_groups <= 64,
+            if self.engine.executor.client.name() == "cpu" {
+                "off"
+            } else {
+                "adaptive"
+            },
             self.id,
             self.engine.executor.client.name(),
         )
@@ -449,6 +508,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             plan: self.plan.clone(),
             id: self.id.clone(),
             max_groups: self.max_groups,
+            initial_groups: self.initial_groups,
             table_bytes: self.table_bytes,
             properties: self.properties.clone(),
             engine: self.engine.clone(),
@@ -482,14 +542,15 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 lease.device(exec.table_bytes)?;
                 let state = Arc::new(Mutex::new(State {
                     table: None,
-                    since_reset: 0,
                     spilled: HashMap::new(),
                     spills: 0,
                 }));
-                // Slices keep every request within one table's group capacity.
+                // Slices keep every request within the table's cap, and leave
+                // the initial table room for `REQUEST_SLACK` groups already
+                // held, so low and mid cardinalities never grow it.
                 let slice = (exec.max_groups as usize)
                     .saturating_sub(2)
-                    .clamp(1, REQUEST_ROWS);
+                    .clamp(1, REQUEST_ROWS - REQUEST_SLACK);
                 let mut seen = 0_u64;
                 let mut pending: Vec<RecordBatch> = Vec::new();
                 let mut pending_rows = 0;
@@ -525,6 +586,13 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     let mut start = 0;
                     while start < batch.num_rows() {
                         let len = slice.min(batch.num_rows() - start);
+                        if len < slice && next.is_some() {
+                            // A partial slice waits for more input rather
+                            // than becoming its own small request.
+                            pending.push(batch.slice(start, len));
+                            pending_rows = len;
+                            break;
+                        }
                         let part = batch.slice(start, len);
                         start += len;
                         let scratch = super::resources::aggregate_workspace(
@@ -544,7 +612,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 move |executor, batch, lease| {
                                     Self::run(
                                         &worker.plan,
-                                        worker.max_groups,
+                                        (worker.initial_groups, worker.max_groups),
                                         &worker_state,
                                         executor,
                                         batch,

@@ -12,7 +12,8 @@ use crate::{
     executor::SubmittedExpression,
     group_kernel::{
         CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, GroupAccumulateKernel,
-        GroupArgument, GroupInitKernel, GroupLayout, GroupOp, LocalPlan, SIGN,
+        GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
+        GroupRehashKernel, LocalPlan, SIGN, compact_row_words,
     },
     resident::ExecutionCounters,
 };
@@ -20,8 +21,9 @@ use cubecl::{prelude::Client, server::Handle};
 use std::{collections::BTreeSet, sync::Arc, sync::atomic::Ordering};
 
 /// Largest accepted `max_groups`. The table holds `2 * max_groups` rounded up
-/// to a power of two, and is read back whole.
-pub const MAX_GROUPS: u32 = 1 << 20;
+/// to a power of two; materialization compacts the present groups on the
+/// device and reads back only those.
+pub const MAX_GROUPS: u32 = 1 << 22;
 
 /// Largest number of input rows one table accepts across all batches. Keeps
 /// U32 counts exact and every I64 SUM inside its range, as for global SUM.
@@ -103,6 +105,8 @@ pub struct GroupTableStats {
     /// Hashed slots of each cube's shared-memory pre-aggregation table, or 0
     /// when rows update the global table directly.
     pub local_slots: u32,
+    /// Device rehashes into a larger table ([`DeviceGroupTable::grow`]).
+    pub grows: u64,
 }
 
 /// How one aggregate decodes from its slot words.
@@ -157,6 +161,8 @@ pub struct DeviceGroupTable {
     control: Handle,
     keys: Handle,
     states: Handle,
+    /// Claimed hash slots as of the last completion.
+    claimed: u32,
     /// Per batch, its expression dependencies; retained until completion.
     pending: Vec<Vec<Dependency>>,
     retained: Vec<Handle>,
@@ -167,6 +173,98 @@ pub struct DeviceGroupTable {
 const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
     reason: "group table already failed",
 };
+
+/// Validate named aggregates and lay out their slot words: distinct argument
+/// programs, the state layout, and how each aggregate decodes.
+fn group_layout(
+    aggregates: &[(&str, Aggregate)],
+) -> Result<(Vec<KernelProgram>, GroupLayout, Vec<Entry>), ExecutionError> {
+    if aggregates.is_empty() {
+        return Err(ExecutionError::InvalidAggregation {
+            reason: "at least one named aggregate is required",
+        });
+    }
+    let mut names = BTreeSet::new();
+    let mut arguments: Vec<KernelProgram> = Vec::new();
+    let mut layout = GroupLayout {
+        stride: 1,
+        arguments: Vec::new(),
+    };
+    let mut entries = Vec::with_capacity(aggregates.len());
+    for (name, aggregate) in aggregates {
+        if name.is_empty() || !names.insert(*name) {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "aggregate names must be nonempty and unique",
+            });
+        }
+        let Some(program) = aggregate.program() else {
+            entries.push(Entry {
+                name: (*name).to_string(),
+                decode: Decode::Count { count: 0 },
+            });
+            continue;
+        };
+        if !matches!(aggregate, Aggregate::Count(_)) && program.output_type() != DataType::I32 {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "grouped SUM/MIN/MAX require I32 arguments",
+            });
+        }
+        let index = match arguments.iter().position(|a| a.same_program(program)) {
+            Some(index) => index,
+            None => {
+                arguments.push(program.clone());
+                layout.arguments.push(GroupArgument {
+                    nullable: program.output_nullable(),
+                    count: None,
+                    ops: Vec::new(),
+                });
+                arguments.len() - 1
+            }
+        };
+        let argument = &mut layout.arguments[index];
+        let count = if argument.nullable {
+            *argument.count.get_or_insert_with(|| {
+                layout.stride += 1;
+                layout.stride - 1
+            })
+        } else {
+            0
+        };
+        let word = layout.stride;
+        let (op, decode) = match aggregate {
+            Aggregate::Count(_) => (None, Decode::Count { count }),
+            Aggregate::Sum(_) => (
+                Some(GroupOp::SumI64 { low: word }),
+                Decode::Sum { count, low: word },
+            ),
+            Aggregate::Min(_) => (Some(GroupOp::MinI32 { word }), Decode::Min { count, word }),
+            Aggregate::Max(_) => (Some(GroupOp::MaxI32 { word }), Decode::Max { count, word }),
+            Aggregate::CountStar => unreachable!("argument aggregate"),
+        };
+        if let Some(op) = op {
+            layout.stride += op.words();
+            argument.ops.push(op);
+        }
+        entries.push(Entry {
+            name: (*name).to_string(),
+            decode,
+        });
+    }
+    Ok((arguments, layout, entries))
+}
+
+/// Plane bytes of a table for `max_groups` groups of these aggregates (the
+/// key planes, every slot's state words and the control words), without
+/// allocating it: the exact size [`Executor::group_table`] and
+/// [`DeviceGroupTable::grow`] charge.
+pub(crate) fn group_table_bytes(
+    aggregates: &[(&str, Aggregate)],
+    max_groups: u32,
+) -> Result<u64, ExecutionError> {
+    let (_, layout, _) = group_layout(aggregates)?;
+    let capacity = (u64::from(max_groups.max(1)) * 2).next_power_of_two();
+    Ok((capacity + (capacity + 2) * u64::from(layout.stride) + CONTROL_WORDS as u64) * 4)
+}
 
 impl Executor {
     /// Create an empty device group table for `key` (an I32 expression, NULL
@@ -189,117 +287,15 @@ impl Executor {
                 reason: "max_groups must be between 1 and MAX_GROUPS",
             });
         }
-        if aggregates.is_empty() {
-            return Err(ExecutionError::InvalidAggregation {
-                reason: "at least one named aggregate is required",
-            });
-        }
-        let mut names = BTreeSet::new();
-        let mut arguments: Vec<KernelProgram> = Vec::new();
-        let mut layout = GroupLayout {
-            stride: 1,
-            arguments: Vec::new(),
-        };
-        let mut entries = Vec::with_capacity(aggregates.len());
-        for (name, aggregate) in aggregates {
-            if name.is_empty() || !names.insert(*name) {
-                return Err(ExecutionError::InvalidAggregation {
-                    reason: "aggregate names must be nonempty and unique",
-                });
-            }
-            let Some(program) = aggregate.program() else {
-                entries.push(Entry {
-                    name: (*name).to_string(),
-                    decode: Decode::Count { count: 0 },
-                });
-                continue;
-            };
-            if !matches!(aggregate, Aggregate::Count(_)) && program.output_type() != DataType::I32 {
-                return Err(ExecutionError::InvalidAggregation {
-                    reason: "grouped SUM/MIN/MAX require I32 arguments",
-                });
-            }
-            let index = match arguments.iter().position(|a| a.same_program(program)) {
-                Some(index) => index,
-                None => {
-                    arguments.push(program.clone());
-                    layout.arguments.push(GroupArgument {
-                        nullable: program.output_nullable(),
-                        count: None,
-                        ops: Vec::new(),
-                    });
-                    arguments.len() - 1
-                }
-            };
-            let argument = &mut layout.arguments[index];
-            let count = if argument.nullable {
-                *argument.count.get_or_insert_with(|| {
-                    layout.stride += 1;
-                    layout.stride - 1
-                })
-            } else {
-                0
-            };
-            let word = layout.stride;
-            let (op, decode) = match aggregate {
-                Aggregate::Count(_) => (None, Decode::Count { count }),
-                Aggregate::Sum(_) => (
-                    Some(GroupOp::SumI64 { low: word }),
-                    Decode::Sum { count, low: word },
-                ),
-                Aggregate::Min(_) => (Some(GroupOp::MinI32 { word }), Decode::Min { count, word }),
-                Aggregate::Max(_) => (Some(GroupOp::MaxI32 { word }), Decode::Max { count, word }),
-                Aggregate::CountStar => unreachable!("argument aggregate"),
-            };
-            if let Some(op) = op {
-                layout.stride += op.words();
-                argument.ops.push(op);
-            }
-            entries.push(Entry {
-                name: (*name).to_string(),
-                decode,
-            });
-        }
+        let (arguments, layout, entries) = group_layout(aggregates)?;
         let hw = &self.client.properties().hardware;
         if layout.buffer_count() as u64 + 1 > u64::from(hw.max_bindings) {
             return Err(ExecutionError::UnsupportedDevice {
                 reason: "grouped aggregates exceed the device buffer binding limit",
             });
         }
-        let capacity = (u64::from(max_groups) * 2).next_power_of_two() as u32;
-        let state_words = u64::from(capacity + 2) * u64::from(layout.stride);
-        let table_bytes = (u64::from(capacity) + state_words + CONTROL_WORDS as u64) * 4;
-        let blocks = state_words.div_ceil(u64::from(self.cube_size()));
-        if blocks > u64::from(hw.max_cube_count.0) || state_words > u64::from(u32::MAX) {
-            return Err(ExecutionError::GridTooLarge {
-                required: blocks.min(u64::from(u32::MAX)) as u32,
-                max: hw.max_cube_count.0,
-            });
-        }
-        self.enforce(ResourceEstimate {
-            partial_bytes: table_bytes,
-            device_bytes: table_bytes,
-            retained_bytes: table_bytes,
-            output_rows: u64::from(max_groups),
-            stages: 1,
-            ..ResourceEstimate::default()
-        })?;
-
-        let control = self.allocate(CONTROL_WORDS * 4);
-        let keys = self.allocate(capacity as usize * 4);
-        let states = self.allocate(state_words as usize * 4);
-        GroupInitKernel::new(
-            vec![vec![0], vec![EMPTY], layout.init()],
-            self.client.clone(),
-            self.settings(),
-            self.define_count.clone(),
-        )
-        .launch(&[
-            (control.clone(), CONTROL_WORDS as u32),
-            (keys.clone(), capacity),
-            (states.clone(), state_words as u32),
-        ]);
-        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        let (capacity, table_bytes) = self.group_table_size(&layout, max_groups)?;
+        let (control, keys, states) = self.group_planes(&layout, capacity);
         let local = local_plan(
             &self.client,
             max_groups,
@@ -320,6 +316,7 @@ impl Executor {
             control,
             keys,
             states,
+            claimed: 0,
             pending: Vec::new(),
             retained: Vec::new(),
             stats: GroupTableStats {
@@ -332,6 +329,56 @@ impl Executor {
             poisoned: false,
         })
     }
+
+    /// Capacity and plane bytes of a table for `max_groups`, checked against
+    /// the grid and the executor budget.
+    fn group_table_size(
+        &self,
+        layout: &GroupLayout,
+        max_groups: u32,
+    ) -> Result<(u32, u64), ExecutionError> {
+        let hw = &self.client.properties().hardware;
+        let capacity = (u64::from(max_groups) * 2).next_power_of_two() as u32;
+        let state_words = u64::from(capacity + 2) * u64::from(layout.stride);
+        let table_bytes = (u64::from(capacity) + state_words + CONTROL_WORDS as u64) * 4;
+        let blocks = state_words.div_ceil(u64::from(self.cube_size()));
+        if blocks > u64::from(hw.max_cube_count.0) || state_words > u64::from(u32::MAX) {
+            return Err(ExecutionError::GridTooLarge {
+                required: blocks.min(u64::from(u32::MAX)) as u32,
+                max: hw.max_cube_count.0,
+            });
+        }
+        self.enforce(ResourceEstimate {
+            partial_bytes: table_bytes,
+            device_bytes: table_bytes,
+            retained_bytes: table_bytes,
+            output_rows: u64::from(max_groups),
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        Ok((capacity, table_bytes))
+    }
+
+    /// Allocate and initialize (one kernel) the control, key and state planes.
+    fn group_planes(&self, layout: &GroupLayout, capacity: u32) -> (Handle, Handle, Handle) {
+        let state_words = (capacity + 2) * layout.stride;
+        let control = self.allocate(CONTROL_WORDS * 4);
+        let keys = self.allocate(capacity as usize * 4);
+        let states = self.allocate(state_words as usize * 4);
+        GroupInitKernel::new(
+            vec![vec![0], vec![EMPTY], layout.init()],
+            self.client.clone(),
+            self.settings(),
+            self.define_count.clone(),
+        )
+        .launch(&[
+            (control.clone(), CONTROL_WORDS as u32),
+            (keys.clone(), capacity),
+            (states.clone(), state_words),
+        ]);
+        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        (control, keys, states)
+    }
 }
 
 impl DeviceGroupTable {
@@ -340,18 +387,32 @@ impl DeviceGroupTable {
     }
 
     /// Complete, then bound the groups the table holds: claimed hash slots
-    /// plus the two fixed slots. One small control-word readback.
+    /// plus the two fixed slots. Completion reads the control words once; with
+    /// no batch pending since the last completion nothing is read.
     pub fn groups_upper_bound(&mut self) -> Result<u64, ExecutionError> {
-        self.complete()?;
-        let control = self
-            .counters
-            .read(&self.client, self.control.clone(), CONTROL_WORDS * 4)?;
-        let claimed = u32::from_ne_bytes(
-            control[CONTROL_GROUPS * 4..CONTROL_GROUPS * 4 + 4]
-                .try_into()
-                .expect("control word"),
+        if self.poisoned {
+            return Err(POISONED);
+        }
+        if !self.pending.is_empty() {
+            self.complete()?;
+        }
+        Ok(u64::from(self.claimed) + 2)
+    }
+
+    /// Re-choose the local pre-aggregation plan from the groups claimed as of
+    /// the last completion instead of the limit: a large table that has seen
+    /// at most 64 groups pre-aggregates later batches in shared memory, and
+    /// stops again once more groups appear. Nothing is read back.
+    pub fn adapt_local_plan(&mut self) {
+        let seen = (u64::from(self.claimed) + 2).min(u64::from(MAX_GROUPS)) as u32;
+        let hw = &self.client.properties().hardware;
+        self.local = local_plan(
+            &self.client,
+            seen.min(self.max_groups),
+            self.layout.stride,
+            hw.max_shared_memory_size,
         );
-        Ok(u64::from(claimed) + 2)
+        self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
     }
 
     /// Complete, then empty the table in place (one init kernel) so it can
@@ -373,6 +434,65 @@ impl DeviceGroupTable {
         ]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
         self.stats.input_rows = 0;
+        self.claimed = 0;
+        Ok(())
+    }
+
+    /// Complete, then raise the group limit to `max_groups` in place. When
+    /// the capacity grows, a larger table is allocated and every present slot
+    /// is merged into it on the device (one init and one rehash kernel);
+    /// nothing is read back. The local pre-aggregation plan is re-chosen for
+    /// the new limit. Input-row accounting carries over.
+    pub fn grow(&mut self, max_groups: u32) -> Result<(), ExecutionError> {
+        self.complete()?;
+        if !(self.max_groups..=MAX_GROUPS).contains(&max_groups) {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "a group table only grows, up to MAX_GROUPS",
+            });
+        }
+        let executor = self.executor.clone();
+        let (capacity, table_bytes) = executor.group_table_size(&self.layout, max_groups)?;
+        if capacity > self.capacity {
+            let (control, keys, states) = executor.group_planes(&self.layout, capacity);
+            GroupRehashKernel {
+                layout: self.layout.clone(),
+                client: self.client.clone(),
+                settings: executor.settings(),
+                definitions: executor.define_count.clone(),
+            }
+            .launch(
+                self.capacity,
+                capacity,
+                [
+                    self.keys.clone(),
+                    self.states.clone(),
+                    control.clone(),
+                    keys.clone(),
+                    states.clone(),
+                ],
+            );
+            self.counters.launches.fetch_add(1, Ordering::Relaxed);
+            // The old planes stay alive until the next completion.
+            self.retained.extend([
+                std::mem::replace(&mut self.control, control),
+                std::mem::replace(&mut self.keys, keys),
+                std::mem::replace(&mut self.states, states),
+            ]);
+            self.capacity = capacity;
+            self.stats.capacity = capacity;
+            self.stats.table_bytes = table_bytes;
+            self.stats.grows += 1;
+        }
+        self.max_groups = max_groups;
+        self.stats.max_groups = max_groups;
+        let hw = &self.client.properties().hardware;
+        self.local = local_plan(
+            &self.client,
+            max_groups,
+            self.layout.stride,
+            hw.max_shared_memory_size,
+        );
+        self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
         Ok(())
     }
 
@@ -585,63 +705,84 @@ impl DeviceGroupTable {
                 max_groups: self.max_groups,
             });
         }
+        self.claimed = words[CONTROL_GROUPS];
         self.pending.clear();
         self.retained.clear();
         Ok(())
     }
 
-    /// Complete, then read the whole table once and decode every group.
+    /// Complete, then compact the present groups on the device (one small
+    /// kernel) and read back only those rows, then decode every group.
     pub fn materialize(&mut self) -> Result<GroupedResult, ExecutionError> {
         self.complete()?;
         let capacity = self.capacity as usize;
-        let stride = self.layout.stride as usize;
+        let width = compact_row_words(&self.layout) as usize;
+        // Claimed hash slots plus the fixed slots bound the present groups.
+        let bound = self.claimed + 2;
+        let executor = &self.executor;
+        let count = executor.allocate(4);
+        let rows = executor.allocate(bound as usize * width * 4);
+        GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            executor.settings(),
+            executor.define_count.clone(),
+        )
+        .launch(&[(count.clone(), 1)]);
+        GroupCompactKernel {
+            layout: self.layout.clone(),
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(
+            self.capacity,
+            bound,
+            [
+                self.keys.clone(),
+                self.states.clone(),
+                count.clone(),
+                rows.clone(),
+            ],
+        );
+        self.counters.launches.fetch_add(2, Ordering::Relaxed);
         let planes = self.counters.read_planes(
             &self.client,
-            vec![
-                (self.keys.clone(), capacity * 4),
-                (self.states.clone(), (capacity + 2) * stride * 4),
-            ],
+            vec![(count, 4), (rows, bound as usize * width * 4)],
         )?;
         let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
-        let words = |bytes: &[u8]| -> Vec<u32> {
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|w| u32::from_ne_bytes(*w))
-                .collect()
-        };
-        let keys = words(&planes[0]);
-        let states: &[u8] = &planes[1];
-        let state = |index: usize| {
-            u32::from_ne_bytes(states[index * 4..index * 4 + 4].try_into().expect("word"))
-        };
-        // Slot order: a sequential scan of both planes. The fixed -1 and NULL
-        // slots come last.
-        let slots: Vec<usize> = (0..capacity)
-            .filter(|&slot| keys[slot] != EMPTY && state(slot * stride) != 0)
-            .chain([capacity, capacity + 1])
-            .filter(|&slot| state(slot * stride) != 0)
-            .collect();
-        if slots.len() > self.max_groups as usize {
+        let present = u32::from_ne_bytes(planes[0][..4].try_into().expect("count word"));
+        if present > bound {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "group compaction found more groups than claimed",
+            });
+        }
+        if present > self.max_groups {
             return Err(ExecutionError::GroupLimitExceeded {
                 max_groups: self.max_groups,
             });
         }
+        let data: &[u8] = &planes[1];
+        let word = |index: usize| {
+            u32::from_ne_bytes(data[index * 4..index * 4 + 4].try_into().expect("word"))
+        };
+        let slots = 0..present as usize;
         let mut out_keys = Vec::with_capacity(slots.len());
         let mut columns: Vec<Vec<AggregateValue>> = self
             .entries
             .iter()
             .map(|_| Vec::with_capacity(slots.len()))
             .collect();
-        for &slot in &slots {
+        for row in slots.clone() {
+            let base = row * width;
+            let slot = word(base) as usize;
             out_keys.push(match slot {
                 s if s == capacity + 1 => None,
                 s if s == capacity => Some(EMPTY as i32),
-                s => Some(keys[s] as i32),
+                _ => Some(word(base + 1) as i32),
             });
             // Every aggregate of this group reads the same slot words.
-            let w = |offset: u32| state(slot * stride + offset as usize);
+            let w = |offset: u32| word(base + 2 + offset as usize);
             for (entry, column) in self.entries.iter().zip(&mut columns) {
                 column.push(match entry.decode {
                     Decode::Count { count } => AggregateValue::Count(u64::from(w(count))),

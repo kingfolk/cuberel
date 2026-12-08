@@ -1,4 +1,4 @@
-# 设备哈希 GROUP BY（GB1、GB3）
+# 设备哈希 GROUP BY（GB1、GB3、GB4）
 
 GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入（GB2）见 [SQL GROUP BY](sql-group-by.md)。
 
@@ -41,7 +41,7 @@ let groups = table.materialize()?.sorted();
 
 ## 上界与错误
 
-- `max_groups` 取值为 1 到 `MAX_GROUPS`（2^20）。表容量 `C = next_pow2(2 × max_groups)`，另有键 -1 和 NULL 两个固定槽位。
+- `max_groups` 取值为 1 到 `MAX_GROUPS`（2^22，GB4 之前是 2^20）。表容量 `C = next_pow2(2 × max_groups)`，另有键 -1 和 NULL 两个固定槽位。
 - 一张表累计接受的输入行数不超过 `MAX_GROUP_INPUT_ROWS`（2^32 − 1）。在这个界下，U32 计数精确，I64 SUM 不会越界（与全局 SUM 的证明相同）。超出时，这一批在提交前就被拒绝。
 - 错误都在 `complete()` 或 `materialize()` 时报告，顺序是：
   1. 键或参数的 checked 错误：最早的批次优先，同一批次内取最小行号；
@@ -65,20 +65,22 @@ let groups = table.materialize()?.sorted();
     - MIN / MAX 做一次原子 min / max。
   - 局部表最多探测 32 次。仍找不到位置的行直接走全局路径，所以局部表只影响全局原子的次数，不影响结果。
   - 阈值来自 M1 上的扫描：1–32 组时局部表把耗时降到 9–10 ms（全局路径为 13–58 ms）；从 128 组开始没有收益，更大的局部表只会增加每个线程组的初始化和合并开销。见 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。
+- **压缩读回（GB4）**：`materialize` 先完成，再启动一个压缩 kernel：每个槽位一个线程，行数非零的槽位用原子计数领取一个输出位置，写出一行 `[槽位号, 键字, stride 个状态字]`。输出缓冲按“已认领槽位数 + 2”分配，这是组数的精确上界；读回一次，读计数和这些行。固定槽位按槽位号解码为 -1 和 NULL。因此读回量与实际组数成正比，不再与容量 `C` 成正比；代价是两个很小的 launch（清零计数、压缩）。输出顺序由原子决定，不再是槽位顺序（本来就是未定义的）。
+- **设备端扩容（GB4）**：`grow(max_groups)` 先完成，再分配一张容量更大的新表（一个 init kernel），然后一个 rehash kernel 把旧表每个非空槽位合并进去：哈希槽位按键在新表里重新探测、认领，固定槽位映射到新表的固定槽位，状态用 GB3 的合并规则（计数相加、SUM 带进位、MIN / MAX 原子 min / max）。不读回任何东西，旧表在下次完成时释放。容量不变时只提高上限。扩容后按新上限重新选择局部预聚合计划。已报告过错误的表不能通过扩容恢复。
+- **自适应局部预聚合（GB4）**：`adapt_local_plan()` 按上次完成时已认领的组数（而不是上限）选择局部表。大表如果实际只见过 ≤ 64 个组，后续批次也会在共享内存里预聚合；组数变多后自动关掉。完成时已经读过控制字，所以不需要额外读回。
 - **每批的工作**：每个不同的表达式（键和参数）一个 kernel，再加一个累加 kernel。中间平面保留到完成时检查错误，完成后释放。
 
 ## 预算与计数
 
 - 建表时按整张表计入预算：`partial_bytes = device_bytes = (C + (C + 2) × stride + 4) × 4`，`output_rows = max_groups`。每批另按现有规则计入表达式平面。
-- `GroupTableStats` 报告容量、表字节数、批次数、输入行数，以及局部表的槽位数（`local_slots`，0 表示不使用）。局部表只占共享内存，不计入设备预算。
-- 读回是一次 API 调用，读两个平面（键、状态）。控制字在完成时单独读一次。
+- `GroupTableStats` 报告容量、表字节数、批次数、输入行数、局部表的槽位数（`local_slots`，0 表示不使用），以及扩容次数（`grows`）。局部表只占共享内存，不计入设备预算。扩容时按新表重新检查预算；rehash 期间新旧两张表同时存在。
+- 读回是一次 API 调用，读压缩后的计数和行。控制字在完成时单独读一次，并缓存下来：`groups_upper_bound()` 在没有待完成批次时不读回任何东西。
 
 ## 限制
 
 - 只支持单个 I32 键，不支持 F32 SUM / MIN / MAX、多列键、DISTINCT。
-- 读回整张表，读回量与 `C × stride` 成正比，与实际组数无关。
 - 65 到约 128 组之间不使用局部表（槽位按负载 0.5 计算要 256 个），这一段仍有一些全局原子争用。
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
-- 键、参数的求值与哈希累加是分开的 kernel（GB4 融合）。
+- 键、参数的求值与哈希累加仍是分开的 kernel。原计划放在 GB4 的融合没有做，留到表达式融合（E3）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) 和 [GB3 报告](benchmarks/gpu-group-by-gb3.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
