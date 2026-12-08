@@ -30,7 +30,8 @@
 //! - `host_hash`: one thread, open-addressing hash aggregation over the same
 //!   host slices, the constants read at run time.
 //! - `datafusion_p4`: the SQL above on DataFusion 55 with 4 target
-//!   partitions, MemTable input, including planning. (DataFusion's I32
+//!   partitions, MemTable input, including planning; `datafusion_p4_plan` is
+//!   the planning part alone (SQL to physical plan). (DataFusion's I32
 //!   arithmetic wraps, so the Cuberel SQL adapter keeps this shape on the
 //!   CPU; the device rows use the executor API.)
 //!
@@ -48,6 +49,7 @@ use datafusion::{
         record_batch::RecordBatch,
     },
     datasource::MemTable,
+    physical_plan::collect,
     prelude::{SessionConfig, SessionContext},
 };
 use std::{collections::BTreeMap, env, error::Error, sync::Arc, time::Instant};
@@ -200,7 +202,7 @@ async fn datafusion_groups(
     batches: &[RecordBatch],
     partitions: usize,
     chains: &[Chain],
-) -> Result<Groups, Box<dyn Error>> {
+) -> Result<(Groups, f64), Box<dyn Error>> {
     let config = SessionConfig::new()
         .with_target_partitions(partitions)
         .set_str("datafusion.sql_parser.recursion_limit", "4096");
@@ -223,7 +225,12 @@ async fn datafusion_groups(
         })
         .collect();
     let sql = format!("SELECT k, count(*), {} FROM t GROUP BY k", sums.join(", "));
-    let out = ctx.sql(&sql).await?.collect().await?;
+    let started = Instant::now();
+    let frame = ctx.sql(&sql).await?;
+    let task = Arc::new(frame.task_ctx());
+    let plan = frame.create_physical_plan().await?;
+    let plan_ms = started.elapsed().as_secs_f64() * 1e3;
+    let out = collect(plan, task).await?;
     let mut groups = Groups::new();
     for b in out {
         let keys = b.column(0).as_any().downcast_ref::<Int32Array>().unwrap();
@@ -239,7 +246,7 @@ async fn datafusion_groups(
             groups.insert((key.is_none(), key), row);
         }
     }
-    Ok(groups)
+    Ok((groups, plan_ms))
 }
 
 fn summarize(samples: &mut [f64]) -> (f64, f64, f64) {
@@ -360,8 +367,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     expected.len()
                 );
             };
-            let (mut e2e, mut res, mut host, mut p4) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut e2e, mut res, mut host, mut p4, mut p4_plan) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for sample in 0..=warm {
                 let t = Instant::now();
                 let mut table = executor.group_table(&key, &aggregates, max_groups)?;
@@ -387,7 +394,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 assert_eq!(got, expected, "host_hash {k}");
 
                 let t = Instant::now();
-                let got = datafusion_groups(&arrow, 4, &chains).await?;
+                let (got, plan_ms) = datafusion_groups(&arrow, 4, &chains).await?;
                 let p4_ms = t.elapsed().as_secs_f64() * 1e3;
                 assert_eq!(got, expected, "datafusion_p4 {k}");
 
@@ -396,12 +403,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     res.push(res_ms);
                     host.push(host_ms);
                     p4.push(p4_ms);
+                    p4_plan.push(plan_ms);
                 }
             }
             report("device_e2e", &mut e2e);
             report("device_resident", &mut res);
             report("host_hash", &mut host);
             report("datafusion_p4", &mut p4);
+            report("datafusion_p4_plan", &mut p4_plan);
         }
     }
     Ok(())
