@@ -2,7 +2,7 @@
 
 DataFusion 适配器可以把单键的分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
 
-**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它仍比 4 分区的 DataFusion 慢：GB4 之后是 1.0–1.9 倍（GB2 时是 2.0–4.4 倍），只比 1 分区的 DataFusion 快。见[限制](#限制)和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
+**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它仍比 4 分区的 DataFusion 慢：GB4 之后是 1.0–2.0 倍（GB2 时是 2.0–4.4 倍），只比 1 分区的 DataFusion 快。见[限制](#限制)和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
 
 ```sql
 SELECT k, count(*), count(x), sum(x), min(x), max(x)
@@ -47,7 +47,7 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
 
 ## 限制
 
-- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 36–40 ms，而执行器 API 含上传只要 23–24 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
+- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 36–40 ms，而执行器 API 含上传只要 17–18 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
 - **表至少要能放下一个请求的新组。**安全条件“已有组数 + 本请求行数 ≤ 上限”让表比实际组数大不少（65536 组时扩到 2^19 组），稀疏的表探测和缓存都更差。
 - **溢出仍然可能发生。**组数接近上限（行数上界、2^22 或预算决定）时，剩余空间不足 16K 行就会溢出到 host 合并。
 - **单分区输出**：只输出一个分区，上层需要的话由 DataFusion 重新分区。

@@ -1,10 +1,10 @@
 Apple M1
 15.5
-e638fae6ec24438dc7cd90782c3c39cfd0a4fa82
-71be34882be8cbf909cf44bad5d9f852e7da9aa49275c29e080097cb6d29b395  target/release/examples/bench_group_by
-process 1 start { 4.65 7.92 17.72 }
-process 1 end { 2.79 6.86 16.71 }
-process 2 start { 2.79 6.86 16.71 }
-process 2 end { 2.16 5.94 15.69 }
-process 3 start { 2.16 5.94 15.69 }
-process 3 end { 2.02 5.29 14.84 }
+351705f90789d2bd9fdc2570e060c358073aedf9
+711e05d2f8611d398e34731699d26051e4e42f7ade77f0a1f11c4af7a00a8bc6  target/release/examples/bench_group_by
+process 1 start { 4.96 14.37 13.68 }
+process 1 end { 2.68 12.00 12.83 }
+process 2 start { 2.68 12.00 12.83 }
+process 2 end { 2.94 10.50 12.22 }
+process 3 start { 2.94 10.50 12.22 }
+process 3 end { 4.38 9.56 11.76 }
