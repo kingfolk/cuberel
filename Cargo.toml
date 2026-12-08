@@ -77,6 +77,10 @@ name = "bench_group_by"
 required-features = ["datafusion"]
 
 [[example]]
+name = "bench_group_by_intensity"
+required-features = ["datafusion"]
+
+[[example]]
 name = "execution_snapshot"
 required-features = ["datafusion"]
 
