@@ -58,6 +58,8 @@ mod emitter;
 mod error;
 mod executor;
 mod expr;
+mod group;
+mod group_kernel;
 mod input;
 mod input_bytes;
 mod ir_support;
@@ -84,6 +86,9 @@ pub use executor::{ExecutionError, Executor, NullableBool, NullableF32, Nullable
 pub use expr::{
     Comparison, Expr, ExprId, ExprNode, KernelProgram, PrepareLimits, ScalarOp, TypedExpr, col,
     param, prepare, prepare_with_limits,
+};
+pub use group::{
+    DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUPS,
 };
 pub use input::{Batch, ColumnData, Parameters, ScalarValue};
 pub use pipeline::{

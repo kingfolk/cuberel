@@ -285,6 +285,14 @@ impl KernelProgram {
             })
     }
 
+    /// Whether both handles are clones of one prepared program (same owned
+    /// arena, schema and root). Conservative: equal but separately prepared
+    /// programs compare unequal.
+    pub(crate) fn same_program(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.nodes, &other.nodes)
+            && Arc::ptr_eq(&self.schema, &other.schema)
+            && self.root == other.root
+    }
     pub fn schema(&self) -> &Schema {
         &self.schema
     }

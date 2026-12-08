@@ -1,0 +1,389 @@
+use crate::{
+    Aggregate, AggregateValue, Batch, ColumnData, DataType, ExecutionError, Executor, Field,
+    Parameters, Schema, col, param, prepare,
+};
+use cubecl::Device;
+use std::collections::BTreeMap;
+
+/// Independent host oracle: (key, Option<value>) rows to the five aggregates,
+/// ordered like the device result (key ascending, NULL last).
+#[derive(Default, Clone, Debug)]
+struct Oracle {
+    rows: u64,
+    valid: u64,
+    sum: i64,
+    min: Option<i32>,
+    max: Option<i32>,
+}
+fn oracle(rows: &[(Option<i32>, Option<i32>)]) -> Vec<(Option<i32>, Oracle)> {
+    let mut groups: BTreeMap<(bool, Option<i32>), Oracle> = BTreeMap::new();
+    for &(key, value) in rows {
+        let g = groups.entry((key.is_none(), key)).or_default();
+        g.rows += 1;
+        if let Some(v) = value {
+            g.valid += 1;
+            g.sum += i64::from(v);
+            g.min = Some(g.min.map_or(v, |m| m.min(v)));
+            g.max = Some(g.max.map_or(v, |m| m.max(v)));
+        }
+    }
+    groups.into_iter().map(|((_, k), g)| (k, g)).collect()
+}
+
+fn schema() -> Schema {
+    Schema::from_fields(
+        &[
+            Field::new("k", DataType::I32).with_nullable(true),
+            Field::new("x", DataType::I32).with_nullable(true),
+        ],
+        &[Field::new("limit", DataType::I32)],
+    )
+    .unwrap()
+}
+
+fn aggregates(schema: &Schema) -> Vec<(&'static str, Aggregate)> {
+    let x = prepare(&col("x"), schema).unwrap();
+    vec![
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(x.clone())),
+        ("sum", Aggregate::Sum(x.clone())),
+        ("min", Aggregate::Min(x.clone())),
+        ("max", Aggregate::Max(x)),
+    ]
+}
+
+fn expected_columns(expected: &[(Option<i32>, Oracle)]) -> Vec<(String, Vec<AggregateValue>)> {
+    let column = |name: &str, f: &dyn Fn(&Oracle) -> AggregateValue| {
+        (
+            name.to_string(),
+            expected.iter().map(|(_, g)| f(g)).collect(),
+        )
+    };
+    vec![
+        column("n", &|g| AggregateValue::Count(g.rows)),
+        column("valid", &|g| AggregateValue::Count(g.valid)),
+        column("sum", &|g| {
+            AggregateValue::I64((g.valid != 0).then_some(g.sum))
+        }),
+        column("min", &|g| AggregateValue::I32(g.min)),
+        column("max", &|g| AggregateValue::I32(g.max)),
+    ]
+}
+
+struct Columns {
+    keys: Vec<i32>,
+    key_valid: Vec<u32>,
+    values: Vec<i32>,
+    value_valid: Vec<u32>,
+}
+impl Columns {
+    fn new(rows: &[(Option<i32>, Option<i32>)]) -> Self {
+        Self {
+            // NULL slots carry arbitrary value bits, including the empty-key word.
+            keys: rows.iter().map(|r| r.0.unwrap_or(-1)).collect(),
+            key_valid: rows.iter().map(|r| u32::from(r.0.is_some())).collect(),
+            values: rows.iter().map(|r| r.1.unwrap_or(i32::MIN)).collect(),
+            value_valid: rows.iter().map(|r| u32::from(r.1.is_some())).collect(),
+        }
+    }
+    fn batch(&self) -> Batch<'_> {
+        Batch::new(self.keys.len())
+            .with_column(
+                "k",
+                ColumnData::NullableI32 {
+                    values: &self.keys,
+                    validity: &self.key_valid,
+                },
+            )
+            .unwrap()
+            .with_column(
+                "x",
+                ColumnData::NullableI32 {
+                    values: &self.values,
+                    validity: &self.value_valid,
+                },
+            )
+            .unwrap()
+    }
+}
+
+/// xorshift64*: deterministic, dependency-free test data.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+fn random_rows(rng: &mut Rng, len: usize, distinct: u64) -> Vec<(Option<i32>, Option<i32>)> {
+    let special = [-1, i32::MIN, i32::MAX, 0];
+    (0..len)
+        .map(|_| {
+            let key = match rng.below(20) {
+                0 => None,
+                1 => Some(special[rng.below(4) as usize]),
+                _ => Some(rng.below(distinct) as i32 * 7919 - 1000),
+            };
+            let value = match rng.below(10) {
+                0 => None,
+                1 => Some(if rng.below(2) == 0 {
+                    i32::MAX
+                } else {
+                    i32::MIN
+                }),
+                _ => Some(rng.next() as i32),
+            };
+            (key, value)
+        })
+        .collect()
+}
+
+fn random_batches(device: Device) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    // Sizes cross tile boundaries; the empty batch accumulates nothing.
+    let batches: Vec<_> = [1000, 0, 4097, 1, 257]
+        .iter()
+        .map(|&len| random_rows(&mut rng, len, 300))
+        .collect();
+    let all: Vec<_> = batches.iter().flatten().copied().collect();
+    let expected = oracle(&all);
+    let mut table = e.group_table(&key, &aggregates(&schema), 400).unwrap();
+    for rows in &batches {
+        let columns = Columns::new(rows);
+        let batch = e.upload(&columns.batch()).unwrap();
+        table.accumulate(&batch, &parameters).unwrap();
+    }
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+    assert_eq!(table.stats().batches, 5);
+    assert_eq!(table.stats().input_rows, all.len() as u64);
+    // Materialize is repeatable and later batches keep accumulating.
+    assert_eq!(table.materialize().unwrap().sorted(), result);
+}
+
+fn selected(device: Device) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let predicate = prepare(&col("x").ge(param("limit")), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", 1000).unwrap();
+    let mut rng = Rng(42);
+    let rows = random_rows(&mut rng, 3000, 50);
+    let kept: Vec<_> = rows
+        .iter()
+        .copied()
+        .filter(|r| r.1.is_some_and(|v| v >= 1000))
+        .collect();
+    let expected = oracle(&kept);
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let selection = e.select_resident(&predicate, &batch, &parameters).unwrap();
+    let mut table = e.group_table(&key, &aggregates(&schema), 64).unwrap();
+    table
+        .accumulate_selected(&batch, &selection, &parameters)
+        .unwrap();
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
+fn one_hot_group(device: Device) {
+    // Every row updates the same slot: maximal contention, and SUM carries
+    // across the low word many times in both directions.
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let rows: Vec<_> = (0..100_000)
+        .map(|i| (Some(7), Some(if i % 3 == 0 { i32::MIN } else { i32::MAX })))
+        .collect();
+    let expected = oracle(&rows);
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let mut table = e.group_table(&key, &aggregates(&schema), 1).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(result.keys, [Some(7)]);
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
+fn many_groups(device: Device) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = Schema::from_fields(
+        &[
+            Field::new("k", DataType::I32),
+            Field::new("x", DataType::I32),
+        ],
+        &[],
+    )
+    .unwrap();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let x = prepare(&col("x"), &schema).unwrap();
+    let n = 60_000;
+    // Two rows per key, keys spread over the whole I32 range.
+    let keys: Vec<i32> = (0..2 * n)
+        .map(|i| ((i % n) as i32).wrapping_mul(-1_640_531_527))
+        .collect();
+    let values: Vec<i32> = (0..2 * n).map(|i| i as i32 - n as i32).collect();
+    let host = Batch::new(keys.len())
+        .with_column("k", ColumnData::I32(&keys))
+        .unwrap()
+        .with_column("x", ColumnData::I32(&values))
+        .unwrap();
+    let rows: Vec<_> = keys
+        .iter()
+        .zip(&values)
+        .map(|(&k, &v)| (Some(k), Some(v)))
+        .collect();
+    let expected = oracle(&rows);
+    let batch = e.upload(&host).unwrap();
+    let mut table = e
+        .group_table(
+            &key,
+            &[
+                ("n", Aggregate::CountStar),
+                ("valid", Aggregate::Count(x.clone())),
+                ("sum", Aggregate::Sum(x.clone())),
+                ("min", Aggregate::Min(x.clone())),
+                ("max", Aggregate::Max(x)),
+            ],
+            n as u32,
+        )
+        .unwrap();
+    // Non-nullable arguments share the rows plane: only SUM and MIN/MAX own planes.
+    assert_eq!(table.stats().capacity, (2 * n as u32).next_power_of_two());
+    table.accumulate(&batch, &Parameters::new()).unwrap();
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(result.keys.len(), n);
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
+fn limits_and_errors(device: Device) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    // 10 hashed keys into a table for 4: reported, then poisoned.
+    let rows: Vec<_> = (0..10).map(|i| (Some(i), Some(i))).collect();
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let mut table = e.group_table(&key, &aggregates(&schema), 4).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    assert!(matches!(
+        table.materialize(),
+        Err(ExecutionError::GroupLimitExceeded { max_groups: 4 })
+    ));
+    assert!(matches!(
+        table.accumulate(&batch, &parameters),
+        Err(ExecutionError::InvalidAggregation { .. })
+    ));
+    // The fixed -1 and NULL slots count toward the limit as well.
+    let rows = [(Some(1), None), (Some(-1), Some(3)), (None, Some(4))];
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let mut table = e.group_table(&key, &aggregates(&schema), 2).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    assert!(matches!(
+        table.materialize(),
+        Err(ExecutionError::GroupLimitExceeded { max_groups: 2 })
+    ));
+    let mut table = e.group_table(&key, &aggregates(&schema), 3).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(result.keys, [Some(-1), Some(1), None]);
+    assert_eq!(result.columns, expected_columns(&oracle(&rows)));
+
+    // Checked I32 argument overflow is reported before the group limit.
+    let doubled = prepare(&(col("x") + col("x")), &schema).unwrap();
+    let rows = [
+        (Some(1), Some(1)),
+        (Some(2), Some(i32::MAX)),
+        (Some(3), Some(5)),
+    ];
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let mut table = e
+        .group_table(&key, &[("s", Aggregate::Sum(doubled))], 1)
+        .unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    assert!(matches!(
+        table.complete(),
+        Err(ExecutionError::IntegerOverflow { row: 1 })
+    ));
+
+    // Request validation happens before any allocation.
+    let float_schema = Schema::new(&[("f", DataType::F32)], &[]).unwrap();
+    let f = prepare(&col("f"), &float_schema).unwrap();
+    for (key, aggregates, max_groups) in [
+        (&f, vec![("n", Aggregate::CountStar)], 4),
+        (&key, vec![("s", Aggregate::Sum(f.clone()))], 4),
+        (&key, vec![("n", Aggregate::CountStar)], 0),
+        (
+            &key,
+            vec![("n", Aggregate::CountStar)],
+            crate::MAX_GROUPS + 1,
+        ),
+        (&key, vec![], 4),
+        (
+            &key,
+            vec![("n", Aggregate::CountStar), ("n", Aggregate::CountStar)],
+            4,
+        ),
+    ] {
+        assert!(matches!(
+            e.group_table(key, &aggregates, max_groups),
+            Err(ExecutionError::InvalidAggregation { .. })
+        ));
+    }
+}
+
+macro_rules! backends {
+    ($($name:ident),* $(,)?) => {
+        mod cpu {
+            $(
+                #[cfg(feature = "cpu")]
+                #[test]
+                fn $name() {
+                    super::$name(cubecl::Device::cpu().unwrap());
+                }
+            )*
+        }
+        mod metal {
+            $(
+                #[cfg(all(feature = "metal", target_vendor = "apple"))]
+                #[test]
+                fn $name() {
+                    super::$name(cubecl::Device::metal(Default::default()).unwrap());
+                }
+            )*
+        }
+    };
+}
+backends!(
+    random_batches,
+    selected,
+    one_hot_group,
+    many_groups,
+    limits_and_errors
+);

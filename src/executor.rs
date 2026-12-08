@@ -699,6 +699,10 @@ pub enum ExecutionError {
         count: u32,
         capacity: u32,
     },
+    /// A device group table saw more distinct keys than it was created for.
+    GroupLimitExceeded {
+        max_groups: u32,
+    },
     Backend(ServerError),
     OutputLength {
         expected: usize,
@@ -754,6 +758,12 @@ impl fmt::Display for ExecutionError {
                 f,
                 "query needs {required} cubes on x; device limit is {max}"
             ),
+            Self::GroupLimitExceeded { max_groups } => {
+                write!(
+                    f,
+                    "group table exceeded its limit of {max_groups} distinct keys"
+                )
+            }
             Self::InvalidAggregateCount { count, rows } => {
                 write!(f, "aggregate valid count {count} exceeds input rows {rows}")
             }

@@ -1,0 +1,74 @@
+# 设备哈希 GROUP BY（GB1）
+
+GB1 在执行器层提供分组聚合：一张常驻设备的哈希表，可以跨任意多个常驻批次累加，整次查询只在最后读回一次。DataFusion 接入是 GB2，见[规划](compute-operators-plan.md#2-group-bygpu-哈希聚合)。
+
+```rust
+use cuberel::{Aggregate, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema, col, prepare};
+
+let schema = Schema::from_fields(
+    &[
+        Field::new("k", DataType::I32).with_nullable(true),
+        Field::new("x", DataType::I32).with_nullable(true),
+    ],
+    &[],
+)?;
+let key = prepare(&col("k"), &schema)?;
+let x = prepare(&col("x"), &schema)?;
+let mut table = executor.group_table(
+    &key,
+    &[
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(x.clone())),
+        ("total", Aggregate::Sum(x.clone())),
+        ("lo", Aggregate::Min(x.clone())),
+        ("hi", Aggregate::Max(x)),
+    ],
+    1024, // max_groups
+)?;
+for batch in &resident_batches {
+    table.accumulate(batch, &Parameters::new())?; // or accumulate_selected
+}
+let groups = table.materialize()?.sorted();
+```
+
+## 语义
+
+- **键**：一个 I32 表达式，可以为 NULL；所有 NULL 键归为一组。键 -1 与其他值一样是普通的组。
+- **聚合**：COUNT(*)、COUNT(expr)（任意类型）、SUM(I32) → I64（精确加宽）、MIN / MAX(I32)。组内参数全为 NULL 时，SUM / MIN / MAX 为 NULL，COUNT 为 0。F32 的 SUM / MIN / MAX 在建表时就被拒绝。
+- **输出**：每个存在的组一行，顺序不确定（与 SQL GROUP BY 相同）。`GroupedResult::sorted()` 按键升序排列，NULL 组排最后。
+- **选择**：`accumulate_selected` 只累加选中的原始行；提交时不读回选择计数。
+- **检查**：键和参数的 checked I32 溢出照常报告。
+
+## 上界与错误
+
+- `max_groups` 取值为 1 到 `MAX_GROUPS`（2^20）。表容量 `C = next_pow2(2 × max_groups)`，另有键 -1 和 NULL 两个固定槽位。
+- 一张表累计接受的输入行数不超过 `MAX_GROUP_INPUT_ROWS`（2^32 − 1）。在这个界下，U32 计数精确，I64 SUM 不会越界（与全局 SUM 的证明相同）。超出时，这一批在提交前就被拒绝。
+- 错误都在 `complete()` 或 `materialize()` 时报告，顺序是：
+  1. 键或参数的 checked 错误：最早的批次优先，同一批次内取最小行号；
+  2. 组数超过 `max_groups`，报 `GroupLimitExceeded`。表满导致探测失败时也报这个错误，不会静默丢行。
+- 报告过错误的表会被标记为失败，之后的所有调用都返回错误。
+
+## 设备布局与算法
+
+- **键平面**：`C` 个字，初值 `0xFFFF_FFFF`。一行从 `fmix32(key) & (C − 1)` 开始线性探测，用一次 compare-exchange 认领空槽或匹配已有的键。键写入后不再改变，所以不需要等待其他线程，也就不会出现 SIMD 组内自旋死锁。最多探测 `C` 次。
+- **状态平面**：按槽位连续存放，每个槽位 `stride` 个字。第 0 字是行数；每个不同的可空参数一个有效计数字；SUM 占两字（低、高），MIN / MAX 各占一字。
+- **SUM**：低字原子加上值，从返回的旧值判断是否进位；高字原子加上符号扩展加进位。结果按 2^64 取模精确。
+- **MIN / MAX**：存 I32 位模式异或 `0x8000_0000`，用无符号原子 min / max。初值分别为翻转后的 `i32::MAX` 和 `i32::MIN`。
+- **参数去重**：同一个准备好的程序（克隆）只求值一次，并共享有效计数。不同时间分别准备的等价程序不会合并。
+- **初始化**：一个 kernel 写入所有初值，不经过 host 上传。
+- **每批的工作**：每个不同的表达式（键和参数）一个 kernel，再加一个累加 kernel。中间平面保留到完成时检查错误，完成后释放。
+
+## 预算与计数
+
+- 建表时按整张表计入预算：`partial_bytes = device_bytes = (C + (C + 2) × stride + 4) × 4`，`output_rows = max_groups`。每批另按现有规则计入表达式平面。
+- `GroupTableStats` 报告容量、表字节数、批次数和输入行数。
+- 读回是一次 API 调用，读两个平面（键、状态）。控制字在完成时单独读一次。
+
+## 限制
+
+- 只支持单个 I32 键，不支持 F32 SUM / MIN / MAX、多列键、DISTINCT。
+- 读回整张表，读回量与 `C × stride` 成正比，与实际组数无关。
+- 低基数时，大量行更新同一个槽位，全局原子争用会成为瓶颈（GB3 用线程组预聚合解决）。
+- 键、参数的求值与哈希累加是分开的 kernel（GB4 融合）。
+
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)。
