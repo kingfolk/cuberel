@@ -106,6 +106,11 @@ impl KernelDeclaration {
         let ty = ty.to_type(self.builder.scope.ctx());
         self.builder.buffer(ty)
     }
+    /// Declare extra buffers or scalars after the layout's own. Scalars
+    /// declared here must be registered after the layout's bound scalars.
+    pub(crate) fn builder_mut(&mut self) -> &mut KernelBuilder {
+        &mut self.builder
+    }
     pub fn build(self) -> KernelDefinition {
         self.builder.build()
     }

@@ -18,6 +18,10 @@
 //!
 //! Every sample's result is checked against the host hash result. Reported
 //! values are the median and min/max over `warm` samples after one warm-up.
+//!
+//! `GB_FUSION=0` evaluates the key and arguments as separate expression
+//! kernels instead of inside the hash kernel (E3), for both the executor API
+//! and SQL.
 use cubecl::Device;
 use cuberel::{
     Aggregate, AggregateValue, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema,
@@ -157,7 +161,8 @@ async fn datafusion_groups(
             cuberel::datafusion::register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 cuberel::datafusion::AdapterOptions::throughput(executor.clone())
-                    .with_group_aggregate_placement(cuberel::datafusion::Placement::Device),
+                    .with_group_aggregate_placement(cuberel::datafusion::Placement::Device)
+                    .with_group_fusion(fusion()),
             )
             .build(),
         ),
@@ -233,6 +238,11 @@ fn summarize(samples: &mut [f64]) -> (f64, f64, f64) {
     )
 }
 
+/// `GB_FUSION=0` disables E3 fusion.
+fn fusion() -> bool {
+    env::var("GB_FUSION").map_or(true, |v| v != "0")
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().collect();
@@ -278,6 +288,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let device_only = env::var("GB_DEVICE_ONLY").is_ok();
     let new_table = |max_groups: u32| -> Result<cuberel::DeviceGroupTable, Box<dyn Error>> {
         let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+        table.set_fusion(fusion());
         if let Some((slots, tiles)) = local {
             table.set_local_plan(slots, tiles);
         }

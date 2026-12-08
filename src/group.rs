@@ -9,11 +9,13 @@ use crate::completion::{ExitContext, check_all, synchronize};
 use crate::{
     Aggregate, AggregateValue, DataType, DeviceBatch, DeviceProjection, DeviceSelection,
     ExecutionError, Executor, KernelProgram, Parameters, ResourceEstimate,
+    abi::BufferAccess,
     executor::SubmittedExpression,
+    expr::merge_programs,
     group_kernel::{
-        CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, GroupAccumulateKernel,
+        CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedSource, GroupAccumulateKernel,
         GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
-        GroupRehashKernel, LocalPlan, SIGN, compact_row_words,
+        GroupRehashKernel, GroupSource, LocalPlan, SIGN, compact_row_words,
     },
     resident::ExecutionCounters,
 };
@@ -28,6 +30,15 @@ pub const MAX_GROUPS: u32 = 1 << 22;
 /// Largest number of input rows one table accepts across all batches. Keeps
 /// U32 counts exact and every I64 SUM inside its range, as for global SUM.
 pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
+
+/// Largest fused program (key, arguments and predicates, in expression
+/// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
+/// 30 ms per 8M rows against 34 ms unfused, but depth 128 (513 nodes, 256
+/// parameters) jumped to 76-690 ms against 41-50 ms: past that size the
+/// expression inside the hash kernel's probe and tile loops compiles badly.
+/// Larger programs take the planes path. See
+/// `docs/benchmarks/gpu-group-by-e3.md`.
+const MAX_FUSED_NODES: usize = 384;
 
 /// Largest local table. On M1, tables of 64 / 128 slots for up to 32 / 64
 /// groups cut 1-64 group batches from 13-58 ms to 9-10 ms per 8M rows, while
@@ -107,6 +118,9 @@ pub struct GroupTableStats {
     pub local_slots: u32,
     /// Device rehashes into a larger table ([`DeviceGroupTable::grow`]).
     pub grows: u64,
+    /// Batches whose key, arguments and predicates were evaluated inside the
+    /// accumulate kernel (one launch, no per-row planes).
+    pub fused_batches: u64,
 }
 
 /// How one aggregate decodes from its slot words.
@@ -138,6 +152,12 @@ struct Entry {
 enum Dependency {
     Dense(SubmittedExpression),
     Selected(DeviceProjection),
+    /// A fused batch's error words: per predicate, then key/arguments, the
+    /// smallest overflowing row or [`EMPTY`].
+    Fused(Handle, usize),
+    /// A fallback filter chain's final selection (its count check covers
+    /// every earlier filter), checked before the batch.
+    Filters(DeviceSelection),
 }
 
 /// Pending grouped aggregates over any number of resident batches.
@@ -168,6 +188,27 @@ pub struct DeviceGroupTable {
     retained: Vec<Handle>,
     stats: GroupTableStats,
     poisoned: bool,
+    /// Evaluate inputs inside the accumulate kernel when possible (default).
+    fusion: bool,
+    /// The fused programs for the last predicate set (`None` inside when they
+    /// cannot be fused), and the source last bound to a batch layout.
+    fused: Option<FusedCache>,
+}
+
+/// Layout-independent fused programs: the union of every program (its
+/// layout binds a batch), the merged key and arguments with their roots, and
+/// the predicates, all on the union's schema.
+struct FusedPrograms {
+    union: KernelProgram,
+    values: KernelProgram,
+    roots: Vec<crate::ExprId>,
+    predicates: Vec<KernelProgram>,
+}
+
+struct FusedCache {
+    predicates: Vec<KernelProgram>,
+    programs: Option<Arc<FusedPrograms>>,
+    source: Option<Arc<FusedSource>>,
 }
 
 const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
@@ -327,6 +368,8 @@ impl Executor {
                 ..GroupTableStats::default()
             },
             poisoned: false,
+            fusion: true,
+            fused: None,
         })
     }
 
@@ -512,13 +555,78 @@ impl DeviceGroupTable {
         self.stats.local_slots = slots;
     }
 
+    /// Evaluate the key, arguments and predicates inside the accumulate
+    /// kernel (default), or as separate expression / selection kernels whose
+    /// planes the accumulate kernel reads. Results and errors are the same.
+    pub fn set_fusion(&mut self, enabled: bool) {
+        self.fusion = enabled;
+    }
+
     /// Accumulate every logical row of a resident batch. Nothing is read back.
     pub fn accumulate(
         &mut self,
         batch: &DeviceBatch,
         parameters: &Parameters,
     ) -> Result<(), ExecutionError> {
-        self.accumulate_impl(batch, None, parameters)
+        self.accumulate_filtered(batch, &[], parameters)
+    }
+
+    /// Accumulate the rows for which every Bool predicate is TRUE (a NULL
+    /// predicate rejects the row), as a chain of filters would. Fused, this
+    /// is one kernel launch; checked overflow is reported per predicate (each
+    /// evaluated only on rows the earlier ones accept), then for the key and
+    /// arguments of accepted rows, smallest row first. Nothing is read back.
+    pub fn accumulate_filtered(
+        &mut self,
+        batch: &DeviceBatch,
+        predicates: &[KernelProgram],
+        parameters: &Parameters,
+    ) -> Result<(), ExecutionError> {
+        if self.poisoned {
+            return Err(POISONED);
+        }
+        if predicates.iter().any(|p| p.output_type() != DataType::Bool) {
+            return Err(ExecutionError::OutputType {
+                expected: DataType::Bool,
+                actual: predicates
+                    .iter()
+                    .map(KernelProgram::output_type)
+                    .find(|&t| t != DataType::Bool)
+                    .expect("non-Bool predicate"),
+            });
+        }
+        batch.validate_client(&self.client)?;
+        if self.fusion
+            && let Some(source) = self.fused_source(batch, predicates, parameters)?
+        {
+            return self.accumulate_fused(batch, source, parameters);
+        }
+        let mut selection: Option<DeviceSelection> = None;
+        for predicate in predicates {
+            selection = Some(match &selection {
+                None => self
+                    .executor
+                    .select_resident(predicate, batch, parameters)?,
+                Some(selected) => self
+                    .executor
+                    .filter_selected(predicate, batch, selected, parameters)?,
+            });
+        }
+        let batches = self.stats.batches;
+        self.accumulate_impl(batch, selection.as_ref(), parameters)?;
+        // Filter errors are reported before the batch's own errors. A batch
+        // with no rows launches nothing and pushes no dependencies.
+        if let Some(selection) = selection
+            && self.stats.batches > batches
+        {
+            match self.pending.last_mut() {
+                Some(dependencies) if batch.row_count() != 0 => {
+                    dependencies.insert(0, Dependency::Filters(selection))
+                }
+                _ => self.pending.push(vec![Dependency::Filters(selection)]),
+            }
+        }
+        Ok(())
     }
 
     /// Accumulate only the selected original rows. No count is read.
@@ -529,6 +637,157 @@ impl DeviceGroupTable {
         parameters: &Parameters,
     ) -> Result<(), ExecutionError> {
         self.accumulate_impl(batch, Some(selection), parameters)
+    }
+
+    /// The fused programs for this batch and predicates, or `None` when they
+    /// cannot share one kernel (inconsistent input declarations, more than
+    /// [`MAX_FUSED_NODES`] nodes, or too many buffer bindings), in which case
+    /// the planes path runs. Both outcomes are cached per predicate set.
+    fn fused_source(
+        &mut self,
+        batch: &DeviceBatch,
+        predicates: &[KernelProgram],
+        parameters: &Parameters,
+    ) -> Result<Option<Arc<FusedSource>>, ExecutionError> {
+        let cached = self.fused.as_ref().is_some_and(|cache| {
+            cache.predicates.len() == predicates.len()
+                && cache
+                    .predicates
+                    .iter()
+                    .zip(predicates)
+                    .all(|(a, b)| a.same_program(b))
+        });
+        if !cached {
+            self.fused = Some(FusedCache {
+                predicates: predicates.to_vec(),
+                programs: self.fused_programs(predicates).map(Arc::new),
+                source: None,
+            });
+        }
+        let cache = self.fused.as_mut().expect("fused cache");
+        let Some(programs) = &cache.programs else {
+            return Ok(None);
+        };
+        let layout = batch.layout(&programs.union);
+        let source = match &cache.source {
+            Some(source) if source.layout == layout => source.clone(),
+            _ => {
+                let source = Arc::new(FusedSource {
+                    layout,
+                    values: programs.values.clone(),
+                    roots: programs.roots.clone(),
+                    key_nullable: self.key.output_nullable(),
+                    predicates: programs.predicates.clone(),
+                });
+                cache.source = Some(source.clone());
+                source
+            }
+        };
+        batch.validate(&self.client, &source.layout, parameters)?;
+        self.executor
+            .preflight_expression(&source.layout, u64::from(batch.row_count()))?;
+        let inputs = source
+            .layout
+            .buffers()
+            .iter()
+            .filter(|s| s.access() == BufferAccess::ReadOnly)
+            .count();
+        let hw = &self.client.properties().hardware;
+        if inputs as u64 + 4 > u64::from(hw.max_bindings) {
+            return Ok(None);
+        }
+        Ok(Some(source))
+    }
+
+    fn fused_programs(&self, predicates: &[KernelProgram]) -> Option<FusedPrograms> {
+        let values: Vec<&KernelProgram> = self.programs();
+        let mut all = values.clone();
+        all.extend(predicates);
+        let (union, _) = merge_programs(&all).ok()?;
+        let (merged, roots) = merge_programs(&values).ok()?;
+        let nodes =
+            merged.nodes().len() + predicates.iter().map(|p| p.nodes().len()).sum::<usize>();
+        if nodes > MAX_FUSED_NODES {
+            return None;
+        }
+        Some(FusedPrograms {
+            values: merged.rebind_schema(union.schema()),
+            roots,
+            predicates: predicates
+                .iter()
+                .map(|p| p.rebind_schema(union.schema()))
+                .collect(),
+            union,
+        })
+    }
+
+    /// One fused launch: no expression planes, no selection.
+    fn accumulate_fused(
+        &mut self,
+        batch: &DeviceBatch,
+        source: Arc<FusedSource>,
+        parameters: &Parameters,
+    ) -> Result<(), ExecutionError> {
+        let rows = batch.row_count();
+        let input_rows = self.stats.input_rows + u64::from(rows);
+        if input_rows > MAX_GROUP_INPUT_ROWS {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "group table input exceeds 2^32 - 1 rows",
+            });
+        }
+        let executor = &self.executor;
+        let words = source.error_words();
+        executor.enforce(ResourceEstimate {
+            device_bytes: words as u64 * 4,
+            retained_bytes: words as u64 * 4,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let scalars = source
+            .layout
+            .bind_scalars(source.layout.extent(u64::from(rows))?, parameters)?;
+        self.stats.batches += 1;
+        self.stats.input_rows = input_rows;
+        if rows == 0 {
+            return Ok(());
+        }
+        let mut buffers: Vec<Handle> = source
+            .layout
+            .buffers()
+            .iter()
+            .filter(|s| s.access() == BufferAccess::ReadOnly)
+            .map(|slot| match slot.source() {
+                crate::abi::BufferSource::Column(_) => batch.value_handle(slot.name()),
+                crate::abi::BufferSource::ColumnValidity(_) => batch.validity_handle(slot.name()),
+                _ => unreachable!("read-only input"),
+            })
+            .collect();
+        let errors = self.client.create_from_slice(&vec![0xff_u8; words * 4]);
+        self.retained.extend(buffers.iter().cloned());
+        buffers.extend([
+            self.control.clone(),
+            self.keys.clone(),
+            self.states.clone(),
+            errors.clone(),
+        ]);
+        let settings = executor.settings();
+        let local = self.local.filter(|plan| {
+            u64::from(rows) + u64::from(plan.rows_per_cube(settings.cube_dim.x))
+                <= u64::from(u32::MAX)
+        });
+        GroupAccumulateKernel::new(
+            self.layout.clone(),
+            GroupSource::Fused(source),
+            local,
+            self.client.clone(),
+            settings,
+            executor.define_count.clone(),
+        )
+        .launch(rows, self.capacity, &buffers, &scalars);
+        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        self.stats.fused_batches += 1;
+        self.pending.push(vec![Dependency::Fused(errors, words)]);
+        Ok(())
     }
 
     fn programs(&self) -> Vec<&KernelProgram> {
@@ -648,14 +907,16 @@ impl DeviceGroupTable {
         });
         GroupAccumulateKernel::new(
             self.layout.clone(),
-            self.key.output_nullable(),
-            selection.is_some(),
+            GroupSource::Planes {
+                key_nullable: self.key.output_nullable(),
+                selected: selection.is_some(),
+            },
             local,
             self.client.clone(),
             settings,
             executor.define_count.clone(),
         )
-        .launch(rows, self.capacity, &buffers);
+        .launch(rows, self.capacity, &buffers, &[]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
         self.pending.push(dependencies);
         Ok(())
@@ -682,22 +943,41 @@ impl DeviceGroupTable {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
         synchronize(&self.client, &handles)?;
+        // One read for the control words and every fused batch's error words.
+        let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
+        for batch in &self.pending {
+            for dependency in batch {
+                if let Dependency::Fused(errors, words) = dependency {
+                    planes.push((errors.clone(), words * 4));
+                }
+            }
+        }
+        let planes = self.counters.read_planes(&self.client, planes)?;
+        let to_words = |bytes: &[u8]| -> Vec<u32> {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_ne_bytes(*w))
+                .collect()
+        };
+        let mut fused = planes[1..].iter();
         let mut exit = ExitContext::default();
         for batch in &self.pending {
             check_all(batch.iter().map(|dependency| match dependency {
                 Dependency::Dense(input) => input.check_errors(&self.client, &self.counters),
                 Dependency::Selected(projection) => projection.complete_in(&mut exit).map(|_| ()),
+                Dependency::Filters(selection) => selection.count_in(&mut exit).map(|_| ()),
+                Dependency::Fused(..) => {
+                    let words = to_words(fused.next().expect("fused error words"));
+                    match words.iter().find(|&&row| row != EMPTY) {
+                        Some(&row) => Err(ExecutionError::IntegerOverflow { row: row as usize }),
+                        None => Ok(()),
+                    }
+                }
             }))?;
         }
-        let control = self
-            .counters
-            .read(&self.client, self.control.clone(), CONTROL_WORDS * 4)?;
-        let words: Vec<u32> = control
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|w| u32::from_ne_bytes(*w))
-            .collect();
+        let words = to_words(&planes[0]);
         // Claimed hash slots plus the two fixed slots bound the groups seen.
         let claimed = u64::from(words[CONTROL_GROUPS]);
         if words[CONTROL_OVERFLOW] != 0 || claimed > u64::from(self.max_groups) {

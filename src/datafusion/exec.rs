@@ -47,6 +47,9 @@ pub(crate) struct Engine {
     pub(crate) row_fragments: super::Placement,
     /// Where single-key GROUP BY regions run (CPU by default until GB4).
     pub(crate) group_aggregates: super::Placement,
+    /// Evaluate GROUP BY keys, arguments and filters inside the hash kernel
+    /// (default) instead of as separate expression and selection kernels.
+    pub(crate) group_fusion: bool,
     /// Fragments whose proven input row bound is below this stay on CPU.
     /// Zero (default) places every eligible fragment.
     pub(crate) min_device_rows: u64,
@@ -71,6 +74,7 @@ impl Engine {
             executor,
             row_fragments: super::Placement::Device,
             group_aggregates: super::Placement::Cpu,
+            group_fusion: true,
             min_device_rows: 0,
             gate: resources.gate(),
             resources,

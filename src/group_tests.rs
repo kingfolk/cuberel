@@ -159,6 +159,12 @@ const PLANS: [Plan; 4] = [
     Plan::Local(256, 16),
 ];
 
+thread_local! {
+    /// Whether tables built by [`group`] fuse their inputs (E3); the backend
+    /// tests run every case both ways.
+    static FUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 fn group(
     e: &Executor,
     plan: Plan,
@@ -167,6 +173,7 @@ fn group(
     max_groups: u32,
 ) -> Result<crate::DeviceGroupTable, ExecutionError> {
     let mut table = e.group_table(key, aggregates, max_groups)?;
+    table.set_fusion(FUSION.get());
     match plan {
         Plan::Auto => {}
         Plan::Global => table.set_local_plan(0, 0),
@@ -460,6 +467,198 @@ fn grow_on_device(device: Device, plan: Plan) {
     ));
 }
 
+/// Fused predicates, key and argument expressions against the oracle, with
+/// NULL predicate results and NULL keys, over batches of different sizes.
+fn filtered(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&(col("k") + col("k")), &schema).unwrap();
+    let x = prepare(&(col("x") * param("limit")), &schema).unwrap();
+    let aggregates = vec![
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(x.clone())),
+        ("sum", Aggregate::Sum(x.clone())),
+        ("min", Aggregate::Min(x.clone())),
+        ("max", Aggregate::Max(x)),
+    ];
+    // x >= -limit (NULL x rejects the row), then k < 5000 (NULL k rejects).
+    let predicates = [
+        prepare(&col("x").ge(param("limit") * param("limit")), &schema).unwrap(),
+        prepare(
+            &col("k").lt(param("limit") * param("limit") * param("limit")),
+            &schema,
+        )
+        .unwrap(),
+    ];
+    let parameters = Parameters::new().with("limit", -3).unwrap();
+    let mut rng = Rng(7);
+    let batches: Vec<_> = [2000, 0, 513]
+        .iter()
+        .map(|&len| {
+            random_rows(&mut rng, len, 100)
+                .into_iter()
+                .map(|(k, v)| (k.map(|k| k / 4), v.map(|v| v / 4)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let kept: Vec<_> = batches
+        .iter()
+        .flatten()
+        .filter(|(k, v)| v.is_some_and(|v| v >= 9) && k.is_some_and(|k| k < -27))
+        .map(|&(k, v)| (k.map(|k| k * 2), v.map(|v| v * -3)))
+        .collect();
+    let expected = oracle(&kept);
+    let mut table = group(&e, plan, &key, &aggregates, 400).unwrap();
+    let before = e.stats().kernel_launches;
+    for rows in &batches {
+        let columns = Columns::new(rows);
+        let batch = e.upload(&columns.batch()).unwrap();
+        table
+            .accumulate_filtered(&batch, &predicates, &parameters)
+            .unwrap();
+    }
+    let launches = e.stats().kernel_launches - before;
+    if FUSION.get() {
+        // One fused kernel per nonempty batch.
+        assert_eq!(launches, 2);
+        assert_eq!(table.stats().fused_batches, 2);
+    } else {
+        assert!(launches > 2);
+        assert_eq!(table.stats().fused_batches, 0);
+    }
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+    assert_eq!(table.stats().batches, 3);
+}
+
+/// Checked overflow order: per batch, each predicate (only on rows the
+/// earlier ones accept), then the key and arguments of accepted rows.
+fn filtered_errors(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let key = prepare(&(col("k") + col("k")), &schema).unwrap();
+    let doubled = prepare(&(col("x") + col("x")), &schema).unwrap();
+    let aggregates = [("s", Aggregate::Sum(doubled))];
+    // k + k > limit overflows on row 3; x + x > limit overflows on row 2.
+    let by_key = prepare(&(col("k") + col("k")).gt(param("limit")), &schema).unwrap();
+    let by_x = prepare(&(col("x") + col("x")).gt(param("limit")), &schema).unwrap();
+    let rows = [
+        (Some(1), Some(1)),
+        (Some(-1), Some(5)),
+        (Some(2), Some(i32::MAX)),
+        (Some(i32::MAX), Some(3)),
+    ];
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let run = |predicates: &[crate::KernelProgram]| {
+        let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+        table
+            .accumulate_filtered(&batch, predicates, &parameters)
+            .unwrap();
+        table.complete()
+    };
+    // The first predicate's overflow wins over the second's and the
+    // argument's, even at a later row.
+    assert!(matches!(
+        run(&[by_key.clone(), by_x.clone()]),
+        Err(ExecutionError::IntegerOverflow { row: 3 })
+    ));
+    assert!(matches!(
+        run(&[by_x.clone(), by_key.clone()]),
+        Err(ExecutionError::IntegerOverflow { row: 2 })
+    ));
+    // Row 1 is rejected by the first predicate, so the second one's
+    // overflow there is not evaluated.
+    let rows = [(Some(1), Some(1)), (Some(i32::MAX), Some(-5))];
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let positive_x = prepare(&col("x").gt(param("limit")), &schema).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    table
+        .accumulate_filtered(&batch, &[positive_x.clone(), by_key.clone()], &parameters)
+        .unwrap();
+    let result = table.materialize().unwrap();
+    assert_eq!(result.keys, [Some(2)]);
+    assert_eq!(result.columns[0].1, [AggregateValue::I64(Some(2))]);
+    // Key overflow of an accepted row is an argument-side error.
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    table.accumulate_filtered(&batch, &[], &parameters).unwrap();
+    assert!(matches!(
+        table.complete(),
+        Err(ExecutionError::IntegerOverflow { row: 1 })
+    ));
+    // Non-Bool predicates are rejected before any launch.
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    assert!(matches!(
+        table.accumulate_filtered(&batch, std::slice::from_ref(&key), &parameters),
+        Err(ExecutionError::OutputType { .. })
+    ));
+    // Errors of an earlier batch are reported before a later batch's.
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    let clean = [(Some(1), Some(1)), (Some(i32::MAX), Some(1))];
+    let columns = Columns::new(&clean);
+    let late = e.upload(&columns.batch()).unwrap();
+    table
+        .accumulate_filtered(&batch, std::slice::from_ref(&positive_x), &parameters)
+        .unwrap();
+    table
+        .accumulate_filtered(&late, &[positive_x], &parameters)
+        .unwrap();
+    assert!(matches!(
+        table.complete(),
+        Err(ExecutionError::IntegerOverflow { row: 1 })
+    ));
+}
+
+/// A program past the fused size limit takes the planes path, exactly.
+fn large_program(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    // 400 distinct additions: v_{j+1} = v_j + x (or + k), over 402 nodes.
+    let mut chain = col("x");
+    for j in 0..400 {
+        chain = chain + if j % 2 == 0 { col("x") } else { col("k") };
+    }
+    let limits = crate::PrepareLimits {
+        max_nodes: 4096,
+        max_depth: 1024,
+    };
+    let v = crate::prepare_with_limits(&chain, &schema, limits).unwrap();
+    let rows: Vec<_> = (0..1000)
+        .map(|i| (Some(i % 7), (i % 5 != 0).then_some(i % 11)))
+        .collect();
+    let expected = oracle(
+        &rows
+            .iter()
+            .map(|&(k, x)| (k, x.map(|x| 201 * x + 200 * k.unwrap())))
+            .collect::<Vec<_>>(),
+    );
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let aggregates = [
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(v.clone())),
+        ("sum", Aggregate::Sum(v.clone())),
+        ("min", Aggregate::Min(v.clone())),
+        ("max", Aggregate::Max(v)),
+    ];
+    let mut table = group(&e, plan, &key, &aggregates, 16).unwrap();
+    table.accumulate(&batch, &Parameters::new()).unwrap();
+    assert_eq!(table.stats().fused_batches, 0);
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
 macro_rules! backends {
     ($($name:ident),* $(,)?) => {
         mod cpu {
@@ -470,8 +669,11 @@ macro_rules! backends {
                     // The CPU backend's shared atomics are very slow: the
                     // forced local plans run in `cpu_local_paths` on small
                     // inputs only.
-                    for plan in [super::Plan::Auto, super::Plan::Global] {
-                        super::$name(cubecl::Device::cpu().unwrap(), plan);
+                    for fusion in [true, false] {
+                        super::FUSION.set(fusion);
+                        for plan in [super::Plan::Auto, super::Plan::Global] {
+                            super::$name(cubecl::Device::cpu().unwrap(), plan);
+                        }
                     }
                 }
             )*
@@ -481,8 +683,14 @@ macro_rules! backends {
                 #[cfg(all(feature = "metal", target_vendor = "apple"))]
                 #[test]
                 fn $name() {
-                    for plan in super::PLANS {
-                        super::$name(cubecl::Device::metal(Default::default()).unwrap(), plan);
+                    for fusion in [true, false] {
+                        super::FUSION.set(fusion);
+                        for plan in super::PLANS {
+                            super::$name(
+                                cubecl::Device::metal(Default::default()).unwrap(),
+                                plan,
+                            );
+                        }
                     }
                 }
             )*
@@ -495,15 +703,22 @@ backends!(
     one_hot_group,
     many_groups,
     limits_and_errors,
-    grow_on_device
+    grow_on_device,
+    filtered,
+    filtered_errors,
+    large_program
 );
 
 /// The local path, including spills to the global table, on the CPU backend.
 #[cfg(feature = "cpu")]
 #[test]
 fn cpu_local_paths() {
-    for plan in [Plan::Local(4, 3), Plan::Local(256, 16)] {
-        random_batches(Device::cpu().unwrap(), plan);
-        limits_and_errors(Device::cpu().unwrap(), plan);
+    for fusion in [true, false] {
+        FUSION.set(fusion);
+        for plan in [Plan::Local(4, 3), Plan::Local(256, 16)] {
+            random_batches(Device::cpu().unwrap(), plan);
+            limits_and_errors(Device::cpu().unwrap(), plan);
+            filtered(Device::cpu().unwrap(), plan);
+        }
     }
 }

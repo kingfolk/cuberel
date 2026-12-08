@@ -67,13 +67,23 @@ fn context(
     partitions: usize,
     executor: Option<Executor>,
 ) -> SessionContext {
+    context_with(parts, partitions, executor, true)
+}
+
+fn context_with(
+    parts: Vec<Vec<RecordBatch>>,
+    partitions: usize,
+    executor: Option<Executor>,
+    fusion: bool,
+) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(partitions);
     let ctx = match executor {
         Some(executor) => SessionContext::new_with_state(
             register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 AdapterOptions::with_executor(executor)
-                    .with_group_aggregate_placement(Placement::Device),
+                    .with_group_aggregate_placement(Placement::Device)
+                    .with_group_fusion(fusion),
             )
             .build(),
         ),
@@ -113,8 +123,22 @@ async fn check(
     partitions: usize,
     sql: &str,
 ) -> Arc<dyn ExecutionPlan> {
+    check_with(executor, parts, partitions, sql, true).await
+}
+
+async fn check_with(
+    executor: &Executor,
+    parts: Vec<Vec<RecordBatch>>,
+    partitions: usize,
+    sql: &str,
+    fusion: bool,
+) -> Arc<dyn ExecutionPlan> {
     let (_, expected) = run(&context(parts.clone(), partitions, None), sql).await;
-    let (plan, actual) = run(&context(parts, partitions, Some(executor.clone())), sql).await;
+    let (plan, actual) = run(
+        &context_with(parts, partitions, Some(executor.clone()), fusion),
+        sql,
+    )
+    .await;
     let exec = find::<CubeGroupAggregateExec>(&plan).unwrap_or_else(|| {
         panic!(
             "no device GROUP BY: {}",
@@ -205,6 +229,31 @@ async fn grows(executor: Executor) {
     assert_eq!(metric(&exec, "output_groups"), 11);
 }
 
+async fn fusion(executor: Executor) {
+    // Filters, key and arguments run in the hash kernel by default (one
+    // launch per request); the unfused path gives the same rows.
+    let data = batches(50_000, 4096, 500, 19);
+    for sql in [
+        ALL,
+        "SELECT k, sum(x), count(x) FROM t WHERE x >= CAST(0 AS INT) GROUP BY k ORDER BY k",
+        "SELECT k, max(x), min(x) FROM t WHERE x <> CAST(5 AS INT) AND k > CAST(10 AS INT) GROUP BY k ORDER BY k",
+        "SELECT k, count(*) FROM t WHERE x > CAST(2147483647 AS INT) GROUP BY k ORDER BY k",
+    ] {
+        for fusion in [true, false] {
+            let exec = check_with(&executor, vec![data.clone()], 2, sql, fusion).await;
+            let shown = displayable(exec.as_ref()).one_line().to_string();
+            let fused = metric(&exec, "group_fused_batches");
+            if fusion {
+                assert!(shown.contains("fusion=hash_kernel"), "{shown}");
+                assert!(fused >= 1, "{sql}: {shown}");
+            } else {
+                assert!(shown.contains("fusion=off"), "{shown}");
+                assert_eq!(fused, 0, "{sql}");
+            }
+        }
+    }
+}
+
 async fn placement(executor: Executor) {
     let data = vec![batches(1000, 500, 10, 5)];
     for sql in [
@@ -271,4 +320,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, spills, grows, placement);
+backends!(semantics, spills, grows, fusion, placement);

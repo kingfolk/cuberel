@@ -37,6 +37,8 @@
 //!
 //! Every sample's result is checked against the host result. Reported values
 //! are the median and min/max over `warm` samples after one warm-up.
+//! `GB_FUSION=0` evaluates the key and arguments as separate expression
+//! kernels instead of inside the hash kernel (E3).
 use cubecl::Device;
 use cuberel::{
     Aggregate, AggregateValue, Batch, ColumnData, DataType, Executor, Field, Parameters,
@@ -372,6 +374,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             for sample in 0..=warm {
                 let t = Instant::now();
                 let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+                table.set_fusion(env::var("GB_FUSION").map_or(true, |v| v != "0"));
                 for b in &host_batches {
                     table.accumulate(&executor.upload(b)?, &parameters)?;
                 }
@@ -381,6 +384,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
                 let t = Instant::now();
                 let mut table = executor.group_table(&key, &aggregates, max_groups)?;
+                table.set_fusion(env::var("GB_FUSION").map_or(true, |v| v != "0"));
                 for b in &resident {
                     table.accumulate(b, &parameters)?;
                 }

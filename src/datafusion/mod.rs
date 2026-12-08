@@ -216,12 +216,24 @@ impl AdapterOptions {
     }
     /// Place single-key Int32 GROUP BY regions on the device as one
     /// [`CubeGroupAggregateExec`], or keep them on CPU (default). Opt-in: on
-    /// Apple M1 it is still 1.2-4x slower than 4-partition DataFusion, because
-    /// it reads back a table sized by the row bound
-    /// (`docs/benchmarks/gpu-group-by-gb2.md`). Rebuild queries to apply it.
+    /// Apple M1 it takes 0.95-1.7x the time of 4-partition DataFusion,
+    /// depending on the number of groups, mostly because requests run one
+    /// after another (`docs/benchmarks/gpu-group-by-e3.md`). Rebuild queries
+    /// to apply it.
     pub fn with_group_aggregate_placement(mut self, placement: Placement) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).group_aggregates = placement;
+        }
+        self
+    }
+    /// Evaluate a device GROUP BY's key, aggregate arguments and filters
+    /// inside its hash kernel (default, one launch per request) or as
+    /// separate expression and selection kernels whose planes the hash
+    /// kernel reads. Results and errors are the same; the unfused path exists
+    /// for comparison. Rebuild queries to apply it.
+    pub fn with_group_fusion(mut self, enabled: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).group_fusion = enabled;
         }
         self
     }

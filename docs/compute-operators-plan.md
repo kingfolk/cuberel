@@ -72,7 +72,7 @@ GROUP BY 排在第一位：它是 SQL 里最常见的计算密集算子，能直
 | **GB1（已完成）** | 设备哈希表（槽位连续存放）、初始化 / 累加 kernel、执行器 API（`group_table` → `accumulate[_selected]` → `materialize`）、单个 I32 键、上述 5 种聚合、相同参数去重、`max_groups` 上界与报错、预算接入 | CPU 与原生 Metal 上和独立 oracle 完全一致：NULL 键、键 -1、`i32::MIN/MAX`、全 NULL 组、多批累加、选择、溢出报错、checked 错误；微基准见 [GB1 报告](benchmarks/gpu-group-by-gb1.md) |
 | **GB2（已完成）** | DataFusion `CubeGroupAggregateExec`：接受单个 Int32 分组列的 `Single` / `SinglePartitioned` 和 `Final(Partitioned) ← Partial` 区域；从 MemTable 快照证明行数上界；按请求判断表是否会溢出，可能溢出时先把表读回 host 合并、清空后继续，所以任意基数都正确；输入拼成 256K 行的请求。**需要显式开启**（`with_group_aggregate_placement(Placement::Device)`），默认仍在 CPU | SQL 结果与 DataFusion 一致（1 / 4 分区、过滤、空输入、溢出合并）；EXPLAIN 字段；筛选见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)。契约见 [SQL GROUP BY](sql-group-by.md) |
 | **GB3（已完成）** | 线程组共享内存预聚合：`max_groups ≤ 64` 时先在 threadgroup 内合并，再一次性写全局表；全局探测先读键再 CAS。扫描显示从 128 组起预聚合不再有收益，所以阈值比原计划的 1K 低 | 低 / 中 / 高基数的筛选，见 [GB3 报告](benchmarks/gpu-group-by-gb3.md) |
-| **GB4（已完成）** | 设备端结果压缩（只读回存在的组）；设备端扩容（rehash 到更大的表，`MAX_GROUPS` 提高到 2^22）；SQL 表从 2^18 组开始按 2 的幂扩容、请求按剩余空间切块、只在接近上限时溢出；按实际组数自适应启用 GB3 的局部表；SQL 表大小按实际布局精确计算。键与参数融合进哈希 kernel 没有做，并入表达式融合 E3 | 读回字节、扩容 / 溢出次数和 p50，见 [GB4 报告](benchmarks/gpu-group-by-gb4.md) |
+| **GB4（已完成）** | 设备端结果压缩（只读回存在的组）；设备端扩容（rehash 到更大的表，`MAX_GROUPS` 提高到 2^22）；SQL 表从 2^18 组开始按 2 的幂扩容、请求按剩余空间切块、只在接近上限时溢出；按实际组数自适应启用 GB3 的局部表；SQL 表大小按实际布局精确计算。键与参数融合进哈希 kernel 当时没有做，之后在 E3 完成 | 读回字节、扩容 / 溢出次数和 p50，见 [GB4 报告](benchmarks/gpu-group-by-gb4.md) |
 | GB5 | 多列键（键打包或独立比较）、F32 MIN / MAX（用有序位键做原子 min / max） | 语义测试 |
 
 ### 2.5 风险与对策
@@ -91,7 +91,7 @@ GROUP BY 排在第一位：它是 SQL 里最常见的计算密集算子，能直
 
 - **E1 CASE WHEN。** 在 `Expr` 中加入 `Case { branches: [(Bool, T)], else: T }`，按 SQL 三值逻辑求值：条件为 NULL 视为假；checked I32 只对选中的分支报告溢出（未选分支不得报错）。用 `SelectOp` 生成无分支代码，但溢出标志也要按分支选择。
 - **E2 多输出投影融合。** 一个 kernel 读一次输入、写多个输出平面，共享公共子表达式。`merge_programs` 已有公共子表达式合并的基础。
-- **E3 与 GROUP BY 融合**（即 GB4）：键、参数、谓词在哈希 kernel 里一次求值。
+- **E3 与 GROUP BY 融合（已完成）**：键、参数、谓词在哈希 kernel 里一次求值，每批一个 launch，不写逐行的中间平面，也不做选择；错误按谓词顺序、再到键和参数报告。超过 384 个节点的程序走原来的分平面路径（M1 上更长的链在哈希 kernel 里编译得很差）。SQL 默认启用。见 [GROUP BY 契约](gpu-group-by.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
 
 验收：与 CPU 语义一致（尤其是 NULL 和溢出在未选分支中的行为）；launch 数下降；用一个有 8–16 个算术节点和 CASE 的投影做筛选。
 

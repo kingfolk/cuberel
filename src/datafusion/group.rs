@@ -215,7 +215,7 @@ impl CubeGroupAggregateExec {
     #[allow(clippy::too_many_arguments)]
     fn run(
         plan: &GlobalPlan,
-        (initial_groups, max_groups): (u32, u32),
+        (initial_groups, max_groups, fusion): (u32, u32, bool),
         state: &Mutex<State>,
         executor: &Executor,
         batch: &RecordBatch,
@@ -232,11 +232,11 @@ impl CubeGroupAggregateExec {
                 .map(|(name, spec)| (name.as_str(), spec.clone()))
                 .collect();
             let key = plan.key.as_ref().expect("grouped plan");
-            state.table = Some(
-                executor
-                    .group_table(key, &aggregates, initial_groups)
-                    .map_err(execution)?,
-            );
+            let mut table = executor
+                .group_table(key, &aggregates, initial_groups)
+                .map_err(execution)?;
+            table.set_fusion(fusion);
+            state.table = Some(table);
         }
         // Conservative: every input column and evaluated program as two
         // 4-byte planes per row (values and validity). Pieces run one after
@@ -307,22 +307,13 @@ impl CubeGroupAggregateExec {
         drop(_prepare);
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
-        let mut selection: Option<crate::DeviceSelection> = None;
-        for filter in &plan.filter_programs {
-            let next = match &selection {
-                None => executor.select_resident(filter, &resident, &plan.parameters),
-                Some(selected) => {
-                    executor.filter_selected(filter, &resident, selected, &plan.parameters)
-                }
-            }
+        let fused = table.stats().fused_batches;
+        // Fused (default): filters, key and arguments run in the hash kernel;
+        // otherwise as a selection chain and expression kernels.
+        table
+            .accumulate_filtered(&resident, &plan.filter_programs, &plan.parameters)
             .map_err(execution)?;
-            selection = Some(next);
-        }
-        match &selection {
-            Some(selected) => table.accumulate_selected(&resident, selected, &plan.parameters),
-            None => table.accumulate(&resident, &plan.parameters),
-        }
-        .map_err(execution)?;
+        observation.add("group_fused_batches", table.stats().fused_batches - fused);
         drop(_submit);
         let _complete = observation.complete_export.timer();
         // Per-piece completion keeps checked-error order, caches the claim
@@ -421,7 +412,7 @@ impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
+            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -432,6 +423,11 @@ impl DisplayAs for CubeGroupAggregateExec {
                 "off"
             } else {
                 "adaptive"
+            },
+            if self.engine.group_fusion {
+                "hash_kernel"
+            } else {
+                "off"
             },
             self.id,
             self.engine.executor.client.name(),
@@ -612,7 +608,11 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 move |executor, batch, lease| {
                                     Self::run(
                                         &worker.plan,
-                                        (worker.initial_groups, worker.max_groups),
+                                        (
+                                            worker.initial_groups,
+                                            worker.max_groups,
+                                            worker.engine.group_fusion,
+                                        ),
                                         &worker_state,
                                         executor,
                                         batch,
