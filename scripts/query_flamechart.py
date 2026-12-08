@@ -177,6 +177,16 @@ def validate_timeline(data):
         for span_index, raw_span in enumerate(spans):
             sw = f"{where}.trace.spans[{span_index}]"
             span_keys = ("id", "parent_id", "name", "start_ns", "end_ns", "thread", "partition", "request_id", "fragment")
+            if isinstance(raw_span, dict) and "cpu_ns" in raw_span:
+                # Optional thread CPU time (QueryTrace::with_thread_cpu_time).
+                span_keys = (*span_keys, "cpu_ns")
+                cpu_ns = raw_span["cpu_ns"]
+                if cpu_ns is not None:
+                    _uint(cpu_ns, f"{sw}.cpu_ns")
+                    if raw_span.get("thread") == "async":
+                        raise ValueError(f"{sw}.cpu_ns must be null for async spans")
+                    if raw_span.get("end_ns") is None:
+                        raise ValueError(f"{sw}.cpu_ns requires a finished span")
             if isinstance(raw_span, dict) and "source" in raw_span:
                 span = _obj(raw_span, (*span_keys, "source"), sw)
                 source = span["source"]

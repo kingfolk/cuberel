@@ -158,6 +158,12 @@ def _span_args(sample, span, help_catalog):
             args[field] = span[field]
     if span["end_ns"] is not None:
         args["duration_ns"] = span["end_ns"] - span["start_ns"]
+    if span.get("cpu_ns") is not None:
+        # Thread CPU time: near 100% of wall = computing, low = waiting/blocked.
+        args["cpu_ns"] = span["cpu_ns"]
+        wall = span["end_ns"] - span["start_ns"]
+        if wall > 0:
+            args["cpu_pct_of_wall"] = round(100 * span["cpu_ns"] / wall, 1)
     source = span.get("source")
     if source:
         args["function"] = source["function"]
