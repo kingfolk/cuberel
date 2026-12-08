@@ -1,21 +1,29 @@
 //! GROUP BY compute-intensity sweep: does the device gain more over the CPU as
 //! each row needs more work, with the input held fixed?
 //!
-//! `cargo run --release --locked --all-features --example bench_group_by_intensity -- metal [rows] [batch] [warm] [ks] [cardinalities]`
+//! `cargo run --release --locked --all-features --example bench_group_by_intensity -- metal [rows] [batch] [warm] [shapes] [cardinalities]`
 //!
 //! Every case reads the same two nullable Int32 columns `k` / `x` (1% NULL
-//! keys, 10% NULL values) in `batch`-row batches and computes
+//! keys, 10% NULL values) in `batch`-row batches, so the bytes uploaded stay
+//! the same while the work per row grows along one of two axes (`shapes` is a
+//! comma list such as `k1,k4,d16`; a bare number means `k`):
 //!
-//! ```sql
-//! SELECT k, count(*), sum(x * a_0 + b_0), ..., sum(x * a_{K-1} + b_{K-1}) FROM t GROUP BY k
-//! ```
+//! - breadth `kK`: more aggregates,
+//!   `SELECT k, count(*), sum(x * a_0 + b_0), ..., sum(x * a_{K-1} + b_{K-1}) FROM t GROUP BY k`
+//!   with `a_i = i + 2` and `b_i = 2 i + 1`. Each aggregate is another
+//!   expression kernel, plane and pair of atomics per row. `K` is at most 11:
+//!   each distinct argument binds its own planes in the accumulate kernel, and
+//!   Metal allows 31 buffers.
+//! - depth `dD`: one aggregate over a longer expression,
+//!   `SELECT k, count(*), sum(v_D) FROM t GROUP BY k` with `v_0 = x` and
+//!   `v_{j+1} = v_j * m_j + c_j`, `m_j = -1`, `c_j = j % 7 + 1`. The extra work
+//!   is pure arithmetic inside one expression kernel: the planes, atomics and
+//!   bytes do not change with `D`.
 //!
-//! with `a_i = i + 2` and `b_i = 2 i + 1` (`K` up to 11: each distinct argument
-//! binds its own planes in the accumulate kernel, and Metal allows 31 buffers),
-//! so the bytes uploaded stay the same
-//! while the arithmetic and aggregation per row grow with `K`. The constants
-//! are distinct, so no engine can share one sum between aggregates, and no
-//! value can overflow I32. Variants:
+//! On the device and in `host_hash` the constants are runtime parameters, so
+//! no compiler can fold the chain; DataFusion gets them as SQL literals. The
+//! constants are distinct, so no engine can share one sum between aggregates,
+//! and no value can overflow I32. Variants:
 //!
 //! - `device_e2e`: upload every batch, accumulate, materialize.
 //! - `device_resident`: batches already uploaded; accumulate and materialize.
@@ -30,8 +38,8 @@
 //! are the median and min/max over `warm` samples after one warm-up.
 use cubecl::Device;
 use cuberel::{
-    Aggregate, AggregateValue, Batch, ColumnData, DataType, Executor, Field, Parameters, Schema,
-    col, param, prepare,
+    Aggregate, AggregateValue, Batch, ColumnData, DataType, Executor, Field, Parameters,
+    PrepareLimits, Schema, col, param, prepare, prepare_with_limits,
 };
 use datafusion::{
     arrow::{
@@ -79,13 +87,25 @@ fn generate(rows: usize, cardinality: u64) -> Data {
     data
 }
 
-fn constants(k: usize) -> Vec<(i32, i32)> {
-    (0..k as i32).map(|i| (i + 2, 2 * i + 1)).collect()
+/// One aggregate argument: `x` passed through `v = v * m + c` per step.
+type Chain = Vec<(i32, i32)>;
+
+/// Parse `kK`, `dD` or a bare `K` into the aggregate chains of that shape.
+fn shape(spec: &str) -> Result<Vec<Chain>, Box<dyn Error>> {
+    Ok(
+        match spec.split_at(spec.find(|c: char| c.is_ascii_digit()).unwrap_or(0)) {
+            ("" | "k", n) => (0..n.parse::<i32>()?)
+                .map(|i| vec![(i + 2, 2 * i + 1)])
+                .collect(),
+            ("d", n) => vec![(0..n.parse::<i32>()?).map(|j| (-1, j % 7 + 1)).collect()],
+            _ => return Err(format!("shape {spec}: expected kK or dD").into()),
+        },
+    )
 }
 
 /// Open addressing on (key or NULL) with a multiplicative hash.
-fn host_hash(data: &Data, max_groups: usize, constants: &[(i32, i32)]) -> Groups {
-    let k = constants.len();
+fn host_hash(data: &Data, max_groups: usize, chains: &[Chain]) -> Groups {
+    let k = chains.len();
     let capacity = (max_groups * 2 + 2).next_power_of_two();
     let mut owners: Vec<Option<Option<i32>>> = vec![None; capacity];
     // Per slot: count(*), valid count, then K sums.
@@ -111,8 +131,9 @@ fn host_hash(data: &Data, max_groups: usize, constants: &[(i32, i32)]) -> Groups
         if data.value_valid[i] != 0 {
             let x = data.values[i];
             state[1] += 1;
-            for (sum, &(a, b)) in state[2..].iter_mut().zip(constants) {
-                *sum += i64::from(x * a + b);
+            for (sum, chain) in state[2..].iter_mut().zip(chains) {
+                let v = chain.iter().fold(x, |v, &(m, c)| v * m + c);
+                *sum += i64::from(v);
             }
         }
     }
@@ -178,10 +199,12 @@ fn arrow_batches(data: &Data, batch: usize) -> Vec<RecordBatch> {
 async fn datafusion_groups(
     batches: &[RecordBatch],
     partitions: usize,
-    constants: &[(i32, i32)],
+    chains: &[Chain],
 ) -> Result<Groups, Box<dyn Error>> {
-    let ctx =
-        SessionContext::new_with_config(SessionConfig::new().with_target_partitions(partitions));
+    let config = SessionConfig::new()
+        .with_target_partitions(partitions)
+        .set_str("datafusion.sql_parser.recursion_limit", "4096");
+    let ctx = SessionContext::new_with_config(config);
     let mut parts = vec![Vec::new(); partitions];
     for (i, b) in batches.iter().enumerate() {
         parts[i % partitions].push(b.clone());
@@ -190,9 +213,14 @@ async fn datafusion_groups(
         "t",
         Arc::new(MemTable::try_new(batches[0].schema(), parts)?),
     )?;
-    let sums: Vec<String> = constants
+    let sums: Vec<String> = chains
         .iter()
-        .map(|(a, b)| format!("sum(x * {a} + {b})"))
+        .map(|chain| {
+            let v = chain
+                .iter()
+                .fold("x".to_string(), |v, (m, c)| format!("({v} * {m} + {c})"));
+            format!("sum({v})")
+        })
         .collect();
     let sql = format!("SELECT k, count(*), {} FROM t GROUP BY k", sums.join(", "));
     let out = ctx.sql(&sql).await?.collect().await?;
@@ -238,7 +266,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some("metal") => Device::metal(Default::default())?,
         _ => {
             return Err(
-                "select backend: bench_group_by_intensity metal|cpu [rows] [batch] [warm] [ks] [cardinalities]"
+                "select backend: bench_group_by_intensity metal|cpu [rows] [batch] [warm] [shapes] [cardinalities]"
                     .into(),
             );
         }
@@ -246,28 +274,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let rows: usize = args.get(2).map_or(Ok(8 << 20), |s| s.parse())?;
     let batch_rows: usize = args.get(3).map_or(Ok(256 << 10), |s| s.parse())?;
     let warm: usize = args.get(4).map_or(Ok(5), |s| s.parse())?;
-    let ks = list(args.get(5), &[1, 2, 4, 8, 11])?;
+    let shapes: Vec<String> = args.get(5).map_or_else(
+        || ["k1", "k2", "k4", "k8", "k11"].map(String::from).to_vec(),
+        |s| s.split(',').map(String::from).collect(),
+    );
     let cardinalities = list(args.get(6), &[16, 65_536])?;
     let executor = Executor::new(device.client())?;
-    let max_k = *ks.iter().max().unwrap_or(&1) as usize;
-    let parameter_fields: Vec<Field> = (0..max_k)
-        .flat_map(|i| {
-            [
-                Field::new(format!("a{i}"), DataType::I32),
-                Field::new(format!("b{i}"), DataType::I32),
-            ]
-        })
-        .collect();
-    let schema = Schema::from_fields(
-        &[
-            Field::new("k", DataType::I32).with_nullable(true),
-            Field::new("x", DataType::I32).with_nullable(true),
-        ],
-        &parameter_fields,
-    )?;
-    let key = prepare(&col("k"), &schema)?;
+    let columns = [
+        Field::new("k", DataType::I32).with_nullable(true),
+        Field::new("x", DataType::I32).with_nullable(true),
+    ];
+    // A depth-D chain is 4D + 1 nodes deep 2D + 1.
+    let limits = PrepareLimits {
+        max_nodes: 4096,
+        max_depth: 1024,
+    };
     println!("rows={rows} batch={batch_rows} warm={warm}");
-    println!("cardinality,k,variant,groups,p50_ms,min_ms,max_ms");
+    println!("cardinality,shape,variant,groups,p50_ms,min_ms,max_ms");
     for &cardinality in &cardinalities {
         let data = generate(rows, cardinality);
         let max_groups = cardinality as u32 + 1;
@@ -299,22 +322,37 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .map(|b| executor.upload(b))
             .collect::<Result<_, _>>()?;
         let arrow = arrow_batches(&data, batch_rows);
-        for &k in &ks {
-            let constants = constants(k as usize);
+        for k in &shapes {
+            let chains = shape(k)?;
+            let names = |i: usize, j: usize| (format!("m{i}_{j}"), format!("c{i}_{j}"));
+            let parameter_fields: Vec<Field> = chains
+                .iter()
+                .enumerate()
+                .flat_map(|(i, chain)| (0..chain.len()).map(move |j| (i, j)))
+                .flat_map(|(i, j)| {
+                    let (m, c) = names(i, j);
+                    [Field::new(m, DataType::I32), Field::new(c, DataType::I32)]
+                })
+                .collect();
+            let schema = Schema::from_fields(&columns, &parameter_fields)?;
+            let key = prepare(&col("k"), &schema)?;
             let mut parameters = Parameters::new();
             let mut aggregates = vec![("n".to_string(), Aggregate::CountStar)];
-            for (i, &(a, b)) in constants.iter().enumerate() {
-                parameters = parameters
-                    .with(format!("a{i}"), a)?
-                    .with(format!("b{i}"), b)?;
-                let expr = col("x") * param(format!("a{i}")) + param(format!("b{i}"));
-                aggregates.push((format!("s{i}"), Aggregate::Sum(prepare(&expr, &schema)?)));
+            for (i, chain) in chains.iter().enumerate() {
+                let mut expr = col("x");
+                for (j, &(m, c)) in chain.iter().enumerate() {
+                    let (m_name, c_name) = names(i, j);
+                    parameters = parameters.with(&m_name, m)?.with(&c_name, c)?;
+                    expr = expr * param(m_name) + param(c_name);
+                }
+                let prepared = prepare_with_limits(&expr, &schema, limits)?;
+                aggregates.push((format!("s{i}"), Aggregate::Sum(prepared)));
             }
             let aggregates: Vec<(&str, Aggregate)> = aggregates
                 .iter()
                 .map(|(name, aggregate)| (name.as_str(), aggregate.clone()))
                 .collect();
-            let expected = host_hash(&data, max_groups as usize, &constants);
+            let expected = host_hash(&data, max_groups as usize, &chains);
             let report = |variant: &str, samples: &mut [f64]| {
                 let (p50, min, max) = summarize(samples);
                 println!(
@@ -332,7 +370,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 let out = table.materialize()?;
                 let e2e_ms = t.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(device_groups(&out), expected, "device_e2e K={k}");
+                assert_eq!(device_groups(&out), expected, "device_e2e {k}");
 
                 let t = Instant::now();
                 let mut table = executor.group_table(&key, &aggregates, max_groups)?;
@@ -341,17 +379,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 let out = table.materialize()?;
                 let res_ms = t.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(device_groups(&out), expected, "device_resident K={k}");
+                assert_eq!(device_groups(&out), expected, "device_resident {k}");
 
                 let t = Instant::now();
-                let got = host_hash(&data, max_groups as usize, &constants);
+                let got = host_hash(&data, max_groups as usize, &chains);
                 let host_ms = t.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(got, expected, "host_hash K={k}");
+                assert_eq!(got, expected, "host_hash {k}");
 
                 let t = Instant::now();
-                let got = datafusion_groups(&arrow, 4, &constants).await?;
+                let got = datafusion_groups(&arrow, 4, &chains).await?;
                 let p4_ms = t.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(got, expected, "datafusion_p4 K={k}");
+                assert_eq!(got, expected, "datafusion_p4 {k}");
 
                 if sample > 0 {
                     e2e.push(e2e_ms);
