@@ -17,3 +17,12 @@ gbdepth/r2.json load_before { 4.88 14.22 16.08 } load_after { 3.11 12.30 15.26 }
 gbplan/r0.json load_before { 1.06 1.02 1.16 } load_after { 1.22 1.07 1.17 } exit 0
 gbplan/r1.json load_before { 1.22 1.07 1.17 } load_after { 1.47 1.14 1.20 } exit 0
 gbplan/r2.json load_before { 1.47 1.14 1.20 } load_after { 1.43 1.17 1.20 } exit 0
+
+mulhi screen: parent 7bb297e = bin/bench_group_by_intensity_plan; candidate 9a4b5a2 (rebased as a706c96, same source)
+d2799975d9fb28d663aa52bd56c066a8664b15d9b59a50d2f0fc9e43622b6aeb  bin/bench_group_by_intensity_mulhi
+mulhi/0-P.json load_before { 4.54 13.74 10.15 } load_after { 2.69 11.82 9.64 } exit 0 secs 47
+mulhi/1-C.json load_before { 2.69 11.82 9.64 } load_after { 4.66 10.69 9.35 } exit 0 secs 54
+mulhi/2-C.json load_before { 4.66 10.69 9.35 } load_after { 12.24 11.96 9.93 } exit 0 secs 65
+mulhi/3-P.json load_before { 3.71 9.15 11.57 } load_after { 2.42 8.04 11.04 } exit 0 secs 46
+mulhi/4-P.json load_before { 2.42 8.04 11.04 } load_after { 1.59 6.96 10.46 } exit 0 secs 46
+mulhi/5-C.json load_before { 1.59 6.96 10.46 } load_after { 1.76 6.33 10.07 } exit 0 secs 44
