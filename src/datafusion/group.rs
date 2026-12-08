@@ -41,7 +41,7 @@ const MIN_GROUPS: u32 = 1024;
 const REQUEST_ROWS: usize = 1 << 18;
 /// Rows a request leaves unused below [`REQUEST_ROWS`]: with up to this many
 /// groups held, a full request still fits the initial table.
-const REQUEST_SLACK: usize = 1 << 10;
+const REQUEST_SLACK: usize = 1 << 12;
 /// Groups the stream's table starts with: one request's rows plus the slack.
 /// The table grows on the device from here.
 const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
@@ -50,20 +50,16 @@ const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
 /// spills to the host instead of being filled in ever smaller pieces.
 const MIN_PIECE: u64 = 1 << 14;
 
-/// Device bytes a table for `max_groups` groups and these aggregates can
-/// occupy, from an upper bound on its words per slot: the row count, one
-/// valid count per aggregate, and its state words.
-fn table_bytes(max_groups: u32, kinds: &[Kind]) -> u64 {
-    let stride: u64 = 1 + kinds
+/// Exact device bytes of a table for `max_groups` groups of the plan's
+/// aggregates (the layout the table itself will use).
+fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
+    let aggregates: Vec<_> = plan
+        .specs
         .iter()
-        .map(|k| match k {
-            Kind::Count => 1,
-            Kind::Sum => 3,
-            Kind::Min | Kind::Max => 2,
-        })
-        .sum::<u64>();
-    let capacity = (u64::from(max_groups) * 2).next_power_of_two();
-    (capacity + (capacity + 2) * stride + 4) * 4
+        .map(|(name, spec)| (name.as_str(), spec.clone()))
+        .collect();
+    crate::group::group_table_bytes(&aggregates, max_groups)
+        .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
 /// Planning-only evidence for a grouped region.
@@ -78,21 +74,20 @@ pub struct GroupAggregateInspection {
     /// Groups the table starts with.
     pub initial_groups: u32,
     /// Device bytes reserved for the table for the whole stream: the table at
-    /// its cap, plus the initial table it grows from while rehashing.
+    /// its cap, plus the at most half-capacity table it last grows from.
     pub table_bytes: u64,
 }
 
 /// Device bytes the table needs at its peak when it may grow to `max_groups`
-/// from `initial`: it grows at most once, straight to the cap, and the rehash
-/// holds both tables. Compacted readback makes the cap's size cost only its
-/// one-time initialization.
-fn peak_bytes(max_groups: u32, initial: u32, kinds: &[Kind]) -> u64 {
-    let last = table_bytes(max_groups, kinds);
-    if max_groups > initial {
-        last + table_bytes(initial, kinds)
+/// from `initial`: growth goes through power-of-two limits, and the last
+/// rehash holds the cap's table and one of at most half its capacity.
+fn peak_bytes(plan: &GlobalPlan, max_groups: u32, initial: u32) -> Placement<u64> {
+    let last = table_bytes(plan, max_groups)?;
+    Ok(if max_groups > initial {
+        last + table_bytes(plan, max_groups.div_ceil(2).max(initial))?
     } else {
         last
-    }
+    })
 }
 
 /// The largest table cap (at most the proven row bound and [`MAX_GROUPS`])
@@ -109,7 +104,7 @@ fn capacity(
         .min(output_rows) as u32;
     while groups >= MIN_GROUPS.min(plan.inspection.input_upper_bound.max(1) as u32) {
         let initial = groups.min(INITIAL_GROUPS);
-        let bytes = peak_bytes(groups, initial, &plan.kinds);
+        let bytes = peak_bytes(plan, groups, initial)?;
         if bytes <= device_limit {
             return Ok((groups, initial, bytes));
         }
@@ -271,8 +266,10 @@ impl CubeGroupAggregateExec {
             let table = state.table.as_mut().expect("table");
             let current = table.stats().max_groups;
             if held + len > u64::from(current) {
-                // One rehash, straight to the cap (see `peak_bytes`).
-                table.grow(max_groups).map_err(execution)?;
+                // The smallest power-of-two limit that fits: a dense table
+                // probes and caches better than one sized for the cap.
+                let target = (held + len).next_power_of_two().min(cap) as u32;
+                table.grow(target).map_err(execution)?;
                 observation.add("group_grows", 1);
             }
             let piece = batch.slice(start, len as usize);

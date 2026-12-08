@@ -174,6 +174,98 @@ const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
     reason: "group table already failed",
 };
 
+/// Validate named aggregates and lay out their slot words: distinct argument
+/// programs, the state layout, and how each aggregate decodes.
+fn group_layout(
+    aggregates: &[(&str, Aggregate)],
+) -> Result<(Vec<KernelProgram>, GroupLayout, Vec<Entry>), ExecutionError> {
+    if aggregates.is_empty() {
+        return Err(ExecutionError::InvalidAggregation {
+            reason: "at least one named aggregate is required",
+        });
+    }
+    let mut names = BTreeSet::new();
+    let mut arguments: Vec<KernelProgram> = Vec::new();
+    let mut layout = GroupLayout {
+        stride: 1,
+        arguments: Vec::new(),
+    };
+    let mut entries = Vec::with_capacity(aggregates.len());
+    for (name, aggregate) in aggregates {
+        if name.is_empty() || !names.insert(*name) {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "aggregate names must be nonempty and unique",
+            });
+        }
+        let Some(program) = aggregate.program() else {
+            entries.push(Entry {
+                name: (*name).to_string(),
+                decode: Decode::Count { count: 0 },
+            });
+            continue;
+        };
+        if !matches!(aggregate, Aggregate::Count(_)) && program.output_type() != DataType::I32 {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "grouped SUM/MIN/MAX require I32 arguments",
+            });
+        }
+        let index = match arguments.iter().position(|a| a.same_program(program)) {
+            Some(index) => index,
+            None => {
+                arguments.push(program.clone());
+                layout.arguments.push(GroupArgument {
+                    nullable: program.output_nullable(),
+                    count: None,
+                    ops: Vec::new(),
+                });
+                arguments.len() - 1
+            }
+        };
+        let argument = &mut layout.arguments[index];
+        let count = if argument.nullable {
+            *argument.count.get_or_insert_with(|| {
+                layout.stride += 1;
+                layout.stride - 1
+            })
+        } else {
+            0
+        };
+        let word = layout.stride;
+        let (op, decode) = match aggregate {
+            Aggregate::Count(_) => (None, Decode::Count { count }),
+            Aggregate::Sum(_) => (
+                Some(GroupOp::SumI64 { low: word }),
+                Decode::Sum { count, low: word },
+            ),
+            Aggregate::Min(_) => (Some(GroupOp::MinI32 { word }), Decode::Min { count, word }),
+            Aggregate::Max(_) => (Some(GroupOp::MaxI32 { word }), Decode::Max { count, word }),
+            Aggregate::CountStar => unreachable!("argument aggregate"),
+        };
+        if let Some(op) = op {
+            layout.stride += op.words();
+            argument.ops.push(op);
+        }
+        entries.push(Entry {
+            name: (*name).to_string(),
+            decode,
+        });
+    }
+    Ok((arguments, layout, entries))
+}
+
+/// Plane bytes of a table for `max_groups` groups of these aggregates (the
+/// key planes, every slot's state words and the control words), without
+/// allocating it: the exact size [`Executor::group_table`] and
+/// [`DeviceGroupTable::grow`] charge.
+pub(crate) fn group_table_bytes(
+    aggregates: &[(&str, Aggregate)],
+    max_groups: u32,
+) -> Result<u64, ExecutionError> {
+    let (_, layout, _) = group_layout(aggregates)?;
+    let capacity = (u64::from(max_groups.max(1)) * 2).next_power_of_two();
+    Ok((capacity + (capacity + 2) * u64::from(layout.stride) + CONTROL_WORDS as u64) * 4)
+}
+
 impl Executor {
     /// Create an empty device group table for `key` (an I32 expression, NULL
     /// forming its own group) and named COUNT(*)/COUNT/SUM(I32)/MIN(I32)/MAX(I32)
@@ -195,77 +287,7 @@ impl Executor {
                 reason: "max_groups must be between 1 and MAX_GROUPS",
             });
         }
-        if aggregates.is_empty() {
-            return Err(ExecutionError::InvalidAggregation {
-                reason: "at least one named aggregate is required",
-            });
-        }
-        let mut names = BTreeSet::new();
-        let mut arguments: Vec<KernelProgram> = Vec::new();
-        let mut layout = GroupLayout {
-            stride: 1,
-            arguments: Vec::new(),
-        };
-        let mut entries = Vec::with_capacity(aggregates.len());
-        for (name, aggregate) in aggregates {
-            if name.is_empty() || !names.insert(*name) {
-                return Err(ExecutionError::InvalidAggregation {
-                    reason: "aggregate names must be nonempty and unique",
-                });
-            }
-            let Some(program) = aggregate.program() else {
-                entries.push(Entry {
-                    name: (*name).to_string(),
-                    decode: Decode::Count { count: 0 },
-                });
-                continue;
-            };
-            if !matches!(aggregate, Aggregate::Count(_)) && program.output_type() != DataType::I32 {
-                return Err(ExecutionError::InvalidAggregation {
-                    reason: "grouped SUM/MIN/MAX require I32 arguments",
-                });
-            }
-            let index = match arguments.iter().position(|a| a.same_program(program)) {
-                Some(index) => index,
-                None => {
-                    arguments.push(program.clone());
-                    layout.arguments.push(GroupArgument {
-                        nullable: program.output_nullable(),
-                        count: None,
-                        ops: Vec::new(),
-                    });
-                    arguments.len() - 1
-                }
-            };
-            let argument = &mut layout.arguments[index];
-            let count = if argument.nullable {
-                *argument.count.get_or_insert_with(|| {
-                    layout.stride += 1;
-                    layout.stride - 1
-                })
-            } else {
-                0
-            };
-            let word = layout.stride;
-            let (op, decode) = match aggregate {
-                Aggregate::Count(_) => (None, Decode::Count { count }),
-                Aggregate::Sum(_) => (
-                    Some(GroupOp::SumI64 { low: word }),
-                    Decode::Sum { count, low: word },
-                ),
-                Aggregate::Min(_) => (Some(GroupOp::MinI32 { word }), Decode::Min { count, word }),
-                Aggregate::Max(_) => (Some(GroupOp::MaxI32 { word }), Decode::Max { count, word }),
-                Aggregate::CountStar => unreachable!("argument aggregate"),
-            };
-            if let Some(op) = op {
-                layout.stride += op.words();
-                argument.ops.push(op);
-            }
-            entries.push(Entry {
-                name: (*name).to_string(),
-                decode,
-            });
-        }
+        let (arguments, layout, entries) = group_layout(aggregates)?;
         let hw = &self.client.properties().hardware;
         if layout.buffer_count() as u64 + 1 > u64::from(hw.max_bindings) {
             return Err(ExecutionError::UnsupportedDevice {
