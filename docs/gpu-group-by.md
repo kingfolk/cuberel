@@ -83,4 +83,4 @@ let groups = table.materialize()?.sorted();
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
 - 键、参数的求值与哈希累加仍是分开的 kernel。原计划放在 GB4 的融合没有做，留到表达式融合（E3）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 和 [GB4 报告](benchmarks/gpu-group-by-gb4.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
