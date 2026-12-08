@@ -96,6 +96,7 @@ struct Journal {
     query_id: u64,
     generation: u64,
     origin: Instant,
+    host_clock: Option<HostClock>,
     path: PathBuf,
     closing: bool,
     dropped: u64,
@@ -105,6 +106,73 @@ struct Journal {
 
 fn elapsed_ns(origin: Instant) -> u64 {
     origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+/// The query origin expressed on the host clock Metal uses for
+/// `GPUStartTime`/`GPUEndTime` (mach absolute time, i.e. `CLOCK_UPTIME_RAW`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostClock {
+    origin_ns: u64,
+    /// Width of the tightest (uptime, Instant, uptime) sampling bracket plus
+    /// one native timer tick (both reads can land on the same tick).
+    uncertainty_ns: u64,
+}
+
+#[cfg(target_vendor = "apple")]
+fn uptime_raw_ns() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock_id: u32) -> u64;
+    }
+    const CLOCK_UPTIME_RAW: u32 = 8;
+    // SAFETY: libSystem function without pointer arguments; returns 0 on error.
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+}
+
+/// Duration of one mach timer tick in ns, rounded up (≈42 ns on Apple Silicon).
+#[cfg(target_vendor = "apple")]
+fn native_tick_ns() -> Option<u64> {
+    #[repr(C)]
+    struct TimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut TimebaseInfo) -> i32;
+    }
+    let mut info = TimebaseInfo { numer: 0, denom: 0 };
+    // SAFETY: writes the two fields of a valid, properly aligned struct.
+    if unsafe { mach_timebase_info(&mut info) } != 0 || info.denom == 0 {
+        return None;
+    }
+    Some(u64::from(info.numer).div_ceil(u64::from(info.denom)))
+}
+
+/// Sample the query origin on the native clock without assuming how `Instant`
+/// is implemented: keep the narrowest of several bracketed samples.
+#[cfg(target_vendor = "apple")]
+fn host_clock(origin: Instant) -> Option<HostClock> {
+    let tick = native_tick_ns()?;
+    let mut best: Option<HostClock> = None;
+    for _ in 0..16 {
+        let before = uptime_raw_ns();
+        let now = Instant::now();
+        let after = uptime_raw_ns();
+        if before == 0 || after < before {
+            return None;
+        }
+        let width = after - before;
+        let elapsed = u64::try_from(now.saturating_duration_since(origin).as_nanos()).ok()?;
+        let origin_ns = (before + width / 2).checked_sub(elapsed)?;
+        if best.is_none_or(|b| width < b.uncertainty_ns) {
+            best = Some(HostClock { origin_ns, uncertainty_ns: width });
+        }
+    }
+    best.map(|b| HostClock { uncertainty_ns: b.uncertainty_ns + tick, ..b })
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn host_clock(_origin: Instant) -> Option<HostClock> {
+    None
 }
 
 fn native_ns(value: f64) -> Option<u64> {
@@ -145,6 +213,7 @@ pub fn begin(query_id: u64, origin: Instant) {
         query_id,
         generation,
         origin,
+        host_clock: host_clock(origin),
         path,
         closing: false,
         dropped: 0,
@@ -567,6 +636,17 @@ fn serialize(j: &Journal, sample: usize, callback_drain_ns: u64) -> String {
     push_num(&mut out, pending as u128);
     out.push_str(",\"callback_drain_ns\":");
     push_num(&mut out, callback_drain_ns as u128);
+    out.push_str(",\"host_clock\":");
+    match j.host_clock {
+        Some(clock) => {
+            out.push_str("{\"source\":\"CLOCK_UPTIME_RAW\",\"origin_ns\":");
+            push_num(&mut out, clock.origin_ns as u128);
+            out.push_str(",\"uncertainty_ns\":");
+            push_num(&mut out, clock.uncertainty_ns as u128);
+            out.push('}');
+        }
+        None => out.push_str("null"),
+    }
     out.push_str(",\"events\":[");
     for (index, e) in j.events.iter().enumerate() {
         if index > 0 {
@@ -728,6 +808,25 @@ mod tests {
     }
     fn read(path: &PathBuf) -> String {
         std::fs::read_to_string(path).unwrap()
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn uptime_host_clock_maps_query_origin_onto_native_clock() {
+        let origin = Instant::now();
+        let native_origin = uptime_raw_ns();
+        std::thread::sleep(Duration::from_millis(2));
+        let clock = host_clock(origin).unwrap();
+        // The query origin was sampled between these native readings.
+        assert!(clock.uncertainty_ns < 1_000_000, "{clock:?}");
+        assert!(clock.uncertainty_ns >= native_tick_ns().unwrap(), "{clock:?}");
+        let error = clock.origin_ns.abs_diff(native_origin);
+        assert!(error < 200_000, "origin error {error} ns, {clock:?}");
+        let path = setup();
+        begin(110, origin);
+        finish(0);
+        let json = read(&path);
+        assert!(json.contains("\"host_clock\":{\"source\":\"CLOCK_UPTIME_RAW\",\"origin_ns\":"), "{json}");
     }
 
     #[test]

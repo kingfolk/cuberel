@@ -100,8 +100,9 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    if (!s) return;
    selected = s;
    const runtime=currentLayer==='runtime', gpu=currentLayer==='gpu', context=s.context||{};
-   document.getElementById('detail-start-label').textContent=gpu?'GPU 起点（native 相对 ns）':'起点';
-   document.getElementById('detail-end-label').textContent=gpu?'GPU 终点（native 相对 ns）':'终点';
+   const gpuClock=current?.runtime?.native_clock?.alignment==='query_host'?'查询时钟，已对齐':'native 相对 ns';
+   document.getElementById('detail-start-label').textContent=gpu?`GPU 起点（${gpuClock}）`:'起点';
+   document.getElementById('detail-end-label').textContent=gpu?`GPU 终点（${gpuClock}）`:'终点';
    document.getElementById('detail-thread-label').textContent = currentLayer==='gpu' ? 'GPU 轨道' : (trackMode.value === 'threads' ? '原始线程' : '执行角色');
    const source = currentLayer==='application' ? s.source : null;
    document.getElementById('detail-detail-label').hidden=!runtime||s.detail==null;
@@ -191,7 +192,9 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    if(currentLayer==='gpu'&&!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:'没有同时采集到 GPU command buffer 起止时间；缺失或未完成的端点不绘制 GPU bar。'}));document.getElementById('layer-legend').textContent='GPU 时间为独立相对坐标，与 host 时钟未校准；缺失端点无 GPU bar。Command buffer wall 时间不是 shader busy 时间。';notice.hidden=false;notice.textContent=(notice.textContent?notice.textContent+'\n':'')+'GPU timestamp 未采集或 command buffer 未完成；不能从 CPU 注册/回调时间推算 GPU 时间。';updateZoom();return;}
    if(!spans.length){chart.append(Object.assign(document.createElement('div'),{className:'empty',textContent:currentLayer==='runtime'?'运行时 trace 存在但没有采集到 event。':'Trace 存在但没有采集到 span。'}));updateZoom();return;}
    let origin,terminal;
-   if(currentLayer==='gpu'){origin=Math.min(...spans.map(s=>s.start_ns));terminal=Math.max(...spans.map(s=>s.end_ns));document.getElementById('layer-legend').textContent='GPU command buffer 时间是独立相对坐标，未与 host 校准；command buffer wall 时间不是 shader busy 时间。';}
+   const gpuAligned=runtime?.native_clock?.alignment==='query_host';
+   if(currentLayer==='gpu'&&gpuAligned){const points=[...appSpans,...runtimeEvents,...spans].flatMap(s=>[s.start_ns,s.end_ns].filter(v=>v!=null));origin=Math.min(...points);terminal=Math.max(...points);document.getElementById('layer-legend').textContent='GPU command buffer 已对齐到查询主机时钟（CLOCK_UPTIME_RAW，误差 ≤ '+ns(runtime.native_clock.uncertainty_ns)+'），与应用／运行时层共用同一坐标范围，可直接对照 GPU 空闲区间。command buffer wall 时间不是 shader busy 时间。';}
+   else if(currentLayer==='gpu'){origin=Math.min(...spans.map(s=>s.start_ns));terminal=Math.max(...spans.map(s=>s.end_ns));document.getElementById('layer-legend').textContent='GPU command buffer 时间是独立相对坐标，未与 host 校准；command buffer wall 时间不是 shader busy 时间。';}
    else {const all=[...appSpans,...runtimeEvents],points=all.flatMap(s=>[s.start_ns,s.end_ns].filter(v=>v!=null));origin=Math.min(...points);terminal=Math.max(...points);document.getElementById('layer-legend').textContent='应用与运行时共用同一个 query_host_ns extent；不是 GPU 时间。queue 记录任务排队或跨 await 等待，按真实种类区分轨道。此采集没有 GPU kernel 时间，GPU kernel：不可用。◆ 0 ns 区间；◇ 未结束区间。';}
    const range=terminal-origin,duration=range||1;
    const threadOrder=[],threadSeen=new Set();for(const s of spans){const t=groupFor(s);if(!threadSeen.has(t)){threadSeen.add(t);threadOrder.push(t);}}
@@ -207,7 +210,7 @@ button,select{font:inherit;color:var(--text);background:#202c38;border:1px solid
    for(const s of spans){const thread=groupFor(s),key=`${thread}\u0000${depth[s.id]}\u0000${laneFor[s.id]}`;if(!rowSeen.has(key)){rowSeen.add(key);rowKeys.push(key);}keyFor[s.id]=key;if(s.parent_id!=null)childIds.add(s.parent_id);}
    rowKeys.sort((a,b)=>{const[ta,da,la]=a.split('\u0000'),[tb,db,lb]=b.split('\u0000');return Number(da)-Number(db)||threadRank.get(ta)-threadRank.get(tb)||Number(la)-Number(lb);});
    const rowIndex=new Map(rowKeys.map((k,i)=>[k,i])),width=Math.max(700,Math.ceil(scroller.clientWidth-152));chart.style.width=`${width}px`;
-   const axis=document.createElement('div');axis.className='axis';const axisLabel=document.createElement('div');axisLabel.className='track-label';axisLabel.textContent=currentLayer==='gpu'?'GPU 相对时间起点':'相对查询起点';axis.append(axisLabel);const axisArea=document.createElement('div');axisArea.className='axis-area';axis.append(axisArea);
+   const axis=document.createElement('div');axis.className='axis';const axisLabel=document.createElement('div');axisLabel.className='track-label';axisLabel.textContent=currentLayer==='gpu'&&!gpuAligned?'GPU 相对时间起点':'相对查询起点';axis.append(axisLabel);const axisArea=document.createElement('div');axisArea.className='axis-area';axis.append(axisArea);
    for(let i=0;i<=4;i++){const tick=document.createElement('span');tick.className='tick';tick.style.left=`${i*25}%`;tick.textContent=`${((origin+range*i/4)/1e6).toFixed(3)} ms`;axisArea.append(tick);}chart.append(axis);
    for(let i=0;i<rowKeys.length;i++){const row=document.createElement('div');row.className='row';const[thread,dep,lane]=rowKeys[i].split('\u0000');const label=document.createElement('div');label.className='track-label';label.textContent=`${thread} · depth ${dep}${Number(lane)?` · lane ${Number(lane)+1}`:''}`;row.append(label);const area=document.createElement('div');area.className='bar-area';row.append(area);chart.append(row);}
    const hidden=visibleIds(spans),usedRows=new Set();
