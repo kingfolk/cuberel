@@ -108,6 +108,31 @@ class TimelinePerfettoTests(unittest.TestCase):
         depth = [e["args"]["depth"] for e in trace["traceEvents"] if e["ph"] == "C"]
         self.assertEqual(depth, [1, 0])
 
+    def test_aligned_gpu_joins_sample_process(self):
+        value = fixtures.runtime_fixture()
+        runtime = value["samples"][1]["runtime"]
+        runtime["native_clock"] = {"origin_ns": "123", "alignment": "query_host", "uncertainty_ns": 42}
+        command = runtime["commands"][0]
+        command.update(gpu_start_ns=902_000_000, gpu_end_ns=925_000_000)
+        trace = perfetto.convert(value, sample_ids=["warm-1"])
+        assert_faithful(self, trace)
+        processes = [e for e in trace["traceEvents"] if e["ph"] == "M" and e["name"] == "process_name"]
+        self.assertEqual(len(processes), 1)
+        gpu = next(e for e in trace["traceEvents"] if e.get("cat") == "gpu.command_buffer")
+        self.assertEqual(gpu["pid"], processes[0]["pid"])
+        self.assertEqual(gpu["ts"], 902_000)
+        self.assertEqual(gpu["args"]["clock"], perfetto.GPU_CLOCK_ALIGNED)
+        busy = [(e["ts"], e["args"]["depth"]) for e in trace["traceEvents"]
+                if e["ph"] == "C" and e["name"].startswith("GPU 忙碌")]
+        self.assertEqual(busy, [(902_000, 1), (925_000, 0)])
+        # The viewer schema needs the uncertainty for aligned clocks and rejects unknown modes.
+        del runtime["native_clock"]["uncertainty_ns"]
+        with self.assertRaises(ValueError):
+            perfetto.convert(copy.deepcopy(value))
+        runtime["native_clock"] = {"origin_ns": "123", "alignment": "guessed"}
+        with self.assertRaises(ValueError):
+            perfetto.convert(value)
+
     def test_role_tracks_merge_serial_threads(self):
         value = fixtures.timeline()
         value["samples"] = [value["samples"][1]]

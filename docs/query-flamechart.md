@@ -266,9 +266,12 @@ Mapping rules:
 - Application spans and runtime events share the query host clock and live in
   the same process. Runtime queue intervals get their own tracks plus a
   `队列深度` counter (number of simultaneously queued tasks).
-- GPU command buffers get a separate process labelled
-  `独立 GPU 时钟，未与主机对齐`; its x axis is relative to the native origin.
-  Do not read host/GPU overlap across the two processes.
+- GPU command buffers aligned to the query clock (captures with `host_clock`,
+  see [correlated observation](correlated-observation.md#hostgpu-clock-alignment-2026-12-08))
+  join the sample's process together with a `GPU 忙碌` counter, so GPU idle
+  periods line up directly with host submit/wait spans. Older captures keep a
+  separate process labelled `独立 GPU 时钟，未与主机对齐` whose x axis is
+  relative to the native origin; do not read host/GPU overlap across the two.
 - A slice nests only under its **recorded** parent. Overlapping siblings and
   spans whose parent lives on another track get extra lanes (`#2`, `#3`…), so
   Perfetto depth never invents a parent/child relation. Begin/End events keep

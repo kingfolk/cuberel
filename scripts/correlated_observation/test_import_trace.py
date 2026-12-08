@@ -75,6 +75,54 @@ class ImportTests(unittest.TestCase):
         self.assertIsNotNone(raw['commands'][0]['gpu_start_ns'],'raw single endpoint is preserved')
         self.assertEqual(value['pending'],1)
 
+    def test_host_clock_aligns_gpu_onto_query_clock(self):
+        sample,raw=fixture()
+        native=10**17
+        # Query origin sits 8000 ns before the GPU start on the native clock.
+        raw['host_clock']={'source':'CLOCK_UPTIME_RAW','origin_ns':native+55-8000,'uncertainty_ns':42}
+        value=importer.normalize(raw,sample,0)
+        self.assertEqual(value['native_clock'],{'origin_ns':str(native+55-8000),'alignment':'query_host','uncertainty_ns':42})
+        self.assertEqual(value['commands'][0]['gpu_start_ns'],8000)
+        self.assertEqual(value['commands'][0]['gpu_end_ns'],8100)
+        self.assertNotIn('host_clock',value)
+        summary=importer.summarize({**sample,'runtime':value})
+        self.assertEqual(summary['gpu_clock'],'query_host')
+        util=summary['gpu_utilization']
+        self.assertEqual(util['gpu_busy_union_ns'],100)
+        self.assertEqual(util['query_ns'],20_000)
+        self.assertEqual(util['gpu_busy_ratio_of_query'],0.005)
+        self.assertIn('aligned',summary['limits'])
+        timeline,_=importer.attach({'format':'cuberel-timeline-v1','metadata':{},'samples':[sample]},[raw])
+        self.assertIn('aligned to the query clock',timeline['metadata']['deep_observation'])
+        # Unaligned journals keep the legacy separate axis and no utilization claim.
+        sample,raw=fixture()
+        legacy=importer.summarize({**sample,'runtime':importer.normalize(raw,sample,0)})
+        self.assertIsNone(legacy['gpu_utilization'])
+
+    def test_host_clock_rejects_causality_violations(self):
+        native=10**17
+        for origin in (native+55-7000, native+55-18_200, native+100):
+            sample,raw=fixture()
+            # 7000: GPU would start before command registration (7800);
+            # 18_200: GPU would end after the completion callback (18_000);
+            # native+100: GPU would start before the query origin.
+            raw['host_clock']={'source':'CLOCK_UPTIME_RAW','origin_ns':origin,'uncertainty_ns':10}
+            with self.subTest(origin=origin),self.assertRaises(ValueError):
+                importer.normalize(raw,sample,0)
+        sample,raw=fixture()
+        raw['host_clock']={'source':'mach','origin_ns':1,'uncertainty_ns':1}
+        with self.assertRaisesRegex(ValueError,'host_clock'):
+            importer.normalize(raw,sample,0)
+
+    def test_gpu_idle_gaps(self):
+        sample,_=fixture()
+        util=importer.gpu_utilization(sample,[(1000,2000),(1500,3000),(7000,8000),(30_000,40_000)])
+        self.assertEqual(util['gpu_busy_union_ns'],3000)
+        # The buffer outside the query root is clipped away; only inter-buffer gaps count.
+        self.assertEqual(util['largest_idle_gaps_between_buffers'],[{'start_ns':3000,'end_ns':7000,'idle_ns':4000}])
+        self.assertEqual((util['first_gpu_start_ns'],util['last_gpu_end_ns']),(1000,8000))
+        self.assertEqual(util['gpu_busy_ratio_between_first_and_last'],round(3000/7000,4))
+
     def test_union_and_overlap_do_not_double_count(self):
         self.assertEqual(importer.union([(0,10),(2,8),(8,20)]),20)
         self.assertEqual(importer.overlap([(0,10),(2,8)],[(5,15)]),5)

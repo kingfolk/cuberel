@@ -9,8 +9,10 @@ Mapping (no timestamps are invented, shifted or extended):
 
 * One Perfetto process per sample. Application spans and correlated runtime
   events share the sample's query-host clock, so they live in the same process.
-* Native GPU command buffers use a separate, uncalibrated clock. They get their
-  own process whose name says so; do not read host/GPU overlap across the two.
+* Native GPU command buffers aligned to the query clock (native_clock.alignment
+  == "query_host") join the sample's process with a "GPU 忙碌" counter, so GPU
+  idle time lines up with host work. Unaligned (older) captures keep a separate
+  process whose name says so; do not read host/GPU overlap across the two.
 * Slices nest only under their *recorded* parent. Overlapping intervals and
   spans whose parent sits on another track get separate lanes, so Perfetto's
   visual depth never implies an unrecorded parent/child relation.
@@ -32,6 +34,7 @@ ROLE_REQUEST = "请求执行（主机）"
 ROLE_HOST = "主机处理"
 ROLE_ORDER = {ROLE_QUERY: 0, ROLE_REQUEST: 1, ROLE_HOST: 2}
 GPU_CLOCK_WARNING = "独立 GPU 时钟，未与主机对齐"
+GPU_CLOCK_ALIGNED = "已对齐到查询主机时钟"
 
 
 def _us(ns):
@@ -239,13 +242,21 @@ def export_sample(builder, sample, pid, help_catalog, track_mode):
     return len(runtime["commands"])
 
 
+def _aligned(sample):
+    clock = (sample.get("runtime") or {}).get("native_clock")
+    return clock is not None and clock["alignment"] == "query_host"
+
+
 def export_gpu(builder, sample, pid):
     runtime = sample["runtime"]
     events = runtime["events"]
-    builder.meta(pid, None, "process_name", {"name": f"{sample['id']} · GPU 命令缓冲区（{GPU_CLOCK_WARNING}）"})
-    builder.meta(pid, None, "process_sort_index", {"sort_index": pid})
-    builder.meta(pid, None, "process_labels", {"labels": f"native_origin_ns={runtime['native_clock']['origin_ns']}, "
-                                                         "x 轴是相对 native origin 的 GPU 时间，不是查询主机时钟"})
+    aligned = _aligned(sample)
+    clock = GPU_CLOCK_ALIGNED if aligned else GPU_CLOCK_WARNING
+    if not aligned:
+        builder.meta(pid, None, "process_name", {"name": f"{sample['id']} · GPU 命令缓冲区（{GPU_CLOCK_WARNING}）"})
+        builder.meta(pid, None, "process_sort_index", {"sort_index": pid})
+        builder.meta(pid, None, "process_labels", {"labels": f"native_origin_ns={runtime['native_clock']['origin_ns']}, "
+                                                             "x 轴是相对 native origin 的 GPU 时间，不是查询主机时钟"})
     items = []
     for command in runtime["commands"]:
         if command["gpu_start_ns"] is None:
@@ -256,7 +267,7 @@ def export_gpu(builder, sample, pid):
         kernels = [events[d["event_id"]].get("detail") or events[d["event_id"]]["name"] for d in command["dispatches"]]
         args = {"command_id": command["id"], "dispatches": command["ops"],
                 "gpu_duration_ns": command["gpu_end_ns"] - command["gpu_start_ns"],
-                "completed": command["completed"], "clock": GPU_CLOCK_WARNING}
+                "completed": command["completed"], "clock": clock}
         if command["cpu_schedule_duration_ns"] is not None:
             args["driver_cpu_schedule_ns"] = command["cpu_schedule_duration_ns"]
         if command["cause"] is not None:
@@ -267,7 +278,13 @@ def export_gpu(builder, sample, pid):
             args["kernels"] = kernels
         return f"command buffer #{command['id']} ({command['ops']} dispatch)", "gpu.command_buffer", args
 
-    builder.emit_group(pid, "GPU command buffer", 0, items, make)
+    if not aligned:
+        builder.emit_group(pid, "GPU command buffer", 0, items, make)
+        return
+    track = f"GPU command buffer（{GPU_CLOCK_ALIGNED}，误差 ≤ {runtime['native_clock']['uncertainty_ns']} ns）"
+    builder.emit_group(pid, track, 50, items, make)
+    builder.counter(pid, "GPU 忙碌（执行中的 command buffer 数）",
+                    [{"start_ns": start, "end_ns": end} for _, _, start, end, _ in items])
 
 
 def convert(data, *, sample_ids=None, include_off=False, track_mode="role", help_catalog=None):
@@ -292,12 +309,16 @@ def convert(data, *, sample_ids=None, include_off=False, track_mode="role", help
             skipped_off.append(sample["id"])
             continue
         commands = export_sample(builder, sample, pid, help_catalog, track_mode)
+        if commands and _aligned(sample):
+            export_gpu(builder, sample, pid)
         pid += 1
-        if commands and sample["runtime"]["native_clock"] is not None:
+        if commands and sample["runtime"]["native_clock"] is not None and not _aligned(sample):
             export_gpu(builder, sample, pid)
             pid += 1
     metadata = {"source_format": timeline.FORMAT, "clock": "query host monotonic ns per sample; samples overlap from their own origin",
-                "gpu_clock": GPU_CLOCK_WARNING, "untraced_samples": skipped_off}
+                "gpu_clock": {s["id"]: (GPU_CLOCK_ALIGNED if _aligned(s) else GPU_CLOCK_WARNING)
+                              for s in selected if s.get("runtime") and s["runtime"]["native_clock"]},
+                "untraced_samples": skipped_off}
     for key in ("backend", "sql", "rows", "source_revision", "default_sample_id"):
         if key in data["metadata"]:
             metadata[key] = data["metadata"][key]

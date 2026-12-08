@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Strictly attach a query-local runtime journal; native GPU time stays separate."""
+"""Strictly attach a query-local runtime journal.
+
+Native GPU command-buffer timestamps are placed on the query host clock when the
+journal recorded the query origin on the native clock (``host_clock``); every
+command must then satisfy registration <= GPU start <= GPU end <= callback.
+Older journals without ``host_clock`` keep a separate, uncalibrated GPU axis.
+"""
 import argparse
 import copy
 import json
@@ -28,14 +34,48 @@ def union(intervals):
     return total
 
 
+def merged(intervals):
+    result=[]
+    for left,right in sorted(intervals):
+        if result and left<=result[-1][1]:result[-1][1]=max(result[-1][1],right)
+        else:result.append([left,right])
+    return result
+
+
+def gpu_utilization(sample, gpu):
+    """GPU busy/idle inside the query root; valid only on an aligned clock."""
+    root=sample['trace']['spans'][0] if sample['trace']['spans'] else None
+    if root is None or root['end_ns'] is None:return None
+    lo,hi=root['start_ns'],root['end_ns']
+    busy=merged([(max(lo,a),min(hi,b)) for a,b in gpu if max(lo,a)<min(hi,b)])
+    gaps=[]
+    cursor=busy[0][0] if busy else None
+    for a,b in busy:
+        if a>cursor:gaps.append({'start_ns':cursor,'end_ns':a,'idle_ns':a-cursor})
+        cursor=max(cursor,b)
+    busy_ns=sum(b-a for a,b in busy)
+    active=(busy[-1][1]-busy[0][0]) if busy else 0
+    return {'query_ns':hi-lo,'gpu_busy_union_ns':busy_ns,
+            'gpu_busy_ratio_of_query':round(busy_ns/(hi-lo),4) if hi>lo else None,
+            'first_gpu_start_ns':busy[0][0] if busy else None,'last_gpu_end_ns':busy[-1][1] if busy else None,
+            'gpu_busy_ratio_between_first_and_last':round(busy_ns/active,4) if active else None,
+            'largest_idle_gaps_between_buffers':sorted(gaps,key=lambda g:-g['idle_ns'])[:5],
+            'interpretation':'command-buffer wall intervals on the query clock; busy means a buffer was executing, not shader occupancy'}
+
+
 def overlap(a, b):
     return union([(max(x,u), min(y,v)) for x,y in a for u,v in b if max(x,u) < min(y,v)])
 
 
 def normalize(record, sample, sample_index, strict=True):
     expected = {'version','sample','query_id','clock','dropped','active','pending','callback_drain_ns','events','commands'}
-    if not isinstance(record,dict) or set(record) != expected:
+    if not isinstance(record,dict) or set(record) - {'host_clock'} != expected:
         raise ValueError('runtime journal has unexpected fields')
+    host_clock = record.get('host_clock')
+    if host_clock is not None:
+        if not isinstance(host_clock,dict) or set(host_clock)!={'source','origin_ns','uncertainty_ns'} or host_clock['source']!='CLOCK_UPTIME_RAW':
+            raise ValueError('runtime host_clock has unexpected fields')
+        integer(host_clock['origin_ns'],'host_clock.origin_ns',True);integer(host_clock['uncertainty_ns'],'host_clock.uncertainty_ns')
     if record['sample'] != sample_index or type(record['sample']) is not int:
         raise ValueError('runtime sample sequence mismatch')
     if sample.get('trace') is None or record['query_id'] != sample['trace']['query_id']:
@@ -47,6 +87,7 @@ def normalize(record, sample, sample_index, strict=True):
     if not isinstance(record['events'],list) or not isinstance(record['commands'],list):
         raise ValueError('runtime events and commands must be arrays')
     result=copy.deepcopy(record)
+    result.pop('host_clock',None)
     absolute=[]
     for command in record['commands']:
         if not isinstance(command,dict) or set(command)!={'id','ops','cause','dispatches','registered_ns','callback_ns','completed','gpu_start_ns','gpu_end_ns','cpu_schedule_start_ns','cpu_schedule_end_ns'}:
@@ -61,8 +102,13 @@ def normalize(record, sample, sample_index, strict=True):
         absolute.extend(t for t in (gs,ge) if t is not None)
         if strict and (not command['completed'] or command['callback_ns'] is None):
             raise ValueError('native command did not complete')
-    origin=min(absolute) if absolute else None
-    result['native_clock']={'origin_ns':str(origin),'alignment':'unavailable'} if origin is not None else None
+    if host_clock is not None and absolute:
+        origin=host_clock['origin_ns']
+        if min(absolute)<origin:raise ValueError('native GPU timestamp precedes the query origin; clocks are not comparable')
+        result['native_clock']={'origin_ns':str(origin),'alignment':'query_host','uncertainty_ns':host_clock['uncertainty_ns']}
+    else:
+        origin=min(absolute) if absolute else None
+        result['native_clock']={'origin_ns':str(origin),'alignment':'unavailable'} if origin is not None else None
     dispatched=[]
     for command in result['commands']:
         if command['gpu_start_ns'] is None or command['gpu_end_ns'] is None:
@@ -76,6 +122,13 @@ def normalize(record, sample, sample_index, strict=True):
             raise ValueError('callback precedes command registration')
         if strict and command['cause'] is None:raise ValueError('native command is missing causal ownership')
         dispatched.extend(link['event_id'] for link in command['dispatches'])
+    if result['native_clock'] is not None and result['native_clock']['alignment']=='query_host':
+        slack=result['native_clock']['uncertainty_ns']
+        for command in result['commands']:
+            gs,ge=command['gpu_start_ns'],command['gpu_end_ns']
+            if gs is None:continue
+            if gs+slack<command['registered_ns'] or (command['callback_ns'] is not None and ge>command['callback_ns']+slack):
+                raise ValueError(f"aligned GPU interval of command {command['id']} violates registration/callback causality; clocks are not comparable")
     # Validate references/types/clock domains before using IDs to calculate anything.
     test_sample={**sample,'runtime':result}
     viewer.validate_timeline({'format':viewer.FORMAT,'metadata':{},'samples':[test_sample]})
@@ -128,9 +181,14 @@ def summarize(sample):
                          'interpretation':'coverage of observed intervals, including passive waits; not exclusive CPU cost'})
     return {'sample':sample['id'],'wall_ns':sample['wall_ns'],'runtime_events':len(events),'command_buffers':len(rt['commands']),
             'dispatches':sum(c['ops'] for c in rt['commands']),'gpu_work_buffer_union_ns':union(gpu),
-            'callback_drain_ns':rt['callback_drain_ns'],'categories':categories,'requests':per_request,
+            'callback_drain_ns':rt['callback_drain_ns'],
+            'gpu_clock':rt['native_clock']['alignment'] if rt['native_clock'] else None,
+            'gpu_utilization':gpu_utilization(sample,gpu) if rt['native_clock'] and rt['native_clock']['alignment']=='query_host' else None,
+            'categories':categories,'requests':per_request,
             'overlap_with_sync_queue_ns':overlaps,'api_coverage':coverage,
-            'limits':'host/GPU origins uncalibrated; no cross-domain overlap/subtraction, per-kernel GPU busy time, OS on-CPU accounting or complete latency critical-path claim'}
+            'limits':('GPU command buffers aligned to the query clock via CLOCK_UPTIME_RAW within uncertainty_ns; '
+                      if rt['native_clock'] and rt['native_clock']['alignment']=='query_host' else 'host/GPU origins uncalibrated; no cross-domain overlap/subtraction; ')
+                     +'no per-kernel GPU busy time, OS on-CPU accounting or complete latency critical-path claim'}
 
 
 def attach(document, records, strict=True):
@@ -140,7 +198,9 @@ def attach(document, records, strict=True):
     for i,(sample,record) in enumerate(zip(result['samples'],records)):
         sample['runtime']=normalize(record,sample,i,strict)
         summaries.append(summarize(sample))
-    result['metadata']['deep_observation']='isolated pinned-runtime probe; backend events share query Instant; GPU clock independently normalized'
+    aligned=all(s['runtime']['native_clock'] is None or s['runtime']['native_clock']['alignment']=='query_host' for s in result['samples'])
+    result['metadata']['deep_observation']=('isolated pinned-runtime probe; backend events share query Instant; '
+        +('GPU command buffers aligned to the query clock' if aligned else 'GPU clock independently normalized'))
     viewer.validate_timeline(result)
     return result,summaries
 

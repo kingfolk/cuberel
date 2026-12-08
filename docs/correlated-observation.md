@@ -53,13 +53,46 @@ its existing fault and temporary-storage handling. It installs no extra callback
 GPU wait, read, launch or command buffer. Native timestamps are converted from
 seconds to nanoseconds; their f64 source precision is not improved by conversion.
 
-Native timestamps have **not been calibrated to Rust's query Instant**. The viewer
-therefore uses a separate native-relative GPU axis, with an explicit warning.
-Absolute native integers remain in raw JSONL. Python subtracts the native origin
-using integers before sending relative values to JavaScript; the original epoch
-is retained as a decimal string, avoiding JS integer precision loss. Do not
-subtract the GPU duration from a host wait or infer host/GPU overlap from these
-separate axes.
+### Host/GPU clock alignment (2026-12-08)
+
+`begin` now also records the query origin on the native clock:
+`host_clock = {source: "CLOCK_UPTIME_RAW", origin_ns, uncertainty_ns}`. It takes
+16 brackets of `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` → `Instant::now()` →
+`clock_gettime_nsec_np` and keeps the narrowest; `uncertainty_ns` is that
+bracket width. It makes no assumption about how `Instant` is implemented and
+adds no GPU call. Non-Apple builds record `null`.
+
+`import_trace.py` then subtracts `origin_ns` from each native endpoint (integer
+arithmetic) so command buffers sit on the **same query host clock** as the
+application and runtime layers (`native_clock.alignment = "query_host"`). The
+import is strict about whether the two clocks really match: every command must
+satisfy `registered_ns ≤ gpu_start` and `gpu_end ≤ callback_ns` (within
+`uncertainty_ns`), and no GPU timestamp may precede the query origin. The
+completion handler is installed before `commit()` and its callback runs after
+completion, so a wrong clock fails the import instead of being drawn.
+
+With aligned clocks the summary adds `gpu_utilization`: command-buffer busy
+union inside the query root, its ratio of query time, first/last GPU activity
+and the largest idle gaps between buffers. The HTML viewer draws the GPU layer
+on the shared query axis, and the Perfetto export puts GPU buffers plus a
+`GPU 忙碌` counter in the sample's own process. Busy means a command buffer was
+executing; it is not shader occupancy or per-kernel time.
+
+Validated 2026-12-08 on native Metal (probe prepared at harness `1b50bb1`,
+CubeCL `5037c06`; 1,048,576 rows, 262,144-row batches, one partition, first +
+10 warm queries): all 220 command buffers passed the strict import. After
+alignment, GPU start was ≥ 9.8 µs after registration and GPU end ≥ 2.4 µs before
+the callback; `uncertainty_ns` was 42–83 ns (one tick plus the bracket). In
+that diagnostic run, warm queries kept command buffers executing for a median
+19% of query time (31% between the first GPU start and the last GPU end), with
+gaps of about 0.8 ms between buffers. These are single-process diagnostic numbers
+with capture enabled, not a benchmark.
+
+Journals without `host_clock` (all captures before this change) keep the
+original behaviour: native-relative GPU axis, `alignment = "unavailable"`, an
+explicit warning, and no host/GPU overlap or utilization claim. Absolute native
+integers remain in raw JSONL in both cases; the native origin is retained as a
+decimal string, avoiding JS integer precision loss.
 
 [Metal `kernelStartTime`](https://developer.apple.com/documentation/metal/mtlcommandbuffer/kernelstarttime)
 and `kernelEndTime` describe **CPU driver command-buffer scheduling**, not shader
