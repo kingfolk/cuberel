@@ -241,6 +241,46 @@ and a read API duration is not pure copy time. Parent/child intervals overlap an
 must not be added. Descriptions should be checked against the captured build's
 source when interpreting old or custom traces.
 
+## Thread CPU time per span
+
+Wall time alone cannot tell whether a host span was computing or waiting.
+`QueryTrace::with_thread_cpu_time(limit)` (instead of `QueryTrace::new`) also
+records `cpu_ns` on every **thread-bound** span: CPU time the thread consumed
+between the span's start and end (`CLOCK_THREAD_CPUTIME_ID`, Apple and Linux).
+
+- `cpu_ns ≈ wall`: the thread was computing (encode, decode, Arrow export…).
+- `cpu_ns ≪ wall`: the thread was waiting, blocked on a lock/queue/device sync,
+  or descheduled. Which of those it was is not distinguished.
+- `null`: async spans (they can cross threads), spans dropped on a different
+  thread, or a platform without the clock. Default `QueryTrace::new` captures
+  omit the field entirely, so older readers keep working.
+
+Each thread-bound span costs two extra clock reads (~0.17 µs each measured on
+Apple Silicon), so this mode is opt-in and its perturbation should be reported
+alongside results. The CPU start is read right after the wall start and the
+CPU end right before the wall end, so the CPU interval lies inside the wall
+interval; sub-microsecond spans can still read slightly above 100% from clock
+granularity (~42 ns ticks, ~170 ns per read).
+
+The example enables it with `CUBEREL_TRACE_THREAD_CPU=1`:
+
+```sh
+CUBEREL_TRACE_THREAD_CPU=1 target/visualization/release/examples/query_timeline \
+  metal on artifacts/execution-viewer/query-flamechart/cpu.json
+```
+
+The HTML viewer draws a dark strip at the bottom of each application bar whose
+width is `cpu_ns / wall` and shows `线程 CPU 时间 · 占 wall N%` in the inspector.
+The Perfetto export adds `cpu_ns` and `cpu_pct_of_wall` to slice args, e.g.:
+
+```sql
+-- Thread-bound spans that mostly waited
+select name, count(*) as n, sum(dur) as wall_ns,
+       sum(extract_arg(arg_set_id, 'args.cpu_ns')) as cpu_ns
+from slice where extract_arg(arg_set_id, 'args.cpu_ns') is not null
+group by name order by wall_ns - cpu_ns desc limit 15;
+```
+
 ## Perfetto export
 
 `scripts/timeline_perfetto.py` converts the same `cuberel-timeline-v1` file

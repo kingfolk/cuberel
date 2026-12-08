@@ -133,6 +133,29 @@ class TimelinePerfettoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             perfetto.convert(value)
 
+    def test_thread_cpu_time_args_and_validation(self):
+        value = fixtures.timeline()
+        value["samples"] = [value["samples"][1]]
+        spans = value["samples"][0]["trace"]["spans"]
+        for span in spans:
+            span["cpu_ns"] = None
+        spans[5]["cpu_ns"] = 50_000_000  # 20% of a 250 ms worker span
+        trace = perfetto.convert(copy.deepcopy(value))
+        encode = next(e for e in trace["traceEvents"]
+                      if e.get("ph") == "B" and e["args"].get("span_id") == 5)
+        self.assertEqual(encode["args"]["cpu_ns"], 50_000_000)
+        self.assertEqual(encode["args"]["cpu_pct_of_wall"], 20.0)
+        root = next(e for e in trace["traceEvents"] if e.get("ph") == "B" and e["args"].get("span_id") == 0)
+        self.assertNotIn("cpu_ns", root["args"])
+        bad = copy.deepcopy(value)
+        bad["samples"][0]["trace"]["spans"][0]["cpu_ns"] = 1  # async span
+        with self.assertRaisesRegex(ValueError, "async"):
+            perfetto.convert(bad)
+        bad = copy.deepcopy(value)
+        bad["samples"][0]["trace"]["spans"][5]["cpu_ns"] = -1
+        with self.assertRaises(ValueError):
+            perfetto.convert(bad)
+
     def test_role_tracks_merge_serial_threads(self):
         value = fixtures.timeline()
         value["samples"] = [value["samples"][1]]

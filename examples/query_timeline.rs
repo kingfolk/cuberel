@@ -75,6 +75,7 @@ async fn main() -> support::Result<()> {
         _ => return Err("mode must be on|off".into()),
     };
     let output = PathBuf::from(&args[2]);
+    let thread_cpu = std::env::var_os("CUBEREL_TRACE_THREAD_CPU").is_some_and(|v| v == "1");
     if output.exists() {
         return Err("output exists; refusing to overwrite".into());
     }
@@ -108,7 +109,14 @@ async fn main() -> support::Result<()> {
     let mut samples = vec![];
     let mut work_reference = None;
     for sample in 0..=warm {
-        let trace = enabled.then(|| QueryTrace::new(20_000));
+        // CUBEREL_TRACE_THREAD_CPU=1 adds per-span thread CPU time (opt-in: extra clock reads).
+        let trace = enabled.then(|| {
+            if thread_cpu {
+                QueryTrace::with_thread_cpu_time(20_000)
+            } else {
+                QueryTrace::new(20_000)
+            }
+        });
         let resources = if preset {
             SharedResources::new(SharedLimits {
                 max_host_bytes: 256 * 1024 * 1024,
@@ -207,7 +215,7 @@ async fn main() -> support::Result<()> {
         }
         samples.push(json!({"id":format!("{}-{}-{sample}",backend,args[1]),"phase":if sample==0 {"first"} else {"warm"},"mode":args[1],"wall_ns":wall_ns,"trace":data,"work":work,"result":"typed host oracle matched; resources drained"}));
     }
-    let data = json!({"format":"cuberel-timeline-v1","metadata":{"backend":backend,"sql":sql,"rows":rows,"source_batch_rows":batch,"partitions":partitions,"null_percent":20,"pass_percent":50,"profiling":"Off (timeline independently enabled)","preset":if preset {"throughput"} else {"none"},"input_validity":"Compact","upload":"Batched","readback":"Batched","clock":"one process-local Instant, nanoseconds since query capture creation","gpu_kernel_timing":"unavailable","first_semantics":"first query in fresh process; driver/disk caches not cleared","timed_boundary":"session/SQL/CPU plan preparation + device placement/lowering + completed collect/merge/Arrow output; excludes runtime/fixture/oracle construction, checks and serialization"},"samples":samples});
+    let data = json!({"format":"cuberel-timeline-v1","metadata":{"backend":backend,"sql":sql,"rows":rows,"source_batch_rows":batch,"partitions":partitions,"null_percent":20,"pass_percent":50,"profiling":"Off (timeline independently enabled)","preset":if preset {"throughput"} else {"none"},"input_validity":"Compact","upload":"Batched","readback":"Batched","clock":"one process-local Instant, nanoseconds since query capture creation","gpu_kernel_timing":"unavailable","thread_cpu_time":if thread_cpu {"per thread-bound span (CLOCK_THREAD_CPUTIME_ID)"} else {"not captured"},"first_semantics":"first query in fresh process; driver/disk caches not cleared","timed_boundary":"session/SQL/CPU plan preparation + device placement/lowering + completed collect/merge/Arrow output; excludes runtime/fixture/oracle construction, checks and serialization"},"samples":samples});
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

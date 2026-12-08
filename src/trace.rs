@@ -11,12 +11,43 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    thread::ThreadId,
     time::Instant,
 };
 
 static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
 const MAX_SPANS: usize = 100_000;
 const MAX_SAFE: u64 = (1_u64 << 53) - 1;
+
+/// CPU time consumed by the calling thread, in ns (`CLOCK_THREAD_CPUTIME_ID`).
+/// Unlike wall time it does not advance while the thread waits, sleeps or is
+/// descheduled. `None` where the platform clock is unavailable.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn thread_cpu_ns() -> Option<u64> {
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: u32, ts: *mut Timespec) -> i32;
+    }
+    #[cfg(target_vendor = "apple")]
+    const CLOCK_THREAD_CPUTIME_ID: u32 = 16;
+    #[cfg(target_os = "linux")]
+    const CLOCK_THREAD_CPUTIME_ID: u32 = 3;
+    let mut ts = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: POSIX clock_gettime writes one properly aligned timespec.
+    if unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) } != 0 {
+        return None;
+    }
+    let ns = u64::try_from(ts.sec).ok()?.checked_mul(1_000_000_000)?;
+    ns.checked_add(u64::try_from(ts.nsec).ok()?)
+}
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+fn thread_cpu_ns() -> Option<u64> {
+    None
+}
 
 /// Static source identity of a timing site; this is not a sampled call stack.
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +115,7 @@ struct Record {
     partition: Option<usize>,
     fragment: Option<String>,
     source: Option<SourceLocation>,
+    cpu_ns: Option<u64>,
 }
 #[derive(Debug, Default)]
 struct Journal {
@@ -96,6 +128,7 @@ struct State {
     id: u64,
     origin: Instant,
     limit: usize,
+    thread_cpu: bool,
     journal: Mutex<Journal>,
 }
 impl State {
@@ -112,11 +145,24 @@ impl QueryTrace {
     /// Retain at most `min(limit, 100_000)` scopes. Zero retains none. Storage is
     /// allocated only as scopes start; truncation drops whole descendant subtrees.
     pub fn new(limit: usize) -> Self {
+        Self::build(limit, false)
+    }
+    /// Like [`QueryTrace::new`], and every thread-bound span also records
+    /// `cpu_ns`: CPU time the thread consumed between the span's start and end.
+    /// `cpu_ns` well below wall time means waiting/blocked/descheduled; close to
+    /// it means the thread was computing. Async spans (which may cross threads)
+    /// and spans ended on another thread record `null`. Costs two extra clock
+    /// reads (~0.2 µs each on Apple Silicon) per thread-bound span.
+    pub fn with_thread_cpu_time(limit: usize) -> Self {
+        Self::build(limit, true)
+    }
+    fn build(limit: usize, thread_cpu: bool) -> Self {
         Self {
             state: Arc::new(State {
                 id: NEXT_QUERY.fetch_add(1, Ordering::Relaxed),
                 origin: Instant::now(),
                 limit: limit.min(MAX_SPANS),
+                thread_cpu,
                 journal: Mutex::default(),
             }),
         }
@@ -151,7 +197,14 @@ impl QueryTrace {
         json!({"query_id": self.state.id, "clock": "monotonic_host_ns", "sealed": journal.sealed,
             "dropped": journal.dropped, "open_spans": journal.records.iter().filter(|r| r.end.is_none()).count(),
             "containment_violations": violations,
-            "spans": journal.records.iter().enumerate().map(|(id,r)| json!({"id":id,"parent_id":r.parent,"name":r.name,"start_ns":r.start,"end_ns":r.end,"thread":r.thread,"request_id":r.request,"partition":r.partition,"fragment":r.fragment,"source":r.source.map(SourceLocation::json)})).collect::<Vec<_>>()})
+            "spans": journal.records.iter().enumerate().map(|(id,r)| {
+                let mut span = json!({"id":id,"parent_id":r.parent,"name":r.name,"start_ns":r.start,"end_ns":r.end,"thread":r.thread,"request_id":r.request,"partition":r.partition,"fragment":r.fragment,"source":r.source.map(SourceLocation::json)});
+                // Only CPU-time captures carry the field, keeping older readers valid.
+                if self.state.thread_cpu {
+                    span["cpu_ns"] = json!(r.cpu_ns.map(|n| n.min(MAX_SAFE)));
+                }
+                span
+            }).collect::<Vec<_>>()})
     }
     /// Stop new scopes. Existing scopes still record their actual ends. This does
     /// not wait for workers, cancel work or synchronize a device.
@@ -183,12 +236,7 @@ impl TraceContext {
         self.start(name, "async".into(), false, Some(source))
     }
     pub(crate) fn thread_span(&self, name: &str, source: SourceLocation) -> TraceSpan {
-        self.start(
-            name,
-            format!("{:?}", std::thread::current().id()),
-            false,
-            Some(source),
-        )
+        self.start(name, thread_label(), false, Some(source))
     }
     fn start(
         &self,
@@ -198,6 +246,7 @@ impl TraceContext {
         source: Option<SourceLocation>,
     ) -> TraceSpan {
         let mut child = self.clone();
+        let wants_cpu = self.state.thread_cpu && thread != "async";
         let mut journal = self.state.journal.lock().unwrap_or_else(|e| e.into_inner());
         if !self.enabled
             || journal.sealed
@@ -213,27 +262,36 @@ impl TraceContext {
             return TraceSpan {
                 context: child,
                 id: None,
+                cpu: None,
             };
         }
         let id = journal.records.len();
+        let start = self.state.now();
+        // CPU start right after wall start (and CPU end right before wall end)
+        // keeps the CPU interval inside the wall interval.
+        let cpu = wants_cpu
+            .then(|| thread_cpu_ns().map(|ns| (ns, std::thread::current().id())))
+            .flatten();
         if request {
             child.request = Some(id);
         }
         journal.records.push(Record {
             parent: self.parent,
             name: name.chars().take(256).collect(),
-            start: self.state.now(),
+            start,
             end: None,
             thread,
             request: child.request,
             partition: child.partition,
             fragment: child.fragment.clone(),
             source,
+            cpu_ns: None,
         });
         child.parent = Some(id);
         TraceSpan {
             context: child,
             id: Some(id),
+            cpu,
         }
     }
     pub(crate) fn request(
@@ -263,6 +321,8 @@ impl TraceContext {
 pub struct TraceSpan {
     context: TraceContext,
     id: Option<usize>,
+    /// Thread CPU clock and thread at start, for thread-bound CPU-time captures.
+    cpu: Option<(u64, ThreadId)>,
 }
 impl TraceSpan {
     pub fn context(&self) -> TraceContext {
@@ -272,16 +332,28 @@ impl TraceSpan {
 impl Drop for TraceSpan {
     fn drop(&mut self) {
         if let Some(id) = self.id {
+            // A span ended on another thread has no meaningful single-thread CPU time.
+            let cpu_ns = self.cpu.and_then(|(start, thread)| {
+                (std::thread::current().id() == thread)
+                    .then(thread_cpu_ns)
+                    .flatten()
+                    .map(|now| now.saturating_sub(start))
+            });
             let end = self.context.state.now();
-            self.context
+            let mut journal = self
+                .context
                 .state
                 .journal
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .records[id]
-                .end = Some(end);
+                .unwrap_or_else(|e| e.into_inner());
+            let record = &mut journal.records[id];
+            record.end = Some(end);
+            record.cpu_ns = cpu_ns;
         }
     }
+}
+fn thread_label() -> String {
+    format!("{:?}", std::thread::current().id())
 }
 thread_local! { static CURRENT: RefCell<Option<TraceContext>> = const { RefCell::new(None) }; }
 pub struct Entered {
@@ -306,12 +378,7 @@ pub(crate) fn scoped(name: &str) -> Option<LocalSpan> {
 }
 pub(crate) fn scoped_at(name: &str, source: Option<SourceLocation>) -> Option<LocalSpan> {
     let context = CURRENT.with(|c| c.borrow().clone())?;
-    let span = context.start(
-        name,
-        format!("{:?}", std::thread::current().id()),
-        false,
-        source,
-    );
+    let span = context.start(name, thread_label(), false, source);
     let entered = span.context.enter();
     Some(LocalSpan {
         _entered: entered,
@@ -350,6 +417,47 @@ mod tests {
         let legacy = QueryTrace::new(1);
         drop(legacy.context().span("no source"));
         assert!(legacy.snapshot()["spans"][0]["source"].is_null());
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn thread_cpu_time_separates_computing_from_waiting() {
+        use std::time::{Duration, Instant};
+        let trace = QueryTrace::with_thread_cpu_time(8);
+        let root = trace.context().span("async root");
+        {
+            let _entered = root.context().enter();
+            {
+                let _busy = scoped("busy");
+                let start = Instant::now();
+                let mut x = 0_u64;
+                while start.elapsed() < Duration::from_millis(20) {
+                    x = std::hint::black_box(x.wrapping_add(1));
+                }
+            }
+            {
+                let _sleep = scoped("sleep");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        drop(root);
+        let data = trace.snapshot();
+        let span = |i: usize| &data["spans"][i];
+        let wall =
+            |i: usize| span(i)["end_ns"].as_u64().unwrap() - span(i)["start_ns"].as_u64().unwrap();
+        assert!(span(0)["cpu_ns"].is_null(), "async spans may cross threads");
+        let busy = span(1)["cpu_ns"].as_u64().unwrap();
+        assert!(busy * 10 >= wall(1) * 7, "busy {busy} of wall {}", wall(1));
+        let sleep = span(2)["cpu_ns"].as_u64().unwrap();
+        assert!(sleep * 10 < wall(2), "sleep {sleep} of wall {}", wall(2));
+        // Default captures keep their previous shape.
+        let plain = QueryTrace::new(4);
+        {
+            let root = plain.context().span("root");
+            let _entered = root.context().enter();
+            drop(scoped("worker"));
+        }
+        assert!(plain.snapshot()["spans"][1].get("cpu_ns").is_none());
     }
 
     #[test]
