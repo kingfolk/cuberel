@@ -176,6 +176,35 @@ async fn spills(executor: Executor) {
     assert!(shown.contains("max_groups=40000"), "{shown}");
 }
 
+fn metric(plan: &Arc<dyn ExecutionPlan>, name: &str) -> usize {
+    plan.metrics()
+        .map(|metrics| {
+            metrics
+                .iter()
+                .filter(|metric| metric.value().name() == name)
+                .map(|metric| metric.value().as_usize())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+async fn grows(executor: Executor) {
+    // More rows than the initial table: ~260K groups grow it on the device
+    // and requests split to fit the cap (no host spill); still exact.
+    let data = batches(600_000, 8192, 300_000, 13);
+    let exec = check(&executor, vec![data], 1, ALL).await;
+    let shown = displayable(exec.as_ref()).one_line().to_string();
+    assert!(shown.contains("initial_groups=262144"), "{shown}");
+    assert!(metric(&exec, "group_grows") >= 1, "{shown}");
+    assert_eq!(metric(&exec, "group_spills"), 0);
+    // Few groups over several requests: later requests pre-aggregate in
+    // shared memory on a GPU (adaptive local plan); nothing grows.
+    let data = batches(600_000, 8192, 10, 17);
+    let exec = check(&executor, vec![data], 2, ALL).await;
+    assert_eq!(metric(&exec, "group_grows"), 0);
+    assert_eq!(metric(&exec, "output_groups"), 11);
+}
+
 async fn placement(executor: Executor) {
     let data = vec![batches(1000, 500, 10, 5)];
     for sql in [
@@ -242,4 +271,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, spills, placement);
+backends!(semantics, spills, grows, placement);

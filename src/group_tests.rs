@@ -393,6 +393,73 @@ fn limits_and_errors(device: Device, plan: Plan) {
     }
 }
 
+fn grow_on_device(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let mut rng = Rng(0x5eed);
+    // Starts at 8 groups (local-sized on a GPU) and grows to ~2000 as the
+    // SQL path does: before a batch that could overflow the table.
+    let batches: Vec<_> = (0..12)
+        .map(|i| random_rows(&mut rng, 200 + 50 * i, 2000))
+        .collect();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 8).unwrap();
+    let mut seen = Vec::new();
+    for rows in &batches {
+        let bound = table.groups_upper_bound().unwrap() + rows.len() as u64;
+        if bound > u64::from(table.stats().max_groups) {
+            table.grow(bound.next_power_of_two() as u32).unwrap();
+            let stats = table.stats();
+            assert_eq!(stats.capacity, stats.max_groups * 2);
+            assert_eq!(
+                stats.local_slots != 0,
+                stats.max_groups <= 64 && e.client.name() != "cpu"
+            );
+        }
+        let columns = Columns::new(rows);
+        let batch = e.upload(&columns.batch()).unwrap();
+        table.accumulate(&batch, &parameters).unwrap();
+        seen.extend_from_slice(rows);
+        if seen.len() < 1500 {
+            // Intermediate materializations see every group so far.
+            let expected = oracle(&seen);
+            let result = table.materialize().unwrap().sorted();
+            assert_eq!(result.columns, expected_columns(&expected));
+        }
+    }
+    let expected = oracle(&seen);
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+    assert!(table.stats().grows >= 3, "{:?}", table.stats());
+    assert_eq!(table.stats().input_rows, seen.len() as u64);
+    // Shrinking is rejected and leaves the table usable.
+    assert!(matches!(
+        table.grow(8),
+        Err(ExecutionError::InvalidAggregation { .. })
+    ));
+    assert_eq!(table.materialize().unwrap().sorted(), result);
+    // Same capacity (5 and 8 groups both take 16 slots): only the limit moves.
+    let mut small = group(&e, plan, &key, &aggregates(&schema), 5).unwrap();
+    small.grow(8).unwrap();
+    assert_eq!((small.stats().capacity, small.stats().max_groups), (16, 8));
+    assert_eq!(small.stats().grows, 0);
+    // An overflowed table cannot be rescued by growing.
+    let rows: Vec<_> = (0..10).map(|i| (Some(i), Some(i))).collect();
+    let columns = Columns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates(&schema), 4).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    assert!(matches!(
+        table.grow(64),
+        Err(ExecutionError::GroupLimitExceeded { max_groups: 4 })
+    ));
+}
+
 macro_rules! backends {
     ($($name:ident),* $(,)?) => {
         mod cpu {
@@ -427,7 +494,8 @@ backends!(
     selected,
     one_hot_group,
     many_groups,
-    limits_and_errors
+    limits_and_errors,
+    grow_on_device
 );
 
 /// The local path, including spills to the global table, on the CPU backend.
