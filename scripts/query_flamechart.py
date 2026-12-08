@@ -288,12 +288,18 @@ def _validate_runtime(runtime, trace, app_spans, where):
         _uint(runtime[field], f"{rw}.{field}")
     native = runtime["native_clock"]
     if native is not None:
-        _obj(native, ("origin_ns", "alignment"), f"{rw}.native_clock")
+        # "unavailable": GPU times are relative to the earliest native timestamp.
+        # "query_host": GPU times are on this sample's query host clock.
+        aligned = isinstance(native, dict) and native.get("alignment") == "query_host"
+        keys = ("origin_ns", "alignment", "uncertainty_ns") if aligned else ("origin_ns", "alignment")
+        _obj(native, keys, f"{rw}.native_clock")
         origin = _str(native["origin_ns"], f"{rw}.native_clock.origin_ns", nonempty=True)
         if not re.fullmatch(r"(?:0|[1-9][0-9]*)", origin):
             raise ValueError(f"{rw}.native_clock.origin_ns must be a decimal nonnegative integer string")
-        if native["alignment"] != "unavailable":
-            raise ValueError(f"{rw}.native_clock.alignment must be 'unavailable'")
+        if native["alignment"] not in ("unavailable", "query_host"):
+            raise ValueError(f"{rw}.native_clock.alignment must be 'unavailable' or 'query_host'")
+        if aligned:
+            _uint(native["uncertainty_ns"], f"{rw}.native_clock.uncertainty_ns")
     events = runtime["events"]
     commands = runtime["commands"]
     if not isinstance(events, list) or len(events) > MAX_SPANS:
