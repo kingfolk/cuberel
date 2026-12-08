@@ -1,0 +1,51 @@
+{
+ "per_process": {
+  "parent": [
+   {
+    "first_ms": 97.282458,
+    "p50": 9.086500000000001,
+    "launches": "64",
+    "upload_calls": "32"
+   },
+   {
+    "first_ms": 93.824833,
+    "p50": 9.343374,
+    "launches": "64",
+    "upload_calls": "32"
+   },
+   {
+    "first_ms": 97.11275,
+    "p50": 9.335270999999999,
+    "launches": "64",
+    "upload_calls": "32"
+   }
+  ],
+  "candidate": [
+   {
+    "first_ms": 92.369166,
+    "p50": 7.579874500000001,
+    "launches": "64",
+    "upload_calls": "32"
+   },
+   {
+    "first_ms": 93.062666,
+    "p50": 7.5281044999999995,
+    "launches": "64",
+    "upload_calls": "32"
+   },
+   {
+    "first_ms": 91.386875,
+    "p50": 7.363354,
+    "launches": "64",
+    "upload_calls": "32"
+   }
+  ]
+ },
+ "pair_ratios": [
+  0.8341907775271007,
+  0.8057158474015916,
+  0.7887670320443831
+ ],
+ "median_ratio": 0.8057158474015916,
+ "complete": true
+}
