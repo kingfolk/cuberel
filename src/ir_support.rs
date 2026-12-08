@@ -3,7 +3,7 @@ use cubecl::{
     ir::{
         Builtin, ConstantValue, OpInserter, UIntKind,
         dialect::{
-            branch::{IfOp, RangeLoopOp},
+            branch::{ConditionOp, IfOp, RangeLoopOp, WhileOp},
             general::{CastOp, ReadBuiltinOp},
             memory::{IndexOp, LoadOp, StoreOp},
             synchronization::{SyncOp, SyncScope, SyncScopeAttr},
@@ -44,6 +44,25 @@ pub(crate) fn range_loop(
     body.terminate_yield();
     scope.register(&op);
     scope.update_flags_after_loop(&[body]);
+}
+
+/// A runtime `while cond { body }` loop. `cond` is rebuilt in the loop header
+/// and must only read state the body updates through locals or memory. The
+/// body must not break or return, and must not contain barriers.
+pub(crate) fn while_loop(
+    scope: &Scope,
+    cond: impl FnOnce(&Scope) -> Value,
+    body: impl FnOnce(&Scope),
+) {
+    let op = WhileOp::new(scope.ctx_mut());
+    let header = scope.branch_child(OpInserter::new_at_block_start(op.before_block(scope.ctx())));
+    let condition = cond(&header);
+    let inner = scope.loop_child(OpInserter::new_at_block_end(op.after_block(scope.ctx())));
+    body(&inner);
+    inner.terminate_yield();
+    header.register(&ConditionOp::new(scope.ctx_mut(), condition));
+    scope.register(&op);
+    scope.update_flags_after_loop(&[header, inner]);
 }
 
 pub(crate) fn barrier(scope: &Scope) {

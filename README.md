@@ -330,6 +330,16 @@ Arrow export adds Int64 output without extending input types. See the
 [SUM tree, precision and error contract](docs/global-sum.md) and run
 `cargo run --all-features --example global_sum -- cpu` (or `metal`).
 
+## Device hash GROUP BY
+
+`executor.group_table(&key, &aggregates, max_groups)` creates a device-resident
+hash table for one nullable I32 key and COUNT(*)/COUNT/SUM(I32→I64)/MIN/MAX(I32).
+`accumulate` / `accumulate_selected` update it in place across any number of
+resident batches with device atomics; `materialize` checks errors and the group
+limit, then reads the table back once. See the [GROUP BY contract](docs/gpu-group-by.md),
+the [compute-operator plan](docs/compute-operators-plan.md) and
+`cargo run --release --all-features --example bench_group_by -- metal`.
+
 ## Resident pipelines
 
 `Pipeline` combines ordered filters, projections and global aggregates over one
