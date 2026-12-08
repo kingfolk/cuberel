@@ -57,13 +57,19 @@ the resulting bit pattern as I32. The wrapped word is internal and is never a
 successful public result on overflow. This avoids invoking C++/Metal signed
 overflow or relying on optimization flags to define it.
 
-Addition overflow is detected from operand and result signs. For multiplication,
-compute unsigned magnitudes (including magnitude 2^31 for MIN), then choose a
-limit of MAX for a non-negative product or 2^31 for a negative product. Overflow
-is `abs(a) > limit / abs(b)` when b is nonzero. A selected denominator of at least
-one makes the emitted U32 division safe even for zero or NULL inputs. There is no
-I64 requirement, signed division, MIN/-1 instruction, device atomics, runtime
-Rust compilation or host expression interpreter.
+Addition overflow is detected from operand and result signs. Multiplication
+overflowed exactly when the signed high half of the 64-bit product
+(`math.s_mul_hi`) differs from the sign extension of the low word (-1 for a
+negative low word, else 0). The high half is defined for every input, so zero,
+MIN and NULL lanes need no guard. There is no signed division, MIN/-1
+instruction, device atomics, runtime Rust compilation or host expression
+interpreter.
+
+Codegen versions 9/10 instead checked `abs(a) > limit / abs(b)` with a U32
+division. GPUs emulate integer division, and in the GROUP BY intensity sweep
+([benchmarks/gpu-group-by-intensity.md](benchmarks/gpu-group-by-intensity.md))
+it dominated a long expression chain. Versions 11/12 use the high multiply;
+CubeCL lowers the 32-bit form to a widening multiply on Metal and the CPU.
 
 The pinned native Metal backend cannot emit cmp.bool_equal. Sign equality uses
 equivalent AND/OR/NOT operations, verified on CPU and Metal; the dependency is not
