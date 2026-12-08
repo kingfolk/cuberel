@@ -40,6 +40,11 @@ fn input_batch(values: Vec<i32>) -> RecordBatch {
 }
 
 async fn checked_min_plan(batch: &RecordBatch) -> Arc<GlobalPlan> {
+    min_plan(batch, true).await
+}
+
+/// MIN(x + 1) with the addition checked for overflow, or MIN(x).
+async fn min_plan(batch: &RecordBatch, checked: bool) -> Arc<GlobalPlan> {
     let context = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     context.register_batch("t", batch.clone()).unwrap();
     let input = context
@@ -50,14 +55,18 @@ async fn checked_min_plan(batch: &RecordBatch) -> Arc<GlobalPlan> {
         .await
         .unwrap();
     let column: Arc<dyn PhysicalExpr> = Arc::new(Column::new("x", 0));
-    let checked: Arc<dyn PhysicalExpr> = Arc::new(
-        BinaryExpr::new(
-            column,
-            ::datafusion::logical_expr::Operator::Plus,
-            Arc::new(Literal::new(ScalarValue::Int32(Some(1)))),
+    let checked: Arc<dyn PhysicalExpr> = if !checked {
+        column
+    } else {
+        Arc::new(
+            BinaryExpr::new(
+                column,
+                ::datafusion::logical_expr::Operator::Plus,
+                Arc::new(Literal::new(ScalarValue::Int32(Some(1)))),
+            )
+            .with_fail_on_overflow(true),
         )
-        .with_fail_on_overflow(true),
-    );
+    };
     let aggregate = AggregateExprBuilder::new(
         ::datafusion::functions_aggregate::min_max::min_udaf(),
         vec![checked],
@@ -674,7 +683,15 @@ async fn run_cached(
     plan_rows: &RecordBatch,
     batches: Vec<RecordBatch>,
 ) -> (::datafusion::common::Result<()>, [AggregateValue; 1]) {
-    let plan = checked_min_plan(plan_rows).await;
+    run_cached_plan(executor, cache, checked_min_plan(plan_rows).await, batches).await
+}
+
+async fn run_cached_plan(
+    executor: &crate::Executor,
+    cache: &crate::datafusion::InputCache,
+    plan: Arc<GlobalPlan>,
+    batches: Vec<RecordBatch>,
+) -> (::datafusion::common::Result<()>, [AggregateValue; 1]) {
     let resources = SharedResources::default();
     let mut engine = Engine::with_resources(executor.clone(), resources.clone());
     engine.input_cache = Some(cache.clone());
@@ -745,6 +762,30 @@ async fn cache_invalidation_cases(executor: crate::Executor) {
     result.unwrap();
     assert_eq!(states, [AggregateValue::I32(Some(3))]);
     assert_eq!(cache.stats().hits, 2);
+
+    // Both inputs cached (an unchecked plan cannot fail on them), then a
+    // checked window over the same inputs: every request is a hit and is
+    // launched early, and the overflow still fails the query and removes
+    // both entries.
+    cache.clear();
+    let (result, states) = run_cached_plan(
+        &executor,
+        &cache,
+        min_plan(&both, false).await,
+        vec![valid.clone(), overflow.clone()],
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(states, [AggregateValue::I32(Some(2))]);
+    assert_eq!(cache.stats().entries, 2);
+    let before = cache.stats();
+    let (result, _) = run_cached(&executor, &cache, &both, vec![valid, overflow]).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.to_lowercase().contains("overflow"), "{error}");
+    let stats = cache.stats();
+    assert_eq!(stats.hits, before.hits + 2, "{stats:?}");
+    assert_eq!(stats.invalidations, before.invalidations + 2);
+    assert_eq!((stats.entries, stats.bytes), (0, 0));
 }
 
 #[cfg(feature = "cpu")]

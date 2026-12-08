@@ -289,6 +289,11 @@ impl StagedPipeline {
     pub(crate) fn input(&self) -> &DeviceBatch {
         &self.uploaded
     }
+    /// Whether the request reuses an earlier upload and writes nothing.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn is_resident(&self) -> bool {
+        self.resident
+    }
 }
 impl Executor {
     /// Allocation-free validated estimate of the selected device plan. Does not
