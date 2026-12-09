@@ -159,6 +159,10 @@ pub(crate) struct Dictionary {
     values: ArrayRef,
     encoded: Vec<Encoded>,
     misses: AtomicU64,
+    /// Open-addressing hash index of `values` (code + 1, 0 empty), built on
+    /// the first by-value encode: values that pass through joins and other
+    /// gathers are not slices of the snapshot (G2).
+    index: std::sync::OnceLock<Vec<u32>>,
 }
 
 impl std::fmt::Debug for Dictionary {
@@ -240,6 +244,7 @@ impl Dictionary {
             values,
             encoded,
             misses: AtomicU64::new(0),
+            index: std::sync::OnceLock::new(),
         })
     }
 
@@ -287,18 +292,30 @@ impl Dictionary {
     }
 
     /// The code of one value, if it is in the dictionary.
-    fn code(&self, value: &[u8]) -> Option<i32> {
-        let strings = Strings::new(self.values.as_ref()).expect("string dictionary");
-        let (mut lo, mut hi) = (0, self.values.len());
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            match strings.value(mid).cmp(value) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid as i32),
+    fn code(&self, strings: &Strings<'_>, value: &[u8]) -> Option<i32> {
+        let index = self.index.get_or_init(|| {
+            let slots = (self.values.len() * 2).next_power_of_two().max(2);
+            let mut index = vec![0u32; slots];
+            for code in 0..self.values.len() {
+                let mut slot = hash_bytes(strings.value(code)) as usize & (slots - 1);
+                while index[slot] != 0 {
+                    slot = (slot + 1) & (slots - 1);
+                }
+                index[slot] = code as u32 + 1;
+            }
+            index
+        });
+        let mask = index.len() - 1;
+        let mut slot = hash_bytes(value) as usize & mask;
+        loop {
+            match index[slot] {
+                0 => return None,
+                code if strings.value(code as usize - 1) == value => {
+                    return Some(code as i32 - 1);
+                }
+                _ => slot = (slot + 1) & mask,
             }
         }
-        None
     }
 
     /// I32 codes of a string array of this column, NULL where it is NULL.
@@ -312,10 +329,11 @@ impl Dictionary {
         let strings = Strings::new(array.as_ref())
             .filter(|_| array.data_type() == &self.data_type)
             .ok_or_else(|| "string column type differs from its dictionary".to_string())?;
+        let dictionary = Strings::new(self.values.as_ref()).expect("string dictionary");
         let codes = (0..array.len())
             .map(|row| {
                 if array.is_valid(row) {
-                    self.code(strings.value(row))
+                    self.code(&dictionary, strings.value(row))
                         .ok_or_else(|| "string value outside the snapshot dictionary".to_string())
                 } else {
                     Ok(0)
@@ -440,14 +458,33 @@ pub(crate) fn columns(expr: &Arc<dyn PhysicalExpr>) -> BTreeSet<usize> {
     found
 }
 
-/// The arrays of column `index` of an immutable memory snapshot under
-/// `plan`, through repartitions and coalesces that pass batches unchanged.
+/// A fast non-cryptographic hash of a string's bytes, 8 at a time.
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = 0x243F_6A88_85A3_08D3 ^ bytes.len() as u64;
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        h = (h ^ u64::from_le_bytes(*chunk))
+            .wrapping_mul(K)
+            .rotate_left(29);
+    }
+    let tail = tail
+        .iter()
+        .enumerate()
+        .fold(0u64, |w, (i, &b)| w | (u64::from(b) << (8 * i)));
+    h = (h ^ tail).wrapping_mul(K);
+    h ^ (h >> 32)
+}
+
+/// The arrays of the immutable memory snapshot column that column `index` of
+/// `plan` carries: through repartitions and coalesces that pass batches
+/// unchanged, and through the operators of [`pass_through`].
 pub(crate) fn snapshot_arrays(
     plan: &Arc<dyn ExecutionPlan>,
-    index: usize,
+    mut index: usize,
 ) -> Option<Vec<ArrayRef>> {
     let mut plan = plan.clone();
-    for _ in 0..16 {
+    for _ in 0..64 {
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
             let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
             let column = match memory.projection() {
@@ -465,7 +502,71 @@ pub(crate) fn snapshot_arrays(
             plan = plan.children()[0].clone();
             continue;
         }
-        return None;
+        let (next, column) = pass_through(&plan, index)?;
+        plan = next;
+        index = column;
+    }
+    None
+}
+
+/// The input and input column whose values output column `index` of `plan`
+/// carries unchanged (a subset of its rows, plus NULLs): filters, plain-column
+/// projections, device fragments, either side of a hash join, and plain-column
+/// GROUP BY keys. Values of such a column are values of the snapshot column
+/// it comes from, so that column's dictionary encodes them (G2).
+fn pass_through(
+    plan: &Arc<dyn ExecutionPlan>,
+    index: usize,
+) -> Option<(Arc<dyn ExecutionPlan>, usize)> {
+    use super::{
+        CubeExec, CubeGroupAggregateExec,
+        join::CubeHashJoinExec,
+        lineage::{Origin, join_origins},
+    };
+    use ::datafusion::physical_plan::{
+        aggregates::AggregateExec, filter::FilterExec, joins::HashJoinExec,
+        projection::ProjectionExec,
+    };
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        let column = match filter.projection() {
+            Some(p) => *p.get(index)?,
+            None => index,
+        };
+        return Some((filter.input().clone(), column));
+    }
+    if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        let column = projection
+            .expr()
+            .get(index)?
+            .expr
+            .downcast_ref::<Column>()?;
+        return Some((projection.input().clone(), column.index()));
+    }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return Some((fragment.source_plan(), index));
+    }
+    if let Some(group) = plan.downcast_ref::<CubeGroupAggregateExec>() {
+        return Some((group.source_plan(), index));
+    }
+    let join = plan
+        .downcast_ref::<CubeHashJoinExec>()
+        .map(CubeHashJoinExec::source_plan)
+        .or_else(|| plan.is::<HashJoinExec>().then(|| plan.clone()));
+    if let Some(join) = join {
+        let join: &HashJoinExec = join.downcast_ref()?;
+        return match *join_origins(join).get(index)? {
+            Origin::Left(i) => Some((join.left().clone(), i)),
+            Origin::Right(i) => Some((join.right().clone(), i)),
+            Origin::Mark => None,
+        };
+    }
+    if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        let group = aggregate.group_expr();
+        if !group.is_single() || index >= group.expr().len() {
+            return None;
+        }
+        let column = group.expr()[index].0.downcast_ref::<Column>()?;
+        return Some((aggregate.input().clone(), column.index()));
     }
     None
 }

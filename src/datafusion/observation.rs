@@ -96,6 +96,7 @@ impl Observation {
             "input_cache_misses",
             "group_spills",
             "group_grows",
+            "group_grows_denied",
             "group_fused_batches",
             "output_groups",
             "dictionary_misses",

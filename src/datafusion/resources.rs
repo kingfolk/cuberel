@@ -440,6 +440,49 @@ impl Drop for StreamLease {
         state.update();
     }
 }
+/// Device bytes held until dropped that only grow on demand: a grouped
+/// aggregate's table, reserved at its initial size and before each grow
+/// (G2), so concurrent aggregates hold what they use rather than their cap.
+pub(crate) struct DeviceHold {
+    resources: SharedResources,
+    bytes: u64,
+}
+impl DeviceHold {
+    pub(crate) fn new(resources: &SharedResources) -> Self {
+        Self {
+            resources: resources.clone(),
+            bytes: 0,
+        }
+    }
+    /// Hold at least `bytes` in all; fails, holding what it held, when the
+    /// shared limit would be exceeded.
+    pub(crate) fn reserve(&mut self, bytes: u64) -> Result<()> {
+        if bytes <= self.bytes {
+            return Ok(());
+        }
+        let mut state = self.resources.0.state.lock().unwrap();
+        let required = add(state.snapshot.device_bytes, bytes - self.bytes)?;
+        if let Err(e) = check(
+            "device_bytes",
+            required,
+            self.resources.0.limits.max_device_bytes,
+        ) {
+            state.snapshot.rejected_reservations += 1;
+            return Err(e);
+        }
+        state.snapshot.device_bytes = required;
+        self.bytes = bytes;
+        state.update();
+        Ok(())
+    }
+}
+impl Drop for DeviceHold {
+    fn drop(&mut self) {
+        let mut state = self.resources.0.state.lock().unwrap();
+        state.snapshot.device_bytes -= self.bytes;
+        state.update();
+    }
+}
 /// Unreserved shared capacity; see [`SharedResources::headroom`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Headroom {
@@ -640,6 +683,27 @@ mod tests {
         drop(slice);
         assert_eq!(resources.snapshot().host_bytes, 0);
         assert_eq!(resources.snapshot().active_requests, 0);
+    }
+    #[test]
+    fn device_holds_grow_on_demand_and_release() {
+        let resources = SharedResources::new(SharedLimits {
+            max_device_bytes: 1000,
+            ..SharedLimits::default()
+        });
+        let mut a = super::DeviceHold::new(&resources);
+        let mut b = super::DeviceHold::new(&resources);
+        a.reserve(300).unwrap();
+        a.reserve(200).unwrap(); // never shrinks
+        b.reserve(600).unwrap();
+        assert_eq!(resources.snapshot().device_bytes, 900);
+        // Over the limit: refused, keeping what it held.
+        assert!(a.reserve(500).is_err());
+        assert_eq!(resources.snapshot().device_bytes, 900);
+        drop(b);
+        a.reserve(1000).unwrap();
+        assert_eq!(resources.snapshot().device_bytes, 1000);
+        drop(a);
+        assert_eq!(resources.snapshot().device_bytes, 0);
     }
     #[test]
     fn owned_slices_count_their_buffers_once() {

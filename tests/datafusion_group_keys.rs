@@ -1,0 +1,274 @@
+//! GROUP BY Int64, Date32 and decimal keys, and string keys whose dictionary
+//! comes from a snapshot column through joins and filters (TPC-H G2).
+#![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+use arrow_array::{
+    ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    StringViewArray,
+};
+use arrow_schema::{DataType, Field, Schema};
+use cuberel::{
+    Executor, ResourceBudget,
+    datafusion::{AdapterOptions, CubeGroupAggregateExec, Placement, register},
+};
+use datafusion::{
+    arrow::util::pretty::pretty_format_batches,
+    datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    physical_plan::{ExecutionPlan, aggregates::AggregateExec, collect, displayable},
+    prelude::{SessionConfig, SessionContext},
+};
+use std::sync::Arc;
+
+const ROWS: i64 = 3000;
+
+/// `w`: Int64 keys with a narrow (`n`) and a wide (`v`, up to the I64
+/// extremes) range, Date32, decimal and string keys, all with NULLs; `x` is
+/// a join key into `dim`.
+fn fact() -> (Arc<Schema>, Vec<RecordBatch>) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("n", DataType::Int64, true),
+        Field::new("v", DataType::Int64, true),
+        Field::new("d", DataType::Date32, true),
+        Field::new("p", DataType::Decimal128(15, 2), true),
+        Field::new("s", DataType::Utf8View, true),
+        Field::new("x", DataType::Int32, false),
+        Field::new("q", DataType::Int32, true),
+    ]));
+    let column = |i: i64| -> Vec<ArrayRef> {
+        let rows = i * 500..(i + 1) * 500;
+        vec![
+            Arc::new(Int64Array::from_iter(rows.clone().map(|r| {
+                (r % 23 != 0).then_some(5_000_000_000 + (r * 7919) % 41)
+            }))),
+            Arc::new(Int64Array::from_iter(rows.clone().map(|r| match r % 31 {
+                0 => None,
+                1 => Some(i64::MAX),
+                2 => Some(i64::MIN),
+                3 => Some(-1),
+                4 => Some(0),
+                k => Some((k - 15) * (1 << 40) + r % 3),
+            }))),
+            Arc::new(Date32Array::from_iter(
+                rows.clone()
+                    .map(|r| (r % 17 != 0).then_some(8000 + (r % 29) as i32)),
+            )),
+            Arc::new(
+                Decimal128Array::from_iter(
+                    rows.clone()
+                        .map(|r| (r % 13 != 0).then_some(i128::from((r % 37) * 125 - 2000))),
+                )
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+            ),
+            Arc::new(StringViewArray::from_iter(rows.clone().map(|r| {
+                (r % 11 != 0).then(|| format!("a string key longer than twelve {}", r % 9))
+            }))),
+            Arc::new(Int32Array::from_iter_values(
+                rows.clone().map(|r| (r % 53) as i32),
+            )),
+            Arc::new(Int32Array::from_iter(
+                rows.map(|r| (r % 7 != 0).then_some((r % 1000) as i32 - 500)),
+            )),
+        ]
+    };
+    let batches = (0..ROWS / 500)
+        .map(|i| RecordBatch::try_new(schema.clone(), column(i)).unwrap())
+        .collect();
+    (schema, batches)
+}
+
+/// `dim`: unique `id` (0..40, so some fact rows have no match) and a string
+/// `name` with NULLs and repeats.
+fn dim() -> (Arc<Schema>, Vec<RecordBatch>) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("name", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from_iter_values(0..40)),
+            Arc::new(StringArray::from_iter(
+                (0..40).map(|i| (i % 6 != 5).then(|| format!("name {}", i % 8))),
+            )),
+        ],
+    )
+    .unwrap();
+    (schema, vec![batch])
+}
+
+fn context(executor: Option<&Executor>) -> SessionContext {
+    let config = SessionConfig::new().with_target_partitions(1);
+    let ctx = match executor {
+        Some(executor) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                AdapterOptions::with_executor(executor.clone())
+                    .with_group_aggregate_placement(Placement::Device)
+                    .with_join_placement(Placement::Device),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    for (name, (schema, batches)) in [("w", fact()), ("dim", dim())] {
+        ctx.register_table(
+            name,
+            Arc::new(MemTable::try_new(schema, vec![batches]).unwrap()),
+        )
+        .unwrap();
+    }
+    ctx
+}
+
+fn count<T: ExecutionPlan + 'static>(plan: &Arc<dyn ExecutionPlan>) -> usize {
+    usize::from(plan.is::<T>()) + plan.children().into_iter().map(count::<T>).sum::<usize>()
+}
+
+async fn run(ctx: &SessionContext, sql: &str) -> (Arc<dyn ExecutionPlan>, String) {
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    (plan, pretty_format_batches(&batches).unwrap().to_string())
+}
+
+/// Same sorted rows as DataFusion, with `device` GROUP BY regions on the
+/// device and no CPU aggregate left.
+async fn check(executor: &Executor, sql: &str, device: usize) -> Arc<dyn ExecutionPlan> {
+    let (_, expected) = run(&context(None), sql).await;
+    let (plan, actual) = run(&context(Some(executor)), sql).await;
+    let text = displayable(plan.as_ref()).indent(true).to_string();
+    assert_eq!(
+        count::<CubeGroupAggregateExec>(&plan),
+        device,
+        "{sql}\n{text}"
+    );
+    assert_eq!(count::<AggregateExec>(&plan), 0, "{sql}\n{text}");
+    assert_eq!(actual, expected, "{sql}");
+    plan
+}
+
+async fn typed_keys(executor: Executor) {
+    let agg = "count(*) AS c, count(q) AS cq, sum(q) AS sq, min(q) AS lo, max(q) AS hi";
+    for keys in [
+        // One narrow word: [5e9, 5e9 + 40] spans less than 2^32.
+        "n",
+        // Two words: the range spans the I64 extremes.
+        "v",
+        "d",
+        "p",
+        // Mixed widths with strings, Int32 and NULLs in every key.
+        "n, d, p, s, q",
+        "v, s",
+        "d, v, n, p",
+    ] {
+        let sql = format!("SELECT {keys}, {agg} FROM w GROUP BY {keys} ORDER BY {keys}");
+        let plan = check(&executor, &sql, 1).await;
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        let words = keys
+            .split(", ")
+            .map(|k| if k == "v" { 2 } else { 1 })
+            .sum::<usize>();
+        assert!(text.contains(&format!("keys={words},")), "{sql}\n{text}");
+    }
+    // A cast Int32 key is an Int64 key with a proven range.
+    check(
+        &executor,
+        "SELECT CAST(q AS BIGINT) AS k, count(*) FROM w GROUP BY CAST(q AS BIGINT) ORDER BY k",
+        1,
+    )
+    .await;
+    // MIN / MAX of Int64 and decimal arguments (narrow ranges) next to a
+    // Date32 key.
+    check(
+        &executor,
+        "SELECT d, min(n) AS a, max(n) AS b, min(p) AS c FROM w GROUP BY d ORDER BY d",
+        1,
+    )
+    .await;
+}
+
+async fn spilled_keys(executor: Executor) {
+    // A 1024-group table: about 3000 groups spill to the host and merge
+    // exactly, with packed (at most three words) and wide keys.
+    let small = executor.with_budget(ResourceBudget {
+        max_output_rows: 1024,
+        ..ResourceBudget::UNLIMITED
+    });
+    for keys in ["d, q", "v, q", "n, d, p, s, q"] {
+        let sql = format!(
+            "SELECT {keys}, count(*) AS c, sum(q) AS sq, min(q) AS lo FROM w \
+             GROUP BY {keys} ORDER BY {keys}"
+        );
+        let plan = check(&small, &sql, 1).await;
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(text.contains("max_groups=1024,"), "{sql}\n{text}");
+        let (_, rows) = run(&context(None), &sql).await;
+        assert!(
+            rows.lines().count() > 2000,
+            "{sql}: too few groups to spill"
+        );
+    }
+}
+
+async fn joined_strings(executor: Executor) {
+    for sql in [
+        // The string key comes from the build side of a device join.
+        "SELECT name, count(*) AS c, sum(q) AS s FROM w JOIN dim ON w.x = dim.id \
+         GROUP BY name ORDER BY name",
+        // From the probe side, under a filter, with an Int64 key next to it.
+        "SELECT s, n, count(*) AS c FROM w JOIN dim ON w.x = dim.id \
+         WHERE dim.id > 3 GROUP BY s, n ORDER BY s, n",
+        // A LEFT JOIN adds NULL names for fact rows without a match.
+        "SELECT name, count(*) AS c FROM w LEFT JOIN dim ON w.x = dim.id \
+         GROUP BY name ORDER BY name",
+    ] {
+        check(&executor, sql, 1).await;
+    }
+    // Two levels, both on the device: the outer key is the inner COUNT
+    // (Int64, bounded through the inner device aggregate: the Q13 shape),
+    // or the inner string key (its dictionary found through it).
+    check(
+        &executor,
+        "SELECT c, count(*) AS k FROM (SELECT name, count(*) AS c FROM w \
+         JOIN dim ON w.x = dim.id GROUP BY name) g GROUP BY c ORDER BY c",
+        2,
+    )
+    .await;
+    check(
+        &executor,
+        "SELECT name, sum(c) AS t, count(*) AS k FROM (SELECT name, n, count(*) AS c \
+         FROM w JOIN dim ON w.x = dim.id GROUP BY name, n) g GROUP BY name ORDER BY name",
+        2,
+    )
+    .await;
+}
+
+macro_rules! backends {
+    ($($name:ident),*) => {
+        #[cfg(feature = "cpu")]
+        mod cpu {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        mod metal {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+    };
+}
+backends!(typed_keys, spilled_keys, joined_strings);

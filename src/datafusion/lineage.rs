@@ -126,6 +126,20 @@ fn memory(plan: &Arc<dyn ExecutionPlan>) -> Option<(Vec<&RecordBatch>, Vec<usize
     Some((memory.partitions().iter().flatten().collect(), columns))
 }
 
+/// The plan a device node replaced, which produces the same rows: lineage
+/// proofs read through device fragments and aggregates (joins are handled by
+/// [`hash_join`]).
+fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return Some(fragment.source_plan());
+    }
+    if let Some(group) = plan.downcast_ref::<super::CubeGroupAggregateExec>() {
+        return Some(group.source_plan());
+    }
+    plan.downcast_ref::<super::CubeAggregateExec>()
+        .map(super::CubeAggregateExec::source_plan)
+}
+
 /// Plans whose output rows are input rows with the same columns.
 fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>()
@@ -146,8 +160,8 @@ pub(crate) fn column_ranges(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<
     if passthrough(plan) {
         return column_ranges(plan.children()[0], depth + 1);
     }
-    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
-        return column_ranges(&fragment.source_plan(), depth + 1);
+    if let Some(source) = device_source(plan) {
+        return column_ranges(&source, depth + 1);
     }
     if let Some(filter) = plan.downcast_ref::<FilterExec>() {
         let input = column_ranges(filter.input(), depth + 1);
@@ -197,8 +211,8 @@ pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize
     if passthrough(plan) {
         return unique(plan.children()[0], cols, depth + 1);
     }
-    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
-        return unique(&fragment.source_plan(), cols, depth + 1);
+    if let Some(source) = device_source(plan) {
+        return unique(&source, cols, depth + 1);
     }
     if let Some(filter) = plan.downcast_ref::<FilterExec>() {
         let mapped: Vec<usize> = match filter.projection() {

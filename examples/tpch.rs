@@ -5,7 +5,7 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--cpu-row-fragments]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
@@ -60,6 +60,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let plans = args.iter().any(|a| a == "--plans");
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
+    let metrics = args.iter().any(|a| a == "--metrics");
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
@@ -67,7 +68,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--cpu-row-fragments]"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] (env TPCH_DEVICE_MIB sets the shared device limit)"
                 .into(),
         ),
     };
@@ -85,15 +86,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Batched, windowed completion), with every placement on the device and
     // no small-input threshold: the defaults pay a full device round trip
     // per 8192-row batch.
-    let options = AdapterOptions::throughput(executor)
-        .with_min_device_rows(0)
-        .with_group_aggregate_placement(Placement::Device)
-        .with_join_placement(Placement::Device)
-        .with_row_fragment_placement(if cpu_rows {
-            Placement::Cpu
-        } else {
-            Placement::Device
-        });
+    let mut limits = cuberel::datafusion::SharedLimits::default();
+    if let Ok(mib) = env::var("TPCH_DEVICE_MIB") {
+        limits.max_device_bytes = mib.parse::<u64>()? << 20;
+    }
+    let options = AdapterOptions::throughput_with_resources(
+        executor,
+        cuberel::datafusion::SharedResources::new(limits),
+    )
+    .with_min_device_rows(0)
+    .with_group_aggregate_placement(Placement::Device)
+    .with_join_placement(Placement::Device)
+    .with_row_fragment_placement(if cpu_rows {
+        Placement::Cpu
+    } else {
+        Placement::Device
+    });
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);
@@ -193,6 +201,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 rejections
             },
         );
+        if metrics {
+            eprintln!(
+                "Q{n} metrics:\n{}",
+                ::datafusion::physical_plan::display::DisplayableExecutionPlan::with_metrics(
+                    actual.plan.as_ref()
+                )
+                .indent(true)
+            );
+        }
         if plans {
             eprintln!("Q{n} plan:\n{}", tpch::indent(&actual.plan));
             for decision in &c.cpu_decisions {

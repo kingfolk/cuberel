@@ -1,12 +1,14 @@
 //! Bounded SQL GROUP BY (GB2, GB4, C2): raw rows accumulate into one device
 //! hash table per stream, which grows on the device up to its cap; the host
-//! only merges tables spilled at the cap. Keys are Int32 expressions or
-//! dictionary-coded string columns (B4). See `docs/sql-group-by.md`.
+//! only merges tables spilled at the cap. Keys are Int32 expressions,
+//! dictionary-coded string columns (B4, through joins and filters: G2), and
+//! Date32 / Int64 / decimal columns as one or two I32 words (G2). See
+//! `docs/sql-group-by.md` and `docs/tpch-g2-group-keys.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
-    global::{GlobalPlan, KeyOutput, Kind, merge},
+    global::{GlobalPlan, KeyOutput, Kind, merge_one},
 };
 use crate::{
     AggregateValue, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -24,7 +26,7 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use futures::TryStreamExt;
 use std::{
     collections::HashMap,
@@ -140,31 +142,126 @@ impl Drop for InFlight {
 /// Per-stream device table and host spill, owned by the worker requests.
 struct State {
     table: Option<DeviceGroupTable>,
-    spilled: HashMap<Vec<Option<i32>>, Vec<AggregateValue>>,
+    spilled: Spilled,
     spills: u64,
+    /// The table's device bytes: its initial size, raised before each grow
+    /// to the grow's peak (old and new tables).
+    hold: super::resources::DeviceHold,
 }
 impl State {
     /// Fold a materialized table into the host map.
     fn spill(&mut self, kinds: &[Kind]) -> Result<()> {
         let table = self.table.as_mut().expect("table");
         let groups = table.materialize().map_err(execution)?;
-        for row in 0..groups.keys.len() {
-            let key = groups.key(row);
-            let values: Vec<AggregateValue> = groups
-                .columns
-                .iter()
-                .map(|(_, column)| column[row].clone())
-                .collect();
-            match self.spilled.get_mut(&key) {
-                Some(states) => merge(kinds, states, values)?,
-                None => {
-                    self.spilled.insert(key, values);
-                }
-            }
-        }
+        self.spilled.fold(kinds, groups)?;
         table.reset().map_err(execution)?;
         self.spills += 1;
         Ok(())
+    }
+}
+
+/// Groups spilled to the host, as columns: one per key word and one per
+/// aggregate state, indexed by key. Keys of up to three words are packed
+/// into a `u128` (33 bits a word: validity and value) with a multiplicative
+/// hash; wider keys use their words.
+struct Spilled {
+    packed: HashMap<u128, u32, BuildMix>,
+    wide: HashMap<Vec<Option<i32>>, u32>,
+    keys: Vec<Vec<Option<i32>>>,
+    values: Vec<Vec<AggregateValue>>,
+}
+impl Spilled {
+    fn new(words: usize, aggregates: usize) -> Self {
+        Self {
+            packed: HashMap::default(),
+            wide: HashMap::new(),
+            keys: vec![Vec::new(); words],
+            values: vec![Vec::new(); aggregates],
+        }
+    }
+    fn len(&self) -> usize {
+        self.keys.first().map_or(0, Vec::len)
+    }
+    /// Merge a materialized table into the spilled groups.
+    fn fold(&mut self, kinds: &[Kind], groups: crate::GroupedResult) -> Result<()> {
+        let mut words = vec![groups.keys];
+        words.extend(groups.extra_keys);
+        if words.len() != self.keys.len() || groups.columns.len() != self.values.len() {
+            return Err(execution("spilled group width"));
+        }
+        let mut columns: Vec<_> = groups
+            .columns
+            .into_iter()
+            .map(|(_, column)| column.into_iter())
+            .collect();
+        let packs = words.len() <= 3;
+        let mut wide = Vec::new();
+        for row in 0..words[0].len() {
+            let next = self.len() as u32;
+            let slot = if packs {
+                let key = words.iter().fold(0u128, |key, column| {
+                    let word = column[row].map_or(0, |v| (1u64 << 32) | u64::from(v as u32));
+                    (key << 33) | u128::from(word)
+                });
+                *self.packed.entry(key).or_insert(next)
+            } else {
+                wide.clear();
+                wide.extend(words.iter().map(|column| column[row]));
+                match self.wide.get(&wide) {
+                    Some(&slot) => slot,
+                    None => {
+                        self.wide.insert(wide.clone(), next);
+                        next
+                    }
+                }
+            };
+            if slot == next {
+                for (out, column) in self.keys.iter_mut().zip(&words) {
+                    out.push(column[row]);
+                }
+                for (out, column) in self.values.iter_mut().zip(&mut columns) {
+                    out.push(
+                        column
+                            .next()
+                            .ok_or_else(|| execution("spilled group column"))?,
+                    );
+                }
+            } else {
+                for ((kind, out), column) in kinds.iter().zip(&mut self.values).zip(&mut columns) {
+                    let value = column
+                        .next()
+                        .ok_or_else(|| execution("spilled group column"))?;
+                    merge_one(kind, &mut out[slot as usize], value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hasher for packed spill keys: a multiply-xorshift of the key's words.
+#[derive(Clone, Copy, Default)]
+struct BuildMix;
+impl std::hash::BuildHasher for BuildMix {
+    type Hasher = Mix;
+    fn build_hasher(&self) -> Mix {
+        Mix(0)
+    }
+}
+struct Mix(u64);
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        let x = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^ (x >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
+        }
+    }
+    fn write_u128(&mut self, v: u128) {
+        let mixed = (v as u64) ^ ((v >> 64) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        self.0 = (self.0 ^ mixed).rotate_left(23);
     }
 }
 
@@ -386,7 +483,7 @@ impl CubeGroupAggregateExec {
         lease.device(
             total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes,
         )?;
-        let cap = u64::from(max_groups);
+        let mut cap = u64::from(max_groups);
         let mut start = 0;
         while start < total {
             let remaining = (total - start) as u64;
@@ -404,16 +501,33 @@ impl CubeGroupAggregateExec {
                 observation.add("group_spills", 1);
                 held = 0;
             }
-            let len = remaining.min(cap - held);
-            let table = state.table.as_mut().expect("table");
-            let current = table.stats().max_groups;
+            let mut len = remaining.min(cap - held);
+            let current = state.table.as_ref().expect("table").stats().max_groups;
             if held + len > u64::from(current) {
                 // The smallest power-of-two limit that fits: a dense table
                 // probes and caches better than one sized for the cap.
                 let target = (held + len).next_power_of_two().min(cap) as u32;
-                table.grow(target).map_err(execution)?;
-                observation.add("group_grows", 1);
+                let peak = table_bytes(plan, target)
+                    .and_then(|t| Ok(t + table_bytes(plan, current)?))
+                    .map_err(execution)?;
+                if state.hold.reserve(peak).is_ok() {
+                    let table = state.table.as_mut().expect("table");
+                    table.grow(target).map_err(execution)?;
+                    observation.add("group_grows", 1);
+                } else {
+                    // Other streams hold the device memory: keep this
+                    // table's size and spill to the host when it fills.
+                    observation.add("group_grows_denied", 1);
+                    cap = u64::from(current);
+                    if cap.saturating_sub(held) < remaining.min(MIN_PIECE) {
+                        state.spill(&plan.kinds)?;
+                        observation.add("group_spills", 1);
+                        held = 0;
+                    }
+                    len = remaining.min(cap - held);
+                }
             }
+            let table = state.table.as_mut().expect("table");
             let piece = batch.slice(start, len as usize);
             match runtime {
                 Some(runtime) => {
@@ -580,32 +694,22 @@ impl CubeGroupAggregateExec {
         }
         state.spill(&plan.kinds)?;
         let spills = state.spills - 1;
-        let groups = state.spilled.len();
-        let mut rows = GroupRows {
-            keys: vec![Vec::with_capacity(groups); plan.keys.len()],
-            values: vec![Vec::with_capacity(groups); plan.kinds.len()],
+        let spilled = std::mem::replace(&mut state.spilled, Spilled::new(0, 0));
+        Ok(GroupRows {
+            keys: spilled.keys,
+            values: spilled.values,
             spills,
-        };
-        for (key, states) in state.spilled.drain() {
-            for (column, key) in rows.keys.iter_mut().zip(key) {
-                column.push(key);
-            }
-            for (column, value) in rows.values.iter_mut().zip(states) {
-                column.push(value);
-            }
-        }
-        Ok(rows)
+        })
     }
 
     fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
         let mut arrays: Vec<ArrayRef> =
             Vec::with_capacity(rows.keys.len() + self.plan.outputs.len());
-        for (output, keys) in self.plan.key_outputs.iter().zip(&rows.keys) {
-            let keys = &keys[start..end];
-            arrays.push(match output {
-                KeyOutput::Int32 => Arc::new(Int32Array::from(keys.to_vec())),
-                KeyOutput::Dictionary(dictionary) => dictionary.decode(keys).map_err(execution)?,
-            });
+        let mut word = 0;
+        for output in &self.plan.key_outputs {
+            let words = &rows.keys[word..word + output.words()];
+            word += output.words();
+            arrays.push(output.array(words, start, end).map_err(execution)?);
         }
         for output in &self.plan.outputs {
             arrays.push(output.array(end - start, |row, entry| &rows.values[entry][start + row])?);
@@ -771,7 +875,6 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 .stream(exec.plan.kinds.len() + 1)
                 .map_err(context)?;
             let result = async {
-                lease.device(exec.table_bytes)?;
                 let (mut input, runtime) = match (input, &exec.lookup) {
                     (Some(input), _) => (input, None),
                     (None, Some(lookup)) => {
@@ -812,10 +915,13 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     (None, None) => unreachable!("input or lookup"),
                 };
                 let input_schema = input.schema();
+                let mut hold = super::resources::DeviceHold::new(&engine.resources);
+                hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
                 let state = Arc::new(Mutex::new(State {
                     table: None,
-                    spilled: HashMap::new(),
+                    spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
                     spills: 0,
+                    hold,
                 }));
                 // Slices keep every request within the table's cap, and leave
                 // the initial table room for `REQUEST_SLACK` groups already
