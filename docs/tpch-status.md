@@ -41,7 +41,7 @@
 |---|---|---|---|---|
 | G1 | **行片段的输出类型**（已完成，见 [G1](tpch-g1-passthrough.md)：16 个过滤片段上设备） | 11 个 FilterExec、5 个 ProjectionExec | Q3、Q4、Q5、Q7、Q8、Q10、Q13、Q14、Q15、Q20、Q21 | 独立的 Filter / Projection 片段只能输出 Int32 / Float32 / Bool（`fragment.rs`）。TPC-H 的事实表过滤（lineitem / orders 的日期范围）都要把 Int64 键、Decimal、字符串原样传给上面的 join，所以全部留在 CPU。最便宜的做法：设备只算谓词掩码，透传列在主机上按掩码 `filter`。这一步做完，事实表的扫描和过滤就上了设备 |
 | G2 | **分组键类型与字典血缘**（已完成，见 [G2](tpch-g2-group-keys.md)：13 个分组聚合上设备，D2 融合在 Q2、Q3、Q11 生效） | 15 个 AggregateExec | Int64 / Date32 / Decimal 键：Q2、Q3、Q10、Q11、Q13、Q15、Q17、Q18、Q20；join 之上的字符串键：Q4、Q5、Q12、Q16、Q18、Q21 | C2 还没做 I64 键。字符串键只认快照扫描列上的字典，穿过 join / 过滤就找不到了。D2 融合要求聚合能上设备，所以这一项是 D2 在 TPC-H 上生效的前提 |
-| G3 | **行片段里的字典字符串谓词** | 13 个 `=` / `IN`，5 个 LIKE，2 个 substr | Q2、Q3、Q5、Q7–Q13、Q16、Q17、Q19–Q22 | B4 的字典求值（等值、IN、LIKE）只接在聚合区域里；行片段调用 `translate_named` 时不带字典，于是 `n_name = 'FRANCE'` 被当成“浮点比较”拒绝（`semantic_mismatch`）。大多在小维表上，性能价值低；落在事实表上的是 Q10、Q12、Q19、Q21（还有 Q13 的 `o_comment`） |
+| G3 | **行片段里的字典字符串谓词**（已完成，见 [G3](tpch-g3-string-filters.md)：18 个过滤片段上设备） | 13 个 `=` / `IN`，5 个 LIKE，2 个 substr | Q2、Q3、Q5、Q7–Q13、Q16、Q17、Q19–Q22 | B4 的字典求值（等值、IN、LIKE）只接在聚合区域里；行片段调用 `translate_named` 时不带字典，于是 `n_name = 'FRANCE'` 被当成“浮点比较”拒绝（`semantic_mismatch`）。大多在小维表上，性能价值低；落在事实表上的是 Q10、Q12、Q19、Q21（还有 Q13 的 `o_comment`） |
 | G4 | **表达式** | 约 10 个 | EXTRACT(YEAR)：Q7、Q8、Q9；CASE：Q8、Q12、Q14；CAST：Q11、Q17；浮点运算：Q20；substr：Q22 | 即原计划的 B3 和 B1 中没做的 EXTRACT。聚合之后的除法（Q8、Q14、Q17）只作用于几行，留在 CPU |
 | G5 | **聚合结果的值域** | 8 个 | Q2、Q6、Q11、Q15、Q18、Q19 | D0 没有把值域传过 SUM 的输出，HAVING / 子查询比较 SUM 结果时证明不了 I64 能装下。行数都很少，留在 CPU 无代价，优先级最低 |
 | G6 | **聚合形状** | 2 个 | Q16、Q22 | 没有聚合函数的去重分组；全局 decimal AVG 的输出可空性与 DataFusion 不一致 |

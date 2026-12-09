@@ -351,7 +351,7 @@ impl CubeExec {
         region: Arc<dyn ExecutionPlan>,
         engine: Arc<Engine>,
     ) -> std::result::Result<Self, Unsupported> {
-        let (region, fragment) = Region::discover(region)?;
+        let (region, fragment) = Region::discover_with(region, Some(&engine.dictionaries))?;
         Ok(Self {
             input: region.input.clone(),
             properties: region.root().properties().clone(),
@@ -567,7 +567,7 @@ impl StreamState {
         let first = match self.held.take() {
             Some(batch) => batch,
             None => match self.input.try_next().await? {
-                Some(batch) => batch,
+                Some(batch) => self.fragment.with_codes(batch, &self.observation)?,
                 None => return Ok(None),
             },
         };
@@ -586,6 +586,7 @@ impl StreamState {
             let Some(batch) = self.input.try_next().await? else {
                 break;
             };
+            let batch = self.fragment.with_codes(batch, &self.observation)?;
             if rows + batch.num_rows() > limit {
                 self.held = Some(batch);
                 break;

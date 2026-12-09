@@ -498,7 +498,118 @@ async fn passthrough(executor: &Executor) {
     }));
 }
 
+fn metric(plan: &Arc<dyn ExecutionPlan>, name: &str) -> usize {
+    let own = plan.metrics().map_or(0, |metrics| {
+        metrics
+            .iter()
+            .filter(|metric| metric.value().name() == name)
+            .map(|metric| metric.value().as_usize())
+            .sum()
+    });
+    own + plan
+        .children()
+        .into_iter()
+        .map(|c| metric(c, name))
+        .sum::<usize>()
+}
+
+/// String predicates in row fragments read snapshot dictionary codes (G3).
+async fn string_predicates(executor: &Executor) {
+    use arrow_array::{Int64Array, StringViewArray};
+    let n = 500;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Int32, true),
+        Field::new("k", DataType::Int64, false),
+        Field::new("g", DataType::Utf8, true),
+        Field::new("h", DataType::Utf8View, true),
+        Field::new("u", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from_iter(
+                (0..n).map(|i| (i % 11 != 3).then_some(i % 97)),
+            )),
+            Arc::new(Int64Array::from_iter_values(
+                (0..n as i64).map(|i| i * 3_000_000_000),
+            )),
+            Arc::new(StringArray::from_iter(
+                (0..n).map(|i| (i % 13 != 5).then(|| format!("g{}", i % 6))),
+            )),
+            Arc::new(StringViewArray::from_iter((0..n).map(|i| {
+                (i % 17 != 2).then(|| format!("a long view prefix {} and more", i % 9))
+            }))),
+            // Nearly unique: no dictionary is built for it.
+            Arc::new(StringArray::from_iter_values(
+                (0..n).map(|i| format!("u{i}")),
+            )),
+        ],
+    )
+    .unwrap();
+    // Twenty 25-row snapshot slices; pass-through requests gather them.
+    let parts = vec![(0..20).map(|i| batch.slice(i * 25, 25)).collect::<Vec<_>>()];
+    let config = || SessionConfig::new().with_target_partitions(1);
+    let gpu = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config()),
+            AdapterOptions::with_executor(executor.clone()),
+        )
+        .build(),
+    );
+    let cpu = SessionContext::new_with_config(config());
+    for ctx in [&gpu, &cpu] {
+        ctx.register_table(
+            "t",
+            Arc::new(
+                datafusion::datasource::MemTable::try_new(schema.clone(), parts.clone()).unwrap(),
+            ),
+        )
+        .unwrap();
+    }
+    for (query, device) in [
+        ("SELECT k, g FROM t WHERE g = 'g3'", true),
+        (
+            "SELECT k, g, x FROM t WHERE g IN ('g1', 'g4') AND x > CAST(10 AS INT)",
+            true,
+        ),
+        (
+            "SELECT k, h FROM t WHERE h LIKE 'a long view prefix 2%'",
+            true,
+        ),
+        ("SELECT k FROM t WHERE g IS NULL OR g <> 'g2'", true),
+        (
+            "SELECT k, h FROM t WHERE NOT (h = 'a long view prefix 4 and more')",
+            true,
+        ),
+        // A value outside the dictionary matches nothing.
+        ("SELECT k FROM t WHERE g = 'zzz'", true),
+        // A Boolean output of a string predicate, next to a device filter.
+        (
+            "SELECT g = 'g3' AS flag, k FROM t WHERE x > CAST(5 AS INT)",
+            true,
+        ),
+        // A nearly unique column builds no dictionary: CPU.
+        ("SELECT k FROM t WHERE u = 'u17'", false),
+    ] {
+        let plan = gpu
+            .sql(query)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(count(&plan) > 0, device, "{query}\n{text}");
+        let actual = collect(plan.clone(), gpu.task_ctx()).await.unwrap();
+        let expected = cpu.sql(query).await.unwrap().collect().await.unwrap();
+        assert_eq!(rows(&actual), rows(&expected), "{query}");
+        // Codes come from each source slice, before requests are gathered.
+        assert_eq!(metric(&plan, "dictionary_misses"), 0, "{query}");
+    }
+}
+
 async fn exercise(executor: Executor) {
+    string_predicates(&executor).await;
     passthrough(&executor).await;
     chains(&executor).await;
     cpu_boundaries(&executor).await;

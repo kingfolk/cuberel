@@ -222,11 +222,17 @@ fn walk(
             }),
         )
     } else if plan.is::<FilterExec>() || plan.is::<ProjectionExec>() {
-        Some(Region::discover(plan.clone()).map(|(r, p)| {
-            boundary = Some(r.boundary);
-            let bound = row_bound(&r.input, 0).ok();
-            (r.input, r.nodes.len(), p.filter_count, 0, bound)
-        }))
+        Some(
+            Region::discover_with(
+                plan.clone(),
+                Some(&super::dictionary::DictionaryCache::default()),
+            )
+            .map(|(r, p)| {
+                boundary = Some(r.boundary);
+                let bound = row_bound(&r.input, 0).ok();
+                (r.input, r.nodes.len(), p.filter_count, 0, bound)
+            }),
+        )
     } else {
         None
     };

@@ -48,6 +48,8 @@ pub(crate) const MAX_DICTIONARY_VALUES: usize = 1 << 24;
 pub(crate) const MAX_CODE_RANGES: usize = 16;
 /// Dictionaries kept by one engine (least recently used are dropped).
 const CACHE_ENTRIES: usize = 64;
+/// Values [`DictionaryCache::get_repetitive`] samples.
+const SAMPLE_VALUES: usize = 4096;
 
 fn reject(code: &'static str, detail: impl Into<String>) -> Unsupported {
     Unsupported {
@@ -588,6 +590,57 @@ impl std::fmt::Debug for DictionaryCache {
 impl DictionaryCache {
     /// The dictionary of one snapshot column of `data_type`, building it on
     /// first use.
+    /// [`get`](Self::get), unless the column looks nearly unique: an uncached
+    /// dictionary is built only when at most half of a sample of its first
+    /// [`SAMPLE_VALUES`] non-NULL values are distinct. Building one costs a
+    /// hash of every snapshot value; a predicate over a nearly unique column
+    /// (`o_comment NOT LIKE ...`) gains nothing from it (G3).
+    pub(crate) fn get_repetitive(
+        &self,
+        data_type: &ArrowType,
+        arrays: &[ArrayRef],
+    ) -> Result<Arc<Dictionary>, Unsupported> {
+        let cached = {
+            let entries = self.entries.lock().expect("dictionary cache");
+            let key = arrays
+                .iter()
+                .map(|a| ArrayKey::new(a.as_ref()))
+                .collect::<Option<Vec<_>>>();
+            key.is_some_and(|key| {
+                let key = (data_type.clone(), key);
+                entries.iter().any(|(k, ..)| *k == key)
+            })
+        };
+        if !cached {
+            let mut distinct = std::collections::HashSet::new();
+            let mut sampled = 0;
+            'sample: for array in arrays {
+                let Some(strings) = Strings::new(array.as_ref()) else {
+                    break;
+                };
+                for row in 0..array.len() {
+                    if sampled == SAMPLE_VALUES {
+                        break 'sample;
+                    }
+                    if array.is_valid(row) {
+                        distinct.insert(strings.value(row));
+                        sampled += 1;
+                    }
+                }
+            }
+            if sampled >= 64 && distinct.len() * 2 > sampled {
+                return Err(reject(
+                    "dictionary_cardinality",
+                    format!(
+                        "string column looks nearly unique ({} of {sampled} sampled values distinct)",
+                        distinct.len()
+                    ),
+                ));
+            }
+        }
+        self.get(data_type, arrays)
+    }
+
     pub(crate) fn get(
         &self,
         data_type: &ArrowType,

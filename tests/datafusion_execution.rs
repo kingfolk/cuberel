@@ -169,7 +169,8 @@ async fn exercise(executor: Executor) {
         before,
         "a string pass-through is taken on the host at device-selected rows"
     );
-    // A computed string output with no device filter stays on CPU.
+    // A string comparison is evaluated on its snapshot dictionary (G3): the
+    // filter runs on the device, the computed upper() above it on CPU.
     let before = executor.stats();
     let upper = texts
         .sql("SELECT upper(label) AS u FROM t WHERE label > 'one'")
@@ -187,6 +188,21 @@ async fn exercise(executor: Executor) {
             .value(0),
         "TWO"
     );
+    assert_ne!(
+        executor.stats(),
+        before,
+        "a dictionary string predicate runs on the device"
+    );
+    // A computed string output with no device filter stays on CPU.
+    let before = executor.stats();
+    let upper = texts
+        .sql("SELECT upper(label) AS u FROM t")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(upper.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
     assert_eq!(
         executor.stats(),
         before,
