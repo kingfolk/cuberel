@@ -140,7 +140,7 @@ pub(crate) fn column_ranges(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<
     if let Some((batches, columns)) = memory(plan) {
         return columns
             .iter()
-            .map(|&c| super::range::column_range(batches.iter().map(|b| b.column(c).as_ref())))
+            .map(|&c| snapshot_range(&batches, c))
             .collect();
     }
     if passthrough(plan) {
@@ -268,6 +268,38 @@ pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize
             && (0..keys).all(|k| cols.contains(&k));
     }
     false
+}
+
+/// Value intervals of snapshot columns, keyed and pinned like
+/// [`UNIQUE_CACHE`]: every placement attempt of every query asks again, and a
+/// scan of a large snapshot costs as much as running the query on CPU.
+type RangeCache = HashMap<Vec<usize>, (Option<Interval>, Vec<ArrayRef>)>;
+static RANGE_CACHE: Mutex<Option<RangeCache>> = Mutex::new(None);
+const RANGE_CACHE_ENTRIES: usize = 256;
+
+/// [`super::range::column_range`] of column `c` of `batches`, cached.
+fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
+    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
+    let key: Vec<usize> = arrays
+        .iter()
+        .map(|a| Arc::as_ptr(a) as *const () as usize)
+        .collect();
+    if let Some((range, _)) = RANGE_CACHE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|c| c.get(&key))
+    {
+        return *range;
+    }
+    let range = super::range::column_range(arrays.iter().map(|a| a.as_ref()));
+    let mut cache = RANGE_CACHE.lock().unwrap();
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() >= RANGE_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, (range, arrays));
+    range
 }
 
 /// Proven uniqueness of snapshot column sets, keyed by the identity of the
