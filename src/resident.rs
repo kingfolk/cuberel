@@ -185,6 +185,35 @@ impl DeviceBatch {
     pub(crate) fn logical_bytes(&self) -> Result<u64, crate::BudgetError> {
         Ok(self.source.input_bytes)
     }
+    /// This batch plus device planes produced for it (same row count):
+    /// `(name, type, nullable, values, dense validity)`. The planes become
+    /// dense-validity columns; a name already present is an error.
+    pub(crate) fn with_planes(
+        &self,
+        planes: Vec<(String, DataType, bool, Handle, Handle)>,
+    ) -> Result<Self, ExecutionError> {
+        let mut columns = self.columns.clone();
+        let mut bytes = self.source.input_bytes;
+        for (name, ty, nullable, values, validity) in planes {
+            bytes += values.size_in_used() + validity.size_in_used();
+            let column = ResidentColumn {
+                field: Field::new(&name, ty).with_nullable(nullable),
+                has_null: nullable,
+                validity_kind: crate::abi::InputValidity::Dense,
+                values: (self.rows != 0).then_some(values),
+                validity: (self.rows != 0).then_some(validity),
+            };
+            if columns.insert(name, column).is_some() {
+                return Err(ExecutionError::InvalidProjectionName);
+            }
+        }
+        Ok(Self {
+            client: self.client.clone(),
+            rows: self.rows,
+            source: Arc::new(crate::backing::BatchSource::new(bytes, None)),
+            columns,
+        })
+    }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         self.columns
             .values()

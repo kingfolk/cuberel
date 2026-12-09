@@ -83,12 +83,26 @@ async fn global_placement_contract_without_runtime() {
     }
     for sql in [
         "SELECT min(x) FROM t GROUP BY x",
-        "SELECT count(DISTINCT x), min(x) FROM t",
         "SELECT min(x) FILTER (WHERE x > 0) FROM t",
     ] {
         let (_, p) = plan(vec![vec![batch(vec![Some(1), None])]], sql, 1).await;
         assert!(inspect_global_aggregate(aggregate(&p)).is_err());
     }
+    // COUNT(DISTINCT) is a global aggregate over a grouped one; the grouped
+    // aggregate's rows are bounded by its input's (D0), so the outer one is
+    // placeable.
+    let (_, p) = plan(
+        vec![vec![batch(vec![Some(1), None])]],
+        "SELECT count(DISTINCT x), min(x) FROM t",
+        1,
+    )
+    .await;
+    assert_eq!(
+        inspect_global_aggregate(aggregate(&p))
+            .unwrap()
+            .input_upper_bound,
+        2
+    );
 }
 
 #[tokio::test]
@@ -342,8 +356,19 @@ mod runtime {
             assert_eq!(values(&actual), values(&expected));
         }
         // Unsupported SQL aggregation remains complete DataFusion aggregation.
+        // A global aggregate over the grouped aggregate of COUNT(DISTINCT)
+        // runs on the device (D0 bound) with DataFusion's results.
+        {
+            let sql = "SELECT count(DISTINCT x), min(x) FROM t";
+            let (ctx, p) = plan(vec![vec![values_input.clone()]], sql, 1).await;
+            let device = rewrite(p.clone(), &executor);
+            assert_eq!(count(&device), 1);
+            assert_eq!(
+                collect(p, ctx.task_ctx()).await.unwrap(),
+                collect(device, ctx.task_ctx()).await.unwrap()
+            );
+        }
         for sql in [
-            "SELECT count(DISTINCT x), min(x) FROM t",
             "SELECT min(x) FILTER (WHERE x > 0) FROM t",
             // One I32 GROUP BY key is placed (tests/datafusion_group.rs);
             // an Int64 key is not.

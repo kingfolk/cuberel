@@ -687,6 +687,10 @@ pub enum ExecutionError {
     InvalidAggregation {
         reason: &'static str,
     },
+    /// Invalid join keys or a join beyond the device table's limits.
+    InvalidJoin {
+        reason: &'static str,
+    },
     IntegerOverflow {
         row: usize,
     },
@@ -740,6 +744,7 @@ impl fmt::Display for ExecutionError {
             Self::Budget(error) => error.fmt(f),
             Self::InvalidPipeline { reason } => write!(f, "invalid pipeline: {reason}"),
             Self::InvalidAggregation { reason } => write!(f, "invalid aggregation: {reason}"),
+            Self::InvalidJoin { reason } => write!(f, "invalid join: {reason}"),
             Self::EmptyProjection => {
                 f.write_str("selected projection needs at least one named expression")
             }
