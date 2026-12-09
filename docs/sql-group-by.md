@@ -20,8 +20,8 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
 
 - **聚合节点**：一个 `Single` 或 `SinglePartitioned` 的 AggregateExec；或者一个完整的 `Final` / `FinalPartitioned ← [CoalescePartitions | Repartition]* ← Partial` 区域，两层的聚合表达式和输入 schema 必须一致。一个算子替换整个区域，直接读原始行，不会把 Partial 的中间状态当作原始行。
 - **分组键**：1 到 16 个（C2），每个是 Int32 的 checked I32 表达式，或者一个字符串**列**（Utf8 / LargeUtf8 / Utf8View，按快照字典的码分组，输出时解码，见 [字符串](sql-strings.md)）。多个键用设备上的[宽键表](gpu-group-by.md#多列键c2)。不支持 grouping sets、ROLLUP 和 CUBE。Int64 键、字符串表达式键和 DataFusion 默认的环绕 I32 运算（例如 `k + 1`）留在 CPU 上。
-- **聚合**：与[全局聚合](sql-global-aggregates.md)相同：COUNT(*)、COUNT(expr)、SUM(Int32) → Int64、MIN / MAX(Int32)。不支持 DISTINCT、FILTER、ORDER BY 和 limit。字段的类型、可空性和名字与 DataFusion 一致。
-- **过滤**：聚合下面紧挨着的过滤和纯列映射。只引用一个字符串列的谓词在字典上求值，变成码区间（见 [字符串](sql-strings.md#谓词)）。E3 起，过滤条件和键、参数一起在哈希 kernel 里逐行求值，按原来的顺序：前面的过滤都通过的行，才计算后面过滤的错误。`AdapterOptions::with_group_fusion(false)` 时按原来的方式，在设备上依次做选择，再用单独的 kernel 求键和参数。
+- **聚合**：COUNT(*)、COUNT(expr)、SUM(Int32) → Int64、MIN / MAX(Int32)；Int64 和 decimal 的精确宽 SUM（[B1 / B2 / C1](tpch-b1-b2-c1.md)）；decimal AVG（见 [Q1](tpch-q1.md#decimal-avg)）。全局聚合也接受同样的 SUM 和 AVG。不支持 DISTINCT、FILTER、ORDER BY 和 limit。字段的类型、可空性和名字与 DataFusion 一致。
+- **过滤和投影**：聚合下面紧挨着的过滤和投影。计算列的投影（例如 DataFusion 为公共子表达式生成的 `__common_expr_1`）被代入键、参数和谓词，见 [Q1](tpch-q1.md#计算列投影)；代入后放不上设备时，退回到在第一个计算列投影处停下。只引用一个字符串列的谓词在字典上求值，变成码区间（见 [字符串](sql-strings.md#谓词)）。E3 起，过滤条件和键、参数一起在哈希 kernel 里逐行求值，按原来的顺序：前面的过滤都通过的行，才计算后面过滤的错误。`AdapterOptions::with_group_fusion(false)` 时按原来的方式，在设备上依次做选择，再用单独的 kernel 求键和参数。
 - **行数上界**：与全局聚合相同，必须从不可变的 MemTable 快照证明。这个上界决定表的大小。如果查询里有 SUM，上界还必须不超过 2^32 − 1。
 - **放置门槛**：`min_device_rows` 同样适用。
 

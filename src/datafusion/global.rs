@@ -4,9 +4,9 @@ use super::{
     capability::{
         check_expression_limits, device_type, translate_dictionary_column, translate_with,
     },
-    dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
+    dictionary::{Dictionary, DictionaryCache, deterministic, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
-    fragment::{reject, remap},
+    fragment::reject,
     range::source_ranges,
 };
 use crate::{
@@ -18,6 +18,7 @@ use ::datafusion::{
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::TaskContext,
     functions_aggregate::{
+        average::Avg,
         count::Count,
         min_max::{Max, Min},
         sum::Sum,
@@ -169,6 +170,18 @@ pub(crate) enum OutputColumn {
         count: usize,
         data_type: ArrowType,
     },
+    /// DataFusion's decimal AVG from the same three states as [`Self::WideSum`]:
+    /// `sum * 10^(scale - sum_scale) / count`, truncated, as
+    /// `Decimal128(precision, scale)`; NULL for no rows, an error past
+    /// `precision` digits.
+    DecimalAvg {
+        high: usize,
+        low: usize,
+        count: usize,
+        sum_scale: i8,
+        precision: u8,
+        scale: i8,
+    },
 }
 
 impl OutputColumn {
@@ -216,19 +229,7 @@ impl OutputColumn {
                 data_type,
             } => {
                 let sums = (0..rows)
-                    .map(|r| match (get(r, *high), get(r, *low), get(r, *count)) {
-                        (
-                            AggregateValue::I64(h),
-                            AggregateValue::I64(l),
-                            AggregateValue::Count(n),
-                        ) => Ok(match (h, l) {
-                            (Some(h), Some(l)) if *n != 0 => Some(
-                                (i128::from(*h) << 32) + i128::from(*l) + (i128::from(*n) << 31),
-                            ),
-                            _ => None,
-                        }),
-                        _ => Err(state()),
-                    })
+                    .map(|r| Ok(wide_total(get(r, *high), get(r, *low), get(r, *count))?.0))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(match data_type {
                     ArrowType::Decimal128(p, s) => Arc::new(
@@ -244,8 +245,160 @@ impl OutputColumn {
                     )),
                 })
             }
+            Self::DecimalAvg {
+                high,
+                low,
+                count,
+                sum_scale,
+                precision,
+                scale,
+            } => {
+                // DataFusion's DecimalAverager: scale the exact sum up, then
+                // truncating division by the count, then a precision check.
+                let overflow = || execution("Arithmetic Overflow in AvgAccumulator");
+                let factor = 10i128.pow(u32::try_from(scale - sum_scale).map_err(|_| overflow())?);
+                let limit = 10i128.pow(u32::from(*precision));
+                let values = (0..rows)
+                    .map(|r| {
+                        let (sum, n) = wide_total(get(r, *high), get(r, *low), get(r, *count))?;
+                        let Some(sum) = sum else {
+                            return Ok(None);
+                        };
+                        let avg = sum.checked_mul(factor).ok_or_else(overflow)? / i128::from(n);
+                        if avg.unsigned_abs() >= limit.unsigned_abs() {
+                            return Err(overflow());
+                        }
+                        Ok(Some(avg))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Arc::new(
+                    Decimal128Array::from(values)
+                        .with_precision_and_scale(*precision, *scale)
+                        .map_err(execution)?,
+                ))
+            }
         }
     }
+}
+
+/// Checks that `AVG(args)` is DataFusion's decimal AVG over a decimal the
+/// device holds as I64, summed exactly in Decimal128: the argument scale and
+/// the result precision and scale.
+fn decimal_avg(
+    args: &[Arc<dyn PhysicalExpr>],
+    field: &arrow_schema::Field,
+    schema: &ArrowSchema,
+    bound: u64,
+) -> Placement<(i8, u8, i8)> {
+    let [arg] = args else {
+        return Err(reject("unsupported_aggregate", "one argument required"));
+    };
+    check_expression_limits(arg)?;
+    // Each I32 half is summed like an I32 SUM.
+    if bound > u64::from(u32::MAX) {
+        return Err(reject(
+            "aggregate_range",
+            "I32 SUM needs total row bound <= 2^32-1",
+        ));
+    }
+    let arg_type = arg
+        .data_type(schema)
+        .map_err(|e| reject("binding", e.to_string()))?;
+    let ArrowType::Decimal128(p, s) = arg_type else {
+        return Err(reject(
+            "unsupported_aggregate",
+            "AVG needs a decimal argument (floating AVG is not exact)",
+        ));
+    };
+    // DataFusion sums in Decimal64 when p + 13 <= 18 and in Decimal256 when
+    // p + 13 > 38; only its Decimal128 sum is reproduced. Each value still
+    // has to be proven to fit I64 when the argument is translated.
+    let expected = ArrowType::Decimal128((p + 4).min(38), (s + 4).min(38));
+    if !(6..=25).contains(&p)
+        || field.data_type() != &expected
+        || !field.is_nullable()
+        || field
+            .metadata()
+            .keys()
+            .any(|k| k.starts_with("ARROW:extension:"))
+    {
+        return Err(reject("semantic_mismatch", "decimal AVG result type"));
+    }
+    Ok((s, (p + 4).min(38), (s + 4).min(38)))
+}
+
+/// The exact total of an I64 argument from SUM(high), SUM(low) and COUNT
+/// (`None` when no row was counted), with the count.
+fn wide_total(
+    high: &AggregateValue,
+    low: &AggregateValue,
+    count: &AggregateValue,
+) -> Result<(Option<i128>, u64)> {
+    match (high, low, count) {
+        (AggregateValue::I64(h), AggregateValue::I64(l), AggregateValue::Count(n)) => Ok((
+            match (h, l) {
+                (Some(h), Some(l)) if *n != 0 => {
+                    Some((i128::from(*h) << 32) + i128::from(*l) + (i128::from(*n) << 31))
+                }
+                _ => None,
+            },
+            *n,
+        )),
+        _ => Err(execution("aggregate state type")),
+    }
+}
+
+/// `expr` over `local` with each column replaced by its expression over
+/// `source` (`map[i]` for column `i`): pure mappings rebind positions,
+/// computed projections are inlined. Type and nullability must not change.
+fn substitute(
+    expr: &Arc<dyn PhysicalExpr>,
+    map: &[Arc<dyn PhysicalExpr>],
+    local: &ArrowSchema,
+    source: &ArrowSchema,
+) -> Placement<Arc<dyn PhysicalExpr>> {
+    use ::datafusion::common::{
+        DataFusionError,
+        tree_node::{Transformed, TreeNode},
+    };
+    check_expression_limits(expr)?;
+    let mapped = expr
+        .clone()
+        .transform_down(|node| {
+            let Some(column) = node.downcast_ref::<Column>() else {
+                return Ok(Transformed::no(node));
+            };
+            let field = local
+                .fields()
+                .get(column.index())
+                .ok_or_else(|| DataFusionError::Plan("column outside local schema".into()))?;
+            if field
+                .metadata()
+                .keys()
+                .any(|k| k.starts_with("ARROW:extension:"))
+            {
+                return Err(DataFusionError::Plan("extension column semantics".into()));
+            }
+            let mapped = map
+                .get(column.index())
+                .cloned()
+                .ok_or_else(|| DataFusionError::Plan("column outside projection map".into()))?;
+            // The replacement is already over `source`: do not descend into it.
+            Ok(Transformed::new(mapped, true, TreeNodeRecursion::Jump))
+        })
+        .map_err(|e| reject("binding", e.to_string()))?
+        .data;
+    check_expression_limits(&mapped)?;
+    let binding = |e: ::datafusion::common::DataFusionError| reject("binding", e.to_string());
+    if expr.data_type(local).map_err(binding)? != mapped.data_type(source).map_err(binding)?
+        || expr.nullable(local).map_err(binding)? != mapped.nullable(source).map_err(binding)?
+    {
+        return Err(reject(
+            "semantic_mismatch",
+            "field remapping changed type/nullability",
+        ));
+    }
+    Ok(mapped)
 }
 
 /// The SQL result type when `SUM(arg)` is an exact wide sum over an I64
@@ -363,6 +516,31 @@ impl GlobalPlan {
         grouped: bool,
         strings: Option<&DictionaryCache>,
     ) -> Placement<Self> {
+        // Computed projections below the aggregate are inlined first. When the
+        // inlined region cannot be placed, the old boundary (the first
+        // computed projection stays on CPU) may still be; the inlined reason
+        // is reported when neither is.
+        let mut inlined = false;
+        match Self::compile_region(root.clone(), grouped, strings, true, &mut inlined) {
+            Ok(plan) => Ok(plan),
+            Err(reason) if inlined => {
+                Self::compile_region(root, grouped, strings, false, &mut inlined)
+                    .map_err(|_| reason)
+            }
+            Err(reason) => Err(reason),
+        }
+    }
+
+    /// One placement attempt. With `inline`, computed projections between the
+    /// aggregate and its source are substituted into keys, arguments and
+    /// predicates (`inlined` records whether any was).
+    fn compile_region(
+        root: Arc<dyn ExecutionPlan>,
+        grouped: bool,
+        strings: Option<&DictionaryCache>,
+        inline: bool,
+        inlined: &mut bool,
+    ) -> Placement<Self> {
         let agg = root
             .downcast_ref::<AggregateExec>()
             .ok_or_else(|| reject("unsupported_aggregate", "not AggregateExec"))?;
@@ -435,7 +613,12 @@ impl GlobalPlan {
                 cursor = f.input().clone();
             } else if let Some(p) = cursor.downcast_ref::<ProjectionExec>() {
                 if !p.expr().iter().all(|e| e.expr.is::<Column>()) {
-                    break;
+                    // Inlining evaluates a projected expression once per
+                    // use, so it must be deterministic.
+                    if !inline || !p.expr().iter().all(|e| deterministic(&e.expr)) {
+                        break;
+                    }
+                    *inlined = true;
                 }
                 maps.push(cursor.clone());
                 cursor = p.input().clone();
@@ -452,21 +635,34 @@ impl GlobalPlan {
         }
         let source = cursor.schema();
         let ranges = source_ranges(&cursor);
-        let mut positions: Vec<_> = (0..source.fields().len()).collect();
+        // Every column of the current node as an expression over `source`.
+        let mut map: Vec<Arc<dyn PhysicalExpr>> = source
+            .fields()
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Arc::new(Column::new(f.name(), i)) as Arc<dyn PhysicalExpr>)
+            .collect();
         let mut predicates = Vec::new();
         for node in maps.iter().rev() {
             let local = node.children()[0].schema();
             if let Some(f) = node.downcast_ref::<FilterExec>() {
-                predicates.push(remap(f.predicate(), &positions, &local, &source)?);
+                predicates.push(substitute(f.predicate(), &map, &local, &source)?);
                 if let Some(p) = f.projection() {
-                    positions = p.iter().map(|&i| positions[i]).collect();
+                    map = p
+                        .iter()
+                        .map(|&i| {
+                            map.get(i)
+                                .cloned()
+                                .ok_or_else(|| reject("binding", "invalid filter projection index"))
+                        })
+                        .collect::<Placement<_>>()?;
                 }
             } else if let Some(p) = node.downcast_ref::<ProjectionExec>() {
-                positions = p
+                map = p
                     .expr()
                     .iter()
-                    .map(|e| positions[e.expr.downcast_ref::<Column>().expect("pure map").index()])
-                    .collect();
+                    .map(|e| substitute(&e.expr, &map, &local, &source))
+                    .collect::<Placement<_>>()?;
             }
         }
         if predicates.len() > 16 {
@@ -525,7 +721,7 @@ impl GlobalPlan {
                 {
                     return Err(reject("unsupported_type", "GROUP BY key extension type"));
                 }
-                let expr = remap(expr, &positions, &argument_schema, &source)?;
+                let expr = substitute(expr, &map, &argument_schema, &source)?;
                 let ty = expr
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
@@ -573,6 +769,42 @@ impl GlobalPlan {
         let mut outputs = Vec::new();
         for (i, a) in original.aggr_expr().iter().enumerate() {
             let udf = a.fun().inner();
+            if udf.is::<Avg>() {
+                let (sum_scale, precision, scale) = decimal_avg(
+                    &a.expressions(),
+                    root.schema().field(i + offset),
+                    &argument_schema,
+                    bound,
+                )?;
+                let arg = substitute(&a.expressions()[0], &map, &argument_schema, &source)?;
+                let program = translate(&arg, format!("a{i}"), None)?;
+                roots.push(arg);
+                let halves = split(&program)?;
+                let base = kinds.len();
+                for (suffix, aggregate) in [
+                    ("h", Aggregate::Sum(halves.0.clone())),
+                    ("l", Aggregate::Sum(halves.1)),
+                    ("n", Aggregate::Count(halves.0)),
+                ] {
+                    let name = format!("a{i}{suffix}");
+                    kinds.push(if suffix == "n" {
+                        Kind::Count
+                    } else {
+                        Kind::Sum
+                    });
+                    specs.push((name.clone(), aggregate.clone()));
+                    pipeline = pipeline.aggregate(name, aggregate);
+                }
+                outputs.push(OutputColumn::DecimalAvg {
+                    high: base,
+                    low: base + 1,
+                    count: base + 2,
+                    sum_scale,
+                    precision,
+                    scale,
+                });
+                continue;
+            }
             let kind = if udf.is::<Count>() {
                 Kind::Count
             } else if udf.is::<Min>() {
@@ -613,7 +845,7 @@ impl GlobalPlan {
             if matches!(kind, Kind::Sum)
                 && let Some(wide) = wide_sum(&args[0], &field, &argument_schema)?
             {
-                let arg = remap(&args[0], &positions, &argument_schema, &source)?;
+                let arg = substitute(&args[0], &map, &argument_schema, &source)?;
                 let program = translate(&arg, format!("a{i}"), None)?;
                 roots.push(arg);
                 let halves = split(&program)?;
@@ -684,7 +916,7 @@ impl GlobalPlan {
                     } else {
                         &args[0]
                     };
-                    remap(arg, &positions, &argument_schema, &source)?
+                    substitute(arg, &map, &argument_schema, &source)?
                 };
                 let arg_type = arg
                     .data_type(&source)
