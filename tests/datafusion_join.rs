@@ -141,7 +141,35 @@ fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
 }
 
 fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> SessionContext {
-    let config = SessionConfig::new().with_target_partitions(partitions);
+    context_config(
+        SessionConfig::new().with_target_partitions(partitions),
+        executor,
+        fusion,
+        true,
+    )
+}
+
+/// `partitions` partitions, with every hash join planned in Partitioned
+/// mode (both sides hash-repartitioned on the keys).
+fn partitioned_context(
+    partitions: usize,
+    executor: Option<Executor>,
+    place_partitioned: bool,
+) -> SessionContext {
+    let mut config = SessionConfig::new().with_target_partitions(partitions);
+    let optimizer = &mut config.options_mut().optimizer;
+    optimizer.hash_join_single_partition_threshold = 0;
+    optimizer.hash_join_single_partition_threshold_rows = 0;
+    context_config(config, executor, true, place_partitioned)
+}
+
+fn context_config(
+    config: SessionConfig,
+    executor: Option<Executor>,
+    fusion: bool,
+    place_partitioned: bool,
+) -> SessionContext {
+    let partitions = config.target_partitions();
     let ctx = match executor {
         Some(executor) => SessionContext::new_with_state(
             register(
@@ -149,7 +177,8 @@ fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> 
                 AdapterOptions::with_executor(executor)
                     .with_join_placement(Placement::Device)
                     .with_group_aggregate_placement(Placement::Device)
-                    .with_group_fusion(fusion),
+                    .with_group_fusion(fusion)
+                    .with_partitioned_joins(place_partitioned),
             )
             .build(),
         ),
@@ -489,6 +518,77 @@ async fn outer_filters(executor: Executor) {
     }
 }
 
+/// G7: `HashJoinExec(Partitioned)`: probe partition `i` joins build
+/// partition `i`; every join type, with and without filters, and joins below
+/// device aggregates.
+async fn partitioned(executor: Executor) {
+    let cpu = partitioned_context(4, None, true);
+    let device = partitioned_context(4, Some(executor.clone()), true);
+    // The placement policy keeps Partitioned joins on CPU.
+    let policy = partitioned_context(4, Some(executor), false);
+    let sql = "SELECT f_val, d_name, f_s FROM fact JOIN dim ON f_key = d_key";
+    let (plan, actual) = run(&policy, sql).await;
+    assert!(find::<HashJoinExec>(&plan) > 0);
+    assert_eq!(find::<CubeHashJoinExec>(&plan), 0);
+    assert_eq!(actual, run(&cpu, sql).await.1);
+    let mut seen = std::collections::BTreeSet::new();
+    let queries = QUERIES.iter().map(|&(sql, _)| sql).chain([
+        "SELECT f_val, f_s FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        "SELECT f_val, f_key FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        "SELECT d_name, d_key FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+        "SELECT d_name, d_date FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+        "SELECT f_val, d_name, d_date FROM fact LEFT JOIN dim ON f_key = d_key",
+        "SELECT d_name, f_val FROM fact RIGHT JOIN dim ON f_key = d_key AND f_val < 30",
+        "SELECT d_name, f_val, f_s FROM dim FULL JOIN fact ON f_key = d_key AND f_val < 30",
+        "SELECT f_val, d_name FROM fact JOIN dim ON f_date = d_date AND f_dec < d_dec WHERE f_val < 50",
+        "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val < d_k2 * 5)",
+        "SELECT f_k2, count(*), count(d_k2), sum(f_val) FROM fact LEFT JOIN dim ON f_key = d_key GROUP BY f_k2",
+        "SELECT f_k2, count(*), sum(f_val) FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_date = f_date AND d_k2 = 1) GROUP BY f_k2",
+        // Device GROUP BY (one output partition) below a Partitioned join,
+        // on either side (TPC-H Q15, Q17 at SF 1, 4 partitions).
+        "SELECT d_name, g.c, g.s FROM dim JOIN (SELECT f_key, count(*) AS c, sum(f_val) AS s FROM fact GROUP BY f_key) g ON g.f_key = d_key",
+        "SELECT g.k, g.c, f_val FROM (SELECT d_date AS k, count(*) AS c FROM dim GROUP BY d_date) g JOIN fact ON f_date = g.k WHERE f_val < 30",
+    ]);
+    for sql in queries {
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) = run(&device, sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+        assert!(
+            shown.contains("builds=partitioned"),
+            "{sql} plans no Partitioned join\n{shown}"
+        );
+        for line in shown.lines().filter(|l| l.contains("builds=partitioned")) {
+            seen.insert(
+                line.split("join_type=")
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        if sql.contains(") g ") {
+            assert!(find::<CubeGroupAggregateExec>(&plan) > 0, "{sql}\n{shown}");
+        }
+        assert!(!expected.is_empty(), "{sql}");
+        assert_eq!(actual, expected, "{sql}\n{shown}");
+    }
+    for ty in [
+        "Inner",
+        "Left",
+        "Right",
+        "Full",
+        "LeftSemi",
+        "LeftAnti",
+        "RightSemi",
+        "RightAnti",
+    ] {
+        assert!(seen.contains(ty), "{ty} not covered: {seen:?}");
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -517,5 +617,6 @@ backends!(
     bounds,
     fused,
     semi_anti,
-    outer_filters
+    outer_filters,
+    partitioned
 );

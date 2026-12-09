@@ -45,7 +45,7 @@
 | G4 | **表达式**（CASE、EXTRACT(YEAR) 已完成，见 [G4](tpch-g4-expressions.md)；substr 和聚合后的 CAST/浮点留在 CPU） | 约 10 个 | EXTRACT(YEAR)：Q7、Q8、Q9；CASE：Q8、Q12、Q14；CAST：Q11、Q17；浮点运算：Q20；substr：Q22 | 即原计划的 B3 和 B1 中没做的 EXTRACT。聚合之后的除法（Q8、Q14、Q17）只作用于几行，留在 CPU |
 | G5 | **聚合结果的值域** | 8 个 | Q2、Q6、Q11、Q15、Q18、Q19 | D0 没有把值域传过 SUM 的输出，HAVING / 子查询比较 SUM 结果时证明不了 I64 能装下。行数都很少，留在 CPU 无代价，优先级最低 |
 | G6 | **聚合形状** | 2 个 | Q16、Q22 | 没有聚合函数的去重分组；全局 decimal AVG 的输出可空性与 DataFusion 不一致 |
-| G7 | **多分区（D5）** | 4 分区下少 4 个 join | Q4、Q10、Q12 | `target_partitions = 4` 时这些 join 被选成 Partitioned 模式，整段退回 CPU |
+| G7 | **多分区（D5）**（已完成，见 [G7](tpch-g7-partitioned-joins.md)：Partitioned join 可上设备，吞吐预设默认留在 CPU；修复 SF 1 / 4 分区下 Q15、Q17 的计划错误） | 4 分区下少 4 个 join | Q4、Q10、Q12 | `target_partitions = 4` 时这些 join 被选成 Partitioned 模式，整段退回 CPU |
 | G8 | **性能（E）** | — | 几乎全部 | SF 1 上只有 Q1（174 / 242 ms）、Q18（647 / 796 ms）领先。Q6 是 L2 却慢约 9 倍，要先查；join 仍是 `gather=host_take`，并且上下游都在 CPU，每个 join 都要搬一次 Arrow |
 
 ## 4. 本 PR 的修复（SF 1 下的 join 输出）

@@ -61,6 +61,9 @@ pub(crate) struct Engine {
     /// Keep a GROUP BY on CPU when its proven groups bound exceeds this;
     /// 0 places every size.
     pub(crate) max_device_groups: u64,
+    /// Place `HashJoinExec(Partitioned)` joins (G7); `CollectLeft` joins are
+    /// placed either way.
+    pub(crate) partitioned_joins: bool,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
@@ -95,6 +98,7 @@ impl Engine {
             group_fusion: true,
             min_device_rows: 0,
             max_device_groups: 0,
+            partitioned_joins: true,
             gate: resources.gate(),
             resources,
             input_cache: None,
@@ -632,15 +636,16 @@ fn rewrite_at(
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
         let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
-        let exec = Arc::new(exec);
-        return if Arc::ptr_eq(&input, &original_input) {
-            Ok(exec)
+        let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
+        let exec = if Arc::ptr_eq(&input, &original_input) {
+            exec
         } else {
             exec.replace_children(
                 vec![input],
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )
+            )?
         };
+        return keep_hash_partitioning(&plan, exec);
     }
     if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
@@ -707,6 +712,27 @@ fn rewrite_at(
         })?
         .data)
 }
+/// `replacement` with `original`'s hash partitioning. A device GROUP BY
+/// emits one partition; a parent of the `FinalPartitioned` aggregate it
+/// replaces (a Partitioned join, say) may require the original hash
+/// partitioning, so the groups are hash-repartitioned again (G7).
+fn keep_hash_partitioning(
+    original: &Arc<dyn ExecutionPlan>,
+    replacement: Arc<dyn ExecutionPlan>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    use ::datafusion::physical_plan::{
+        ExecutionPlanProperties, Partitioning, repartition::RepartitionExec,
+    };
+    let wanted = original.output_partitioning();
+    if !matches!(wanted, Partitioning::Hash(..)) || replacement.output_partitioning() == wanted {
+        return Ok(replacement);
+    }
+    Ok(Arc::new(RepartitionExec::try_new(
+        replacement,
+        wanted.clone(),
+    )?))
+}
+
 pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(exec) = plan.downcast_ref::<CubeExec>() {
         return exec.region.rebuild(restore_cpu(exec.input.clone())?);

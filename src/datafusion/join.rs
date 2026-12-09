@@ -1,7 +1,9 @@
-//! Device equi-join (TPC-H stages D1, D3, D4): replaces DataFusion's
-//! `HashJoinExec(CollectLeft)` of every join type but mark joins, with or
-//! without a join filter (not NULL-aware). The build side is collected once and shared by every probe
-//! partition; its keys are hashed into the device join table (`crate::join`).
+//! Device equi-join (TPC-H stages D1, D3, D4, G7): replaces DataFusion's
+//! `HashJoinExec` of every join type but mark joins, with or without a join
+//! filter (not NULL-aware). In `CollectLeft` mode the build side is collected
+//! once and shared by every probe partition; in `Partitioned` mode probe
+//! partition `i` joins build partition `i` alone, as DataFusion does. Build
+//! keys are hashed into the device join table (`crate::join`).
 //! Each probe request uploads its key columns, then
 //!
 //! - inner (and, below, outer and filtered joins): reads back the matched (probe row, build row) pairs; the output
@@ -74,8 +76,8 @@ pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinEx
     let join = plan
         .downcast_ref::<HashJoinExec>()
         .ok_or_else(|| reject("unsupported_operator", plan.name()))?;
-    if *join.partition_mode() != PartitionMode::CollectLeft {
-        return Err(reject("unsupported_join", "only CollectLeft hash joins"));
+    if *join.partition_mode() == PartitionMode::Auto {
+        return Err(reject("unsupported_join", "hash join mode Auto"));
     }
     if matches!(join.join_type(), JoinType::LeftMark | JoinType::RightMark) {
         return Err(reject(
@@ -97,10 +99,20 @@ pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinEx
     if join.fetch().is_some() {
         return Err(reject("unsupported_join", "join with fetch"));
     }
-    if join.left().output_partitioning().partition_count() != 1 {
+    let (builds, probes) = (
+        join.left().output_partitioning().partition_count(),
+        join.right().output_partitioning().partition_count(),
+    );
+    if *join.partition_mode() == PartitionMode::CollectLeft && builds != 1 {
         return Err(reject(
             "partition_contract",
-            "build side must have one partition",
+            "CollectLeft build side must have one partition",
+        ));
+    }
+    if *join.partition_mode() == PartitionMode::Partitioned && builds != probes {
+        return Err(reject(
+            "partition_contract",
+            "Partitioned join sides have different partition counts",
         ));
     }
     let (left, right) = (join.left().schema(), join.right().schema());
@@ -210,7 +222,8 @@ pub struct CubeHashJoinExec {
     engine: Arc<Engine>,
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
-    build: Mutex<Weak<OnceCell<Arc<Build>>>>,
+    /// One build per build partition: a single one in `CollectLeft` mode.
+    builds: Mutex<Vec<Weak<OnceCell<Arc<Build>>>>>,
 }
 
 impl fmt::Debug for Build {
@@ -229,6 +242,12 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
+        if Self::partitioned(join) && !engine.partitioned_joins {
+            return Err(reject(
+                "placement_policy",
+                "Partitioned hash join kept on CPU",
+            ));
+        }
         if engine.min_device_rows > 0
             && let Ok(rows) = super::global::row_bound(join.right(), 0)
             && rows < engine.min_device_rows
@@ -244,35 +263,54 @@ impl CubeHashJoinExec {
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
-            build: Mutex::new(Weak::new()),
+            builds: Mutex::new(Vec::new()),
         })
     }
 
-    /// The shared build of the current execution, created by the first
-    /// stream that asks after the previous one ended.
-    fn shared_build(&self) -> SharedBuild {
-        let mut weak = self.build.lock().unwrap();
-        if let Some(shared) = weak.upgrade() {
+    /// Whether probe partition `i` joins build partition `i` alone.
+    fn partitioned(join: &HashJoinExec) -> bool {
+        *join.partition_mode() == PartitionMode::Partitioned
+    }
+
+    /// The build partition probe partition `partition` joins.
+    fn build_partition(join: &HashJoinExec, partition: usize) -> usize {
+        if Self::partitioned(join) {
+            partition
+        } else {
+            0
+        }
+    }
+
+    /// The shared build of build partition `partition` in the current
+    /// execution, created by the first stream that asks after the previous
+    /// one ended.
+    fn shared_build(&self, partition: usize) -> SharedBuild {
+        let mut builds = self.builds.lock().unwrap();
+        if builds.len() <= partition {
+            builds.resize_with(partition + 1, Weak::new);
+        }
+        if let Some(shared) = builds[partition].upgrade() {
             return shared;
         }
         let shared = Arc::new(OnceCell::new());
-        *weak = Arc::downgrade(&shared);
+        builds[partition] = Arc::downgrade(&shared);
         shared
     }
 
-    /// The build of the current execution (shared with this join's own
-    /// probe streams), built on first use.
+    /// The build of build partition 0 in the current execution (shared with
+    /// this join's own probe streams), built on first use. D2 lookups fuse
+    /// only joins with one probe partition.
     pub(crate) fn build_future(
         &self,
         context: Arc<TaskContext>,
         cancel: Arc<AtomicBool>,
     ) -> impl std::future::Future<Output = Result<Arc<Build>>> + Send + 'static {
-        let shared = self.shared_build();
+        let shared = self.shared_build(0);
         let source = self.source.clone();
         let engine = self.engine.clone();
         async move {
             shared
-                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel))
+                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0))
                 .await
                 .cloned()
         }
@@ -284,10 +322,11 @@ impl CubeHashJoinExec {
         engine: Arc<Engine>,
         context: Arc<TaskContext>,
         cancel: Arc<AtomicBool>,
+        partition: usize,
     ) -> Result<Arc<Build>> {
         let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
         let left = join.left().clone();
-        let batches: Vec<RecordBatch> = left.execute(0, context)?.try_collect().await?;
+        let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
         let batch = compact_views(concat_batches(&left.schema(), &batches).map_err(execution)?)?;
         drop(batches);
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
@@ -309,7 +348,12 @@ impl CubeHashJoinExec {
         }
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
-        let probe_streams = join.right().output_partitioning().partition_count();
+        // A partitioned build is probed by its own partition's stream only.
+        let probe_streams = if Self::partitioned(join) {
+            1
+        } else {
+            join.right().output_partitioning().partition_count()
+        };
         let (table, visited) = engine
             .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
                 let (keys, valid) = evaluate_keys(&exprs, batch)?;
@@ -465,9 +509,14 @@ impl DisplayAs for CubeHashJoinExec {
             .collect();
         write!(
             f,
-            "CubeHashJoinExec: join_type={}, on=[{}], table=device_row_id_hash, {}, fragment_id={}, device={}",
+            "CubeHashJoinExec: join_type={}, on=[{}], table=device_row_id_hash{}, {}, fragment_id={}, device={}",
             join.join_type(),
             on.join(", "),
+            if Self::partitioned(join) {
+                ", builds=partitioned"
+            } else {
+                ""
+            },
             match join.join_type() {
                 _ if join.filter().is_some() => "filter=host_pairs",
                 JoinType::LeftSemi | JoinType::LeftAnti => "output=device_visited_build_rows",
@@ -483,6 +532,8 @@ impl DisplayAs for CubeHashJoinExec {
 struct ProbeState {
     input: SendableRecordBatchStream,
     shared: SharedBuild,
+    /// The build partition this stream joins.
+    build_partition: usize,
     source: Arc<dyn ExecutionPlan>,
     engine: Arc<Engine>,
     context: Arc<TaskContext>,
@@ -520,6 +571,7 @@ impl ProbeState {
                     self.engine.clone(),
                     self.context.clone(),
                     self.cancellation.0.clone(),
+                    self.build_partition,
                 )
             })
             .await?
@@ -871,9 +923,11 @@ impl ExecutionPlan for CubeHashJoinExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
+        let build_partition = Self::build_partition(join, partition);
         let state = ProbeState {
             input,
-            shared: self.shared_build(),
+            shared: self.shared_build(build_partition),
+            build_partition,
             source: self.source.clone(),
             engine: self.engine.clone(),
             batch_size: context.session_config().batch_size().max(1),
