@@ -197,9 +197,10 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
     {
         return row_bound(plan.children()[0], depth + 1);
     }
-    // Device aggregates bound their rows like the aggregate they replace.
+    // A device GROUP BY outputs one row per group; a global aggregate bounds
+    // its rows like the aggregate it replaces.
     if let Some(group) = plan.downcast_ref::<super::CubeGroupAggregateExec>() {
-        return row_bound(&group.source_plan(), depth + 1);
+        return Ok(group.plan.groups_upper_bound);
     }
     if let Some(global) = plan.downcast_ref::<CubeAggregateExec>() {
         return row_bound(&global.source_plan(), depth + 1);
@@ -619,8 +620,12 @@ pub(crate) struct GlobalPlan {
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
-    /// How each key column is output, parallel to `keys`.
+    /// How each key column is output, one per SQL key.
     pub(crate) key_outputs: Vec<KeyOutput>,
+    /// Proven upper bound on the groups (grouped plans): the input row bound,
+    /// or the product of the keys' domains (each proven value range or
+    /// dictionary, plus NULL) when smaller.
+    pub(crate) groups_upper_bound: u64,
     /// Input columns read as dictionary codes, by source column.
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
@@ -634,6 +639,17 @@ pub(crate) struct GlobalPlan {
     cache: PipelineCache,
 }
 impl GlobalPlan {
+    /// Hash slots the device table may claim: the groups bound for a one-word
+    /// key, else the input row bound. A multi-word key's probe may split a
+    /// group under relaxed reads (materialization merges it back), so only
+    /// one claim per row bounds its slots.
+    pub(crate) fn claim_bound(&self) -> u64 {
+        if self.keys.len() == 1 {
+            self.groups_upper_bound
+        } else {
+            self.inspection.input_upper_bound
+        }
+    }
     /// `grouped` accepts 1 to 16 GROUP BY keys instead of none; their SQL
     /// output fields come first. With `strings`, string columns of a memory
     /// snapshot are read as dictionary codes (predicates over one string
@@ -840,6 +856,13 @@ impl GlobalPlan {
         let mut key_outputs = Vec::new();
         // MIN/MAX and key offsets, bound as parameters after translation.
         let mut offsets = Vec::new();
+        // Product of the key domains: distinct values plus NULL each.
+        let mut domains: u128 = 1;
+        let domain = |range: Option<Interval>| -> u128 {
+            range.map_or(u128::MAX, |r| {
+                u128::try_from(r.hi - r.lo).map_or(u128::MAX, |span| span.saturating_add(2))
+            })
+        };
         if grouped {
             for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
                 let field = root.schema().field(k).clone();
@@ -857,7 +880,9 @@ impl GlobalPlan {
                 let (program, output) = if field.data_type() == &ArrowType::Int32
                     && ty == ArrowType::Int32
                 {
-                    (translate(&expr, format!("k{k}"), None)?.0, KeyOutput::Int32)
+                    let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    domains = domains.saturating_mul(domain(range));
+                    (program, KeyOutput::Int32)
                 } else if is_string(field.data_type()) && &ty == field.data_type() {
                     let index = expr
                         .downcast_ref::<Column>()
@@ -874,6 +899,7 @@ impl GlobalPlan {
                                 "string GROUP BY key without a snapshot dictionary",
                             )
                         })?;
+                    domains = domains.saturating_mul(dictionary.len() as u128 + 1);
                     (
                         translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?.0,
                         KeyOutput::Dictionary(dictionary),
@@ -885,6 +911,7 @@ impl GlobalPlan {
                     )
                 {
                     let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    domains = domains.saturating_mul(domain(range));
                     if program.output_type() == crate::DataType::I32 {
                         (program, KeyOutput::Date32)
                     } else if let Some(lo) = range.filter(|r| r.hi - r.lo < 1 << 32).map(|r| r.lo) {
@@ -1261,6 +1288,7 @@ impl GlobalPlan {
             input,
             schema: root.schema(),
             properties: root.properties().clone(),
+            groups_upper_bound: u64::try_from(domains).unwrap_or(u64::MAX).min(bound),
             inspection: GlobalAggregateInspection {
                 input_upper_bound: bound,
                 aggregates: kinds.len(),

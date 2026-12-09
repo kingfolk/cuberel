@@ -58,6 +58,9 @@ pub(crate) struct Engine {
     /// Fragments whose proven input row bound is below this stay on CPU.
     /// Zero (default) places every eligible fragment.
     pub(crate) min_device_rows: u64,
+    /// Keep a GROUP BY on CPU when its proven groups bound exceeds this;
+    /// 0 places every size.
+    pub(crate) max_device_groups: u64,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
@@ -67,6 +70,11 @@ pub(crate) struct Engine {
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
 }
 impl Engine {
+    /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
+    /// keeps a GROUP BY with this proven groups bound on CPU.
+    pub(crate) fn too_many_groups(&self, groups: u64) -> bool {
+        self.max_device_groups != 0 && groups > self.max_device_groups
+    }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
     pub(crate) fn new(executor: Executor) -> Self {
         Self::with_resources(executor, SharedResources::default())
@@ -86,6 +94,7 @@ impl Engine {
             joins: super::Placement::Cpu,
             group_fusion: true,
             min_device_rows: 0,
+            max_device_groups: 0,
             gate: resources.gate(),
             resources,
             input_cache: None,
@@ -617,6 +626,7 @@ fn rewrite_at(
         && let Ok(mut exec) =
             super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
+        && !engine.too_many_groups(exec.plan.groups_upper_bound)
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();

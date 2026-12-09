@@ -125,5 +125,5 @@ Conclusions:
 
 ## Follow-ups
 
-- **Placement for high-cardinality groups**: when the proven group bound (the smaller of the input row bound and the product of the key domains) is far above the table cap, or above an empirical threshold, keep the aggregate on CPU. This changes the meaning of `Placement::Device`: the existing `spills` / `grows` tests deliberately put high cardinality on the device, so it needs its own decision.
+- **Placement for high-cardinality groups** (done: see [groups bound and high-cardinality placement](tpch-group-cardinality.md)): when the proven group bound (the smaller of the input row bound and the product of the key domains) is far above the table cap, or above an empirical threshold, keep the aggregate on CPU. This changes the meaning of `Placement::Device`: the existing `spills` / `grows` tests deliberately put high cardinality on the device, so it needs its own decision.
 - **Dictionaries of high-cardinality string columns**: for columns like c_comment that are nearly unique, building a dictionary is not worth it. Options are a cardinality threshold, or hashing strings straight into key words.

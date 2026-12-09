@@ -69,6 +69,10 @@ fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
 #[derive(Clone, Debug)]
 pub struct GroupAggregateInspection {
     pub input_upper_bound: u64,
+    /// Proven upper bound on the groups: the input row bound, or the product
+    /// of the keys' domains (proven value ranges and dictionaries, plus NULL)
+    /// when smaller. A one-word key's table is sized for it.
+    pub groups_upper_bound: u64,
     pub aggregates: usize,
     pub filters: usize,
     /// Distinct groups the device table may grow to before spilling to the
@@ -76,8 +80,8 @@ pub struct GroupAggregateInspection {
     pub max_groups: u32,
     /// Groups the table starts with.
     pub initial_groups: u32,
-    /// Device bytes reserved for the table for the whole stream: the table at
-    /// its cap, plus the at most half-capacity table it last grows from.
+    /// Device bytes of the table at its peak: the table at its cap, plus the
+    /// at most half-capacity table it last grows from. Reserved as it grows.
     pub table_bytes: u64,
 }
 
@@ -101,11 +105,10 @@ fn capacity(
     (device_limit, output_rows): (u64, u64),
 ) -> Placement<(u32, u32, u64)> {
     let mut groups = plan
-        .inspection
-        .input_upper_bound
+        .claim_bound()
         .clamp(1, u64::from(MAX_GROUPS))
         .min(output_rows) as u32;
-    while groups >= MIN_GROUPS.min(plan.inspection.input_upper_bound.max(1) as u32) {
+    while groups >= MIN_GROUPS.min(plan.claim_bound().max(1) as u32) {
         let initial = groups.min(INITIAL_GROUPS);
         let bytes = peak_bytes(plan, groups, initial)?;
         if bytes <= device_limit {
@@ -397,6 +400,7 @@ impl CubeGroupAggregateExec {
     pub fn inspection(&self) -> GroupAggregateInspection {
         GroupAggregateInspection {
             input_upper_bound: self.plan.inspection.input_upper_bound,
+            groups_upper_bound: self.plan.groups_upper_bound,
             aggregates: self.plan.kinds.len(),
             filters: self.plan.inspection.filters,
             max_groups: self.max_groups,
@@ -438,7 +442,7 @@ impl CubeGroupAggregateExec {
         })
     }
 
-    /// Accumulate one request (at most `max_groups - 2` rows) in pieces that
+    /// Accumulate one request (sliced so its groups fit the cap) in pieces that
     /// each fit the table's remaining room. Before a piece the table grows on
     /// the device when needed, or spills to the host when the room left under
     /// the cap is below [`MIN_PIECE`]. After each piece the local
@@ -484,29 +488,42 @@ impl CubeGroupAggregateExec {
             total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes,
         )?;
         let mut cap = u64::from(max_groups);
+        // Slots claimed after a piece of `len` rows when at most `held` are:
+        // at most one more per row, and never more than the claim bound.
+        let bound = plan.claim_bound();
+        let after = |held: u64, len: u64| held.saturating_add(len).min(bound);
+        // The longest piece whose groups fit `cap`: all of it when the bound
+        // fits, else the room left.
+        let fit = |cap: u64, held: u64, remaining: u64| {
+            if bound <= cap {
+                remaining
+            } else {
+                remaining.min(cap - held)
+            }
+        };
         let mut start = 0;
         while start < total {
             let remaining = (total - start) as u64;
             let table = state.table.as_mut().expect("table");
             let input_overflow = table.stats().input_rows + remaining > MAX_GROUP_INPUT_ROWS;
-            // Groups after a piece <= groups now + its rows. Groups now are
-            // at most the claimed slots plus the fixed ones (cached at each
-            // completion) and at most the rows since the last reset.
+            // Groups now are at most the claimed slots plus the fixed ones
+            // (cached at each completion) and at most the rows since the last
+            // reset.
             let mut held = table
                 .groups_upper_bound()
                 .map_err(execution)?
                 .min(table.stats().input_rows);
-            if cap.saturating_sub(held) < remaining.min(MIN_PIECE) || input_overflow {
+            if after(held, remaining.min(MIN_PIECE)) > cap || input_overflow {
                 state.spill(&plan.kinds)?;
                 observation.add("group_spills", 1);
                 held = 0;
             }
-            let mut len = remaining.min(cap - held);
+            let mut len = fit(cap, held, remaining);
             let current = state.table.as_ref().expect("table").stats().max_groups;
-            if held + len > u64::from(current) {
+            if after(held, len) > u64::from(current) {
                 // The smallest power-of-two limit that fits: a dense table
                 // probes and caches better than one sized for the cap.
-                let target = (held + len).next_power_of_two().min(cap) as u32;
+                let target = after(held, len).next_power_of_two().min(cap) as u32;
                 let peak = table_bytes(plan, target)
                     .and_then(|t| Ok(t + table_bytes(plan, current)?))
                     .map_err(execution)?;
@@ -519,12 +536,12 @@ impl CubeGroupAggregateExec {
                     // table's size and spill to the host when it fills.
                     observation.add("group_grows_denied", 1);
                     cap = u64::from(current);
-                    if cap.saturating_sub(held) < remaining.min(MIN_PIECE) {
+                    if after(held, remaining.min(MIN_PIECE)) > cap {
                         state.spill(&plan.kinds)?;
                         observation.add("group_spills", 1);
                         held = 0;
                     }
-                    len = remaining.min(cap - held);
+                    len = fit(cap, held, remaining);
                 }
             }
             let table = state.table.as_mut().expect("table");
@@ -735,7 +752,7 @@ impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys={}, string_keys={}, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
+            "CubeGroupAggregateExec: keys={}, string_keys={}, aggregates={}, filters={}, input_upper_bound={}, groups_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
             self.plan.keys.len(),
             self.plan
                 .key_outputs
@@ -745,6 +762,7 @@ impl DisplayAs for CubeGroupAggregateExec {
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
+            self.plan.groups_upper_bound,
             self.max_groups,
             self.initial_groups,
             self.table_bytes,
@@ -925,10 +943,15 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 }));
                 // Slices keep every request within the table's cap, and leave
                 // the initial table room for `REQUEST_SLACK` groups already
-                // held, so low and mid cardinalities never grow it.
-                let slice = (exec.max_groups as usize)
-                    .saturating_sub(2)
-                    .clamp(1, REQUEST_ROWS - REQUEST_SLACK);
+                // held, so low and mid cardinalities never grow it. A cap that
+                // holds every proven group needs no slicing.
+                let slice = if exec.plan.claim_bound() <= u64::from(exec.max_groups) {
+                    REQUEST_ROWS - REQUEST_SLACK
+                } else {
+                    (exec.max_groups as usize)
+                        .saturating_sub(2)
+                        .clamp(1, REQUEST_ROWS - REQUEST_SLACK)
+                };
                 let misses = exec.plan.dictionary_misses();
                 let mut seen = 0_u64;
                 let mut pending: Vec<RecordBatch> = Vec::new();

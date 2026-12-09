@@ -95,7 +95,10 @@ impl AdapterOptions {
     ///   ([`Self::with_row_fragment_placement`]);
     /// - on the native Metal runtime, fragments with fewer than
     ///   [`THROUGHPUT_MIN_DEVICE_ROWS`] input rows kept on CPU
-    ///   ([`Self::with_min_device_rows`]); other runtimes place every size.
+    ///   ([`Self::with_min_device_rows`]); other runtimes place every size;
+    /// - GROUP BY regions whose proven groups bound exceeds
+    ///   [`THROUGHPUT_MAX_DEVICE_GROUPS`] kept on CPU
+    ///   ([`Self::with_max_device_groups`]).
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -124,6 +127,7 @@ impl AdapterOptions {
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
             .with_row_fragment_placement(Placement::Cpu)
             .with_min_device_rows(min_rows)
+            .with_max_device_groups(THROUGHPUT_MAX_DEVICE_GROUPS)
     }
 
     /// Share one admission gate and logical byte limits with other adapters.
@@ -285,6 +289,20 @@ impl AdapterOptions {
         }
         self
     }
+    /// Keep a device GROUP BY on CPU when its proven groups bound exceeds
+    /// `groups`. Zero (default) places every size. The bound is the input
+    /// row bound, or the product of the keys' domains (proven value ranges
+    /// and snapshot dictionaries, plus NULL) when smaller; it is shown as
+    /// `groups_upper_bound`. Many groups make the device hash table slower
+    /// than DataFusion's (random access, host spills past the table cap; see
+    /// `docs/tpch-group-cardinality.md`). The placement report marks kept
+    /// aggregates `placement_policy`. Rebuild queries to apply it.
+    pub fn with_max_device_groups(mut self, groups: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).max_device_groups = groups;
+        }
+        self
+    }
     /// Reuse uploaded global-aggregate inputs across queries through `cache`
     /// (default: none). Only windowed aggregate completion
     /// ([`AggregateCompletionMode::Windowed`], set by [`Self::throughput`])
@@ -318,6 +336,14 @@ pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
 /// from 4K to 64K rows, about 1.0x (20% NULLs) and 1.35x (no NULLs) at 256K,
 /// and 0.68x / 1.06x at 512K.
 pub const THROUGHPUT_MIN_DEVICE_ROWS: u64 = 512 * 1024;
+
+/// Proven groups bound above which [`AdapterOptions::throughput`] keeps a
+/// GROUP BY on CPU. Measured on Apple M1 with `bench_group_by` (6M rows, one
+/// partition): the device SQL GROUP BY took 0.45x DataFusion's time at 16K
+/// groups, 0.37x at 256K, 0.52x at 512K, 0.87x at 1M and 1.15x at 2M; past
+/// the table cap it also spills to the host. The bound is an upper bound, so
+/// a query placed on CPU by it may have fewer groups.
+pub const THROUGHPUT_MAX_DEVICE_GROUPS: u64 = 1 << 20;
 
 /// Add the adapter after the builder's standard physical optimizer rules, then
 /// validate the resulting properties. Does not replace the default rule set.
@@ -401,13 +427,19 @@ mod preset_tests {
             0
         };
         assert_eq!(engine.min_device_rows, min_rows);
+        assert_eq!(
+            engine.max_device_groups,
+            super::THROUGHPUT_MAX_DEVICE_GROUPS
+        );
         // Later builder calls still override one setting.
         let options = options
             .with_row_fragment_placement(Placement::Device)
-            .with_min_device_rows(7);
+            .with_min_device_rows(7)
+            .with_max_device_groups(0);
         let engine = options.engine.unwrap();
         assert_eq!(engine.row_fragments, Placement::Device);
         assert_eq!(engine.min_device_rows, 7);
+        assert_eq!(engine.max_device_groups, 0);
     }
     #[cfg(feature = "cpu")]
     #[test]

@@ -8,7 +8,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor, ResourceBudget,
-    datafusion::{AdapterOptions, CubeGroupAggregateExec, Placement, register},
+    datafusion::{AdapterOptions, CubeGroupAggregateExec, Placement, placement_report, register},
 };
 use datafusion::{
     arrow::util::pretty::pretty_format_batches,
@@ -97,15 +97,23 @@ fn dim() -> (Arc<Schema>, Vec<RecordBatch>) {
     (schema, vec![batch])
 }
 
+fn options(executor: &Executor) -> AdapterOptions {
+    AdapterOptions::with_executor(executor.clone())
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(Placement::Device)
+}
+
 fn context(executor: Option<&Executor>) -> SessionContext {
+    context_with(executor.map(options))
+}
+
+fn context_with(options: Option<AdapterOptions>) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(1);
-    let ctx = match executor {
-        Some(executor) => SessionContext::new_with_state(
+    let ctx = match options {
+        Some(options) => SessionContext::new_with_state(
             register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
-                AdapterOptions::with_executor(executor.clone())
-                    .with_group_aggregate_placement(Placement::Device)
-                    .with_join_placement(Placement::Device),
+                options,
             )
             .build(),
         ),
@@ -216,6 +224,65 @@ async fn spilled_keys(executor: Executor) {
     }
 }
 
+async fn cardinality(executor: Executor) {
+    // Groups bounds from the key domains (values plus NULL), not the 3000
+    // input rows: d has 29 days, s 9 strings, n 41 values (narrow Int64).
+    // A one-word key's table is sized for its bound; a multi-word key's for
+    // the rows (its probe may split a group, which materialization merges).
+    for (keys, bound, max_groups) in [
+        ("d", 30, 30),
+        ("s", 10, 10),
+        ("n", 42, 42),
+        ("d, s", 300, 3000),
+        ("n, s", 420, 3000),
+        // A wide key has no useful domain: the input rows bound it.
+        ("v, d", 3000, 3000),
+    ] {
+        let sql = format!(
+            "SELECT {keys}, count(*) AS c, sum(q) AS t FROM w GROUP BY {keys} ORDER BY {keys}"
+        );
+        let plan = check(&executor, &sql, 1).await;
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(
+            text.contains(&format!(
+                "groups_upper_bound={bound}, max_groups={max_groups},"
+            )),
+            "{sql}\n{text}"
+        );
+    }
+    // The policy keeps GROUP BYs whose bound exceeds the limit on CPU, with
+    // the same results; the report says why.
+    let limited = options(&executor).with_max_device_groups(300);
+    for (keys, device) in [("d, s", true), ("n, s", false), ("v", false)] {
+        let sql = format!("SELECT {keys}, count(*) AS c FROM w GROUP BY {keys} ORDER BY {keys}");
+        let (cpu_plan, expected) = run(&context(None), &sql).await;
+        let (plan, actual) = run(&context_with(Some(limited.clone())), &sql).await;
+        assert_eq!(actual, expected, "{sql}");
+        assert_eq!(
+            count::<CubeGroupAggregateExec>(&plan),
+            usize::from(device),
+            "{sql}"
+        );
+        let report = placement_report(cpu_plan, &limited).unwrap();
+        assert_eq!(report.max_device_groups, Some(300));
+        let decision = report
+            .decisions
+            .iter()
+            .find(|d| d.node == "AggregateExec")
+            .unwrap();
+        if device {
+            assert_eq!(decision.placement, Placement::Device, "{sql}");
+        } else {
+            assert_eq!(decision.placement, Placement::Cpu, "{sql}");
+            assert_eq!(decision.reason.code, "placement_policy", "{sql}");
+            assert!(
+                decision.reason.detail.contains("max device groups"),
+                "{sql}"
+            );
+        }
+    }
+}
+
 async fn joined_strings(executor: Executor) {
     for sql in [
         // The string key comes from the build side of a device join.
@@ -271,4 +338,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(typed_keys, spilled_keys, joined_strings);
+backends!(typed_keys, spilled_keys, cardinality, joined_strings);
