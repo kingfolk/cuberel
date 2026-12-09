@@ -50,7 +50,7 @@ const MAX_DEPTH: usize = 128;
 
 /// Which input of a join an output column comes from, and its index there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
+pub(crate) enum Origin {
     Left(usize),
     Right(usize),
     /// A mark column (LeftMark / RightMark): not an input column.
@@ -58,7 +58,7 @@ enum Origin {
 }
 
 /// The origin of each output column of `join`, after its projection.
-fn join_origins(join: &HashJoinExec) -> Vec<Origin> {
+pub(crate) fn join_origins(join: &HashJoinExec) -> Vec<Origin> {
     let left = join.left().schema().fields().len();
     let right = join.right().schema().fields().len();
     let lefts = (0..left).map(Origin::Left);
@@ -89,7 +89,7 @@ fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
 
 /// Join key columns of one side, when they are plain columns and NULL keys
 /// match nothing (otherwise NULL keys, which [`unique`] ignores, could match).
-fn key_columns(join: &HashJoinExec, left: bool) -> Option<Vec<usize>> {
+pub(crate) fn key_columns(join: &HashJoinExec, left: bool) -> Option<Vec<usize>> {
     if join.null_equality() != NullEquality::NullEqualsNothing {
         return None;
     }

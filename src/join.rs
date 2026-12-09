@@ -98,6 +98,36 @@ pub struct JoinMatches {
     pub build: Vec<u32>,
 }
 
+/// One build-side payload column for [`DeviceJoinTable::payload`]: its
+/// values (`width` U32 words per row, little-endian) and dense validity.
+pub(crate) struct PayloadColumn {
+    pub(crate) values: cubecl::bytes::Bytes,
+    pub(crate) width: u32,
+    pub(crate) valid: Vec<u32>,
+}
+
+/// Build-side payload columns resident on the device.
+pub(crate) struct BuildPayload {
+    columns: Vec<(Handle, Handle)>,
+    widths: Vec<u32>,
+}
+
+/// Device planes of one lookup, aligned with the probe rows: the match flag
+/// (1 or 0) and each payload column's gathered values and validity.
+pub(crate) struct Lookup {
+    pub(crate) flag: Handle,
+    /// The same flags in a second plane, for use as the flag's validity.
+    pub(crate) flag_valid: Handle,
+    pub(crate) columns: Vec<(Handle, Handle)>,
+}
+
+/// One device word per build row: whether some probe row matched it
+/// (left semi and anti joins).
+pub struct VisitedRows {
+    plane: Handle,
+    rows: u32,
+}
+
 /// Build-side keys resident on the device, hashed into a row-id table.
 pub struct DeviceJoinTable {
     executor: Executor,
@@ -318,6 +348,193 @@ impl DeviceJoinTable {
         let first = words(&planes[0]);
         let count = planes.get(1).map(|p| words(p));
         Ok((first, count))
+    }
+
+    /// Upload build-side payload columns (one row per build row) once, for
+    /// [`Self::lookup`].
+    pub(crate) fn payload(
+        &self,
+        columns: Vec<PayloadColumn>,
+    ) -> Result<BuildPayload, ExecutionError> {
+        let e = &self.executor;
+        let bytes: u64 = columns
+            .iter()
+            .map(|c| c.values.len() as u64 + c.valid.len() as u64 * 4)
+            .sum();
+        e.enforce(ResourceEstimate {
+            partial_bytes: bytes,
+            device_bytes: bytes,
+            retained_bytes: bytes,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let mut planes = Vec::with_capacity(columns.len());
+        let mut widths = Vec::with_capacity(columns.len());
+        for c in columns {
+            if c.valid.len() != self.rows as usize
+                || c.values.len() != self.rows as usize * c.width as usize * 4
+            {
+                return Err(invalid("payload column length differs from the build rows"));
+            }
+            let values = e.upload_owned_bytes(input_bytes::copy(padded(&c.values)));
+            let valid = e.upload_owned_bytes(input_bytes::words(nonempty(&c.valid)));
+            planes.push((values, valid));
+            widths.push(c.width);
+        }
+        Ok(BuildPayload {
+            columns: planes,
+            widths,
+        })
+    }
+
+    /// Probe a unique table and gather `payload` for every probe row, all on
+    /// the device: nothing is read back. Unmatched rows get flag 0, zero
+    /// payload words and validity 0.
+    pub(crate) fn lookup(
+        &self,
+        probe: &JoinKeys<'_>,
+        payload: &BuildPayload,
+    ) -> Result<Lookup, ExecutionError> {
+        if !self.unique() && !payload.widths.is_empty() {
+            return Err(invalid("device lookup needs unique build keys"));
+        }
+        let rows = self.check(probe)?;
+        let e = &self.executor;
+        let words: u64 = payload
+            .widths
+            .iter()
+            .map(|&w| u64::from(w) + 1)
+            .sum::<u64>()
+            + 3;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 4 * words,
+            device_bytes: rows as u64 * 4 * words,
+            output_rows: rows as u64,
+            stages: 2,
+            ..ResourceEstimate::default()
+        })?;
+        let alloc = |words: usize| e.allocate(words.max(1) * 4);
+        let first = alloc(rows);
+        let flag = alloc(rows);
+        let flag_valid = alloc(rows);
+        let columns: Vec<(Handle, Handle)> = payload
+            .widths
+            .iter()
+            .map(|&w| (alloc(rows * w as usize), alloc(rows)))
+            .collect();
+        if rows == 0 {
+            return Ok(Lookup {
+                flag,
+                flag_valid,
+                columns,
+            });
+        }
+        let mut buffers = self.probe_inputs(probe);
+        buffers.push((first.clone(), BufferIOAttr::WriteOnly));
+        e.join_kernel(
+            JoinStage::Probe { unique: true },
+            &self.layout,
+            probe.valid.is_some(),
+        )
+        .launch(&buffers, rows as u32, self.capacity);
+        let mut buffers = vec![(first, BufferIOAttr::ReadOnly)];
+        for (values, valid) in &payload.columns {
+            buffers.push((values.clone(), BufferIOAttr::ReadOnly));
+            buffers.push((valid.clone(), BufferIOAttr::ReadOnly));
+        }
+        buffers.push((flag.clone(), BufferIOAttr::WriteOnly));
+        buffers.push((flag_valid.clone(), BufferIOAttr::WriteOnly));
+        for (values, valid) in &columns {
+            buffers.push((values.clone(), BufferIOAttr::WriteOnly));
+            buffers.push((valid.clone(), BufferIOAttr::WriteOnly));
+        }
+        let layout = JoinKeyLayout {
+            widths: payload.widths.clone(),
+        };
+        e.join_kernel(JoinStage::Gather, &layout, false).launch(
+            &buffers,
+            rows as u32,
+            self.capacity,
+        );
+        e.counters.launches.fetch_add(2, Ordering::Relaxed);
+        Ok(Lookup {
+            flag,
+            flag_valid,
+            columns,
+        })
+    }
+
+    /// A zeroed device plane with one word per build row, for
+    /// [`Self::mark`]. Synchronous.
+    pub fn visited(&self) -> Result<VisitedRows, ExecutionError> {
+        let e = &self.executor;
+        let bytes = u64::from(self.rows.max(1)) * 4;
+        e.enforce(ResourceEstimate {
+            partial_bytes: bytes,
+            device_bytes: bytes,
+            retained_bytes: bytes,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let words = self.rows.max(1);
+        let plane = e.allocate(words as usize * 4);
+        crate::group_kernel::GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            e.settings(),
+            e.define_count.clone(),
+        )
+        .launch(&[(plane.clone(), words)]);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        synchronize(&self.client, std::slice::from_ref(&plane))?;
+        Ok(VisitedRows {
+            plane,
+            rows: self.rows,
+        })
+    }
+
+    /// Mark every build row that some row of `probe` matches. Synchronous:
+    /// the marks are complete when this returns, so another thread may read
+    /// `visited` afterwards.
+    pub fn mark(&self, probe: &JoinKeys<'_>, visited: &VisitedRows) -> Result<(), ExecutionError> {
+        let rows = self.check(probe)?;
+        if visited.rows != self.rows {
+            return Err(invalid("visited rows belong to another join table"));
+        }
+        if rows == 0 || self.rows == 0 {
+            return Ok(());
+        }
+        let e = &self.executor;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 4,
+            device_bytes: rows as u64 * 12,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let mut buffers = self.probe_inputs(probe);
+        buffers.push((visited.plane.clone(), BufferIOAttr::ReadWrite));
+        e.join_kernel(JoinStage::Mark, &self.layout, probe.valid.is_some())
+            .launch(&buffers, rows as u32, self.capacity);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        synchronize(&self.client, std::slice::from_ref(&visited.plane))
+    }
+
+    /// Which build rows [`Self::mark`] has marked so far.
+    pub fn read_visited(&self, visited: &VisitedRows) -> Result<Vec<bool>, ExecutionError> {
+        if visited.rows == 0 {
+            return Ok(Vec::new());
+        }
+        let bytes = self.executor.counters.read(
+            &self.client,
+            visited.plane.clone(),
+            visited.rows as usize * 4,
+        )?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_ne_bytes(*w) != 0)
+            .collect())
     }
 
     /// Every matching (probe row, build row) pair, ordered by probe row.

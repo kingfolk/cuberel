@@ -1,4 +1,5 @@
-//! SQL inner equi-joins on the device (D1) against DataFusion's own join.
+//! SQL inner (D1), semi and anti (D3), outer and filtered (D4) equi-joins on
+//! the device against DataFusion's own join.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
     Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray,
@@ -136,6 +137,10 @@ fn fact(rows: usize, per_batch: usize, dim_rows: usize, seed: u64) -> Vec<Record
 }
 
 fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
+    context_with(partitions, executor, true)
+}
+
+fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(partitions);
     let ctx = match executor {
         Some(executor) => SessionContext::new_with_state(
@@ -143,7 +148,8 @@ fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 AdapterOptions::with_executor(executor)
                     .with_join_placement(Placement::Device)
-                    .with_group_aggregate_placement(Placement::Device),
+                    .with_group_aggregate_placement(Placement::Device)
+                    .with_group_fusion(fusion),
             )
             .build(),
         ),
@@ -257,14 +263,13 @@ async fn semantics(executor: Executor) {
     }
 }
 
-/// Unsupported joins stay on CPU: outer joins, join filters, and keys of
-/// other types.
+/// Unsupported joins stay on CPU: keys of other types, and NULL-aware anti
+/// joins (`NOT IN`).
 async fn placement(executor: Executor) {
     let device = context(1, Some(executor));
     for sql in [
-        "SELECT f_val, d_name FROM fact LEFT JOIN dim ON f_key = d_key",
-        "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2",
         "SELECT f_val FROM fact JOIN dim ON f_s = d_name",
+        "SELECT d_name FROM dim WHERE d_key NOT IN (SELECT f_key FROM fact WHERE f_val > 500)",
     ] {
         let cpu = context(1, None);
         let (_, expected) = run(&cpu, sql).await;
@@ -328,6 +333,10 @@ async fn bounds(executor: Executor) {
         let exec = first::<CubeGroupAggregateExec>(&plan)
             .unwrap_or_else(|| panic!("grouped aggregate not placed: {sql}\n{shown}"));
         assert_eq!(exec.inspection().input_upper_bound, bound, "{sql}\n{shown}");
+        // Unique build keys of an inner device join fuse the lookup into the
+        // aggregate (D2), and so does the semi join of the last query (D3).
+        let fused = shown.contains("join_lookup=fused");
+        assert_eq!(fused, bound == FACT, "{sql}\n{shown}");
     }
     let sql = "SELECT count(*), sum(f_val), max(f_k2) FROM fact JOIN dim ON f_key = d_key";
     let (_, expected) = run(&cpu, sql).await;
@@ -339,6 +348,145 @@ async fn bounds(executor: Executor) {
         shown.contains(&format!("input_upper_bound={FACT},")),
         "{shown}"
     );
+}
+
+/// D2: probe -> lookup -> aggregate with the pairs kept on the device. The
+/// aggregate reads build columns (keys, arguments, filters) gathered on the
+/// device; unmatched and NULL-key probe rows never reach the table.
+async fn fused(executor: Executor) {
+    let cpu = context(1, None);
+    // The hash kernel evaluates the match flag and filters (default), or
+    // they run as a selection chain over the same gathered planes.
+    for fusion in [true, false] {
+        let device = context_with(1, Some(executor.clone()), fusion);
+        for sql in [
+            // Group key from the build side.
+            "SELECT d_k2, count(*), sum(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
+            // Build-side arguments (Int32, Date32 days) and a NULL-able build key.
+            "SELECT f_k2, count(d_date), min(d_k2), max(d_k2), sum(d_k2) FROM fact JOIN dim ON f_key = d_key GROUP BY f_k2",
+            // Expressions over both sides' columns in the arguments.
+            "SELECT f_k2, sum(f_val + d_k2), count(f_val - d_k2), max(f_val * d_k2) FROM fact JOIN dim ON f_key = d_key GROUP BY f_k2",
+            // A build-side group key with a probe-side argument over 4 batches.
+            "SELECT d_k2, count(f_date), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
+            // Two-column join key.
+            "SELECT d_k2, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2 GROUP BY d_k2",
+        ] {
+            let sql = format!("{sql} ORDER BY 1");
+            let (_, expected) = run(&cpu, &sql).await;
+            let (plan, actual) = run(&device, &sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(shown.contains("join_lookup=fused"), "{sql}\n{shown}");
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+}
+
+/// D3: EXISTS / NOT EXISTS / IN as device semi and anti joins, with the
+/// build on either side, duplicate and NULL keys, and several probe
+/// partitions (left joins: the last probe stream emits the build rows).
+async fn semi_anti(executor: Executor) {
+    let mut seen = std::collections::BTreeSet::new();
+    for partitions in [1, 4] {
+        let cpu = context(partitions, None);
+        let device = context(partitions, Some(executor.clone()));
+        for sql in [
+            // Probe the small dimension with the fact table.
+            "SELECT f_val, f_s FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+            "SELECT f_val, f_key FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+            // Duplicate build keys; two-column keys.
+            "SELECT f_val FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_date = f_date) AND f_val < 100",
+            "SELECT f_val FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 = f_k2)",
+            // Build rows that some fact row matches (or none does).
+            "SELECT d_name, d_key FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+            "SELECT d_name, d_date FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+            "SELECT d_name FROM dim WHERE d_date IN (SELECT f_date FROM fact WHERE f_val > 990)",
+            "SELECT d_dec FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_dec = d_dec AND f_val > 900)",
+            // Semi and anti joins below device aggregates.
+            "SELECT f_k2, count(*), sum(f_val) FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_date = f_date AND d_k2 = 1) GROUP BY f_k2",
+            "SELECT f_k2, count(f_val), min(f_val) FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key) GROUP BY f_k2",
+            "SELECT count(*), sum(f_val) FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+            assert!(find::<CubeHashJoinExec>(&plan) > 0, "{sql}\n{shown}");
+            for ty in ["LeftSemi", "LeftAnti", "RightSemi", "RightAnti"] {
+                if shown.contains(&format!("join_type={ty}")) {
+                    seen.insert(ty);
+                }
+            }
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+    assert_eq!(seen.len(), 4, "{seen:?}");
+}
+
+/// D4: outer joins and join filters (inner, semi, anti, outer), with the
+/// pairs filtered on the host; unmatched rows of an outer join come back
+/// NULL-extended, the build side's from the last probe stream.
+async fn outer_filters(executor: Executor) {
+    let mut seen = std::collections::BTreeSet::new();
+    for partitions in [1, 4] {
+        let cpu = context(partitions, None);
+        let device = context(partitions, Some(executor.clone()));
+        for sql in [
+            // Outer joins, either side as the build.
+            "SELECT f_val, d_name, d_date FROM fact LEFT JOIN dim ON f_key = d_key",
+            "SELECT d_name, f_val FROM dim LEFT JOIN fact ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, f_val FROM fact RIGHT JOIN dim ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, f_val, f_s FROM dim FULL JOIN fact ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, d_key, f_key FROM dim FULL JOIN (SELECT * FROM fact WHERE f_val < 30) ON f_key = d_key",
+            "SELECT d_name, count(f_val) FROM dim LEFT JOIN fact ON f_date = d_date AND f_val < 10 GROUP BY d_name",
+            // Join filters: inner, over both sides and several types.
+            "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2 * 300",
+            "SELECT f_val, d_name FROM fact JOIN dim ON f_date = d_date AND f_dec < d_dec WHERE f_val < 50",
+            // Semi and anti joins with filters, build on either side.
+            "SELECT f_val FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 <> f_k2)",
+            "SELECT f_val FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 <> f_k2)",
+            "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > d_k2 * 400)",
+            "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val < d_k2 * 5)",
+            // A self join with duplicate keys and an inequality filter (Q21).
+            "SELECT a.f_val FROM fact a WHERE a.f_val < 30 AND EXISTS (SELECT 1 FROM fact b WHERE b.f_date = a.f_date AND b.f_k2 <> a.f_k2 AND b.f_val < 30) AND NOT EXISTS (SELECT 1 FROM fact c WHERE c.f_date = a.f_date AND c.f_k2 <> a.f_k2 AND c.f_val > 995)",
+            // Outer join and filtered join below device aggregates.
+            "SELECT f_k2, count(*), count(d_k2), sum(f_val) FROM fact LEFT JOIN dim ON f_key = d_key GROUP BY f_k2",
+            "SELECT count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2 * 300",
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+            assert!(find::<CubeHashJoinExec>(&plan) > 0, "{sql}\n{shown}");
+            for line in shown.lines().filter(|l| l.contains("CubeHashJoinExec")) {
+                let ty = line
+                    .split("join_type=")
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap();
+                let filtered = line.contains("filter=host_pairs");
+                seen.insert(format!("{ty}{}", if filtered { "+filter" } else { "" }));
+            }
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+    for ty in [
+        "Left",
+        "Right",
+        "Full",
+        "Full+filter",
+        "Inner+filter",
+        "LeftSemi+filter",
+        "LeftAnti+filter",
+        "RightSemi+filter",
+        "RightAnti+filter",
+    ] {
+        assert!(seen.contains(ty), "{ty} not covered: {seen:?}");
+    }
 }
 
 macro_rules! backends {
@@ -363,4 +511,11 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, placement, bounds);
+backends!(
+    semantics,
+    placement,
+    bounds,
+    fused,
+    semi_anti,
+    outer_filters
+);
