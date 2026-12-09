@@ -10,7 +10,7 @@ use cuberel::{
 };
 use datafusion::{
     arrow::{
-        array::{Decimal128Array, RecordBatch},
+        array::{Decimal128Array, Int64Array, RecordBatch},
         datatypes::{DataType, Field, Schema},
         util::pretty::pretty_format_batches,
     },
@@ -195,12 +195,61 @@ async fn related(scale: Scale, executor: Executor) {
     assert!(plan.contains("CubeAggregateExec"), "{plan}");
 }
 
+/// Q1's aggregates over an integer key (its string keys are B4/C2), and
+/// global AVG / MIN / MAX of decimal, Date32 and Int64 arguments.
+async fn aggregates(scale: Scale, executor: Executor) {
+    let grouped = AdapterOptions::with_executor(executor.clone())
+        .with_group_aggregate_placement(Placement::Device);
+    // DataFusion projects the common `l_extendedprice * (1 - l_discount)`
+    // below the aggregate; the region absorbs that computed projection.
+    let q1 = "select l_linenumber, sum(l_quantity) as sum_qty, \
+        sum(l_extendedprice) as sum_base_price, \
+        sum(l_extendedprice * (1 - l_discount)) as sum_disc_price, \
+        sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)) as sum_charge, \
+        avg(l_quantity) as avg_qty, avg(l_extendedprice) as avg_price, \
+        avg(l_discount) as avg_disc, count(*) as count_order from lineitem \
+        where l_shipdate <= date '1998-12-01' - interval '90' day \
+        group by l_linenumber order by l_linenumber";
+    let plan = same_result(scale, &executor, grouped.clone(), q1).await;
+    assert!(plan.contains("CubeGroupAggregateExec"), "{plan}");
+    assert!(!plan.contains("FilterExec"), "{plan}");
+    // The same aggregates without a key, and MIN / MAX / AVG of other types.
+    let global = "select sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)), \
+        avg(l_quantity), avg(l_discount), avg(l_linenumber), avg(l_orderkey), \
+        min(l_shipdate), max(l_shipdate), min(l_extendedprice), max(l_discount), \
+        min(l_orderkey), max(l_partkey), min(l_linenumber) from lineitem \
+        where l_shipdate <= date '1998-12-01' - interval '90' day";
+    let plan = same_result(scale, &executor, grouped.clone(), global).await;
+    assert!(plan.contains("CubeAggregateExec"), "{plan}");
+    assert!(!plan.contains("FilterExec"), "{plan}");
+    let plan = same_result(
+        scale,
+        &executor,
+        grouped.clone(),
+        "select l_linenumber, min(l_receiptdate), max(l_extendedprice), avg(l_suppkey) \
+         from lineitem group by l_linenumber",
+    )
+    .await;
+    assert!(plan.contains("CubeGroupAggregateExec"), "{plan}");
+    // No rows: AVG, MIN and MAX are NULL.
+    let plan = same_result(
+        scale,
+        &executor,
+        grouped,
+        "select avg(l_quantity), avg(l_orderkey), min(l_shipdate), max(l_tax) \
+         from lineitem where l_quantity > 1000",
+    )
+    .await;
+    assert!(plan.contains("CubeAggregateExec"), "{plan}");
+}
+
 /// Decimals whose values or products cannot be proven to fit I64 stay on CPU;
 /// a proven argument whose sum exceeds I64 is still summed exactly (128-bit).
 async fn unproven(executor: Executor) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("big", DataType::Decimal128(38, 0), false),
         Field::new("small", DataType::Decimal128(10, 2), false),
+        Field::new("wide", DataType::Int64, false),
     ]));
     let big = Decimal128Array::from(vec![i128::from(i64::MAX) + 5, 1])
         .with_precision_and_scale(38, 0)
@@ -208,12 +257,23 @@ async fn unproven(executor: Executor) {
     let small = Decimal128Array::from(vec![i128::from(i64::MAX) / 2, 3])
         .with_precision_and_scale(10, 2)
         .unwrap();
-    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(big), Arc::new(small)]).unwrap();
+    let wide = Int64Array::from(vec![i64::MAX / 2, -5]);
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![Arc::new(big), Arc::new(small), Arc::new(wide)],
+    )
+    .unwrap();
     for (sql, device) in [
         ("select sum(big) from t", false),
         ("select sum(small * small) from t", false),
         ("select sum(small * 100) from t", false),
         ("select sum(small + small), sum(small) from t", true),
+        // Float AVG needs partial sums below 2^53; MIN/MAX a span below 2^32.
+        ("select avg(wide) from t", false),
+        ("select min(wide) from t", false),
+        ("select max(small) from t", false),
+        // Both sides fail: the average exceeds Decimal(14, 6).
+        ("select avg(small) from t", true),
     ] {
         let mut results = Vec::new();
         for options in [None, Some(AdapterOptions::with_executor(executor.clone()))] {
@@ -269,6 +329,10 @@ mod cpu {
         super::related(SCALE, executor()).await;
     }
     #[tokio::test(flavor = "multi_thread")]
+    async fn aggregates() {
+        super::aggregates(SCALE, executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
     async fn unproven() {
         super::unproven(executor()).await;
     }
@@ -287,6 +351,10 @@ mod metal {
     #[tokio::test(flavor = "multi_thread")]
     async fn related() {
         super::related(SCALE, executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aggregates() {
+        super::aggregates(SCALE, executor()).await;
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn unproven() {

@@ -43,6 +43,10 @@ pub struct TranslatedExpression {
     pub parameters: Parameters,
     pub input_columns: Vec<usize>,
     pub(crate) bindings: Vec<(String, ScalarValue)>,
+    /// Proven payload interval of the result, if known.
+    pub(crate) range: Option<Interval>,
+    /// Whether evaluation can raise a row error (checked arithmetic).
+    pub(crate) effect: bool,
 }
 
 impl TranslatedExpression {
@@ -127,6 +131,8 @@ pub(crate) fn translate_named(
         parameters,
         input_columns: translator.columns.keys().copied().collect(),
         bindings: translator.bindings,
+        range: value.range,
+        effect: value.effect,
     })
 }
 
