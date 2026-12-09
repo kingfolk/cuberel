@@ -14,13 +14,10 @@ use std::sync::Arc;
 
 use ::datafusion::{
     arrow::compute::{max, min},
-    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
-    physical_plan::{
-        ExecutionPlan, coalesce_partitions::CoalescePartitionsExec, repartition::RepartitionExec,
-    },
+    physical_plan::ExecutionPlan,
 };
 use arrow_array::{
-    Array, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch,
+    Array, Date32Array, Decimal128Array, Int32Array, Int64Array,
     cast::AsArray,
     types::{Date32Type, Decimal128Type, Int32Type, Int64Type},
 };
@@ -79,47 +76,16 @@ impl Interval {
 /// Per-column intervals of a plan's output schema; `None` is unknown.
 pub(crate) type Ranges = Vec<Option<Interval>>;
 
-/// Intervals for `plan`'s output columns. Known only for an immutable memory
-/// snapshot, possibly behind schema-preserving exchanges; unknown elsewhere.
+/// Intervals for `plan`'s output columns, traced to immutable memory
+/// snapshots through exchanges, filters, column projections and joins (see
+/// `lineage`); unknown elsewhere.
 pub(crate) fn source_ranges(plan: &Arc<dyn ExecutionPlan>) -> Ranges {
-    let width = plan.schema().fields().len();
-    let mut cursor = plan.clone();
-    for _ in 0..8 {
-        if cursor.is::<RepartitionExec>() || cursor.is::<CoalescePartitionsExec>() {
-            cursor = cursor.children()[0].clone();
-            continue;
-        }
-        break;
-    }
-    let Some(memory) = cursor
-        .downcast_ref::<DataSourceExec>()
-        .and_then(|s| s.data_source().downcast_ref::<MemorySourceConfig>())
-    else {
-        return vec![None; width];
-    };
-    let original = memory.original_schema().fields().len();
-    let columns: Vec<usize> = match memory.projection() {
-        Some(p) => p.clone(),
-        None => (0..original).collect(),
-    };
-    if columns.len() != width || cursor.schema().fields().len() != width {
-        return vec![None; width];
-    }
-    let batches: Vec<&RecordBatch> = memory.partitions().iter().flatten().collect();
-    columns
-        .iter()
-        .map(|&c| {
-            if c >= original {
-                return None;
-            }
-            column_range(batches.iter().map(|b| b.column(c).as_ref()))
-        })
-        .collect()
+    super::lineage::column_ranges(plan, 0)
 }
 
 /// The hull of every batch's non-null values. A column without non-null
 /// values only ever produces canonical zero payloads.
-fn column_range<'a>(arrays: impl Iterator<Item = &'a dyn Array>) -> Option<Interval> {
+pub(crate) fn column_range<'a>(arrays: impl Iterator<Item = &'a dyn Array>) -> Option<Interval> {
     let mut out = Interval::point(0);
     let mut seen = false;
     for array in arrays {

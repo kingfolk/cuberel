@@ -111,7 +111,7 @@ TPC-H 用到而现在没有的，按出现频率排列：
 | **B4 字典字符串** | 快照字典编码与缓存；等值 / IN；host 求值的 LIKE / SUBSTRING 查找表；读回解码 | A1 | Utf8 与 Utf8View；NULL；字面量不在字典中 |
 | **C1 decimal 聚合（SUM 已完成）** | 128 位 SUM、AVG、I64 / decimal MIN / MAX，全局与分组 | B2 | **Q6 达到 L2** |
 | **C2 多列键与 I64 键（GB5）** | 定宽多字键；字符串码作键；SQL 接入 | B4、C1 | **Q1 达到 L2**；Q15 的 lineitem 聚合 L1 |
-| **D0 join 之上的行数上界** | 聚合的输入经过 HashJoinExec 时证明不了上界（A2 中 12 个查询）：按构建端键唯一传递探测端上界，或改用运行时上界（需单独决定，见 [基线 §3](benchmarks/tpch-baseline.md#3-发现)） | B1 | join 留在 CPU 时，其上的聚合可以上设备（L1） |
+| **D0 join 之上的行数上界（已完成）** | 值域、唯一性、行数上界穿过 join：内存快照扫描证明键唯一，内连接按构建端键唯一传递探测端上界，semi / anti 取保留边，分组聚合取输入上界；见 [D0](tpch-d0-bounds.md) | B1 | SF 0.1 下 `unknown_aggregate_bound` 15 → 0；Q11、Q17、Q19 的全局聚合上设备 |
 | **D1 查表 join（已完成）** | 独立的 `CubeHashJoinExec`（CollectLeft，内连接，无 join filter，单 / 多列 Int32 / Date32 / Int64 / Decimal(p≤18) 键），行号哈希表；重复键也正确（两遍：计数、写出），表在构建时报告键是否唯一；输出列在主机上用 Arrow `take` 取，任意列类型；见 [D1 合约](tpch-d1-join.md) | B1 | 正确性；SF 0.1 单分区下 50 个 CollectLeft 内连接中 48 个上设备（另 2 个带 join filter：Q7、Q19），22 个查询结果不变（L1） |
 | **D2 融合管线** | `CubePipelineExec`：过滤 → 查表* → 聚合，一个 kernel；构建端先行 | C2、D1 | Q3、Q5、Q7、Q8、Q9、Q10、Q11、Q12、Q14、Q17、Q19 **L2** |
 | **D3 semi / anti** | 键集合与带行链的存在性检查；作为管线一步 | D2 | Q4、Q16、Q18、Q20、Q22、Q2 **L2** |

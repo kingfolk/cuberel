@@ -6,7 +6,10 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, CubeHashJoinExec, Placement, register},
+    datafusion::{
+        AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, CubeHashJoinExec, Placement,
+        register,
+    },
 };
 use datafusion::{
     arrow::util::display::{ArrayFormatter, FormatOptions},
@@ -138,7 +141,9 @@ fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
         Some(executor) => SessionContext::new_with_state(
             register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
-                AdapterOptions::with_executor(executor).with_join_placement(Placement::Device),
+                AdapterOptions::with_executor(executor)
+                    .with_join_placement(Placement::Device)
+                    .with_group_aggregate_placement(Placement::Device),
             )
             .build(),
         ),
@@ -269,6 +274,73 @@ async fn placement(executor: Executor) {
     }
 }
 
+fn first<T: ExecutionPlan + 'static>(plan: &Arc<dyn ExecutionPlan>) -> Option<&T> {
+    if let Some(found) = plan.downcast_ref::<T>() {
+        return Some(found);
+    }
+    plan.children().into_iter().find_map(first::<T>)
+}
+
+/// D0: aggregates above joins get proven row bounds and run on the device.
+/// With unique build keys the bound is the probe side's rows; otherwise the
+/// product of both sides.
+async fn bounds(executor: Executor) {
+    const FACT: u64 = 40_000;
+    const DIM: u64 = 1500;
+    let cpu = context(1, None);
+    let device = context(1, Some(executor));
+    for (sql, bound) in [
+        // d_key is unique in the snapshot (NULL ignored).
+        (
+            "SELECT f_k2, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY f_k2",
+            FACT,
+        ),
+        // (d_key, d_k2) is unique because d_key is.
+        (
+            "SELECT f_k2, count(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2 GROUP BY f_k2",
+            FACT,
+        ),
+        // A filter keeps the build keys unique.
+        (
+            "SELECT d_k2, sum(f_val) FROM fact JOIN dim ON f_key = d_key WHERE d_name LIKE 'n1%' GROUP BY d_k2",
+            FACT,
+        ),
+        // d_date repeats: the bound is the product.
+        (
+            "SELECT f_k2, count(*) FROM fact JOIN dim ON f_date = d_date GROUP BY f_k2",
+            FACT * DIM,
+        ),
+        // Join of a join: both builds unique.
+        (
+            "SELECT f_k2, count(*) FROM fact JOIN dim a ON f_key = a.d_key JOIN (SELECT d_key AS k FROM dim WHERE d_k2 = 1) b ON f_key = b.k GROUP BY f_k2",
+            FACT,
+        ),
+        // The aggregate's group keys are unique: a build side of grouped rows.
+        (
+            "SELECT f_k2, count(*) FROM fact JOIN (SELECT d_k2 AS g, max(d_key) AS m FROM dim GROUP BY d_k2) x ON f_k2 = x.g GROUP BY f_k2",
+            FACT,
+        ),
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) = run(&device, sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(actual, expected, "{sql}");
+        let exec = first::<CubeGroupAggregateExec>(&plan)
+            .unwrap_or_else(|| panic!("grouped aggregate not placed: {sql}\n{shown}"));
+        assert_eq!(exec.inspection().input_upper_bound, bound, "{sql}\n{shown}");
+    }
+    let sql = "SELECT count(*), sum(f_val), max(f_k2) FROM fact JOIN dim ON f_key = d_key";
+    let (_, expected) = run(&cpu, sql).await;
+    let (plan, actual) = run(&device, sql).await;
+    assert_eq!(actual, expected);
+    assert!(first::<CubeAggregateExec>(&plan).is_some());
+    let shown = displayable(plan.as_ref()).indent(true).to_string();
+    assert!(
+        shown.contains(&format!("input_upper_bound={FACT},")),
+        "{shown}"
+    );
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -291,4 +363,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, placement);
+backends!(semantics, placement, bounds);

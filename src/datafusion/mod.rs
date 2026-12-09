@@ -14,6 +14,7 @@ mod global;
 mod group;
 mod input_cache;
 mod join;
+mod lineage;
 mod observation;
 mod range;
 mod resources;
