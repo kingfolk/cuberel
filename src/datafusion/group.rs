@@ -183,6 +183,9 @@ fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
     use ::datafusion::common::JoinType;
     let exec = plan.input.downcast_ref::<super::join::CubeHashJoinExec>()?;
     let join = exec.hash_join();
+    if join.filter().is_some() {
+        return None;
+    }
     if ::datafusion::physical_plan::ExecutionPlanProperties::output_partitioning(join.right())
         .partition_count()
         != 1
