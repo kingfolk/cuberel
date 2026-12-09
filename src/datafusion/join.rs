@@ -27,11 +27,18 @@ use super::{
     resources::StreamLease,
 };
 use crate::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
+use ::datafusion::arrow::array::ByteView;
 use ::datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray, BooleanArray, UInt32Array, new_null_array},
+        array::{
+            Array, ArrayRef, AsArray, BooleanArray, GenericByteViewArray, UInt32Array,
+            new_null_array,
+        },
+        buffer::{Buffer, ScalarBuffer},
         compute::{concat_batches, filter_record_batch, take},
-        datatypes::{DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, SchemaRef},
+        datatypes::{
+            ByteViewType, DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, SchemaRef,
+        },
     },
     common::{JoinSide, JoinType, NullEquality, Result, tree_node::TreeNodeRecursion},
     execution::TaskContext,
@@ -48,6 +55,7 @@ use ::datafusion::{
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use futures::{StreamExt, TryStreamExt};
 use std::{
+    collections::HashMap,
     fmt,
     sync::{
         Arc, Mutex, Weak,
@@ -310,7 +318,7 @@ impl CubeHashJoinExec {
         let engine = self.engine.clone();
         async move {
             shared
-                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0))
+                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0, None))
                 .await
                 .cloned()
         }
@@ -323,12 +331,22 @@ impl CubeHashJoinExec {
         context: Arc<TaskContext>,
         cancel: Arc<AtomicBool>,
         partition: usize,
+        observation: Option<Arc<super::observation::Observation>>,
     ) -> Result<Arc<Build>> {
+        let timed = |name: &'static str, start: std::time::Instant| {
+            if let Some(o) = &observation {
+                o.add(name, start.elapsed().as_nanos() as u64);
+            }
+        };
         let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
         let left = join.left().clone();
+        let start = std::time::Instant::now();
         let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
+        timed("join_build_collect_ns", start);
+        let start = std::time::Instant::now();
         let batch = compact_views(concat_batches(&left.schema(), &batches).map_err(execution)?)?;
         drop(batches);
+        timed("join_build_prepare_ns", start);
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
         let rows = batch.num_rows() as u64;
         let key_bytes: u64 = join
@@ -349,6 +367,7 @@ impl CubeHashJoinExec {
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
         // A partitioned build is probed by its own partition's stream only.
+        let start = std::time::Instant::now();
         let probe_streams = if Self::partitioned(join) {
             1
         } else {
@@ -368,6 +387,7 @@ impl CubeHashJoinExec {
                 Ok((table, visited))
             })
             .await?;
+        timed("join_build_table_ns", start);
         lease.finish(false);
         Ok(Arc::new(Build {
             batch,
@@ -509,7 +529,7 @@ impl DisplayAs for CubeHashJoinExec {
             .collect();
         write!(
             f,
-            "CubeHashJoinExec: join_type={}, on=[{}], table=device_row_id_hash{}, {}, fragment_id={}, device={}",
+            "CubeHashJoinExec: join_type={}, on=[{}], table=device_key_chained_hash{}, {}, fragment_id={}, device={}",
             join.join_type(),
             on.join(", "),
             if Self::partitioned(join) {
@@ -572,10 +592,12 @@ impl ProbeState {
                     self.context.clone(),
                     self.cancellation.0.clone(),
                     self.build_partition,
+                    Some(self.observation.clone()),
                 )
             })
             .await?
             .clone();
+        let input_start = std::time::Instant::now();
         let mut pending = Vec::new();
         let mut rows = 0;
         while !self.done && rows < REQUEST_ROWS {
@@ -609,6 +631,11 @@ impl ProbeState {
             1 => pending.pop().expect("one batch"),
             _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
         })?;
+        self.observation.add(
+            "join_probe_input_ns",
+            input_start.elapsed().as_nanos() as u64,
+        );
+        let device_start = std::time::Instant::now();
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
@@ -680,6 +707,11 @@ impl ProbeState {
                 },
             )
             .await?;
+        self.observation.add(
+            "join_probe_device_ns",
+            device_start.elapsed().as_nanos() as u64,
+        );
+        let output_start = std::time::Instant::now();
         let matches = match join.filter() {
             Some(filter) => filter_pairs(filter, &build.batch, &probe, matches)?,
             None => matches,
@@ -748,6 +780,8 @@ impl ProbeState {
         if let Some(Some(batches)) = rest.map(|b| self.emit(vec![b])).transpose()? {
             out.extend(batches);
         }
+        self.observation
+            .add("join_output_ns", output_start.elapsed().as_nanos() as u64);
         Ok(Some(out))
     }
 
@@ -834,11 +868,14 @@ impl ProbeState {
 /// Data buffers a view column may carry before [`compact_views`] copies it.
 const MAX_VIEW_BUFFERS: usize = 8;
 
-/// Copy Utf8View / BinaryView columns that reference many data buffers into
-/// compact ones. Concatenating view arrays keeps every input's data buffers
-/// (the same supplier buffer once per batch, say), `take` and slices keep them
-/// all again, and every output batch then walks them for ownership: Q21 at
-/// SF 1 spent most of its time there.
+/// Bound the data buffers of Utf8View / BinaryView columns. Concatenating
+/// view arrays keeps every input's data buffers (the same supplier buffer once
+/// per batch, say), `take` and slices keep them all again, and every output
+/// batch then walks them for ownership: Q21 at SF 1 spent most of its time
+/// there. A column with many buffers first drops repeated ones (one pass over
+/// the views, no string copied: Q18's 6M-row build references one buffer 733
+/// times), and is copied into compact buffers only when many distinct ones
+/// remain.
 fn compact_views(batch: RecordBatch) -> Result<RecordBatch> {
     let many = |a: &ArrayRef| match a.data_type() {
         DataType::Utf8View => a.as_string_view().data_buffers().len() > MAX_VIEW_BUFFERS,
@@ -856,12 +893,49 @@ fn compact_views(batch: RecordBatch) -> Result<RecordBatch> {
                 return a.clone();
             }
             match a.data_type() {
-                DataType::Utf8View => Arc::new(a.as_string_view().gc()),
-                _ => Arc::new(a.as_binary_view().gc()),
+                DataType::Utf8View => Arc::new(compact_view(a.as_string_view())),
+                _ => Arc::new(compact_view(a.as_binary_view())),
             }
         })
         .collect();
     RecordBatch::try_new(batch.schema(), columns).map_err(execution)
+}
+
+fn compact_view<T: ByteViewType + ?Sized>(a: &GenericByteViewArray<T>) -> GenericByteViewArray<T> {
+    let buffers = a.data_buffers();
+    let mut index = HashMap::new();
+    let mut kept: Vec<Buffer> = Vec::new();
+    let remap: Vec<u32> = buffers
+        .iter()
+        .map(|b| {
+            *index
+                .entry((b.as_ptr() as usize, b.len()))
+                .or_insert_with(|| {
+                    kept.push(b.clone());
+                    kept.len() as u32 - 1
+                })
+        })
+        .collect();
+    if kept.len() > MAX_VIEW_BUFFERS {
+        return a.gc();
+    }
+    let views: ScalarBuffer<u128> = a
+        .views()
+        .iter()
+        .map(|&v| {
+            // Views of 12 bytes or fewer are inline and carry no buffer
+            // index.
+            if (v as u32) <= 12 {
+                return v;
+            }
+            let view = ByteView::from(v);
+            view.with_buffer_index(remap[view.buffer_index as usize])
+                .as_u128()
+        })
+        .collect();
+    // SAFETY: every view points at the same bytes as before, in a buffer
+    // equal (same address and length) to the one it referenced.
+    unsafe { GenericByteViewArray::new_unchecked(views, kept, a.nulls().cloned()) }
 }
 
 impl ExecutionPlan for CubeHashJoinExec {
@@ -1065,5 +1139,30 @@ mod tests {
         // Few buffers: returned as is.
         let small = compact_views(batches[0].clone()).unwrap();
         assert!(Arc::ptr_eq(small.column(1), batches[0].column(1)));
+    }
+
+    /// Slices of one array share its data buffer: concatenating them repeats
+    /// it per slice, and compaction keeps one copy without copying strings.
+    #[test]
+    fn compact_views_drops_repeated_buffers() {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let values: StringViewArray = (0..400)
+            .map(|i| match i % 3 {
+                0 => Some(format!("a value longer than twelve bytes {i}")),
+                1 => Some(format!("short{i}")),
+                _ => None,
+            })
+            .collect();
+        let source = RecordBatch::try_new(schema.clone(), vec![Arc::new(values)]).unwrap();
+        let buffer = source.column(0).as_string_view().data_buffers()[0].clone();
+        let slices: Vec<_> = (0..40).map(|i| source.slice(i * 10, 10)).collect();
+        let wide = concat_batches(&schema, &slices).unwrap();
+        assert_eq!(wide.column(0).as_string_view().data_buffers().len(), 40);
+        let compact = compact_views(wide.clone()).unwrap();
+        let buffers = compact.column(0).as_string_view().data_buffers();
+        assert_eq!(buffers.len(), 1);
+        assert_eq!(buffers[0].as_ptr(), buffer.as_ptr());
+        assert_eq!(compact, wide);
+        assert_eq!(compact, source);
     }
 }

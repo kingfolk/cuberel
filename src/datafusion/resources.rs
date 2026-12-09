@@ -113,11 +113,15 @@ pub struct ResourceSnapshot {
 struct State {
     snapshot: ResourceSnapshot,
     scratch: u64,
+    /// Retained output buffers by base address: (bytes, owners).
     buffers: BTreeMap<usize, (u64, u64)>,
+    /// The sum of `buffers`' bytes, kept so [`Self::host`] does not walk
+    /// every live buffer (O(n²) over a join's output batches, G8).
+    held: u64,
 }
 impl State {
     fn host(&self) -> u64 {
-        self.scratch + self.buffers.values().map(|(bytes, _)| *bytes).sum::<u64>()
+        self.scratch + self.held
     }
     fn update(&mut self) {
         self.snapshot.host_bytes = self.host();
@@ -142,6 +146,7 @@ impl State {
     fn retain(&mut self, buffers: &BTreeMap<usize, u64>) {
         for (id, bytes) in buffers {
             let entry = self.buffers.entry(*id).or_default();
+            self.held += bytes.saturating_sub(entry.0);
             entry.0 = entry.0.max(*bytes);
             entry.1 += 1;
         }
@@ -151,6 +156,7 @@ impl State {
             let entry = self.buffers.get_mut(id).expect("live reservation");
             entry.1 -= 1;
             if entry.1 == 0 {
+                self.held -= entry.0;
                 self.buffers.remove(id);
             }
         }
@@ -622,12 +628,17 @@ fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
         .cloned()
         .map(|d| wrap_data(d, lease))
         .collect::<Result<Vec<_>>>()?;
-    data.into_builder()
+    let builder = data
+        .into_builder()
         .buffers(buffers)
         .nulls(nulls)
-        .child_data(children)
-        .build()
-        .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+        .child_data(children);
+    // SAFETY: `data` was valid ArrayData and the rebuilt one differs only in
+    // the owner of each buffer: the same bytes at the same addresses, lengths
+    // and offsets. Validating again (`build`) re-checks every offset and
+    // every UTF-8 view, which made owning a join's gathered output cost
+    // ~100 µs per 8192-row batch (G8).
+    Ok(unsafe { builder.build_unchecked() })
 }
 
 #[cfg(test)]

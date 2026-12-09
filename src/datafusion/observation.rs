@@ -102,6 +102,17 @@ impl Observation {
             "dictionary_misses",
             "join_pairs",
             "join_lookups",
+            // Join phases in nanoseconds (G8): building collects the build
+            // side, concatenates it (prepare) and builds the device table;
+            // each probe batch is read (input), matched on the device and
+            // gathered into output batches. `collect` and `input` include
+            // the time of the children producing those rows.
+            "join_build_collect_ns",
+            "join_build_prepare_ns",
+            "join_build_table_ns",
+            "join_probe_input_ns",
+            "join_probe_device_ns",
+            "join_output_ns",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()

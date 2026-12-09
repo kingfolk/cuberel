@@ -128,7 +128,8 @@ pub struct VisitedRows {
     rows: u32,
 }
 
-/// Build-side keys resident on the device, hashed into a row-id table.
+/// Build-side keys resident on the device, hashed into a key-chained table:
+/// one slot per distinct key, its build rows chained through `next`.
 pub struct DeviceJoinTable {
     executor: Executor,
     client: Client,
@@ -137,6 +138,8 @@ pub struct DeviceJoinTable {
     capacity: u32,
     keys: Vec<Handle>,
     slots: Handle,
+    /// Per build row: the next build row with the same key, or `EMPTY`.
+    next: Handle,
     duplicate_rows: u32,
 }
 
@@ -152,7 +155,7 @@ impl Executor {
         }
         let capacity = capacity as u32;
         let key_bytes: u64 = build.columns.iter().map(|c| c.bytes().len() as u64).sum();
-        let table_bytes = u64::from(capacity) * 4 + key_bytes;
+        let table_bytes = u64::from(capacity) * 4 + u64::from(rows.max(1)) * 4 + key_bytes;
         self.enforce(ResourceEstimate {
             partial_bytes: table_bytes,
             device_bytes: table_bytes,
@@ -169,6 +172,9 @@ impl Executor {
             .valid
             .map(|v| self.upload_owned_bytes(input_bytes::words(nonempty(v))));
         let slots = self.allocate(capacity as usize * 4);
+        // Written by the build kernel for every valid row; never read for
+        // the others.
+        let next = self.allocate(rows.max(1) as usize * 4);
         crate::group_kernel::GroupInitKernel::new(
             vec![vec![EMPTY]],
             self.client.clone(),
@@ -194,10 +200,12 @@ impl Executor {
                 .collect();
             let mut buffers = side.clone();
             buffers.push((slots.clone(), BufferIOAttr::ReadWrite));
+            buffers.push((next.clone(), BufferIOAttr::ReadWrite));
             self.join_kernel(JoinStage::Build, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
             let mut buffers = side;
             buffers.push((slots.clone(), BufferIOAttr::ReadOnly));
+            buffers.push((next.clone(), BufferIOAttr::ReadOnly));
             buffers.push((control.clone(), BufferIOAttr::ReadWrite));
             self.join_kernel(JoinStage::Duplicates, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
@@ -221,6 +229,7 @@ impl Executor {
             capacity,
             keys,
             slots,
+            next,
             duplicate_rows,
         })
     }
@@ -273,7 +282,7 @@ impl DeviceJoinTable {
     }
 
     /// Upload `probe`'s keys; the buffers in kernel order (build keys,
-    /// slots, probe keys, probe valid).
+    /// slots, next, probe keys, probe valid).
     fn probe_inputs(&self, probe: &JoinKeys<'_>) -> Vec<(Handle, BufferIOAttr)> {
         let e = &self.executor;
         let probe_keys = probe
@@ -286,7 +295,7 @@ impl DeviceJoinTable {
         self.keys
             .iter()
             .cloned()
-            .chain(std::iter::once(self.slots.clone()))
+            .chain([self.slots.clone(), self.next.clone()])
             .chain(probe_keys)
             .chain(probe_valid)
             .map(|h| (h, BufferIOAttr::ReadOnly))

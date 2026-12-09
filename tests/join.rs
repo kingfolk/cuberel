@@ -232,6 +232,44 @@ fn marks(executor: Executor) {
     assert!(empty.read_visited(&visited).unwrap().is_empty());
 }
 
+/// Few distinct keys over many build rows (TPC-H Q7: 146K rows, 2 nations):
+/// each key is one slot with a long chain. Pairs, first matches, marks and
+/// the duplicate count match the oracle.
+fn low_cardinality(executor: Executor) {
+    let build = side(200_000, 3, 11);
+    let probe = side(40, 5, 12);
+    for nullable in [false, true] {
+        let table = executor.join_table(&build.keys(false, nullable)).unwrap();
+        // Every valid row shares its key with another.
+        let valid = (0..build.a.len())
+            .filter(|&r| build.key(r, false, nullable).is_some())
+            .count();
+        assert_eq!(table.duplicate_rows() as usize, valid);
+        check(&executor, &build, &probe, false, nullable);
+        let visited = table.visited().unwrap();
+        table.mark(&probe.keys(false, nullable), &visited).unwrap();
+        let mut expected = vec![false; build.a.len()];
+        for &b in &oracle(&build, &probe, false, nullable).build {
+            expected[b as usize] = true;
+        }
+        assert_eq!(table.read_visited(&visited).unwrap(), expected);
+    }
+    // One key with a single row next to a chained key: unique only when no
+    // chain has two rows.
+    let mut pair = side(2, 1, 13);
+    pair.a = vec![5, 6];
+    pair.valid = vec![1, 1];
+    assert!(
+        executor
+            .join_table(&pair.keys(false, false))
+            .unwrap()
+            .unique()
+    );
+    pair.a = vec![5, 5];
+    let table = executor.join_table(&pair.keys(false, false)).unwrap();
+    assert_eq!(table.duplicate_rows(), 2);
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -254,4 +292,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(unique_build, duplicates, edges, marks);
+backends!(unique_build, duplicates, edges, marks, low_cardinality);
