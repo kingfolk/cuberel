@@ -55,7 +55,7 @@ GROUP BY l_returnflag, l_linestatus
 
 ## 性能
 
-[筛选报告](benchmarks/gpu-group-by-c2.md)：6M 行、Utf8View，Q1 形状的设备 4 分区与 DataFusion 4 分区打平（39.7 对 39.2 ms）；冷启动时为快照建字典加编译约 0.5–0.7 s，之后 `dictionary_misses` 为 0。只在一个字符串列上做等值 / IN 过滤时 DataFusion 快得多（7 对 25–30 ms），设备的时间主要是每个小批的固定开销。
+[测量报告](benchmarks/gpu-group-by-c2.md)：6M 行、Utf8View，Q1 形状的设备 4 分区 41.1 ms，DataFusion 4 分区 32.0 ms（1 分区时设备 39.4 对 115.1 ms）；冷启动时为快照建字典加编译约 0.43–0.69 s，之后 `dictionary_misses` 为 0。只在一个字符串列上做等值 / IN 过滤时 DataFusion 快得多（6.9 对 28.9 ms），设备的时间主要是每个小批的固定开销。
 
 ## 没做的
 

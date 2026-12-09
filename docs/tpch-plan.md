@@ -155,9 +155,9 @@ TPC-H 用到而现在没有的，按出现频率排列：
 
 ### 4.4 B4 / C2 结果
 
-- **C2 执行器层**：1 到 16 个 I32 键的宽键哈希表（标签 + 键字，“写入中 / 就绪”两态），局部预聚合、扩容、压缩读回和融合 kernel 都支持多列键，见 [GROUP BY §多列键](gpu-group-by.md#多列键c2)。没有采用“两个单字符键打包进一字”的快速路径：Q1 形状的筛选里宽键已经与 DataFusion 4 分区打平。
+- **C2 执行器层**：1 到 16 个 I32 键的宽键哈希表（标签 + 键字，“写入中 / 就绪”两态），局部预聚合、扩容、压缩读回和融合 kernel 都支持多列键，见 [GROUP BY §多列键](gpu-group-by.md#多列键c2)。没有采用“两个单字符键打包进一字”的快速路径：Q1 形状里设备 1 分区和 4 分区几乎一样快（39.4 / 41.1 ms），瓶颈不在键的比较上。
 - **B4**：快照字典（按字节排序，按快照缓存，执行时按缓冲区地址复用编码）、单列字符串谓词在字典上求值成码区间、字符串列作分组键并在读回时解码，见 [字符串](sql-strings.md)。字符串谓词交给 DataFusion 在字典上求值，所以 LIKE / ILIKE / `substr(...) = ...` 不需要单独的查找表；`SUBSTRING(...)` **作为分组键**的“码 → 新码”查找表（Q22）还没做。
-- **SQL**：分组聚合接受 1 到 16 个键（Int32 表达式或字符串列）。[筛选](benchmarks/gpu-group-by-c2.md)：6M 行的 Q1 形状（Int32 数值列）设备 4 分区 39.7 ms，DataFusion 4 分区 39.2 ms。
+- **SQL**：分组聚合接受 1 到 16 个键（Int32 表达式或字符串列）。[测量](benchmarks/gpu-group-by-c2.md)：6M 行的 Q1 形状（Int32 数值列）设备 4 分区 41.1 ms，DataFusion 4 分区 32.0 ms（1.28 倍）；1 分区时设备是 DataFusion 的 0.34 倍。
 - **覆盖率**（[SF 0.1，Metal，1 分区](benchmarks/gpu-group-by-c2-2026-12-08/tpch-coverage-metal-sf0.1-p1.md)，与 [A2 基线](benchmarks/tpch-baseline-2026-12-08/metal-sf0.1-p1.md) 比较）：“GROUP BY needs exactly one plain key”的 9 个拒绝（Q1、Q3、Q7、Q9、Q10、Q16、Q18、Q20）全部消失，这些聚合现在停在下一个原因上（join 之上没有行数上界、Int64 / Decimal）。设备上的算子数仍为 0，22 个查询结果全部一致。
 - **Q1 还没有到 L2**：真实的 Q1 用 Decimal 列、Date32 过滤、128 位 SUM 和 AVG，要等 B1、B2、C1。现在 Q1 的分组报告“string GROUP BY key without a snapshot dictionary”，原因不是类型：聚合区域只吸收过滤和**纯列**投影，而 Q1 的投影计算了公共子表达式 `l_extendedprice * (1 - l_discount)`，区域在这里停下，下面的过滤留在 CPU，聚合看到的键列是 CPU 过滤后的新数组，不是快照列。所以 Q1 到 L2 除了 B1 / B2 / C1，还需要聚合区域把计算列投影内联进来（把投影的表达式代入键、参数和谓词；代入后翻译失败时退回现在的边界）。这一步应在 C1 时一起做。
 

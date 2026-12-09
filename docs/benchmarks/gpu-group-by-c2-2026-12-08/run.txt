@@ -4,3 +4,11 @@ machine: Apple M1, macOS 15.5
 keys-screen.csv: one process, ended 20:36 with load averages 15.72 112.38 185.20
   (other sessions were compiling and testing during the run; the 15-minute average was falling).
 Three further processes at 20:40-20:47 ran with 1-minute load 63 -> 356 and were discarded.
+
+Three-process rerun on 845d461, binary sha256 62a2d8b7486aadae5f04df498f0b82ce5df28acbd23f333b25ace60908ffdcf1:
+run 1 start:  3:45  up 88 days, 19:01, 6 users, load averages: 8.23 3.35 2.08
+run 1 end:  3:46  up 88 days, 19:01, 6 users, load averages: 6.56 3.44 2.16
+run 2 start:  3:46  up 88 days, 19:01, 6 users, load averages: 6.56 3.44 2.16
+run 2 end:  3:46  up 88 days, 19:02, 6 users, load averages: 5.25 3.34 2.16
+run 3 start:  3:46  up 88 days, 19:02, 6 users, load averages: 5.25 3.34 2.16
+run 3 end:  3:47  up 88 days, 19:02, 6 users, load averages: 4.03 3.20 2.14
