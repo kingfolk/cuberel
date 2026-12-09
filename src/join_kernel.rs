@@ -264,6 +264,11 @@ pub(crate) enum JoinStage {
     /// ABI: build key planes, slots, probe key planes, [probe valid], offsets,
     /// pairs. Scalars: rows, capacity.
     Expand,
+    /// Lane per probe row: set `visited[build row] = 1` for every matching
+    /// build row (plain stores; every writer stores the same value).
+    /// ABI: build key planes, slots, probe key planes, [probe valid],
+    /// visited. Scalars: rows, capacity.
+    Mark,
     /// Lane per probe row: copy the matched build row's payload words and
     /// validity (`layout` holds the payload widths), or zeros when unmatched,
     /// and write the match flag (1 or 0).
@@ -345,6 +350,7 @@ impl CubeKernel for JoinKernel {
             JoinStage::Duplicates => "cuberel_join_duplicates",
             JoinStage::Probe { .. } => "cuberel_join_probe",
             JoinStage::Expand => "cuberel_join_expand",
+            JoinStage::Mark => "cuberel_join_mark",
             JoinStage::Gather => "cuberel_join_gather",
         };
         let mut builder = KernelBuilder::new(
@@ -525,6 +531,38 @@ impl CubeKernel for JoinKernel {
                     });
                 });
                 finish(s, "join expand")
+            }
+            JoinStage::Mark => {
+                let build = planes(&mut builder, false);
+                let slots = builder.buffer(ty);
+                let probe = planes(&mut builder, self.nullable);
+                let visited = builder.buffer(ty);
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let (rows, capacity) = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let inside = lt(s, i, rows);
+                let layout = self.layout.clone();
+                branch(s, inside, |s| {
+                    let valid = row_valid(s, &probe, i);
+                    guarded(s, valid, |s| {
+                        walk(
+                            s,
+                            &layout,
+                            &build,
+                            slots,
+                            &probe,
+                            i,
+                            capacity,
+                            None,
+                            |s, q| {
+                                let one = uint(s, 1);
+                                store(s, visited, q, one);
+                            },
+                        );
+                    });
+                });
+                finish(s, "join mark")
             }
             JoinStage::Gather => {
                 let first = builder.buffer(ty);
