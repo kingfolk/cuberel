@@ -28,6 +28,7 @@ impl PhysicalType {
             Self::F32 => FloatKind::F32.into(),
             Self::U32 => UIntKind::U32.into(),
             Self::I32 => IntKind::I32.into(),
+            Self::I64 => IntKind::I64.into(),
         }
     }
 }
@@ -447,6 +448,7 @@ impl ValidatedBindings {
                 ScalarArgument::U32(value) => launcher.register_scalar(value),
                 ScalarArgument::F32(value) => launcher.register_scalar(value),
                 ScalarArgument::I32(value) => launcher.register_scalar(value),
+                ScalarArgument::I64(value) => launcher.register_scalar(value),
             }
         }
         guard

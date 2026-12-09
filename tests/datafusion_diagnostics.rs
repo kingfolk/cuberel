@@ -71,7 +71,7 @@ async fn placement_explains_disabled_and_semantic_rejection_without_runtime() {
         .contains("disabled")
     );
     let p = ctx
-        .sql("SELECT x + CAST(1 AS INT) AS value FROM t")
+        .sql("SELECT x + CAST(2147483647 AS INT) AS value FROM t")
         .await
         .unwrap()
         .create_physical_plan()
@@ -303,7 +303,7 @@ mod runtime {
         assert_eq!(before, executor.stats());
         // Incompatible candidates fail diagnostically; CPU sources/sorts/limits do not.
         let p = ctx
-            .sql("SELECT x+CAST(1 AS INT) FROM t")
+            .sql("SELECT x+CAST(2147483647 AS INT) FROM t")
             .await
             .unwrap()
             .create_physical_plan()

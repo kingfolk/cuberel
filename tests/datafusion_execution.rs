@@ -124,8 +124,8 @@ async fn exercise(executor: Executor) {
     for ctx in [&cpu, &gpu] {
         assert!(ctx.sql("SELECT x AS same, x AS same FROM t").await.is_err());
     }
-    // Device SQL placement is opt-in; wrapping arithmetic remains a CPU node.
-    let sql = "SELECT x + CAST(1 AS INT) AS y FROM t";
+    // Wrapping arithmetic that the snapshot range cannot prove stays a CPU node.
+    let sql = "SELECT x + CAST(2147483647 AS INT) AS y FROM t";
     let before = executor.stats();
     let actual = gpu.sql(sql).await.unwrap().collect().await.unwrap();
     assert_eq!(executor.stats(), before);

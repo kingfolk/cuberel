@@ -21,7 +21,7 @@ use cubecl::{
 
 use crate::{
     Batch, DataType, DeviceBatch, DeviceSelection, KernelProgram, Parameters,
-    abi::{BindingError, BindingLayout, BufferSource},
+    abi::{BindingError, BindingLayout, BufferSource, PhysicalType},
     cubecl_abi::DeviceBuffer,
     emitter::{ExpressionIdentity, ExpressionKernel},
     resident::ExecutionCounters,
@@ -376,6 +376,18 @@ impl Executor {
         rows: u64,
     ) -> Result<(), ExecutionError> {
         let rows = layout.extent(rows)?.row_count();
+        // I64 is an input and intermediate type; no output plane exports it yet.
+        if let Some(slot) = layout
+            .buffers()
+            .iter()
+            .find(|s| s.source() == BufferSource::Output)
+            && slot.element_type() == PhysicalType::I64
+        {
+            return Err(ExecutionError::OutputType {
+                expected: DataType::I32,
+                actual: DataType::I64,
+            });
+        }
         if rows == 0 {
             return Ok(());
         }

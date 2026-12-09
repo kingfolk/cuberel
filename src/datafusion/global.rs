@@ -1,10 +1,13 @@
 //! Bounded integer global aggregates. Merge completed scalar states, never rows.
 use super::{
     CubeExec, Unsupported,
-    capability::{check_expression_limits, translate_dictionary_column, translate_with},
+    capability::{
+        check_expression_limits, device_type, translate_dictionary_column, translate_with,
+    },
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
     fragment::{reject, remap},
+    range::source_ranges,
 };
 use crate::{
     Aggregate, AggregateValue, Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters,
@@ -36,7 +39,9 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_array::{
+    ArrayRef, Decimal128Array, Int32Array, Int64Array, RecordBatch, RecordBatchOptions,
+};
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
@@ -151,6 +156,174 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
     Ok(())
 }
 
+/// How one SQL aggregate column is formed from merged device states.
+#[derive(Clone, Debug)]
+pub(crate) enum OutputColumn {
+    /// One state, exported as its natural Arrow type.
+    Direct(usize, Kind),
+    /// Exact SUM of an I64 argument `x = h * 2^32 + l + 2^31`: from SUM(h),
+    /// SUM(l) and COUNT(x), as `data_type` (Int64 wraps like DataFusion).
+    WideSum {
+        high: usize,
+        low: usize,
+        count: usize,
+        data_type: ArrowType,
+    },
+}
+
+impl OutputColumn {
+    /// The output array over `rows` rows; `get(row, entry)` is a merged state.
+    pub(crate) fn array<'a>(
+        &self,
+        rows: usize,
+        get: impl Fn(usize, usize) -> &'a AggregateValue,
+    ) -> Result<ArrayRef> {
+        let state = || execution("aggregate state type");
+        match self {
+            Self::Direct(entry, kind) => {
+                let values = (0..rows).map(|r| get(r, *entry));
+                Ok(match kind {
+                    Kind::Count => Arc::new(Int64Array::from(
+                        values
+                            .map(|v| match v {
+                                AggregateValue::Count(n) => i64::try_from(*n).map_err(execution),
+                                _ => Err(state()),
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    )),
+                    Kind::Sum => Arc::new(Int64Array::from(
+                        values
+                            .map(|v| match v {
+                                AggregateValue::I64(n) => Ok(*n),
+                                _ => Err(state()),
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    )),
+                    Kind::Min | Kind::Max => Arc::new(Int32Array::from(
+                        values
+                            .map(|v| match v {
+                                AggregateValue::I32(n) => Ok(*n),
+                                _ => Err(state()),
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    )),
+                })
+            }
+            Self::WideSum {
+                high,
+                low,
+                count,
+                data_type,
+            } => {
+                let sums = (0..rows)
+                    .map(|r| match (get(r, *high), get(r, *low), get(r, *count)) {
+                        (
+                            AggregateValue::I64(h),
+                            AggregateValue::I64(l),
+                            AggregateValue::Count(n),
+                        ) => Ok(match (h, l) {
+                            (Some(h), Some(l)) if *n != 0 => Some(
+                                (i128::from(*h) << 32) + i128::from(*l) + (i128::from(*n) << 31),
+                            ),
+                            _ => None,
+                        }),
+                        _ => Err(state()),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(match data_type {
+                    ArrowType::Decimal128(p, s) => Arc::new(
+                        Decimal128Array::from(sums)
+                            .with_precision_and_scale(*p, *s)
+                            .map_err(execution)?,
+                    ),
+                    // DataFusion's Int64 SUM wraps; the exact sum mod 2^64 is it.
+                    _ => Arc::new(Int64Array::from(
+                        sums.into_iter()
+                            .map(|v| v.map(|v| v as i64))
+                            .collect::<Vec<_>>(),
+                    )),
+                })
+            }
+        }
+    }
+}
+
+/// The SQL result type when `SUM(arg)` is an exact wide sum over an I64
+/// argument (Int64 or decimal), `None` for the I32 SUM path.
+fn wide_sum(
+    arg: &Arc<dyn PhysicalExpr>,
+    field: &arrow_schema::Field,
+    schema: &ArrowSchema,
+) -> Placement<Option<ArrowType>> {
+    let arg_type = arg
+        .data_type(schema)
+        .map_err(|e| reject("binding", e.to_string()))?;
+    let wide = match (&arg_type, field.data_type()) {
+        (ArrowType::Int64, ArrowType::Int64) => {
+            // SUM(Int32) arrives as SUM(CAST(x AS Int64)): the I32 path.
+            if arg
+                .downcast_ref::<CastExpr>()
+                .is_some_and(|c| c.expr().data_type(schema).ok() == Some(ArrowType::Int32))
+            {
+                return Ok(None);
+            }
+            true
+        }
+        (ArrowType::Decimal128(_, s), ArrowType::Decimal128(_, t)) => s == t,
+        _ => false,
+    };
+    if !wide || !field.is_nullable() {
+        return if matches!(arg_type, ArrowType::Decimal128(..)) {
+            Err(reject("semantic_mismatch", "decimal SUM result type"))
+        } else {
+            Ok(None)
+        };
+    }
+    Ok(Some(field.data_type().clone()))
+}
+
+/// The I32 halves of an I64 program, sharing its arena and schema.
+fn split(program: &KernelProgram) -> Placement<(KernelProgram, KernelProgram)> {
+    let half = |high: bool| {
+        let mut nodes: Vec<ExprNode> = program
+            .nodes()
+            .iter()
+            .map(|n| node_of(program, n.op()))
+            .collect();
+        let root = program.root();
+        nodes.push(if high {
+            ExprNode::HighWord(root)
+        } else {
+            ExprNode::LowWordBiased(root)
+        });
+        let root = ExprId::new(nodes.len() - 1);
+        prepare(&Expr::from_nodes(nodes, root), program.schema())
+            .map_err(|e| reject("binding", e.to_string()))
+    };
+    Ok((half(true)?, half(false)?))
+}
+
+/// The unbound node of a bound operation, by schema names.
+fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
+    use crate::ScalarOp as Op;
+    let schema = program.schema();
+    match op {
+        Op::Column(id) => ExprNode::Column(schema.columns()[id.index()].name().into()),
+        Op::Parameter(id) => ExprNode::Parameter(schema.parameters()[id.index()].name().into()),
+        Op::Add(a, b) => ExprNode::Add(a, b),
+        Op::Sub(a, b) => ExprNode::Sub(a, b),
+        Op::Mul(a, b) => ExprNode::Mul(a, b),
+        Op::Compare(c, a, b) => ExprNode::Compare(c, a, b),
+        Op::And(a, b) => ExprNode::And(a, b),
+        Op::Or(a, b) => ExprNode::Or(a, b),
+        Op::Not(a) => ExprNode::Not(a),
+        Op::IsNull(a) => ExprNode::IsNull(a),
+        Op::Cast(a, ty) => ExprNode::Cast(a, ty),
+        Op::HighWord(a) => ExprNode::HighWord(a),
+        Op::LowWordBiased(a) => ExprNode::LowWordBiased(a),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct GlobalPlan {
     pub(crate) nodes: Vec<Arc<dyn ExecutionPlan>>,
@@ -172,8 +345,10 @@ pub(crate) struct GlobalPlan {
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
     pub(crate) filter_programs: Vec<KernelProgram>,
-    /// Named aggregates in SQL output order.
+    /// Named device aggregates; `kinds` is parallel to them.
     pub(crate) specs: Vec<(String, Aggregate)>,
+    /// SQL aggregate columns in output order, built from device states.
+    pub(crate) outputs: Vec<OutputColumn>,
     pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
     /// Belongs to `pipeline`; shared by every batch and execution of this plan.
     cache: PipelineCache,
@@ -276,6 +451,7 @@ impl GlobalPlan {
             return Err(reject("aggregate_range", "COUNT exceeds SQL Int64 range"));
         }
         let source = cursor.schema();
+        let ranges = source_ranges(&cursor);
         let mut positions: Vec<_> = (0..source.fields().len()).collect();
         let mut predicates = Vec::new();
         for node in maps.iter().rev() {
@@ -317,7 +493,9 @@ impl GlobalPlan {
                 Some((index, dictionary)) => {
                     translate_dictionary_column(index, &source, dictionary)?
                 }
-                None => translate_with(expr, &source, &namespace, strings.map(|_| resolve))?,
+                None => {
+                    translate_with(expr, &source, &namespace, &ranges, strings.map(|_| resolve))?
+                }
             };
             for (name, value) in t.literal_bindings() {
                 parameters = parameters
@@ -392,6 +570,7 @@ impl GlobalPlan {
         let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
         let mut specs = Vec::new();
         let mut kinds = Vec::new();
+        let mut outputs = Vec::new();
         for (i, a) in original.aggr_expr().iter().enumerate() {
             let udf = a.fun().inner();
             let kind = if udf.is::<Count>() {
@@ -403,6 +582,7 @@ impl GlobalPlan {
             } else if udf.is::<Sum>() {
                 // N <= 2^32-1 and |I32| <= 2^31 prove every prefix/tree
                 // sum fits I64, including worst-case all-negative input.
+                // Wide sums reuse this proof for each of their I32 halves.
                 if bound > u64::from(u32::MAX) {
                     return Err(reject(
                         "aggregate_range",
@@ -419,16 +599,52 @@ impl GlobalPlan {
             }
             check_expression_limits(&args[0])?;
             let field = root.schema().field(i + offset).clone();
+            if field
+                .metadata()
+                .keys()
+                .any(|k| k.starts_with("ARROW:extension:"))
+            {
+                return Err(reject(
+                    "semantic_mismatch",
+                    "SQL aggregate field type/nullability/extension",
+                ));
+            }
+            // SUM over an Int64 or decimal argument: an exact wide sum.
+            if matches!(kind, Kind::Sum)
+                && let Some(wide) = wide_sum(&args[0], &field, &argument_schema)?
+            {
+                let arg = remap(&args[0], &positions, &argument_schema, &source)?;
+                let program = translate(&arg, format!("a{i}"), None)?;
+                roots.push(arg);
+                let halves = split(&program)?;
+                let base = kinds.len();
+                for (suffix, aggregate) in [
+                    ("h", Aggregate::Sum(halves.0.clone())),
+                    ("l", Aggregate::Sum(halves.1)),
+                    ("n", Aggregate::Count(halves.0)),
+                ] {
+                    let name = format!("a{i}{suffix}");
+                    kinds.push(if suffix == "n" {
+                        Kind::Count
+                    } else {
+                        Kind::Sum
+                    });
+                    specs.push((name.clone(), aggregate.clone()));
+                    pipeline = pipeline.aggregate(name, aggregate);
+                }
+                outputs.push(OutputColumn::WideSum {
+                    high: base,
+                    low: base + 1,
+                    count: base + 2,
+                    data_type: wide,
+                });
+                continue;
+            }
             let expected = match kind {
                 Kind::Count | Kind::Sum => ArrowType::Int64,
                 _ => ArrowType::Int32,
             };
-            if field.data_type() != &expected
-                || field.is_nullable() != !matches!(kind, Kind::Count)
-                || field
-                    .metadata()
-                    .keys()
-                    .any(|k| k.starts_with("ARROW:extension:"))
+            if field.data_type() != &expected || field.is_nullable() != !matches!(kind, Kind::Count)
             {
                 return Err(reject(
                     "semantic_mismatch",
@@ -450,8 +666,7 @@ impl GlobalPlan {
                     Arc::new(Literal::new(ScalarValue::Int32(None)))
                 } else {
                     // DF coerces SUM(Int32) to SUM(CAST(Int32 AS Int64)).
-                    // Only this exact, lossless widening is handled here;
-                    // general SQL Int64/cast support is still unavailable.
+                    // This exact widening sums the I32 argument directly.
                     let arg = if matches!(kind, Kind::Sum) {
                         match args[0].downcast_ref::<CastExpr>() {
                             Some(cast)
@@ -471,10 +686,12 @@ impl GlobalPlan {
                     };
                     remap(arg, &positions, &argument_schema, &source)?
                 };
-                if arg
+                let arg_type = arg
                     .data_type(&source)
-                    .map_err(|e| reject("binding", e.to_string()))?
-                    != ArrowType::Int32
+                    .map_err(|e| reject("binding", e.to_string()))?;
+                // COUNT counts any device value; MIN/MAX/SUM states are I32.
+                if !(arg_type == ArrowType::Int32
+                    || matches!(kind, Kind::Count) && device_type(&arg_type).is_ok())
                 {
                     return Err(reject(
                         "unsupported_type",
@@ -482,6 +699,13 @@ impl GlobalPlan {
                     ));
                 }
                 let program = translate(&arg, format!("a{i}"), None)?;
+                // An I64 value plane is not exported; its high word has the
+                // same validity, so COUNT reads that instead.
+                let program = if program.output_type() == crate::DataType::I64 {
+                    split(&program)?.0
+                } else {
+                    program
+                };
                 roots.push(arg);
                 match kind {
                     Kind::Count => Aggregate::Count(program),
@@ -490,6 +714,7 @@ impl GlobalPlan {
                     Kind::Sum => Aggregate::Sum(program),
                 }
             };
+            outputs.push(OutputColumn::Direct(kinds.len(), kind));
             kinds.push(kind);
             specs.push((format!("a{i}"), spec.clone()));
             pipeline = pipeline.aggregate(format!("a{i}"), spec);
@@ -509,19 +734,14 @@ impl GlobalPlan {
                 }
             })
             .collect();
-        let own: Vec<_> = fields
-            .iter()
-            .map(|f| {
-                Field::new(
-                    f.name(),
-                    match f.data_type() {
-                        ArrowType::Int32 => crate::DataType::I32,
-                        _ => crate::DataType::F32,
-                    },
-                )
-                .with_nullable(f.is_nullable())
-            })
-            .collect();
+        let own: Vec<_> =
+            fields
+                .iter()
+                .map(|f| {
+                    Ok(Field::new(f.name(), device_type(f.data_type())?)
+                        .with_nullable(f.is_nullable()))
+                })
+                .collect::<Placement<_>>()?;
         let schema =
             Schema::from_fields(&own, &[]).map_err(|e| reject("binding", e.to_string()))?;
         let input_program = if fields.is_empty() {
@@ -575,6 +795,7 @@ impl GlobalPlan {
             dictionaries,
             filter_programs,
             specs,
+            outputs,
             roots,
             cache: PipelineCache::default(),
         })
@@ -678,18 +899,10 @@ impl GlobalPlan {
         Ok(values)
     }
     fn output(&self, states: Vec<AggregateValue>) -> Result<RecordBatch> {
-        let arrays = states
-            .into_iter()
-            .map(|s| -> Result<ArrayRef> {
-                Ok(match s {
-                    AggregateValue::Count(n) => {
-                        Arc::new(Int64Array::from(vec![i64::try_from(n).map_err(execution)?]))
-                    }
-                    AggregateValue::I32(n) => Arc::new(Int32Array::from(vec![n])),
-                    AggregateValue::I64(n) => Arc::new(Int64Array::from(vec![n])),
-                    _ => return Err(execution("unexpected aggregate state")),
-                })
-            })
+        let arrays = self
+            .outputs
+            .iter()
+            .map(|o| o.array(1, |_, entry| &states[entry]))
             .collect::<Result<Vec<_>>>()?;
         RecordBatch::try_new(self.schema.clone(), arrays).map_err(execution)
     }

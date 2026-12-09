@@ -24,7 +24,7 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use futures::TryStreamExt;
 use std::{
@@ -246,7 +246,7 @@ impl CubeGroupAggregateExec {
         // another, each within this estimate.
         let total = batch.num_rows();
         let programs = plan.filter_programs.len() + plan.specs.len() + 1;
-        lease.device(total as u64 * 8 * (plan.columns.len() + programs) as u64 + 4096)?;
+        lease.device(total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096)?;
         let cap = u64::from(max_groups);
         let mut start = 0;
         while start < total {
@@ -365,7 +365,8 @@ impl CubeGroupAggregateExec {
     }
 
     fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
-        let mut arrays: Vec<ArrayRef> = Vec::with_capacity(rows.len() + rows.values.len());
+        let mut arrays: Vec<ArrayRef> =
+            Vec::with_capacity(rows.keys.len() + self.plan.outputs.len());
         for (output, keys) in self.plan.key_outputs.iter().zip(&rows.keys) {
             let keys = &keys[start..end];
             arrays.push(match output {
@@ -373,38 +374,8 @@ impl CubeGroupAggregateExec {
                 KeyOutput::Dictionary(dictionary) => dictionary.decode(keys).map_err(execution)?,
             });
         }
-        for (kind, column) in self.plan.kinds.iter().zip(&rows.values) {
-            let column = &column[start..end];
-            let state = || execution("aggregate state type");
-            arrays.push(match kind {
-                Kind::Count => Arc::new(Int64Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::Count(n) => i64::try_from(*n).map_err(execution),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-                Kind::Sum => Arc::new(Int64Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::I64(n) => Ok(*n),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-                Kind::Min | Kind::Max => Arc::new(Int32Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::I32(n) => Ok(*n),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-            });
+        for output in &self.plan.outputs {
+            arrays.push(output.array(end - start, |row, entry| &rows.values[entry][start + row])?);
         }
         RecordBatch::try_new(self.plan.nodes[0].schema(), arrays).map_err(execution)
     }
