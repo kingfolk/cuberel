@@ -161,6 +161,10 @@ TPC-H 用到而现在没有的，按出现频率排列：
 - **覆盖率**（[SF 0.1，Metal，1 分区](benchmarks/gpu-group-by-c2-2026-12-08/tpch-coverage-metal-sf0.1-p1.md)，与 [A2 基线](benchmarks/tpch-baseline-2026-12-08/metal-sf0.1-p1.md) 比较）：“GROUP BY needs exactly one plain key”的 9 个拒绝（Q1、Q3、Q7、Q9、Q10、Q16、Q18、Q20）全部消失，这些聚合现在停在下一个原因上（join 之上没有行数上界、Int64 / Decimal）。设备上的算子数仍为 0，22 个查询结果全部一致。
 - **Q1 达到 L2**（[Q1 契约](tpch-q1.md)）：在 B1 / B2 / C1 的基础上，聚合区域现在把计算列投影代入键、参数和谓词（之前 Q1 停在公共子表达式 `l_extendedprice * (1 - l_discount)` 的投影上，过滤留在 CPU，字符串键查不到快照字典），并支持 decimal AVG（与 DataFusion 的 `DecimalAverager` 逐位一致）。`tests/tpch_q1.rs` 在 CPU / Metal、1 / 4 分区、三种选项下与 DataFusion 一致，整个查询只有一个 `CubeGroupAggregateExec`。I64 / decimal 的 MIN / MAX 仍未做（Q1 不需要）。
 
+### 4.5 D0–D4 之后的现状
+
+见 [TPC-H 现状与剩余缺口](tpch-status.md)。22 个查询在 SF 0.1 / 1 上都是 L0。只有 Q1、Q6 到了 L2；其余查询的 join 在设备上，但事实表过滤（行片段不能输出 Int64 / Decimal / 字符串）和 join 之上的聚合（I64 / Date32 分组键、穿过 join 的字典）还在 CPU，所以 D2 融合在 TPC-H 上还没有生效。
+
 ## 5. 风险
 
 - **计划形状的多样性。** 同一个查询在不同 `target_partitions`、批大小和统计下会出现不同的 Repartition / CoalesceBatches / Projection 插入位置，以及 DataFusion 55 的动态过滤（join 向扫描下推的过滤器）。A1 已把 22 个查询在 1 分区和 4 分区下的实际计划存档（[基线](benchmarks/tpch-baseline.md)），识别器按存档形状写测试。

@@ -1,0 +1,69 @@
+# TPC-H 现状与剩余缺口（2026-12-09，D0–D4、B1/B2/B4、C1/C2 合并之后）
+
+数据来自 `examples/tpch.rs`（Metal，SF 0.1 / 1，1 / 4 分区，所有放置选项打开）。`--plans` 现在会在每个计划后面逐个列出留在 CPU 的候选节点（`CPU <fragment_id> <code>: <node>: <detail>`）。
+
+## 1. 结论
+
+- **L0：22 个查询全部能跑，结果与 DataFusion 逐行一致。** 测过 SF 0.1 和 SF 1、1 和 4 分区、Metal 和 CPU 后端。这个 PR 之前，SF 1 的 Q10、Q18、Q21 会报 `shared host_bytes` 超限，Q21 要 9.5 s；修复见 §4。
+- **L2 只有 Q1 和 Q6。** 其余 20 个查询的 hash join 都在设备上（SF 0.1、1 分区下 62/62），但 join 的输入过滤和 join 之上的分组聚合基本都在 CPU 上。D2 的融合（聚合 + 查表）在 TPC-H 里一次也没有触发，原因见 §3 的 G2。
+- **L3：SF 1 上只有 Q1、Q18 比 DataFusion 快。** Q6 已经是 L2，却慢了约 9 倍（556 ms，DataFusion 59 ms），这是最先要查的性能问题。
+
+## 2. 逐查询（SF 0.1，1 分区）
+
+| 查询 | 设备上 | 主要卡点 |
+|---|---|---|
+| Q1 | 分组聚合（L2） | 只剩顶层改名投影（Utf8View 输入，几行，可忽略） |
+| Q2 | 8 个 join | 维表字符串过滤（`r_name =`、`p_type LIKE`），Int64 分组键，聚合结果上的 decimal 值域 |
+| Q3 | 2 个 join | lineitem / orders 日期过滤输出 Int64，分组键 Int64 + Date32 + Int32，`c_mktsegment =` |
+| Q4 | 1 个 join（LeftSemi） | 过滤输出 Int64，join 之上的字符串分组键没有字典 |
+| Q5 | 5 个 join | `r_name =`，orders 过滤输出 Int64，join 之上的 `n_name` 分组键没有字典 |
+| Q6 | 全局聚合（L2） | 只剩顶层投影；**性能**（§1） |
+| Q7 | 5 个 join | `n_name` 过滤，lineitem 过滤输出 Int64，EXTRACT(YEAR)，字符串分组键 |
+| Q8 | 7 个 join | 字符串过滤，EXTRACT(YEAR)，按国家名的 CASE，聚合后的除法 |
+| Q9 | 5 个 join | `p_name LIKE`，EXTRACT(YEAR)，Utf8View 投影 |
+| Q10 | 3 个 join | `l_returnflag =` 且输出 Int64，7 列分组键（Int64、字符串、decimal） |
+| Q11 | 4 个 join + 全局聚合 | Int64 分组键，HAVING 比较 SUM 结果（值域），decimal CAST |
+| Q12 | 1 个 join | lineitem 上的字符串 IN + 日期比较，join 之上的 `l_shipmode` 分组键，字符串 CASE |
+| Q13 | 1 个 join（Left outer） | `o_comment NOT LIKE`，两层 Int64 分组键 |
+| Q14 | 1 个 join | lineitem 过滤输出 Int64，`CASE WHEN p_type LIKE`，聚合后的除法 |
+| Q15 | 1 个 join | Int64 分组键，过滤输出 Int64，聚合结果上的 MAX / 比较（值域） |
+| Q16 | 2 个 join | `LIKE` 过滤，没有聚合函数的去重分组（COUNT DISTINCT 改写后的内层），join 之上的字符串分组键 |
+| Q17 | 2 个 join + 全局聚合 | `p_brand =` / `p_container =`，Int64 分组键，`0.2 * avg` 的 CAST |
+| Q18 | 3 个 join | Int64 分组键 + HAVING SUM（值域），join 之上的 5 列分组键 |
+| Q19 | 1 个 join + 全局聚合 | part 和 lineitem 上的大 OR 字符串过滤 |
+| Q20 | 4 个 join | 字符串过滤与 LIKE，Int64 分组键，`0.5 * sum` 浮点运算 |
+| Q21 | 5 个 join | `o_orderstatus =`、`n_name =`，日期比较过滤输出 Int64，join 之上的 `s_name` 分组键 |
+| Q22 | 1 个 join（LeftAnti） | `substr(c_phone, 1, 2) IN`，全局 AVG 输出类型 / 可空性不一致 |
+
+## 3. 缺口，按影响排列
+
+| # | 缺口 | 节点数（SF 0.1） | 查询 | 说明 |
+|---|---|---|---|---|
+| G1 | **行片段的输出类型** | 11 个 FilterExec、5 个 ProjectionExec | Q3、Q4、Q5、Q7、Q8、Q10、Q13、Q14、Q15、Q20、Q21 | 独立的 Filter / Projection 片段只能输出 Int32 / Float32 / Bool（`fragment.rs`）。TPC-H 的事实表过滤（lineitem / orders 的日期范围）都要把 Int64 键、Decimal、字符串原样传给上面的 join，所以全部留在 CPU。最便宜的做法：设备只算谓词掩码，透传列在主机上按掩码 `filter`。这一步做完，事实表的扫描和过滤就上了设备 |
+| G2 | **分组键类型与字典血缘** | 15 个 AggregateExec | Int64 / Date32 / Decimal 键：Q2、Q3、Q10、Q11、Q13、Q15、Q17、Q18、Q20；join 之上的字符串键：Q4、Q5、Q12、Q16、Q18、Q21 | C2 还没做 I64 键。字符串键只认快照扫描列上的字典，穿过 join / 过滤就找不到了。D2 融合要求聚合能上设备，所以这一项是 D2 在 TPC-H 上生效的前提 |
+| G3 | **行片段里的字典字符串谓词** | 13 个 `=` / `IN`，5 个 LIKE，2 个 substr | Q2、Q3、Q5、Q7–Q13、Q16、Q17、Q19–Q22 | B4 的字典求值（等值、IN、LIKE）只接在聚合区域里；行片段调用 `translate_named` 时不带字典，于是 `n_name = 'FRANCE'` 被当成“浮点比较”拒绝（`semantic_mismatch`）。大多在小维表上，性能价值低；落在事实表上的是 Q10、Q12、Q19、Q21（还有 Q13 的 `o_comment`） |
+| G4 | **表达式** | 约 10 个 | EXTRACT(YEAR)：Q7、Q8、Q9；CASE：Q8、Q12、Q14；CAST：Q11、Q17；浮点运算：Q20；substr：Q22 | 即原计划的 B3 和 B1 中没做的 EXTRACT。聚合之后的除法（Q8、Q14、Q17）只作用于几行，留在 CPU |
+| G5 | **聚合结果的值域** | 8 个 | Q2、Q6、Q11、Q15、Q18、Q19 | D0 没有把值域传过 SUM 的输出，HAVING / 子查询比较 SUM 结果时证明不了 I64 能装下。行数都很少，留在 CPU 无代价，优先级最低 |
+| G6 | **聚合形状** | 2 个 | Q16、Q22 | 没有聚合函数的去重分组；全局 decimal AVG 的输出可空性与 DataFusion 不一致 |
+| G7 | **多分区（D5）** | 4 分区下少 4 个 join | Q4、Q10、Q12 | `target_partitions = 4` 时这些 join 被选成 Partitioned 模式，整段退回 CPU |
+| G8 | **性能（E）** | — | 几乎全部 | SF 1 上只有 Q1（174 / 242 ms）、Q18（647 / 796 ms）领先。Q6 是 L2 却慢约 9 倍，要先查；join 仍是 `gather=host_take`，并且上下游都在 CPU，每个 join 都要搬一次 Arrow |
+
+## 4. 本 PR 的修复（SF 1 下的 join 输出）
+
+- **输出记账重复。** `CubeHashJoinExec` 给每个输出批次按 `get_array_memory_size()` 预留 workspace，再把新 buffer 转成输出所有权。同一批次切出来的片段、`take` 之后共享 data buffer 的 Utf8View，`get_array_memory_size` 都会重复计入，只有新 buffer 那部分被转走，剩下的额度一直留在 stream lease 里，直到流结束。新加的 `StreamLease::own` 只按未被持有的 buffer 字节精确预留，同一份内存只计一次。
+- **Utf8View buffer 膨胀。** 拼接 view 数组会保留每个输入的 data buffer：同一个 supplier buffer，每个批次一份，Q21 里有几百个。`take` 和切片又全部继承下来，每个输出批次都要逐个包装做所有权记账。join 的构建端和探测端拼接之后，data buffer 超过 8 个的 view 列现在会用 `gc()` 压缩。
+- 效果（SF 1，Metal）：
+
+  | 查询 | 修复前 | 修复后 |
+  |---|---|---|
+  | Q10 | `host_bytes` 超限 | 155–180 ms |
+  | Q18 | `host_bytes` 超限 | 583–647 ms，比 DataFusion 的 762–796 ms 快 |
+  | Q21 | `host_bytes` 超限；只修记账后要 8.9 s | 536–543 ms |
+
+## 5. 建议的顺序
+
+1. **查 Q6 的性能。** 它已经整段在设备上，慢的原因应该在执行路径（默认选项没开吞吐路径、小输入阈值、128 位合并），不需要新功能。
+2. **G1：设备掩码 + 主机透传的过滤片段。** 改动集中在 `fragment.rs` / `exec.rs`，能让 11 个查询的事实表过滤上设备。
+3. **G2：I64 / Date32 / Decimal 分组键（C2 的剩余部分）和穿过 join 的字典血缘。** 做完后 D2 融合才会在 Q3、Q4、Q5、Q10、Q12、Q18、Q21 上生效，这是走向 L2 的主路径。
+4. **G3、G4**（字符串谓词接进行片段，EXTRACT / CASE / CAST）。
+5. **G7（D5）和 G8 的逐查询性能工作。** G5、G6 价值低，最后做。

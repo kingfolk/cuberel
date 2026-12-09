@@ -9,7 +9,8 @@
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
-//! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`.
+//! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`. `--plans`
+//! prints each adapted plan and every candidate left on CPU with its reason.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -185,6 +186,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
         if plans {
             eprintln!("Q{n} plan:\n{}", tpch::indent(&actual.plan));
+            for decision in &c.cpu_decisions {
+                eprintln!("  CPU {decision}");
+            }
         }
     }
     println!();

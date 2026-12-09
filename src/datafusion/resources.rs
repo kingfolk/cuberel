@@ -302,6 +302,30 @@ impl SharedResources {
             state.retain(&buffers);
             state.update();
         }
+        self.wrap(batch, &buffers)
+    }
+    /// Admit `batch` as output with no prior workspace credit: reserve
+    /// exactly the bytes of its buffers that are not already owned, so
+    /// slices of one batch and views sharing data buffers count once.
+    fn own(&self, batch: RecordBatch) -> Result<RecordBatch> {
+        let buffers = batch_buffers(&batch);
+        {
+            let mut state = self.0.state.lock().unwrap();
+            let extra = state.extra(&buffers)?;
+            if let Err(e) = check(
+                "host_bytes",
+                add(state.host(), extra)?,
+                self.0.limits.max_host_bytes,
+            ) {
+                state.snapshot.rejected_reservations += 1;
+                return Err(e);
+            }
+            state.retain(&buffers);
+            state.update();
+        }
+        self.wrap(batch, &buffers)
+    }
+    fn wrap(&self, batch: RecordBatch, buffers: &BTreeMap<usize, u64>) -> Result<RecordBatch> {
         let lease = Arc::new(OutputLease {
             resources: self.clone(),
             ids: buffers.keys().copied().collect(),
@@ -394,6 +418,11 @@ impl StreamLease {
     }
     pub(crate) fn output(&mut self, batch: RecordBatch) -> Result<RecordBatch> {
         self.resources.output(batch, &mut self.scratch)
+    }
+    /// Own an output batch built outside any workspace estimate (host
+    /// gathers and slices); see [`SharedResources::own`].
+    pub(crate) fn own(&mut self, batch: RecordBatch) -> Result<RecordBatch> {
+        self.resources.own(batch)
     }
 }
 impl Drop for StreamLease {
@@ -606,6 +635,29 @@ mod tests {
         drop(slice);
         assert_eq!(resources.snapshot().host_bytes, 0);
         assert_eq!(resources.snapshot().active_requests, 0);
+    }
+    #[test]
+    fn owned_slices_count_their_buffers_once() {
+        let resources = SharedResources::default();
+        let whole = batch();
+        let bytes = batch_buffers(&whole).values().sum::<u64>();
+        let mut stream = resources.stream(1).unwrap();
+        let base = resources.snapshot().host_bytes;
+        let parts: Vec<_> = (0..3)
+            .map(|i| stream.own(whole.slice(i, 1)).unwrap())
+            .collect();
+        assert_eq!(resources.snapshot().host_bytes, base + bytes);
+        drop(parts);
+        assert_eq!(resources.snapshot().host_bytes, base);
+        drop(stream);
+        assert_eq!(resources.snapshot().host_bytes, 0);
+        let tight = SharedResources::new(SharedLimits {
+            max_host_bytes: base + bytes - 1,
+            ..SharedLimits::default()
+        });
+        let mut stream = tight.stream(1).unwrap();
+        assert!(stream.own(whole).is_err());
+        assert_eq!(tight.snapshot().host_bytes, base);
     }
     #[test]
     fn failed_reservations_are_atomic_and_do_not_release_other_requests() {

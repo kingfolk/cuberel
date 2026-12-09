@@ -288,7 +288,7 @@ impl CubeHashJoinExec {
         let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
         let left = join.left().clone();
         let batches: Vec<RecordBatch> = left.execute(0, context)?.try_collect().await?;
-        let batch = concat_batches(&left.schema(), &batches).map_err(execution)?;
+        let batch = compact_views(concat_batches(&left.schema(), &batches).map_err(execution)?)?;
         drop(batches);
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
         let rows = batch.num_rows() as u64;
@@ -553,10 +553,10 @@ impl ProbeState {
                 Ok(None)
             };
         }
-        let probe = match pending.len() {
+        let probe = compact_views(match pending.len() {
             1 => pending.pop().expect("one batch"),
             _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
-        };
+        })?;
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
@@ -661,8 +661,7 @@ impl ProbeState {
                     (Some(&b), Some((&probe, &p))),
                     end - start,
                 )?;
-                self.lease.workspace(batch.get_array_memory_size() as u64)?;
-                out.push(self.lease.output(batch)?);
+                out.push(self.lease.own(batch)?);
                 start = end;
             }
         }
@@ -772,13 +771,45 @@ impl ProbeState {
             while start < batch.num_rows() {
                 let len = self.batch_size.min(batch.num_rows() - start);
                 let part = batch.slice(start, len);
-                self.lease.workspace(part.get_array_memory_size() as u64)?;
-                out.push(self.lease.output(part)?);
+                out.push(self.lease.own(part)?);
                 start += len;
             }
         }
         Ok(Some(out))
     }
+}
+
+/// Data buffers a view column may carry before [`compact_views`] copies it.
+const MAX_VIEW_BUFFERS: usize = 8;
+
+/// Copy Utf8View / BinaryView columns that reference many data buffers into
+/// compact ones. Concatenating view arrays keeps every input's data buffers
+/// (the same supplier buffer once per batch, say), `take` and slices keep them
+/// all again, and every output batch then walks them for ownership: Q21 at
+/// SF 1 spent most of its time there.
+fn compact_views(batch: RecordBatch) -> Result<RecordBatch> {
+    let many = |a: &ArrayRef| match a.data_type() {
+        DataType::Utf8View => a.as_string_view().data_buffers().len() > MAX_VIEW_BUFFERS,
+        DataType::BinaryView => a.as_binary_view().data_buffers().len() > MAX_VIEW_BUFFERS,
+        _ => false,
+    };
+    if !batch.columns().iter().any(many) {
+        return Ok(batch);
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .map(|a| -> ArrayRef {
+            if !many(a) {
+                return a.clone();
+            }
+            match a.data_type() {
+                DataType::Utf8View => Arc::new(a.as_string_view().gc()),
+                _ => Arc::new(a.as_binary_view().gc()),
+            }
+        })
+        .collect();
+    RecordBatch::try_new(batch.schema(), columns).map_err(execution)
 }
 
 impl ExecutionPlan for CubeHashJoinExec {
@@ -938,4 +969,47 @@ pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadCol
         width,
         valid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_VIEW_BUFFERS, compact_views};
+    use ::datafusion::arrow::{
+        array::{ArrayRef, AsArray, Int32Array, RecordBatch, StringViewArray},
+        compute::concat_batches,
+        datatypes::{DataType, Field, Schema},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn compact_views_bounds_data_buffers_and_keeps_values() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int32, false),
+            Field::new("s", DataType::Utf8View, true),
+        ]));
+        let batches: Vec<_> = (0..3 * MAX_VIEW_BUFFERS as i32)
+            .map(|i| {
+                let s: StringViewArray =
+                    [Some(format!("a value longer than twelve bytes {i}")), None]
+                        .into_iter()
+                        .collect();
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int32Array::from(vec![i, -i])) as ArrayRef,
+                        Arc::new(s),
+                    ],
+                )
+                .unwrap()
+            })
+            .collect();
+        let wide = concat_batches(&schema, &batches).unwrap();
+        assert!(wide.column(1).as_string_view().data_buffers().len() > MAX_VIEW_BUFFERS);
+        let compact = compact_views(wide.clone()).unwrap();
+        assert!(compact.column(1).as_string_view().data_buffers().len() <= MAX_VIEW_BUFFERS);
+        assert_eq!(compact, wide);
+        // Few buffers: returned as is.
+        let small = compact_views(batches[0].clone()).unwrap();
+        assert!(Arc::ptr_eq(small.column(1), batches[0].column(1)));
+    }
 }

@@ -228,6 +228,9 @@ pub struct Coverage {
     pub rejections: BTreeMap<String, usize>,
     /// Distinct `node: detail` texts per rejection code.
     pub rejection_details: BTreeMap<String, BTreeSet<String>>,
+    /// `fragment_id code: node: detail` for every candidate left on CPU, in
+    /// plan order.
+    pub cpu_decisions: Vec<String>,
 }
 
 impl Coverage {
@@ -280,6 +283,10 @@ pub fn coverage(plan: &Arc<dyn ExecutionPlan>, options: &AdapterOptions) -> Resu
                 .entry(d.reason.code.to_string())
                 .or_default()
                 .insert(format!("{}: {}", d.node, d.reason.detail));
+            c.cpu_decisions.push(format!(
+                "{} {}: {}: {}",
+                d.fragment_id, d.reason.code, d.node, d.reason.detail
+            ));
         }
     }
     Ok(c)
