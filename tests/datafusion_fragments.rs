@@ -333,7 +333,173 @@ async fn sql(executor: &Executor) {
         assert_eq!(rows(&actual), rows(&expected));
     }
 }
+/// Int64, Date32, Decimal, Utf8 and Utf8View columns with NULLs, over three
+/// batches (one empty), registered on a device and a CPU context.
+async fn typed(
+    executor: &Executor,
+    policy: Option<cuberel::datafusion::BatchPolicy>,
+) -> (SessionContext, SessionContext) {
+    use arrow_array::{Date32Array, Decimal128Array, Int64Array, StringViewArray};
+    let n = 40;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Int32, true),
+        Field::new("k", DataType::Int64, false),
+        Field::new("d", DataType::Date32, true),
+        Field::new("p", DataType::Decimal128(15, 2), true),
+        Field::new("s", DataType::Utf8, true),
+        Field::new("v", DataType::Utf8View, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from_iter(
+                (0..n).map(|i| (i % 7 != 3).then_some(i * 3)),
+            )),
+            Arc::new(Int64Array::from_iter_values(
+                (0..n as i64).map(|i| i * 10_000_000_000 - 7),
+            )),
+            Arc::new(Date32Array::from_iter(
+                (0..n).map(|i| (i % 5 != 0).then_some(9000 + i)),
+            )),
+            Arc::new(
+                Decimal128Array::from_iter(
+                    (0..n as i128).map(|i| (i % 4 != 1).then_some(i * 1234)),
+                )
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+            ),
+            Arc::new(StringArray::from_iter(
+                (0..n).map(|i| (i % 6 != 2).then(|| format!("s{i}"))),
+            )),
+            Arc::new(StringViewArray::from_iter((0..n).map(|i| {
+                (i % 9 != 4).then(|| format!("a view value longer than twelve bytes {i}"))
+            }))),
+        ],
+    )
+    .unwrap();
+    // With a policy: eight 5-row batches, so pass-through requests gather
+    // batches up to the policy's ceiling.
+    let parts = vec![match policy {
+        Some(_) => (0..8).map(|i| batch.slice(i * 5, 5)).collect(),
+        None => vec![
+            batch.slice(0, 25),
+            batch.slice(25, 0),
+            batch.slice(25, n as usize - 25),
+        ],
+    }];
+    let config = || SessionConfig::new().with_target_partitions(1);
+    let mut options = AdapterOptions::with_executor(executor.clone());
+    if let Some(policy) = policy {
+        options = options.with_batch_policy(policy);
+    }
+    let gpu = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config()),
+            options,
+        )
+        .build(),
+    );
+    let cpu = SessionContext::new_with_config(config());
+    for ctx in [&gpu, &cpu] {
+        ctx.register_table(
+            "t",
+            Arc::new(
+                datafusion::datasource::MemTable::try_new(schema.clone(), parts.clone()).unwrap(),
+            ),
+        )
+        .unwrap();
+    }
+    (gpu, cpu)
+}
+
+/// Outputs the device cannot export are taken on the host at the rows the
+/// device filters selected (G1 in docs/tpch-status.md).
+async fn passthrough(executor: &Executor) {
+    let (gpu, cpu) = typed(executor, None).await;
+    let policy = cuberel::datafusion::BatchPolicy::new(4, 12).unwrap();
+    let (small_gpu, small_cpu) = typed(executor, Some(policy)).await;
+    for (query, device) in [
+        // Filter only: no device outputs at all.
+        (
+            "SELECT k, s, p, v, d FROM t WHERE x >= CAST(30 AS INT)",
+            true,
+        ),
+        ("SELECT * FROM t WHERE x IS NULL", true),
+        ("SELECT k, v FROM t WHERE x > CAST(1000 AS INT)", true),
+        (
+            "SELECT k, v FROM t WHERE x IS NULL OR x >= CAST(0 AS INT)",
+            true,
+        ),
+        // Device and host outputs interleaved; Date32 and Int64 predicates.
+        (
+            "SELECT k, x + CAST(1 AS INT) AS y, v, x FROM t \
+             WHERE d < DATE '1994-09-01' AND k > CAST(50000000000 AS BIGINT)",
+            true,
+        ),
+        // No device filter: nothing to select on the device.
+        ("SELECT k, s FROM t", false),
+        // A computed Int64 output is not a pass-through: its projection stays
+        // on CPU above the device filter.
+        (
+            "SELECT k + CAST(1 AS BIGINT) AS k1 FROM t WHERE x > CAST(3 AS INT)",
+            true,
+        ),
+    ] {
+        let plan = gpu
+            .sql(query)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        let fragment = text
+            .lines()
+            .any(|l| l.trim_start().starts_with("CubeExec:") && !l.contains("filters=0"));
+        assert_eq!(fragment, device, "{query}\n{text}");
+        let actual = collect(plan, gpu.task_ctx()).await.unwrap();
+        let expected = cpu.sql(query).await.unwrap().collect().await.unwrap();
+        assert_eq!(rows(&actual), rows(&expected), "{query}");
+        if let (Some(a), Some(e)) = (actual.first(), expected.first()) {
+            assert_eq!(a.schema(), e.schema(), "{query}");
+        }
+        // Gathered requests stay within the policy's request ceiling (an
+        // oversized request would fail) and keep row order.
+        let actual = small_gpu.sql(query).await.unwrap().collect().await.unwrap();
+        let expected = small_cpu.sql(query).await.unwrap().collect().await.unwrap();
+        assert_eq!(rows(&actual), rows(&expected), "{query} (policy)");
+        assert!(actual.iter().all(|b| b.num_rows() <= 12), "{query}");
+    }
+
+    // Two chained filters: the selection holds source rows, not rows of
+    // the first filter's output.
+    let base = gpu
+        .sql("SELECT * FROM t")
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let plan = project(
+        filter(
+            filter(base, bin(col("x", 0), Operator::GtEq, lit(20))),
+            bin(col("x", 0), Operator::Lt, lit(90)),
+        ),
+        vec![(col("v", 5), "v"), (col("k", 1), "k"), (col("x", 0), "x")],
+    );
+    let device = rewrite(plan.clone(), executor);
+    assert_eq!(count(&device), 1);
+    let result = compare(plan, device).await;
+    // x = 3i for i in 7..=29, minus the NULLs at i = 10, 17, 24.
+    assert_eq!(result.len(), 20);
+    assert!(result.iter().all(|r| {
+        let x: i32 = r[2].parse().unwrap();
+        (20..90).contains(&x) && (r[0].is_empty() || r[0].ends_with(&format!(" {}", x / 3)))
+    }));
+}
+
 async fn exercise(executor: Executor) {
+    passthrough(&executor).await;
     chains(&executor).await;
     cpu_boundaries(&executor).await;
     errors_and_limits(&executor).await;

@@ -266,6 +266,36 @@ fn errors(device: Device) {
             .materialize(),
         Err(ExecutionError::IntegerOverflow { row: 1 })
     ));
+    // A filter-only pipeline's result is its selection: a row count and no
+    // columns. Predicate errors still surface; Required fusion is refused.
+    let below = prepare(&col("y").lt(param("limit")), &schema).unwrap();
+    let only = Pipeline::new().filter(below.clone()).filter(below);
+    let output = e
+        .execute_pipeline(&only, &batch, &params)
+        .unwrap()
+        .materialize()
+        .unwrap();
+    assert_eq!(output.row_count, 3);
+    assert!(output.projections.is_empty() && output.aggregates.is_empty());
+    let failing = prepare(&(col("x") + param("one")).lt(param("limit")), &schema).unwrap();
+    assert!(matches!(
+        e.execute_pipeline(&Pipeline::new().filter(failing.clone()), &batch, &params)
+            .unwrap()
+            .materialize(),
+        Err(ExecutionError::IntegerOverflow { row: 3 })
+    ));
+    assert!(matches!(
+        e.execute_pipeline(
+            &Pipeline::new().filter(failing).fusion(FusionMode::Required),
+            &batch,
+            &params
+        ),
+        Err(ExecutionError::InvalidPipeline { .. })
+    ));
+    assert!(matches!(
+        e.execute_pipeline(&Pipeline::new(), &batch, &params),
+        Err(ExecutionError::InvalidPipeline { .. })
+    ));
 }
 fn floats(device: Device) {
     for validity in [

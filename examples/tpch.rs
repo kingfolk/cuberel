@@ -5,12 +5,13 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--cpu-row-fragments]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
 //! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`. `--plans`
-//! prints each adapted plan and every candidate left on CPU with its reason.
+//! prints each adapted plan and every candidate left on CPU with its reason;
+//! `--cpu-row-fragments` keeps filter / projection fragments on CPU.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -58,13 +59,17 @@ fn ms(start: Instant) -> f64 {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let plans = args.iter().any(|a| a == "--plans");
+    let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
         Some("cpu") => Device::cpu()?,
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
-        _ => return Err("usage: tpch cpu|metal [scale] [partitions] [queries] [--plans]".into()),
+        _ => return Err(
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--cpu-row-fragments]"
+                .into(),
+        ),
     };
     let scale: f64 = args.get(1).map_or(Ok(0.1), |s| s.parse())?;
     let partitions: usize = args.get(2).map_or(Ok(1), |s| s.parse())?;
@@ -81,10 +86,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // no small-input threshold: the defaults pay a full device round trip
     // per 8192-row batch.
     let options = AdapterOptions::throughput(executor)
-        .with_row_fragment_placement(Placement::Device)
         .with_min_device_rows(0)
         .with_group_aggregate_placement(Placement::Device)
-        .with_join_placement(Placement::Device);
+        .with_join_placement(Placement::Device)
+        .with_row_fragment_placement(if cpu_rows {
+            Placement::Cpu
+        } else {
+            Placement::Device
+        });
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);

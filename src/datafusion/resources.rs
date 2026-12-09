@@ -481,6 +481,11 @@ impl RequestLease {
     pub(crate) fn output(&mut self, batch: RecordBatch) -> Result<RecordBatch> {
         self.resources.output(batch, &mut self.scratch)
     }
+    /// Own an output batch outside the workspace estimate; see
+    /// [`SharedResources::own`].
+    pub(crate) fn own(&mut self, batch: RecordBatch) -> Result<RecordBatch> {
+        self.resources.own(batch)
+    }
     pub(crate) fn complete(&mut self) {
         self.completed = true;
     }

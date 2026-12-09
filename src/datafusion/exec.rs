@@ -456,6 +456,7 @@ impl ExecutionPlan for CubeExec {
             fragment_id: self.id.clone(),
             observation: observation.clone(),
             lease: None,
+            held: None,
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             if state.lease.is_none() {
@@ -476,7 +477,7 @@ impl ExecutionPlan for CubeExec {
                 );
             }
             let result: Result<Option<arrow_array::RecordBatch>> = async {
-                let Some(batch) = state.input.try_next().await? else {
+                let Some(batch) = state.next_request().await? else {
                     return Ok(None);
                 };
                 state.observation.input(batch.num_rows());
@@ -540,6 +541,58 @@ struct StreamState {
     batch: usize,
     observation: Arc<Observation>,
     lease: Option<StreamLease>,
+    /// An input batch read ahead that did not fit the previous request.
+    held: Option<arrow_array::RecordBatch>,
+}
+
+/// Rows a pass-through fragment request gathers from its input batches.
+const PASSTHROUGH_REQUEST_ROWS: usize = 1 << 18;
+
+impl StreamState {
+    /// The next request: one input batch, or for fragments with pass-through
+    /// outputs (G1), consecutive input batches concatenated up to
+    /// [`PASSTHROUGH_REQUEST_ROWS`] (and the batch policy's request ceiling).
+    /// Their device work is a predicate over a few columns, so the per-request
+    /// round trip dominates at the source's batch size.
+    async fn next_request(&mut self) -> Result<Option<arrow_array::RecordBatch>> {
+        let first = match self.held.take() {
+            Some(batch) => batch,
+            None => match self.input.try_next().await? {
+                Some(batch) => batch,
+                None => return Ok(None),
+            },
+        };
+        if !self.fragment.coalesces() {
+            return Ok(Some(first));
+        }
+        let limit = self
+            .engine
+            .batch_policy
+            .map_or(PASSTHROUGH_REQUEST_ROWS, |p| {
+                p.max_request_rows().min(PASSTHROUGH_REQUEST_ROWS)
+            });
+        let mut rows = first.num_rows();
+        let mut batches = vec![first];
+        while rows < limit {
+            let Some(batch) = self.input.try_next().await? else {
+                break;
+            };
+            if rows + batch.num_rows() > limit {
+                self.held = Some(batch);
+                break;
+            }
+            rows += batch.num_rows();
+            batches.push(batch);
+        }
+        if batches.len() == 1 {
+            return Ok(batches.pop());
+        }
+        concat_requests(&batches).map(Some)
+    }
+}
+
+fn concat_requests(batches: &[arrow_array::RecordBatch]) -> Result<arrow_array::RecordBatch> {
+    ::datafusion::arrow::compute::concat_batches(&batches[0].schema(), batches).map_err(execution)
 }
 
 pub(crate) fn rewrite(

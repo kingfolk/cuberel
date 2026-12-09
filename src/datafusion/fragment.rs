@@ -241,6 +241,9 @@ pub(crate) struct Fragment {
     output_schema: SchemaRef,
     pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
     pub(crate) filter_count: usize,
+    /// Per output: the source column the host takes at the selected rows, or
+    /// `None` for a device projection.
+    passthrough: Vec<Option<usize>>,
 }
 impl Fragment {
     fn compile(region: &Region) -> std::result::Result<Self, Unsupported> {
@@ -312,23 +315,52 @@ impl Fragment {
         let mut parameters = Parameters::new();
         let mut columns = BTreeSet::new();
         let mut first_program = None;
+        let mut passthrough = vec![None; roots.len() - filter_count];
         for (index, expr) in roots.iter().enumerate() {
-            let t = translate_named(expr, &source, &format!("e{index}"), &ranges)?;
             if index >= filter_count {
                 let field = &output_schema.fields()[index - filter_count];
-                // Projections export only these Arrow types; Int64, Date32 and
-                // decimal values are device inputs, not fragment outputs (yet).
+                // Projections export only these Arrow types. Any other output
+                // must be a plain input column: the device selects the rows,
+                // the host takes them (G1 in docs/tpch-status.md).
                 if !matches!(
                     field.data_type(),
                     arrow_schema::DataType::Int32
                         | arrow_schema::DataType::Float32
                         | arrow_schema::DataType::Boolean
                 ) {
-                    return Err(reject(
-                        "unsupported_type",
-                        format!("fragment output {}", field.data_type()),
-                    ));
+                    let column = expr.downcast_ref::<Column>().filter(|_| filter_count > 0);
+                    let Some(column) = column else {
+                        return Err(reject(
+                            "unsupported_type",
+                            format!(
+                                "fragment output {}{}",
+                                field.data_type(),
+                                if filter_count > 0 {
+                                    " computed"
+                                } else {
+                                    " without a device filter"
+                                }
+                            ),
+                        ));
+                    };
+                    if source.field(column.index()).data_type() != field.data_type()
+                        || field
+                            .metadata()
+                            .keys()
+                            .any(|k| k.starts_with("ARROW:extension:"))
+                    {
+                        return Err(reject(
+                            "semantic_mismatch",
+                            "SQL output field type/extension differs",
+                        ));
+                    }
+                    passthrough[index - filter_count] = Some(column.index());
+                    continue;
                 }
+            }
+            let t = translate_named(expr, &source, &format!("e{index}"), &ranges)?;
+            if index >= filter_count {
+                let field = &output_schema.fields()[index - filter_count];
                 if field.data_type()
                     != &expr
                         .data_type(&source)
@@ -388,7 +420,13 @@ impl Fragment {
             output_schema: region.root().schema(),
             roots,
             filter_count,
+            passthrough,
         })
+    }
+    /// Whether the stream gathers input batches into larger requests: only
+    /// fragments with pass-through outputs do.
+    pub(crate) fn coalesces(&self) -> bool {
+        self.passthrough.iter().any(Option::is_some)
     }
     pub(crate) fn outputs(&self) -> usize {
         self.output_schema.fields().len()
@@ -468,12 +506,45 @@ impl Fragment {
         let materialized = result
             .materialize_arrow()
             .map_err(super::exec::execution)?
-            .projections
-            .ok_or_else(|| super::exec::execution("missing projection"))?;
-        let result =
-            RecordBatch::try_new(self.output_schema.clone(), materialized.columns().to_vec())
-                .map_err(super::exec::execution)?;
-        let result = lease.output(result)?;
+            .projections;
+        let result = if self.passthrough.iter().all(Option::is_none) {
+            let materialized =
+                materialized.ok_or_else(|| super::exec::execution("missing projection"))?;
+            let result =
+                RecordBatch::try_new(self.output_schema.clone(), materialized.columns().to_vec())
+                    .map_err(super::exec::execution)?;
+            lease.output(result)?
+        } else {
+            let indices = result
+                .selection_indices()
+                .map_err(super::exec::execution)?
+                .ok_or_else(|| super::exec::execution("missing selection"))?;
+            let indices = arrow_array::UInt32Array::from(indices);
+            let mut device = materialized
+                .map(|b| b.columns().to_vec())
+                .unwrap_or_default()
+                .into_iter();
+            let columns = self
+                .passthrough
+                .iter()
+                .map(|p| match p {
+                    Some(i) => ::datafusion::arrow::compute::take(input.column(*i), &indices, None)
+                        .map_err(super::exec::execution),
+                    None => device
+                        .next()
+                        .ok_or_else(|| super::exec::execution("missing projection")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let result = RecordBatch::try_new_with_options(
+                self.output_schema.clone(),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(indices.len())),
+            )
+            .map_err(super::exec::execution)?;
+            // Taken columns are not covered by the per-row workspace estimate
+            // (strings, decimals): own their buffers exactly.
+            lease.own(result)?
+        };
         drop(complete_timer);
         drop(complete_timer_trace);
         drop(_execute_timer);

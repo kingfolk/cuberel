@@ -17,7 +17,7 @@
 //!
 //! Rows with a NULL key column are ignored by [`unique`]: they never match an
 //! equi-join key, so they cannot multiply join output.
-use super::{fragment::reject, join::CubeHashJoinExec, range::Interval};
+use super::{CubeExec, fragment::reject, join::CubeHashJoinExec, range::Interval};
 use ::datafusion::{
     arrow::row::{RowConverter, SortField},
     common::{JoinType, NullEquality},
@@ -146,6 +146,9 @@ pub(crate) fn column_ranges(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<
     if passthrough(plan) {
         return column_ranges(plan.children()[0], depth + 1);
     }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return column_ranges(&fragment.source_plan(), depth + 1);
+    }
     if let Some(filter) = plan.downcast_ref::<FilterExec>() {
         let input = column_ranges(filter.input(), depth + 1);
         return match filter.projection() {
@@ -193,6 +196,9 @@ pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize
     }
     if passthrough(plan) {
         return unique(plan.children()[0], cols, depth + 1);
+    }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return unique(&fragment.source_plan(), cols, depth + 1);
     }
     if let Some(filter) = plan.downcast_ref::<FilterExec>() {
         let mapped: Vec<usize> = match filter.projection() {
