@@ -659,6 +659,55 @@ fn large_program(device: Device, plan: Plan) {
     assert_eq!(result.columns, expected_columns(&expected));
 }
 
+/// Aggregates over separately prepared but equal arguments (as SQL planning
+/// yields): they share one argument and its valid count, so the table is as
+/// small as with one shared program, and the results are unchanged.
+fn separately_prepared(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = schema();
+    let key = prepare(&col("k"), &schema).unwrap();
+    let x = || prepare(&col("x"), &schema).unwrap();
+    let separate = vec![
+        ("n", Aggregate::CountStar),
+        ("valid", Aggregate::Count(x())),
+        ("sum", Aggregate::Sum(x())),
+        ("min", Aggregate::Min(x())),
+        ("max", Aggregate::Max(x())),
+    ];
+    let shared =
+        crate::group::group_table_bytes(std::slice::from_ref(&key), &aggregates(&schema), 400)
+            .unwrap();
+    assert_eq!(
+        crate::group::group_table_bytes(std::slice::from_ref(&key), &separate, 400).unwrap(),
+        shared
+    );
+    // A different argument (or root) still gets its own words.
+    let other = vec![
+        ("sum", Aggregate::Sum(x())),
+        ("max", Aggregate::Max(prepare(&col("k"), &schema).unwrap())),
+    ];
+    let one = vec![("sum", Aggregate::Sum(x())), ("max", Aggregate::Max(x()))];
+    assert!(
+        crate::group::group_table_bytes(std::slice::from_ref(&key), &other, 400).unwrap()
+            > crate::group::group_table_bytes(std::slice::from_ref(&key), &one, 400).unwrap()
+    );
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let rows = random_rows(&mut rng, 5000, 300);
+    let expected = oracle(&rows);
+    let mut table = group(&e, plan, &key, &separate, 400).unwrap();
+    let columns = Columns::new(&rows);
+    table
+        .accumulate(&e.upload(&columns.batch()).unwrap(), &parameters)
+        .unwrap();
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(
+        result.keys,
+        expected.iter().map(|(k, _)| *k).collect::<Vec<_>>()
+    );
+    assert_eq!(result.columns, expected_columns(&expected));
+}
+
 /// One row of the multi-column key tests: keys a (nullable), b, c
 /// (nullable) and argument x (nullable).
 type WideRow = ([Option<i32>; 3], Option<i32>);
@@ -944,6 +993,7 @@ backends!(
     filtered,
     filtered_errors,
     large_program,
+    separately_prepared,
     multi_keys,
     multi_key_grow
 );

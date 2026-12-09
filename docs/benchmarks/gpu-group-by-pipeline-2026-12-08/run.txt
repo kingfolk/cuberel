@@ -1,0 +1,11 @@
+Apple M1
+15.5
+main: aa26355 (origin/main)
+dedupe: aa26355 + src/expr.rs same_program structural equality
+pipeline: dedupe + src/datafusion/group.rs one request in flight
+e9c80288252dc5047b8114ff633d1236daa0525d5815c2302cfb34b6a936cf21  bench_group_by (main)
+dc1749330a1caa33f5c7d35f76faea12aa72e15c311ec9ec688aba23aca5b6dc  bench_group_by (dedupe)
+dd6979d49c77fda504c66a759d5c3d122898b7e1f3eb95de525e552e138e1eb2  bench_group_by (pipe)
+args: metal 8388608 262144 5 (explain runs: warm 2, GB_CARDS=16,1024,65536,1000000, GB_EXPLAIN=1)
+order: round 1 main, dedupe, pipe; round 2 discarded (another session's build raised load to 13-38 mid-round); round 3 pipe, dedupe, main, pipe (the last pipe run kept)
+round 3 load at end of each process: pipe 2.60, dedupe 2.32, main 2.31, pipe 1.92 (1-minute)

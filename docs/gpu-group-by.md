@@ -55,7 +55,7 @@ let groups = table.materialize()?.sorted();
 - **状态平面**：按槽位连续存放，每个槽位 `stride` 个字。第 0 字是行数；每个不同的可空参数一个有效计数字；SUM 占两字（低、高），MIN / MAX 各占一字。
 - **SUM**：低字原子加上值，从返回的旧值判断是否进位；高字原子加上符号扩展加进位。结果按 2^64 取模精确。
 - **MIN / MAX**：存 I32 位模式异或 `0x8000_0000`，用无符号原子 min / max。初值分别为翻转后的 `i32::MAX` 和 `i32::MIN`。
-- **参数去重**：同一个准备好的程序（克隆）只求值一次，并共享有效计数。不同时间分别准备的等价程序不会合并。
+- **参数去重**：相同的参数程序只求值一次，并共享有效计数。克隆的程序，以及分别准备、但节点、schema 和根都相同的程序（SQL 为 `count(x)`、`sum(x)`、`min(x)`、`max(x)` 各翻译一次，得到的就是这种）都算相同。只有字面量参数名不同的程序（SQL 按聚合给字面量起名）不合并。
 - **初始化**：一个 kernel 写入所有初值，不经过 host 上传。
 - **线程组预聚合（GB3）**：在 GPU 上，`max_groups ≤ 64` 时启用（CPU 后端从不启用）。
   - 每个线程组负责连续 16 个 tile，即 `16 × cube_dim` 行。
@@ -103,4 +103,4 @@ let groups = table.materialize()?.sorted();
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
 - 融合 kernel 里，谓词和键 / 参数之间的公共子表达式会各算一次（谓词各自单独求值）。
 
-性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 、[GB4 报告](benchmarks/gpu-group-by-gb4.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。
+性能测量见 [GB1 报告](benchmarks/gpu-group-by-gb1.md)、[GB3 报告](benchmarks/gpu-group-by-gb3.md) 、[GB4 报告](benchmarks/gpu-group-by-gb4.md)、[E3 报告](benchmarks/gpu-group-by-e3.md) 和[流水线报告](benchmarks/gpu-group-by-pipeline.md)（参数共享）。每行计算量（聚合个数、表达式深度）对设备收益的影响见 [计算强度报告](benchmarks/gpu-group-by-intensity.md)。

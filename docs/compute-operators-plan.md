@@ -92,6 +92,7 @@ GROUP BY 排在第一位：它是 SQL 里最常见的计算密集算子，能直
 - **E1 CASE WHEN。** 在 `Expr` 中加入 `Case { branches: [(Bool, T)], else: T }`，按 SQL 三值逻辑求值：条件为 NULL 视为假；checked I32 只对选中的分支报告溢出（未选分支不得报错）。用 `SelectOp` 生成无分支代码，但溢出标志也要按分支选择。
 - **E2 多输出投影融合。** 一个 kernel 读一次输入、写多个输出平面，共享公共子表达式。`merge_programs` 已有公共子表达式合并的基础。
 - **E3 与 GROUP BY 融合（已完成）**：键、参数、谓词在哈希 kernel 里一次求值，每批一个 launch，不写逐行的中间平面，也不做选择；错误按谓词顺序、再到键和参数报告。超过 384 个节点的程序走原来的分平面路径（M1 上更长的链在哈希 kernel 里编译得很差）。SQL 默认启用。见 [GROUP BY 契约](gpu-group-by.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
+- **SQL GROUP BY 请求流水线（已完成）**：一个请求在设备上运行时，host 拉取并拼接下一个请求；分别准备的等价参数共享表里的字（SQL 每组从 9 个字降到 6 个）。SQL 设备 4 分区相对 DataFusion 4 分区从 0.96–1.73 倍降到 0.75–1.31 倍。见[流水线报告](benchmarks/gpu-group-by-pipeline.md)。
 
 验收：与 CPU 语义一致（尤其是 NULL 和溢出在未选分支中的行为）；launch 数下降；用一个有 8–16 个算术节点和 CASE 的投影做筛选。
 

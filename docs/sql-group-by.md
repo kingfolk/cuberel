@@ -1,8 +1,8 @@
-# SQL GROUP BY 接入（GB2、GB4、E3、C2、B4）
+# SQL GROUP BY 接入（GB2、GB4、E3、C2、B4、请求流水线）
 
 DataFusion 适配器可以把分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
 
-**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它还不是在所有基数下都比 4 分区的 DataFusion 快：E3 之后是 0.95–1.7 倍（GB4 时 1.0–2.0 倍，GB2 时 2.0–4.4 倍）；比 1 分区的 DataFusion 快 1.6–3.8 倍。见[限制](#限制)和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
+**目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它还不是在所有基数下都比 4 分区的 DataFusion 快：请求流水线和参数共享之后是 0.75–1.31 倍，只有 1024 组仍然慢（E3 时 0.95–1.7 倍，GB4 时 1.0–2.0 倍，GB2 时 2.0–4.4 倍）；比 1 分区的 DataFusion 快 1.7–4.7 倍。见[限制](#限制)和[流水线报告](benchmarks/gpu-group-by-pipeline.md)。
 
 ```sql
 SELECT k, count(*), count(x), sum(x), min(x), max(x)
@@ -35,7 +35,7 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
 ## 执行
 
 1. **表的上限和初始大小**：`max_groups`（EXPLAIN 里的上限）取 `min(行数上界, 2^22)`。如果按表的实际布局算出的峰值放不进共享设备上限的一半，或者超出执行器预算的设备字节和输出行数，就把上限减半，直到放得下（最少 1024，否则留在 CPU）。峰值是上限那张表，加上它扩容之前那张容量最多一半的表（rehash 时两张表同时存在）。GB2 用每个聚合的最坏字数估算表大小，比实际大约 1.6 倍；GB4 按表自己的布局精确计算，所以 8M 行时上限仍是 2^20。这个峰值从流开始到结束一直挂在流的 lease 上。表一开始只建 `initial_groups = min(上限, 2^18)` 个组。
-2. **合并输入**：DataFusion 的输入批次通常只有 8K 行，在 host 上先拼成请求，每个请求最多 `2^18 − 4096` 行；凑不满一个请求的余数留到下一个请求，不单独提交。少留的 4096 行，是给已有的组预留的空间：已有组数不超过约 4096 时，一个完整的请求仍然放得进初始表，不会因为请求大小就触发扩容。
+2. **合并输入**：DataFusion 的输入批次通常只有 8K 行，在 host 上先拼成请求，每个请求最多 `2^18 − 4096` 行；凑不满一个请求的余数留到下一个请求，不单独提交。一个请求在设备上运行时，host 同时拉取并拼接下一个请求（请求流水线）；下一个请求要等前一个完成才提交，所以同一时间最多一个请求在飞，顺序和错误都与逐个执行相同。拉取输入出错时，先等在飞的请求结束，它的错误先报告；在飞的请求失败后，下一次拉取后就停止拉取。少留的 4096 行，是给已有的组预留的空间：已有组数不超过约 4096 时，一个完整的请求仍然放得进初始表，不会因为请求大小就触发扩容。
 3. **按剩余空间切块（GB4）**：累加之前，用“已认领的槽位数 + 2”和“自上次清空以来的行数”中较小的一个，作为表里现有组数的上界。完成时已经读过控制字并缓存，所以这一步不读回任何东西。
    - 如果“现有组数 + 剩余行数”超过当前表的上限，但没超过 `max_groups`，就在设备上把表扩容到能放下的最小的 2 的幂（不超过 `max_groups`；`grow`，一次 init 和一次 rehash kernel，不读回），然后继续。表越紧凑，探测和缓存越好：65536 组时，扩到 2^19 比直接扩到上限 2^20 快约 40%。
    - 如果超过了 `max_groups`，这个请求就只累加放得下的那一块行，剩下的行重新判断。
@@ -47,12 +47,13 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
 
 ## 限制
 
-- **请求之间没有流水线。**每个请求依次做 host 拼接、上传、累加，再等完成，所以低基数时算子约 25–34 ms（E3 之前 36–40 ms），而执行器 API 含上传只要 14–15 ms。windowed 完成模式（前一个请求累加时准备下一个）还没有做。
+- **上传和 kernel 不能重叠。**流水线只把 host 的拉取、拼接和设备的 kernel 重叠；CubeCL 的上传会等流上已排队的工作完成，所以下一个请求的上传仍要等前一个 kernel。低基数时算子约 20–25 ms，执行器 API 含上传约 14 ms。
+- **1024 和 65536 组仍有差距。**两边的 kernel 源码相同，SQL 每个请求的等待完成仍比执行器 API 长，原因还没有确定（见[流水线报告](benchmarks/gpu-group-by-pipeline.md#剩下的差距)）。
 - **表至少要能放下一个请求的新组。**安全条件“已有组数 + 本请求行数 ≤ 上限”让表比实际组数大不少（65536 组时扩到 2^19 组），稀疏的表探测和缓存都更差。
 - **溢出仍然可能发生。**组数接近上限（行数上界、2^22 或预算决定）时，剩余空间不足 16K 行就会溢出到 host 合并。
 - **单分区输出**：只输出一个分区，上层需要的话由 DataFusion 重新分区。
 
-性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)、[GB4 报告](benchmarks/gpu-group-by-gb4.md) 和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
+性能见 [GB2 报告](benchmarks/gpu-group-by-gb2.md)、[GB4 报告](benchmarks/gpu-group-by-gb4.md)、[E3 报告](benchmarks/gpu-group-by-e3.md) 和[流水线报告](benchmarks/gpu-group-by-pipeline.md)。
 
 ```sh
 cargo test --release --locked --all-features --test datafusion_group

@@ -378,13 +378,14 @@ impl KernelProgram {
             })
     }
 
-    /// Whether both handles are clones of one prepared program (same owned
-    /// arena, schema and root). Conservative: equal but separately prepared
-    /// programs compare unequal.
+    /// Whether both programs compute the same value from the same
+    /// declarations: clones of one prepared program, or separately prepared
+    /// programs with equal arenas, schemas and roots (as SQL planning yields
+    /// for `count(x)`, `sum(x)`, `min(x)`, which then share one argument).
     pub(crate) fn same_program(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.nodes, &other.nodes)
-            && Arc::ptr_eq(&self.schema, &other.schema)
-            && self.root == other.root
+        self.root == other.root
+            && (Arc::ptr_eq(&self.nodes, &other.nodes) || self.nodes == other.nodes)
+            && (Arc::ptr_eq(&self.schema, &other.schema) || self.schema == other.schema)
     }
     pub fn schema(&self) -> &Schema {
         &self.schema
