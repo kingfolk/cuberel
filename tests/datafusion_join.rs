@@ -1,5 +1,5 @@
-//! SQL inner (D1), semi and anti (D3) equi-joins on the device against
-//! DataFusion's own join.
+//! SQL inner (D1), semi and anti (D3), outer and filtered (D4) equi-joins on
+//! the device against DataFusion's own join.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
     Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray,
@@ -263,14 +263,13 @@ async fn semantics(executor: Executor) {
     }
 }
 
-/// Unsupported joins stay on CPU: outer joins, join filters, and keys of
-/// other types.
+/// Unsupported joins stay on CPU: keys of other types, and NULL-aware anti
+/// joins (`NOT IN`).
 async fn placement(executor: Executor) {
     let device = context(1, Some(executor));
     for sql in [
-        "SELECT f_val, d_name FROM fact LEFT JOIN dim ON f_key = d_key",
-        "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2",
         "SELECT f_val FROM fact JOIN dim ON f_s = d_name",
+        "SELECT d_name FROM dim WHERE d_key NOT IN (SELECT f_key FROM fact WHERE f_val > 500)",
     ] {
         let cpu = context(1, None);
         let (_, expected) = run(&cpu, sql).await;
@@ -423,15 +422,71 @@ async fn semi_anti(executor: Executor) {
         }
     }
     assert_eq!(seen.len(), 4, "{seen:?}");
-    // NOT IN is a NULL-aware anti join: it stays on the CPU.
-    let sql =
-        "SELECT d_name FROM dim WHERE d_key NOT IN (SELECT f_key FROM fact WHERE f_val > 500)";
-    let cpu = context(1, None);
-    let device = context(1, Some(executor));
-    let (_, expected) = run(&cpu, sql).await;
-    let (plan, actual) = run(&device, sql).await;
-    assert_eq!(actual, expected, "{sql}");
-    assert_eq!(find::<CubeHashJoinExec>(&plan), 0, "{sql}");
+}
+
+/// D4: outer joins and join filters (inner, semi, anti, outer), with the
+/// pairs filtered on the host; unmatched rows of an outer join come back
+/// NULL-extended, the build side's from the last probe stream.
+async fn outer_filters(executor: Executor) {
+    let mut seen = std::collections::BTreeSet::new();
+    for partitions in [1, 4] {
+        let cpu = context(partitions, None);
+        let device = context(partitions, Some(executor.clone()));
+        for sql in [
+            // Outer joins, either side as the build.
+            "SELECT f_val, d_name, d_date FROM fact LEFT JOIN dim ON f_key = d_key",
+            "SELECT d_name, f_val FROM dim LEFT JOIN fact ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, f_val FROM fact RIGHT JOIN dim ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, f_val, f_s FROM dim FULL JOIN fact ON f_key = d_key AND f_val < 30",
+            "SELECT d_name, d_key, f_key FROM dim FULL JOIN (SELECT * FROM fact WHERE f_val < 30) ON f_key = d_key",
+            "SELECT d_name, count(f_val) FROM dim LEFT JOIN fact ON f_date = d_date AND f_val < 10 GROUP BY d_name",
+            // Join filters: inner, over both sides and several types.
+            "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2 * 300",
+            "SELECT f_val, d_name FROM fact JOIN dim ON f_date = d_date AND f_dec < d_dec WHERE f_val < 50",
+            // Semi and anti joins with filters, build on either side.
+            "SELECT f_val FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 <> f_k2)",
+            "SELECT f_val FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 <> f_k2)",
+            "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > d_k2 * 400)",
+            "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val < d_k2 * 5)",
+            // A self join with duplicate keys and an inequality filter (Q21).
+            "SELECT a.f_val FROM fact a WHERE a.f_val < 30 AND EXISTS (SELECT 1 FROM fact b WHERE b.f_date = a.f_date AND b.f_k2 <> a.f_k2 AND b.f_val < 30) AND NOT EXISTS (SELECT 1 FROM fact c WHERE c.f_date = a.f_date AND c.f_k2 <> a.f_k2 AND c.f_val > 995)",
+            // Outer join and filtered join below device aggregates.
+            "SELECT f_k2, count(*), count(d_k2), sum(f_val) FROM fact LEFT JOIN dim ON f_key = d_key GROUP BY f_k2",
+            "SELECT count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2 * 300",
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+            assert!(find::<CubeHashJoinExec>(&plan) > 0, "{sql}\n{shown}");
+            for line in shown.lines().filter(|l| l.contains("CubeHashJoinExec")) {
+                let ty = line
+                    .split("join_type=")
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap();
+                let filtered = line.contains("filter=host_pairs");
+                seen.insert(format!("{ty}{}", if filtered { "+filter" } else { "" }));
+            }
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+    for ty in [
+        "Left",
+        "Right",
+        "Full",
+        "Full+filter",
+        "Inner+filter",
+        "LeftSemi+filter",
+        "LeftAnti+filter",
+        "RightSemi+filter",
+        "RightAnti+filter",
+    ] {
+        assert!(seen.contains(ty), "{ty} not covered: {seen:?}");
+    }
 }
 
 macro_rules! backends {
@@ -456,4 +511,11 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, placement, bounds, fused, semi_anti);
+backends!(
+    semantics,
+    placement,
+    bounds,
+    fused,
+    semi_anti,
+    outer_filters
+);
