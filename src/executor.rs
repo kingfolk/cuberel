@@ -21,7 +21,7 @@ use cubecl::{
 
 use crate::{
     Batch, DataType, DeviceBatch, DeviceSelection, KernelProgram, Parameters,
-    abi::{BindingError, BindingLayout, BufferSource},
+    abi::{BindingError, BindingLayout, BufferSource, PhysicalType},
     cubecl_abi::DeviceBuffer,
     emitter::{ExpressionIdentity, ExpressionKernel},
     resident::ExecutionCounters,
@@ -376,6 +376,18 @@ impl Executor {
         rows: u64,
     ) -> Result<(), ExecutionError> {
         let rows = layout.extent(rows)?.row_count();
+        // I64 is an input and intermediate type; no output plane exports it yet.
+        if let Some(slot) = layout
+            .buffers()
+            .iter()
+            .find(|s| s.source() == BufferSource::Output)
+            && slot.element_type() == PhysicalType::I64
+        {
+            return Err(ExecutionError::OutputType {
+                expected: DataType::I32,
+                actual: DataType::I64,
+            });
+        }
         if rows == 0 {
             return Ok(());
         }
@@ -675,6 +687,10 @@ pub enum ExecutionError {
     InvalidAggregation {
         reason: &'static str,
     },
+    /// Invalid join keys or a join beyond the device table's limits.
+    InvalidJoin {
+        reason: &'static str,
+    },
     IntegerOverflow {
         row: usize,
     },
@@ -728,6 +744,7 @@ impl fmt::Display for ExecutionError {
             Self::Budget(error) => error.fmt(f),
             Self::InvalidPipeline { reason } => write!(f, "invalid pipeline: {reason}"),
             Self::InvalidAggregation { reason } => write!(f, "invalid aggregation: {reason}"),
+            Self::InvalidJoin { reason } => write!(f, "invalid join: {reason}"),
             Self::EmptyProjection => {
                 f.write_str("selected projection needs at least one named expression")
             }

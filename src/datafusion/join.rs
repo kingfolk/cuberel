@@ -1,0 +1,941 @@
+//! Device equi-join (TPC-H stages D1, D3, D4): replaces DataFusion's
+//! `HashJoinExec(CollectLeft)` of every join type but mark joins, with or
+//! without a join filter (not NULL-aware). The build side is collected once and shared by every probe
+//! partition; its keys are hashed into the device join table (`crate::join`).
+//! Each probe request uploads its key columns, then
+//!
+//! - inner (and, below, outer and filtered joins): reads back the matched (probe row, build row) pairs; the output
+//!   columns are gathered on the host with Arrow `take`, so payload columns
+//!   of any type pass through;
+//! - right semi/anti without a filter: reads back each probe row's first match and keeps the
+//!   probe rows with (without) one;
+//! - left semi/anti without a filter: marks the matched build rows in a device plane; the
+//!   last probe stream to finish reads it and emits the build rows that
+//!   were (were not) marked.
+//!
+//! Outer joins and joins with a filter (D4) read their pairs back, filter
+//! them on the host, and mark matched build rows in a host bitmap.
+//!
+//! See `docs/tpch-d1-join.md`, `docs/tpch-d3-semi-anti.md` and
+//! `docs/tpch-d4-outer-filters.md`.
+use super::{
+    Unsupported,
+    exec::{CancelOnDrop, Engine, execution},
+    fragment::reject,
+    resources::StreamLease,
+};
+use crate::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
+use ::datafusion::{
+    arrow::{
+        array::{Array, ArrayRef, AsArray, BooleanArray, UInt32Array, new_null_array},
+        compute::{concat_batches, filter_record_batch, take},
+        datatypes::{DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, SchemaRef},
+    },
+    common::{JoinSide, JoinType, NullEquality, Result, tree_node::TreeNodeRecursion},
+    execution::TaskContext,
+    physical_expr::PhysicalExpr,
+    physical_plan::{
+        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
+        ExecutionPlanProperties, InputDistributionRequirements, PlanProperties,
+        ReplaceChildrenOptions, SendableRecordBatchStream,
+        joins::{HashJoinExec, PartitionMode, utils::JoinFilter},
+        metrics::{ExecutionPlanMetricsSet, MetricsSet},
+        stream::RecordBatchStreamAdapter,
+    },
+};
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use futures::{StreamExt, TryStreamExt};
+use std::{
+    fmt,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+use tokio::sync::OnceCell;
+
+type Placement<T> = std::result::Result<T, Unsupported>;
+
+/// Probe rows gathered on the host into one device request.
+const REQUEST_ROWS: usize = 1 << 18;
+
+/// Whether `ty` is a supported join key type, and its words per row.
+pub(crate) fn key_width(ty: &DataType) -> Option<u32> {
+    match ty {
+        DataType::Int32 | DataType::Date32 => Some(1),
+        DataType::Int64 => Some(2),
+        DataType::Decimal128(precision, _) if *precision <= 18 => Some(2),
+        _ => None,
+    }
+}
+
+/// The checked shape of a placeable hash join.
+pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinExec> {
+    let join = plan
+        .downcast_ref::<HashJoinExec>()
+        .ok_or_else(|| reject("unsupported_operator", plan.name()))?;
+    if *join.partition_mode() != PartitionMode::CollectLeft {
+        return Err(reject("unsupported_join", "only CollectLeft hash joins"));
+    }
+    if matches!(join.join_type(), JoinType::LeftMark | JoinType::RightMark) {
+        return Err(reject(
+            "unsupported_join",
+            format!("join type {}", join.join_type()),
+        ));
+    }
+    if let Some(filter) = join.filter()
+        && filter
+            .column_indices()
+            .iter()
+            .any(|c| c.side == JoinSide::None)
+    {
+        return Err(reject("unsupported_join", "join filter over mark columns"));
+    }
+    if join.null_equality() != NullEquality::NullEqualsNothing || join.null_aware {
+        return Err(reject("unsupported_join", "NULL-equal keys"));
+    }
+    if join.fetch().is_some() {
+        return Err(reject("unsupported_join", "join with fetch"));
+    }
+    if join.left().output_partitioning().partition_count() != 1 {
+        return Err(reject(
+            "partition_contract",
+            "build side must have one partition",
+        ));
+    }
+    let (left, right) = (join.left().schema(), join.right().schema());
+    for (l, r) in join.on() {
+        let lt = l
+            .data_type(&left)
+            .map_err(|e| reject("unsupported_type", e.to_string()))?;
+        let rt = r
+            .data_type(&right)
+            .map_err(|e| reject("unsupported_type", e.to_string()))?;
+        if lt != rt || key_width(&lt).is_none() {
+            return Err(reject("unsupported_type", format!("join key {lt} = {rt}")));
+        }
+    }
+    Ok(join)
+}
+
+/// Key values owned for one request.
+pub(crate) enum KeyData {
+    I32(Vec<i32>),
+    I64(Vec<i64>),
+}
+
+/// Evaluate `exprs` on `batch` into key columns and a combined validity.
+pub(crate) fn evaluate_keys(
+    exprs: &[Arc<dyn PhysicalExpr>],
+    batch: &RecordBatch,
+) -> Result<(Vec<KeyData>, Option<Vec<u32>>)> {
+    let rows = batch.num_rows();
+    let mut valid: Option<Vec<u32>> = None;
+    let mut keys = Vec::with_capacity(exprs.len());
+    for expr in exprs {
+        let array = expr.evaluate(batch)?.into_array(rows)?;
+        if let Some(nulls) = array.logical_nulls().filter(|n| n.null_count() > 0) {
+            let plane = valid.get_or_insert_with(|| vec![1; rows]);
+            for (v, ok) in plane.iter_mut().zip(nulls.iter()) {
+                *v &= u32::from(ok);
+            }
+        }
+        keys.push(key_data(&array)?);
+    }
+    Ok((keys, valid))
+}
+
+fn key_data(array: &ArrayRef) -> Result<KeyData> {
+    Ok(match array.data_type() {
+        DataType::Int32 => KeyData::I32(array.as_primitive::<Int32Type>().values().to_vec()),
+        DataType::Date32 => KeyData::I32(array.as_primitive::<Date32Type>().values().to_vec()),
+        DataType::Int64 => KeyData::I64(array.as_primitive::<Int64Type>().values().to_vec()),
+        DataType::Decimal128(..) => {
+            let a = array.as_primitive::<Decimal128Type>();
+            let mut out = Vec::with_capacity(a.len());
+            for i in 0..a.len() {
+                // NULL slots hold arbitrary values; they never match.
+                out.push(if a.is_valid(i) {
+                    i64::try_from(a.value(i))
+                        .map_err(|_| execution("decimal join key exceeds 18 digits"))?
+                } else {
+                    0
+                });
+            }
+            KeyData::I64(out)
+        }
+        other => return Err(execution(format!("unsupported join key type {other}"))),
+    })
+}
+
+pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) -> JoinKeys<'a> {
+    JoinKeys {
+        columns: keys
+            .iter()
+            .map(|k| match k {
+                KeyData::I32(v) => JoinKeyColumn::I32(v),
+                KeyData::I64(v) => JoinKeyColumn::I64(v),
+            })
+            .collect(),
+        valid: valid.as_deref(),
+    }
+}
+
+/// The collected build side and its device table, shared by the probe
+/// streams of one execution.
+pub(crate) struct Build {
+    pub(crate) batch: RecordBatch,
+    pub(crate) table: Mutex<DeviceJoinTable>,
+    /// Left semi/anti joins without a filter: the build rows some probe row
+    /// matched, marked on the device.
+    visited: Option<VisitedRows>,
+    /// Left outer, full, and filtered left semi/anti joins: the build rows
+    /// with a (filter-passing) match, marked on the host from the pairs.
+    host_visited: Option<Mutex<Vec<bool>>>,
+    /// Left semi/anti joins: probe streams that have not finished; the last
+    /// one emits the build rows.
+    unfinished: AtomicUsize,
+    /// Holds the table's device bytes until every probe stream ends.
+    _lease: Mutex<StreamLease>,
+}
+
+type SharedBuild = Arc<OnceCell<Arc<Build>>>;
+
+/// Equi-join on device-hashed keys; see the module documentation.
+#[derive(Debug)]
+pub struct CubeHashJoinExec {
+    /// The replaced `HashJoinExec`, including its inputs.
+    source: Arc<dyn ExecutionPlan>,
+    pub(crate) id: String,
+    engine: Arc<Engine>,
+    metrics: ExecutionPlanMetricsSet,
+    observations: super::observation::ObservationCache,
+    build: Mutex<Weak<OnceCell<Arc<Build>>>>,
+}
+
+impl fmt::Debug for Build {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Build({} rows)", self.batch.num_rows())
+    }
+}
+
+impl CubeHashJoinExec {
+    /// The original DataFusion join, including its inputs.
+    pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.source.clone()
+    }
+    pub(crate) fn hash_join(&self) -> &HashJoinExec {
+        self.source.downcast_ref().expect("hash join source")
+    }
+    pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
+        let join = check_join(&plan)?;
+        if engine.min_device_rows > 0
+            && let Ok(rows) = super::global::row_bound(join.right(), 0)
+            && rows < engine.min_device_rows
+        {
+            return Err(reject(
+                "placement_policy",
+                "probe side below min_device_rows",
+            ));
+        }
+        Ok(Self {
+            source: plan,
+            id: "root".into(),
+            engine,
+            metrics: ExecutionPlanMetricsSet::new(),
+            observations: Default::default(),
+            build: Mutex::new(Weak::new()),
+        })
+    }
+
+    /// The shared build of the current execution, created by the first
+    /// stream that asks after the previous one ended.
+    fn shared_build(&self) -> SharedBuild {
+        let mut weak = self.build.lock().unwrap();
+        if let Some(shared) = weak.upgrade() {
+            return shared;
+        }
+        let shared = Arc::new(OnceCell::new());
+        *weak = Arc::downgrade(&shared);
+        shared
+    }
+
+    /// The build of the current execution (shared with this join's own
+    /// probe streams), built on first use.
+    pub(crate) fn build_future(
+        &self,
+        context: Arc<TaskContext>,
+        cancel: Arc<AtomicBool>,
+    ) -> impl std::future::Future<Output = Result<Arc<Build>>> + Send + 'static {
+        let shared = self.shared_build();
+        let source = self.source.clone();
+        let engine = self.engine.clone();
+        async move {
+            shared
+                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel))
+                .await
+                .cloned()
+        }
+    }
+
+    /// Collect the build side and build its device table.
+    async fn collect_build(
+        source: Arc<dyn ExecutionPlan>,
+        engine: Arc<Engine>,
+        context: Arc<TaskContext>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Arc<Build>> {
+        let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
+        let left = join.left().clone();
+        let batches: Vec<RecordBatch> = left.execute(0, context)?.try_collect().await?;
+        let batch = concat_batches(&left.schema(), &batches).map_err(execution)?;
+        drop(batches);
+        let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
+        let rows = batch.num_rows() as u64;
+        let key_bytes: u64 = join
+            .on()
+            .iter()
+            .map(|(l, _)| {
+                let ty = l.data_type(&left.schema()).expect("checked key type");
+                u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
+            })
+            .sum();
+        let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
+        let mut lease = engine.resources.stream(1)?;
+        lease.device(table_bytes)?;
+        let marks = device_marks(join);
+        if marks {
+            lease.device(rows.max(1) * 4)?;
+        }
+        let host_visited = (emits_build_rows(*join.join_type()) && !marks)
+            .then(|| Mutex::new(vec![false; rows as usize]));
+        let probe_streams = join.right().output_partitioning().partition_count();
+        let (table, visited) = engine
+            .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
+                let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                let table = executor
+                    .join_table(&join_keys(&keys, &valid))
+                    .map_err(execution)?;
+                let visited = if marks {
+                    Some(table.visited().map_err(execution)?)
+                } else {
+                    None
+                };
+                Ok((table, visited))
+            })
+            .await?;
+        lease.finish(false);
+        Ok(Arc::new(Build {
+            batch,
+            table: Mutex::new(table),
+            visited,
+            host_visited,
+            unfinished: AtomicUsize::new(probe_streams),
+            _lease: Mutex::new(lease),
+        }))
+    }
+
+    /// `side`'s rows where `keep`, as the join's (projected) output; for
+    /// semi and anti joins the output columns are one side's.
+    fn select(
+        join: &HashJoinExec,
+        schema: &SchemaRef,
+        side: &RecordBatch,
+        keep: Vec<bool>,
+    ) -> Result<RecordBatch> {
+        let kept = filter_record_batch(side, &BooleanArray::from(keep)).map_err(execution)?;
+        let rows = kept.num_rows();
+        let columns = match join.projection.as_deref() {
+            Some(indices) => indices.iter().map(|&i| kept.column(i).clone()).collect(),
+            None => kept.columns().to_vec(),
+        };
+        RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)
+    }
+
+    /// Output rows `rows` long from build rows `build_rows` and probe rows
+    /// `probe_rows` (`None`: that side is all NULL, for unmatched rows of an
+    /// outer join), in the join's projected order.
+    fn gather(
+        join: &HashJoinExec,
+        schema: &SchemaRef,
+        build: &RecordBatch,
+        probe: &SchemaRef,
+        sides: (Option<&UInt32Array>, Option<(&RecordBatch, &UInt32Array)>),
+        rows: usize,
+    ) -> Result<RecordBatch> {
+        let (build_rows, probe_rows) = sides;
+        let left_columns = build.num_columns();
+        let all: Vec<usize> = (0..left_columns + probe.fields().len()).collect();
+        let indices = join.projection.as_deref().unwrap_or(&all);
+        let columns = indices
+            .iter()
+            .map(|&i| {
+                if i < left_columns {
+                    match build_rows {
+                        Some(r) => take(build.column(i), r, None).map_err(execution),
+                        None => Ok(new_null_array(build.column(i).data_type(), rows)),
+                    }
+                } else {
+                    let i = i - left_columns;
+                    match probe_rows {
+                        Some((batch, r)) => take(batch.column(i), r, None).map_err(execution),
+                        None => Ok(new_null_array(probe.field(i).data_type(), rows)),
+                    }
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)
+    }
+}
+
+/// Left semi/anti joins without a filter mark matched build rows on the
+/// device; every other join reads its pairs back.
+fn device_marks(join: &HashJoinExec) -> bool {
+    join.filter().is_none() && matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti)
+}
+
+/// Joins whose output includes build rows decided only after every probe
+/// row: the last probe stream emits them.
+fn emits_build_rows(join_type: JoinType) -> bool {
+    matches!(
+        join_type,
+        JoinType::Left | JoinType::Full | JoinType::LeftSemi | JoinType::LeftAnti
+    )
+}
+
+/// The pairs whose rows pass `filter`, evaluated on the host over the
+/// filter's intermediate columns, in chunks.
+fn filter_pairs(
+    filter: &JoinFilter,
+    build: &RecordBatch,
+    probe: &RecordBatch,
+    matches: JoinMatches,
+) -> Result<JoinMatches> {
+    const CHUNK: usize = 1 << 16;
+    let mut kept = JoinMatches::default();
+    for start in (0..matches.probe.len()).step_by(CHUNK) {
+        let end = (start + CHUNK).min(matches.probe.len());
+        let b = UInt32Array::from(matches.build[start..end].to_vec());
+        let p = UInt32Array::from(matches.probe[start..end].to_vec());
+        let columns = filter
+            .column_indices()
+            .iter()
+            .map(|c| match c.side {
+                JoinSide::Left => take(build.column(c.index), &b, None).map_err(execution),
+                JoinSide::Right => take(probe.column(c.index), &p, None).map_err(execution),
+                JoinSide::None => Err(execution("join filter over mark columns")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let rows = end - start;
+        let batch = RecordBatch::try_new_with_options(
+            filter.schema().clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)?;
+        let mask = filter.expression().evaluate(&batch)?.into_array(rows)?;
+        let mask = mask.as_boolean();
+        for k in 0..rows {
+            if mask.is_valid(k) && mask.value(k) {
+                kept.probe.push(matches.probe[start + k]);
+                kept.build.push(matches.build[start + k]);
+            }
+        }
+    }
+    Ok(kept)
+}
+
+impl DisplayAs for CubeHashJoinExec {
+    fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let join = self.hash_join();
+        let on: Vec<String> = join
+            .on()
+            .iter()
+            .map(|(l, r)| format!("({l}, {r})"))
+            .collect();
+        write!(
+            f,
+            "CubeHashJoinExec: join_type={}, on=[{}], table=device_row_id_hash, {}, fragment_id={}, device={}",
+            join.join_type(),
+            on.join(", "),
+            match join.join_type() {
+                _ if join.filter().is_some() => "filter=host_pairs",
+                JoinType::LeftSemi | JoinType::LeftAnti => "output=device_visited_build_rows",
+                JoinType::RightSemi | JoinType::RightAnti => "output=device_first_match",
+                _ => "gather=host_take",
+            },
+            self.id,
+            self.engine.executor.client.name(),
+        )
+    }
+}
+
+struct ProbeState {
+    input: SendableRecordBatchStream,
+    shared: SharedBuild,
+    source: Arc<dyn ExecutionPlan>,
+    engine: Arc<Engine>,
+    context: Arc<TaskContext>,
+    cancellation: CancelOnDrop,
+    observation: Arc<super::observation::Observation>,
+    lease: StreamLease,
+    schema: SchemaRef,
+    batch_size: usize,
+    done: bool,
+    /// Left semi/anti: this stream has emitted (or left to another stream)
+    /// the build rows.
+    finished: bool,
+}
+
+impl ProbeState {
+    /// One probe request: the next up to [`REQUEST_ROWS`] input rows.
+    async fn step(&mut self) -> Result<Option<Vec<RecordBatch>>> {
+        let left_side = emits_build_rows(
+            *self
+                .source
+                .downcast_ref::<HashJoinExec>()
+                .expect("hash join source")
+                .join_type(),
+        );
+        // A stream of a join that emits build rows ends with one more step
+        // that emits them (or leaves them to another stream).
+        if self.done && (self.finished || !left_side) {
+            return Ok(None);
+        }
+        let build = self
+            .shared
+            .get_or_try_init(|| {
+                CubeHashJoinExec::collect_build(
+                    self.source.clone(),
+                    self.engine.clone(),
+                    self.context.clone(),
+                    self.cancellation.0.clone(),
+                )
+            })
+            .await?
+            .clone();
+        let mut pending = Vec::new();
+        let mut rows = 0;
+        while !self.done && rows < REQUEST_ROWS {
+            match self.input.next().await.transpose()? {
+                Some(batch) => {
+                    self.observation.input(batch.num_rows());
+                    rows += batch.num_rows();
+                    if batch.num_rows() > 0 {
+                        pending.push(batch);
+                    }
+                }
+                None => {
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
+        let join_type = *join.join_type();
+        if rows == 0 {
+            if !self.done {
+                return Ok(Some(Vec::new()));
+            }
+            return if emits_build_rows(join_type) {
+                self.finish(&build).await
+            } else {
+                Ok(None)
+            };
+        }
+        let probe = match pending.len() {
+            1 => pending.pop().expect("one batch"),
+            _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
+        };
+        let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
+        let worker = build.clone();
+        let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
+        let filtered = join.filter().is_some();
+        match join_type {
+            JoinType::LeftSemi | JoinType::LeftAnti if !filtered => {
+                self.engine
+                    .run_observed(
+                        probe,
+                        scratch,
+                        self.cancellation.0.clone(),
+                        Some(self.observation.clone()),
+                        move |_, batch, _| {
+                            let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                            let table = worker
+                                .table
+                                .lock()
+                                .map_err(|_| execution("join table poisoned"))?;
+                            let visited = worker.visited.as_ref().expect("left join marks");
+                            table
+                                .mark(&join_keys(&keys, &valid), visited)
+                                .map_err(execution)
+                        },
+                    )
+                    .await?;
+                return Ok(Some(Vec::new()));
+            }
+            JoinType::RightSemi | JoinType::RightAnti if !filtered => {
+                let anti = join_type == JoinType::RightAnti;
+                let first = self
+                    .engine
+                    .run_observed(
+                        probe.clone(),
+                        scratch,
+                        self.cancellation.0.clone(),
+                        Some(self.observation.clone()),
+                        move |_, batch, _| {
+                            let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                            let table = worker
+                                .table
+                                .lock()
+                                .map_err(|_| execution("join table poisoned"))?;
+                            table
+                                .probe_first(&join_keys(&keys, &valid))
+                                .map_err(execution)
+                        },
+                    )
+                    .await?;
+                let keep: Vec<bool> = first.iter().map(|&b| (b != u32::MAX) != anti).collect();
+                let batch = CubeHashJoinExec::select(join, &self.schema, &probe, keep)?;
+                return self.emit(vec![batch]);
+            }
+            _ => {}
+        }
+        let matches = self
+            .engine
+            .run_observed(
+                probe.clone(),
+                scratch,
+                self.cancellation.0.clone(),
+                Some(self.observation.clone()),
+                move |_, batch, _| {
+                    let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                    let table = worker
+                        .table
+                        .lock()
+                        .map_err(|_| execution("join table poisoned"))?;
+                    table.probe(&join_keys(&keys, &valid)).map_err(execution)
+                },
+            )
+            .await?;
+        let matches = match join.filter() {
+            Some(filter) => filter_pairs(filter, &build.batch, &probe, matches)?,
+            None => matches,
+        };
+        if let Some(visited) = &build.host_visited {
+            let mut visited = visited
+                .lock()
+                .map_err(|_| execution("join marks poisoned"))?;
+            for &b in &matches.build {
+                visited[b as usize] = true;
+            }
+        }
+        let probe_schema = probe.schema();
+        let mut out = Vec::new();
+        if matches!(
+            join_type,
+            JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full
+        ) {
+            self.observation
+                .add("join_pairs", matches.probe.len() as u64);
+            let mut start = 0;
+            while start < matches.probe.len() {
+                let end = (start + self.batch_size).min(matches.probe.len());
+                let b = UInt32Array::from(matches.build[start..end].to_vec());
+                let p = UInt32Array::from(matches.probe[start..end].to_vec());
+                let batch = CubeHashJoinExec::gather(
+                    join,
+                    &self.schema,
+                    &build.batch,
+                    &probe_schema,
+                    (Some(&b), Some((&probe, &p))),
+                    end - start,
+                )?;
+                self.lease.workspace(batch.get_array_memory_size() as u64)?;
+                out.push(self.lease.output(batch)?);
+                start = end;
+            }
+        }
+        let mut matched = vec![false; probe.num_rows()];
+        for &p in &matches.probe {
+            matched[p as usize] = true;
+        }
+        let rest = match join_type {
+            // Probe rows without a (filter-passing) match, NULL-extended.
+            JoinType::Right | JoinType::Full => {
+                let unmatched: UInt32Array = (0..probe.num_rows() as u32)
+                    .filter(|&p| !matched[p as usize])
+                    .collect::<Vec<_>>()
+                    .into();
+                let rows = unmatched.len();
+                Some(CubeHashJoinExec::gather(
+                    join,
+                    &self.schema,
+                    &build.batch,
+                    &probe_schema,
+                    (None, Some((&probe, &unmatched))),
+                    rows,
+                )?)
+            }
+            JoinType::RightSemi | JoinType::RightAnti => {
+                let anti = join_type == JoinType::RightAnti;
+                let keep = matched.iter().map(|&m| m != anti).collect();
+                Some(CubeHashJoinExec::select(join, &self.schema, &probe, keep)?)
+            }
+            _ => None,
+        };
+        if let Some(Some(batches)) = rest.map(|b| self.emit(vec![b])).transpose()? {
+            out.extend(batches);
+        }
+        Ok(Some(out))
+    }
+
+    /// At this stream's end, for joins that emit build rows: the last stream
+    /// to finish reads the marks and emits the build rows (semi: marked,
+    /// anti and outer: unmarked, NULL-extended for outer joins); the others
+    /// emit nothing.
+    async fn finish(&mut self, build: &Arc<Build>) -> Result<Option<Vec<RecordBatch>>> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.finished = true;
+        if build.unfinished.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return Ok(None);
+        }
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
+        let join_type = *join.join_type();
+        let visited = match &build.host_visited {
+            Some(visited) => visited
+                .lock()
+                .map_err(|_| execution("join marks poisoned"))?
+                .clone(),
+            None => {
+                let worker = build.clone();
+                self.engine
+                    .run_observed(
+                        RecordBatch::new_empty(build.batch.schema()),
+                        0,
+                        self.cancellation.0.clone(),
+                        None,
+                        move |_, _, _| {
+                            let table = worker
+                                .table
+                                .lock()
+                                .map_err(|_| execution("join table poisoned"))?;
+                            table
+                                .read_visited(worker.visited.as_ref().expect("left join marks"))
+                                .map_err(execution)
+                        },
+                    )
+                    .await?
+            }
+        };
+        let batch = if join_type == JoinType::LeftSemi {
+            CubeHashJoinExec::select(join, &self.schema, &build.batch, visited)?
+        } else if join_type == JoinType::LeftAnti {
+            let keep = visited.into_iter().map(|v| !v).collect();
+            CubeHashJoinExec::select(join, &self.schema, &build.batch, keep)?
+        } else {
+            let unmatched: UInt32Array = (0..visited.len() as u32)
+                .filter(|&b| !visited[b as usize])
+                .collect::<Vec<_>>()
+                .into();
+            let rows = unmatched.len();
+            CubeHashJoinExec::gather(
+                join,
+                &self.schema,
+                &build.batch,
+                &join.right().schema(),
+                (Some(&unmatched), None),
+                rows,
+            )?
+        };
+        self.emit(vec![batch])
+    }
+
+    /// `batches` in output batches of at most `batch_size` rows.
+    fn emit(&mut self, batches: Vec<RecordBatch>) -> Result<Option<Vec<RecordBatch>>> {
+        let mut out = Vec::new();
+        for batch in batches {
+            self.observation.add("join_pairs", batch.num_rows() as u64);
+            let mut start = 0;
+            while start < batch.num_rows() {
+                let len = self.batch_size.min(batch.num_rows() - start);
+                let part = batch.slice(start, len);
+                self.lease.workspace(part.get_array_memory_size() as u64)?;
+                out.push(self.lease.output(part)?);
+                start += len;
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+impl ExecutionPlan for CubeHashJoinExec {
+    fn name(&self) -> &'static str {
+        "CubeHashJoinExec"
+    }
+    fn properties(&self) -> &Arc<PlanProperties> {
+        self.source.properties()
+    }
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        self.source.children()
+    }
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        self.source.apply_expressions(f)
+    }
+    fn input_distribution_requirements(&self) -> InputDistributionRequirements {
+        self.source.input_distribution_requirements()
+    }
+    fn maintains_input_order(&self) -> Vec<bool> {
+        self.source.maintains_input_order()
+    }
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.replace_children(
+            children,
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        )
+    }
+    fn replace_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+        options: ReplaceChildrenOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let source = self.source.clone().replace_children(children, options)?;
+        let mut rebuilt = Self::try_new(source, self.engine.clone()).map_err(execution)?;
+        rebuilt.id = self.id.clone();
+        Ok(Arc::new(rebuilt))
+    }
+    fn metrics(&self) -> Option<MetricsSet> {
+        Some(self.metrics.clone_inner())
+    }
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let join = self.hash_join();
+        let input = join.right().execute(partition, context.clone())?;
+        let observation = super::observation::Observation::cached(
+            &self.observations,
+            &self.metrics,
+            partition,
+            self.engine.profiling_mode,
+            self.engine.stage_graph_limit,
+            &self.id,
+        );
+        let state = ProbeState {
+            input,
+            shared: self.shared_build(),
+            source: self.source.clone(),
+            engine: self.engine.clone(),
+            batch_size: context.session_config().batch_size().max(1),
+            context,
+            cancellation: CancelOnDrop(Arc::new(AtomicBool::new(false))),
+            observation: observation.clone(),
+            lease: self.engine.resources.stream(1)?,
+            schema: self.schema(),
+            done: false,
+            finished: false,
+        };
+        let stream = futures::stream::try_unfold(state, |mut state| async move {
+            match state.step().await {
+                Ok(Some(batches)) => Ok(Some((batches, state))),
+                Ok(None) => {
+                    state.lease.finish(false);
+                    Ok(None)
+                }
+                Err(e) => {
+                    state.lease.finish(true);
+                    Err(e)
+                }
+            }
+        })
+        .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
+        .try_flatten();
+        Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(
+            self.schema(),
+            stream,
+        ))))
+    }
+}
+
+/// One build-side column as device payload words (I32/Date32/F32: one word,
+/// Int64 and Decimal128 narrowed to I64: two) and dense validity.
+pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadColumn> {
+    use ::datafusion::arrow::datatypes::Float32Type;
+    let valid: Vec<u32> = (0..array.len())
+        .map(|i| u32::from(array.is_valid(i)))
+        .collect();
+    let (values, width) = match array.data_type() {
+        DataType::Int32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Int32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Date32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Date32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Float32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Float32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Int64 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            2,
+        ),
+        DataType::Decimal128(..) => {
+            let KeyData::I64(v) = key_data(array)? else {
+                unreachable!("decimal narrows to I64")
+            };
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            (crate::input_bytes::copy(&bytes), 2)
+        }
+        other => return Err(execution(format!("unsupported join payload type {other}"))),
+    };
+    Ok(crate::join::PayloadColumn {
+        values,
+        width,
+        valid,
+    })
+}

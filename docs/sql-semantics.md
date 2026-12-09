@@ -6,16 +6,22 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 
 | Expression | Initial mapping |
 |---|---|
-| Int32/Float32 column | Physical position → unique `cN`; nullable retained |
-| Typed Int32/Float32 literal/NULL | Immutable scalar binding, not a kernel constant |
-| Int32 comparisons | Six signed comparisons; NULL propagates |
+| Int32/Float32/Int64/Date32/Decimal128 column | Physical position → unique `cN`; nullable retained. Date32 is I32 days, Int64 is I64, Decimal128 is its unscaled value as I64 (only with a range proof) |
+| Typed Int32/Float32/Int64/Date32/Decimal128 literal/NULL | Immutable scalar binding, not a kernel constant |
+| Int32/Date32/Int64/Decimal128 comparisons | Six signed comparisons of same-type payloads; NULL propagates |
 | AND/OR/NOT, IS NULL/IS NOT NULL | 3VL for pure supported subtrees |
-| Checked Int32 add/multiply | Only BinaryExpr explicitly configured to fail on overflow |
-| Default wrapping arithmetic | CPU: `semantic_mismatch` |
-| Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager |
+| Checked Int32 add/subtract/multiply | BinaryExpr configured to fail on overflow |
+| Wrapping Int32 arithmetic | Device only when the snapshot range proves no overflow; otherwise CPU `semantic_mismatch` |
+| Wrapping Int64 arithmetic | Device I64 wraps identically; checked Int64 needs a range proof |
+| Decimal128 add/subtract/multiply | Arrow's scale rules (sum: rescale to the larger scale; product: scales add); every node must be proven to fit I64, otherwise CPU `range_unproven` |
+| Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager (proven arithmetic has no effect) |
 | Float arithmetic/comparisons | CPU: rounding/total-order/NaN compatibility is unverified |
-| Cast | Metadata-free identity only; otherwise `unsupported_cast` |
-| Boolean inputs/literals, Int64/Float64, other functions | CPU: unsupported type/operator |
+| Cast | Identity, Int32→Int64, and exact Int32/Int64/Decimal→Decimal widening proven within the target precision; otherwise `unsupported_cast` / `range_unproven` |
+| Boolean inputs/literals, Float64, strings, other functions | CPU: unsupported type/operator |
+
+Range proofs come from the immutable MemTable snapshot under the region: the
+min/max of every referenced Int32/Int64/Date32/Decimal128 column, propagated
+by exact interval arithmetic. See [TPC-H B1/B2/C1](tpch-b1-b2-c1.md).
 
 The checked flag is part of DataFusion BinaryExpr equality. The translator
 compares the expression against the same children/operator with checked mode

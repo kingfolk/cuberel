@@ -47,6 +47,8 @@ pub(crate) struct Engine {
     pub(crate) row_fragments: super::Placement,
     /// Where single-key GROUP BY regions run (CPU by default until GB4).
     pub(crate) group_aggregates: super::Placement,
+    /// Where eligible inner hash joins run (CPU by default).
+    pub(crate) joins: super::Placement,
     /// Evaluate GROUP BY keys, arguments and filters inside the hash kernel
     /// (default) instead of as separate expression and selection kernels.
     pub(crate) group_fusion: bool,
@@ -74,6 +76,7 @@ impl Engine {
             executor,
             row_fragments: super::Placement::Device,
             group_aggregates: super::Placement::Cpu,
+            joins: super::Placement::Cpu,
             group_fusion: true,
             min_device_rows: 0,
             gate: resources.gate(),
@@ -218,7 +221,7 @@ impl Engine {
             + Send
             + 'static,
     {
-        debug_assert!(!requests.is_empty() && requests.len() <= 2);
+        debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {
             context.request(
                 Some(observation.partition),
@@ -545,6 +548,7 @@ fn rewrite_at(
     if plan.is::<CubeExec>()
         || plan.is::<super::global::CubeAggregateExec>()
         || plan.is::<super::group::CubeGroupAggregateExec>()
+        || plan.is::<super::join::CubeHashJoinExec>()
     {
         return Ok(plan);
     }
@@ -598,6 +602,30 @@ fn rewrite_at(
         rebuilt.id = id.into();
         return Ok(Arc::new(rebuilt));
     }
+    if engine.joins == super::Placement::Device
+        && let Ok(mut exec) = super::join::CubeHashJoinExec::try_new(plan.clone(), engine.clone())
+    {
+        exec.id = id.into();
+        let originals: Vec<_> = exec.children().into_iter().cloned().collect();
+        let children = originals
+            .iter()
+            .enumerate()
+            .map(|(i, child)| rewrite_at(child.clone(), engine, &format!("{id}.{i}")))
+            .collect::<Result<Vec<_>>>()?;
+        let exec = Arc::new(exec);
+        return if children
+            .iter()
+            .zip(&originals)
+            .all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            Ok(exec)
+        } else {
+            exec.replace_children(
+                children,
+                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+            )
+        };
+    }
     let mut index = 0;
     Ok(plan
         .map_children(|child| {
@@ -610,6 +638,18 @@ fn rewrite_at(
 pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(exec) = plan.downcast_ref::<CubeExec>() {
         return exec.region.rebuild(restore_cpu(exec.input.clone())?);
+    }
+    if let Some(exec) = plan.downcast_ref::<super::join::CubeHashJoinExec>() {
+        let source = exec.source_plan();
+        let children = source
+            .children()
+            .into_iter()
+            .map(|child| restore_cpu(child.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        return source.replace_children(
+            children,
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        );
     }
     let region = plan
         .downcast_ref::<super::global::CubeAggregateExec>()

@@ -23,7 +23,7 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions};
 use futures::TryStreamExt;
 use std::{
     collections::HashMap,
@@ -146,6 +146,110 @@ impl State {
     }
 }
 
+/// Name of the device-only match column of a fused lookup.
+const MATCHED: &str = "__cuberel_join_matched";
+
+/// A fused lookup (TPC-H D2): the region's input is a device inner join whose
+/// build keys are proven unique, so each probe row matches at most once, or
+/// a right semi/anti join (D3), which only asks whether a match exists. The
+/// aggregate then reads probe batches directly; per request the probe keys
+/// are matched on the device and the build columns the aggregate reads are
+/// gathered on the device into probe-aligned planes. The pairs never come
+/// back to the host. A match flag, as a nullable column, is the first
+/// predicate.
+pub(crate) struct LookupPlan {
+    join: Arc<dyn ExecutionPlan>,
+    /// Program column name and probe column, for probe-side inputs.
+    probe: Vec<(String, usize)>,
+    /// Program column name, build column, device type and nullability, for
+    /// build-side inputs.
+    build: Vec<(String, usize, crate::DataType, bool)>,
+    keys: Vec<Arc<dyn PhysicalExpr>>,
+    /// The match predicate, then the plan's filters.
+    predicates: Vec<crate::KernelProgram>,
+}
+impl fmt::Debug for LookupPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LookupPlan(probe={}, build={})",
+            self.probe.len(),
+            self.build.len()
+        )
+    }
+}
+
+fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
+    use ::datafusion::common::JoinType;
+    let exec = plan.input.downcast_ref::<super::join::CubeHashJoinExec>()?;
+    let join = exec.hash_join();
+    if join.filter().is_some() {
+        return None;
+    }
+    if ::datafusion::physical_plan::ExecutionPlanProperties::output_partitioning(join.right())
+        .partition_count()
+        != 1
+    {
+        return None;
+    }
+    let anti = match join.join_type() {
+        JoinType::Inner => {
+            let keys = super::lineage::key_columns(join, true)?;
+            if !super::lineage::unique(join.left(), &keys, 0) {
+                return None;
+            }
+            false
+        }
+        // Existence only: the first match decides, duplicates are harmless.
+        JoinType::RightSemi => false,
+        JoinType::RightAnti => true,
+        _ => return None,
+    };
+    let origins = super::lineage::join_origins(join);
+    let mut probe = Vec::new();
+    let mut build = Vec::new();
+    for (pos, &c) in plan.columns.iter().enumerate() {
+        let field = plan.input_schema.field(pos);
+        match origins[c] {
+            super::lineage::Origin::Right(i) => probe.push((field.name().clone(), i)),
+            super::lineage::Origin::Left(i) => {
+                let ty = super::capability::device_type(field.data_type()).ok()?;
+                build.push((field.name().clone(), i, ty, field.is_nullable()));
+            }
+            super::lineage::Origin::Mark => return None,
+        }
+    }
+    let schema = crate::Schema::from_fields(
+        &[crate::Field::new(MATCHED, crate::DataType::I32).with_nullable(true)],
+        &[],
+    )
+    .ok()?;
+    let matched = if anti {
+        crate::col(MATCHED).is_null()
+    } else {
+        !crate::col(MATCHED).is_null()
+    };
+    let matched = crate::prepare(&matched, &schema).ok()?;
+    let mut predicates = vec![matched];
+    predicates.extend(plan.filter_programs.iter().cloned());
+    Some(LookupPlan {
+        join: plan.input.clone(),
+        probe,
+        build,
+        keys: join.on().iter().map(|(_, r)| r.clone()).collect(),
+        predicates,
+    })
+}
+
+/// A fused lookup's build for one stream, and its payload once uploaded.
+struct JoinRuntime {
+    plan: Arc<LookupPlan>,
+    build: Arc<super::join::Build>,
+    payload: Mutex<Option<crate::join::BuildPayload>>,
+    /// Device bytes of the payload columns.
+    payload_bytes: u64,
+}
+
 /// One I32 GROUP BY key and COUNT/SUM/MIN/MAX over raw rows on the device.
 /// Emits every group at EOF, in unspecified order, as one partition.
 #[derive(Debug)]
@@ -159,6 +263,7 @@ pub struct CubeGroupAggregateExec {
     engine: Arc<Engine>,
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
+    lookup: Option<Arc<LookupPlan>>,
 }
 impl CubeGroupAggregateExec {
     /// Original DataFusion region, including its input subtree.
@@ -194,6 +299,7 @@ impl CubeGroupAggregateExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
+        let lookup = lookup_plan(&plan).map(Arc::new);
         Ok(Self {
             plan: Arc::new(plan),
             id: "root".into(),
@@ -204,6 +310,7 @@ impl CubeGroupAggregateExec {
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
+            lookup,
         })
     }
 
@@ -221,6 +328,7 @@ impl CubeGroupAggregateExec {
         batch: &RecordBatch,
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
+        runtime: Option<&JoinRuntime>,
     ) -> Result<()> {
         let mut state = state
             .lock()
@@ -243,7 +351,15 @@ impl CubeGroupAggregateExec {
         // another, each within this estimate.
         let total = batch.num_rows();
         let programs = plan.filter_programs.len() + plan.specs.len() + 1;
-        lease.device(total as u64 * 8 * (plan.columns.len() + programs) as u64 + 4096)?;
+        // A fused lookup also holds its payload, the probe keys, the first
+        // match plane and the gathered planes (at most three words per row
+        // and column, plus the flag).
+        let lookup_bytes = runtime.map_or(0, |r| {
+            r.payload_bytes + total as u64 * 4 * (3 * r.plan.build.len() as u64 + 6)
+        });
+        lease.device(
+            total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes,
+        )?;
         let cap = u64::from(max_groups);
         let mut start = 0;
         while start < total {
@@ -273,7 +389,12 @@ impl CubeGroupAggregateExec {
                 observation.add("group_grows", 1);
             }
             let piece = batch.slice(start, len as usize);
-            Self::accumulate(plan, table, executor, &piece, observation)?;
+            match runtime {
+                Some(runtime) => {
+                    Self::accumulate_joined(plan, table, executor, &piece, runtime, observation)?
+                }
+                None => Self::accumulate(plan, table, executor, &piece, observation)?,
+            }
             start += len as usize;
         }
         Ok(())
@@ -323,6 +444,95 @@ impl CubeGroupAggregateExec {
         Ok(())
     }
 
+    /// [`Self::accumulate`] for a fused lookup: `batch` holds probe rows.
+    fn accumulate_joined(
+        plan: &GlobalPlan,
+        table: &mut DeviceGroupTable,
+        executor: &Executor,
+        batch: &RecordBatch,
+        runtime: &JoinRuntime,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
+        let lookup = &runtime.plan;
+        let _prepare = observation.prepare.timer();
+        let fields: Vec<_> = lookup
+            .probe
+            .iter()
+            .map(|(name, i)| {
+                let field = batch.schema().field(*i).clone();
+                Arc::new(field.with_name(name))
+            })
+            .collect();
+        let input = RecordBatch::try_new_with_options(
+            Arc::new(::datafusion::arrow::datatypes::Schema::new(fields)),
+            lookup
+                .probe
+                .iter()
+                .map(|(_, i)| batch.column(*i).clone())
+                .collect(),
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)?;
+        let arrow = ArrowBatch::try_new_partial(
+            &plan.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .map_err(execution)?;
+        let host = arrow.as_batch().map_err(execution)?;
+        let (keys, valid) = super::join::evaluate_keys(&lookup.keys, batch)?;
+        drop(_prepare);
+        let _submit = observation.upload_submit.timer();
+        let resident = executor.upload(&host).map_err(execution)?;
+        let build = runtime
+            .build
+            .table
+            .lock()
+            .map_err(|_| execution("join table poisoned"))?;
+        let mut payload = runtime
+            .payload
+            .lock()
+            .map_err(|_| execution("join payload poisoned"))?;
+        if payload.is_none() {
+            let columns = lookup
+                .build
+                .iter()
+                .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
+                .collect::<Result<Vec<_>>>()?;
+            *payload = Some(build.payload(columns).map_err(execution)?);
+        }
+        let gathered = build
+            .lookup(
+                &super::join::join_keys(&keys, &valid),
+                payload.as_ref().expect("payload"),
+            )
+            .map_err(execution)?;
+        let mut planes = vec![(
+            MATCHED.to_string(),
+            crate::DataType::I32,
+            true,
+            gathered.flag,
+            gathered.flag_valid,
+        )];
+        for ((name, _, ty, nullable), (values, validity)) in
+            lookup.build.iter().zip(gathered.columns)
+        {
+            planes.push((name.clone(), *ty, *nullable, values, validity));
+        }
+        let resident = resident.with_planes(planes).map_err(execution)?;
+        let fused = table.stats().fused_batches;
+        table
+            .accumulate_filtered(&resident, &lookup.predicates, &plan.parameters)
+            .map_err(execution)?;
+        observation.add("group_fused_batches", table.stats().fused_batches - fused);
+        observation.add("join_lookups", 1);
+        drop(_submit);
+        let _complete = observation.complete_export.timer();
+        table.complete().map_err(execution)?;
+        table.adapt_local_plan();
+        Ok(())
+    }
+
     /// Materialize the table and merge any spills into one host map.
     fn finish(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
         let mut state = state
@@ -363,38 +573,8 @@ impl CubeGroupAggregateExec {
     fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
         let mut arrays: Vec<ArrayRef> =
             vec![Arc::new(Int32Array::from(rows.keys[start..end].to_vec()))];
-        for (kind, column) in self.plan.kinds.iter().zip(&rows.values) {
-            let column = &column[start..end];
-            let state = || execution("aggregate state type");
-            arrays.push(match kind {
-                Kind::Count => Arc::new(Int64Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::Count(n) => i64::try_from(*n).map_err(execution),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-                Kind::Sum => Arc::new(Int64Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::I64(n) => Ok(*n),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-                Kind::Min | Kind::Max => Arc::new(Int32Array::from(
-                    column
-                        .iter()
-                        .map(|v| match v {
-                            AggregateValue::I32(n) => Ok(*n),
-                            _ => Err(state()),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )),
-            });
+        for output in &self.plan.outputs {
+            arrays.push(output.array(end - start, |row, entry| &rows.values[entry][start + row])?);
         }
         RecordBatch::try_new(self.plan.nodes[0].schema(), arrays).map_err(execution)
     }
@@ -412,7 +592,7 @@ impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}",
+            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -431,6 +611,11 @@ impl DisplayAs for CubeGroupAggregateExec {
             },
             self.id,
             self.engine.executor.client.name(),
+            if self.lookup.is_some() {
+                "fused"
+            } else {
+                "off"
+            },
         )
     }
 }
@@ -499,7 +684,12 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             return Err(execution("grouped aggregate requires partition 0"));
         }
         let batch_size = context.session_config().batch_size().max(1);
-        let mut input = self.plan.input.execute(0, context)?;
+        // A fused lookup reads the join's probe side after its build.
+        let input = match self.lookup {
+            None => Some(self.plan.input.execute(0, context.clone())?),
+            Some(_) => None,
+        };
+        let task = context;
         let exec = Arc::new(Self {
             plan: self.plan.clone(),
             id: self.id.clone(),
@@ -510,6 +700,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             engine: self.engine.clone(),
             metrics: self.metrics.clone(),
             observations: Default::default(),
+            lookup: self.lookup.clone(),
         });
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
@@ -536,6 +727,46 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 .map_err(context)?;
             let result = async {
                 lease.device(exec.table_bytes)?;
+                let (mut input, runtime) = match (input, &exec.lookup) {
+                    (Some(input), _) => (input, None),
+                    (None, Some(lookup)) => {
+                        let join: &super::join::CubeHashJoinExec =
+                            lookup.join.downcast_ref().expect("lookup join");
+                        let build = join
+                            .build_future(task.clone(), cancellation.0.clone())
+                            .await?;
+                        let unique = build
+                            .table
+                            .lock()
+                            .map_err(|_| execution("join table poisoned"))?
+                            .unique();
+                        if !unique && !lookup.build.is_empty() {
+                            // The plan proved the build keys unique on the
+                            // same snapshot; anything else is a bug.
+                            return Err(execution("fused lookup found duplicate build keys"));
+                        }
+                        let rows = build.batch.num_rows() as u64;
+                        let payload_bytes = lookup
+                            .build
+                            .iter()
+                            .map(|(_, _, ty, _)| {
+                                let width = if *ty == crate::DataType::I64 { 2 } else { 1 };
+                                rows * 4 * (width + 1)
+                            })
+                            .sum();
+                        lease.device(payload_bytes)?;
+                        let input = join.hash_join().right().execute(0, task.clone())?;
+                        let runtime = JoinRuntime {
+                            plan: lookup.clone(),
+                            build,
+                            payload: Mutex::new(None),
+                            payload_bytes,
+                        };
+                        (input, Some(Arc::new(runtime)))
+                    }
+                    (None, None) => unreachable!("input or lookup"),
+                };
+                let input_schema = input.schema();
                 let state = Arc::new(Mutex::new(State {
                     table: None,
                     spilled: HashMap::new(),
@@ -569,13 +800,10 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         continue;
                     }
                     let batch = match pending.len() {
-                        0 => RecordBatch::new_empty(exec.plan.input.schema()),
+                        0 => RecordBatch::new_empty(input_schema.clone()),
                         1 => pending.pop().expect("one batch"),
-                        _ => ::datafusion::arrow::compute::concat_batches(
-                            &exec.plan.input.schema(),
-                            &pending,
-                        )
-                        .map_err(execution)?,
+                        _ => ::datafusion::arrow::compute::concat_batches(&input_schema, &pending)
+                            .map_err(execution)?,
                     };
                     pending.clear();
                     pending_rows = 0;
@@ -599,6 +827,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         let worker = exec.clone();
                         let worker_state = state.clone();
                         let worker_observation = stream_observation.clone();
+                        let worker_runtime = runtime.clone();
                         engine
                             .run_observed(
                                 part,
@@ -618,6 +847,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                         batch,
                                         lease,
                                         &worker_observation,
+                                        worker_runtime.as_deref(),
                                     )
                                 },
                             )

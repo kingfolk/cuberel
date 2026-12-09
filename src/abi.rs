@@ -32,6 +32,8 @@ pub enum PhysicalType {
     F32,
     U32,
     I32,
+    /// Eight-byte native I64; only column inputs and I64 parameters use it.
+    I64,
 }
 
 impl PhysicalType {
@@ -39,15 +41,28 @@ impl PhysicalType {
         match ty {
             DataType::F32 => Self::F32,
             DataType::I32 => Self::I32,
+            DataType::I64 => Self::I64,
             _ => unreachable!("prepared numeric input"),
+        }
+    }
+    /// The logical type of a column or parameter payload of this type.
+    pub(crate) fn numeric(self) -> DataType {
+        match self {
+            Self::F32 => DataType::F32,
+            Self::I32 => DataType::I32,
+            Self::I64 => DataType::I64,
+            Self::U32 => unreachable!("U32 is not a numeric input payload"),
         }
     }
 
     pub const fn size_bytes(self) -> u64 {
-        4
+        match self {
+            Self::I64 => 8,
+            _ => 4,
+        }
     }
     pub const fn alignment(self) -> u64 {
-        4
+        self.size_bytes()
     }
 }
 
@@ -185,6 +200,8 @@ impl BindingLayout {
                 DataType::F32 => PhysicalType::F32,
                 DataType::Bool => PhysicalType::U32,
                 DataType::I32 => PhysicalType::I32,
+                // Rejected by preflight; the slot keeps the ABI well formed.
+                DataType::I64 => PhysicalType::I64,
             },
         });
         if program.output_nullable() {
@@ -214,6 +231,7 @@ impl BindingLayout {
         let mut validity_ordinal = 1;
         let mut float_ordinal = 0;
         let mut int_ordinal = 0;
+        let mut long_ordinal = 0;
         for index in parameters {
             let ty = PhysicalType::for_numeric(program.schema().parameters()[index].data_type());
             let ordinal = match ty {
@@ -225,6 +243,11 @@ impl BindingLayout {
                 PhysicalType::I32 => {
                     let n = int_ordinal;
                     int_ordinal += 1;
+                    n
+                }
+                PhysicalType::I64 => {
+                    let n = long_ordinal;
+                    long_ordinal += 1;
                     n
                 }
                 _ => unreachable!(),
@@ -331,12 +354,20 @@ impl BindingLayout {
             field: "row_count",
             value: row_count,
         })?;
-        // Every supported buffer slot is four bytes per row in ABI v4.
+        // Dense planes are four bytes per row; `byte_len` is that plane length.
+        // Wider (I64) input columns must also keep their byte end within U32.
         let bytes = row_count * PhysicalType::F32.size_bytes();
-        if bytes > u64::from(u32::MAX) {
+        let widest = self
+            .buffers
+            .iter()
+            .map(|slot| slot.element_type().size_bytes())
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        if row_count * widest > u64::from(u32::MAX) {
             return Err(BindingError::AddressOverflow {
                 field: "byte_length",
-                value: bytes,
+                value: row_count * widest,
             });
         }
         let byte_len = usize::try_from(bytes).map_err(|_| BindingError::AddressOverflow {
@@ -445,11 +476,7 @@ impl BindingLayout {
                         kind,
                         name: slot.name.clone(),
                     })?;
-                let expected = match slot.element_type {
-                    PhysicalType::F32 => DataType::F32,
-                    PhysicalType::I32 => DataType::I32,
-                    _ => unreachable!(),
-                };
+                let expected = slot.element_type.numeric();
                 if data.data_type() != expected {
                     return Err(Error::TypeMismatch {
                         kind,
@@ -460,14 +487,7 @@ impl BindingLayout {
                     .into());
                 }
                 let validity = data.validity();
-                let values = match data {
-                    ColumnData::F32(v) | ColumnData::NullableF32 { values: v, .. } => {
-                        ColumnData::F32(v)
-                    }
-                    ColumnData::I32(v) | ColumnData::NullableI32 { values: v, .. } => {
-                        ColumnData::I32(v)
-                    }
-                };
+                let values = data.values_only();
                 if !self
                     .buffers
                     .iter()
@@ -518,11 +538,7 @@ impl BindingLayout {
                         .find(|s| s.source == ScalarSource::Parameter(id))
                         .expect("parameter payload")
                         .element_type;
-                    let expected = match payload_type {
-                        PhysicalType::F32 => DataType::F32,
-                        PhysicalType::I32 => DataType::I32,
-                        _ => unreachable!(),
-                    };
+                    let expected = payload_type.numeric();
                     if value.data_type() != expected {
                         return Err(Error::TypeMismatch {
                             kind,
@@ -540,6 +556,10 @@ impl BindingLayout {
                         ScalarValue::I32(v) => (ScalarArgument::I32(v), true),
                         ScalarValue::NullableI32(v) => {
                             (ScalarArgument::I32(v.unwrap_or(0)), v.is_some())
+                        }
+                        ScalarValue::I64(v) => (ScalarArgument::I64(v), true),
+                        ScalarValue::NullableI64(v) => {
+                            (ScalarArgument::I64(v.unwrap_or(0)), v.is_some())
                         }
                     };
                     if !valid
@@ -607,6 +627,7 @@ pub enum ScalarArgument {
     U32(u32),
     F32(f32),
     I32(i32),
+    I64(i64),
 }
 
 /// Column value slices are in schema-ID order, excluding validity/output slots.
