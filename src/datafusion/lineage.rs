@@ -1,0 +1,456 @@
+//! Column lineage through joins (TPC-H stage D0).
+//!
+//! Three planning-time facts about a plan's output, each proven from the
+//! immutable memory snapshots the plan later streams, or left unknown:
+//!
+//! - [`column_ranges`]: per-column value intervals (B2's range proofs), which
+//!   pass unchanged through filters, column projections and joins: every
+//!   output value of a join is a value of one of its inputs (or NULL).
+//! - [`unique`]: whether a set of output columns has no two rows with equal
+//!   non-NULL values. A snapshot is scanned; filters and column projections
+//!   keep uniqueness; an inner join keeps the uniqueness of one side's columns
+//!   when the other side's join keys are unique (each row then matches at
+//!   most once); semi and anti joins keep their side's; a grouped aggregate's
+//!   key columns are unique.
+//! - [`join_bound`]: an upper bound of a join's output rows: the probe side's
+//!   bound when the build keys are unique, and so on (see the function).
+//!
+//! Rows with a NULL key column are ignored by [`unique`]: they never match an
+//! equi-join key, so they cannot multiply join output.
+use super::{fragment::reject, join::CubeHashJoinExec, range::Interval};
+use ::datafusion::{
+    arrow::row::{RowConverter, SortField},
+    common::{JoinType, NullEquality},
+    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    physical_expr::{PhysicalExpr, expressions::Column},
+    physical_plan::{
+        ExecutionPlan, ExecutionPlanProperties,
+        aggregates::{AggregateExec, AggregateMode},
+        coalesce_partitions::CoalescePartitionsExec,
+        filter::FilterExec,
+        joins::HashJoinExec,
+        projection::ProjectionExec,
+        repartition::RepartitionExec,
+    },
+};
+use arrow_array::{
+    Array, ArrayRef, RecordBatch,
+    cast::AsArray,
+    types::{Date32Type, Int32Type, Int64Type},
+};
+use arrow_schema::DataType;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+
+type Placement<T> = std::result::Result<T, super::Unsupported>;
+
+const MAX_DEPTH: usize = 128;
+
+/// Which input of a join an output column comes from, and its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Left(usize),
+    Right(usize),
+    /// A mark column (LeftMark / RightMark): not an input column.
+    Mark,
+}
+
+/// The origin of each output column of `join`, after its projection.
+fn join_origins(join: &HashJoinExec) -> Vec<Origin> {
+    let left = join.left().schema().fields().len();
+    let right = join.right().schema().fields().len();
+    let lefts = (0..left).map(Origin::Left);
+    let rights = (0..right).map(Origin::Right);
+    let all: Vec<Origin> = match join.join_type() {
+        JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
+            lefts.chain(rights).collect()
+        }
+        JoinType::LeftSemi | JoinType::LeftAnti => lefts.collect(),
+        JoinType::RightSemi | JoinType::RightAnti => rights.collect(),
+        JoinType::LeftMark => lefts.chain([Origin::Mark]).collect(),
+        JoinType::RightMark => rights.chain([Origin::Mark]).collect(),
+    };
+    match join.projection.as_deref() {
+        Some(p) => p.iter().map(|&i| all[i]).collect(),
+        None => all,
+    }
+}
+
+/// The hash join behind `plan`, original or replaced by the device.
+fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+    if plan.is::<HashJoinExec>() {
+        return Some(plan.clone());
+    }
+    plan.downcast_ref::<CubeHashJoinExec>()
+        .map(CubeHashJoinExec::source_plan)
+}
+
+/// Join key columns of one side, when they are plain columns and NULL keys
+/// match nothing (otherwise NULL keys, which [`unique`] ignores, could match).
+fn key_columns(join: &HashJoinExec, left: bool) -> Option<Vec<usize>> {
+    if join.null_equality() != NullEquality::NullEqualsNothing {
+        return None;
+    }
+    columns(
+        join.on()
+            .iter()
+            .map(|(l, r)| if left { l.clone() } else { r.clone() }),
+    )
+}
+
+/// Column indices of `exprs` when every one is a plain column.
+fn columns(exprs: impl IntoIterator<Item = Arc<dyn PhysicalExpr>>) -> Option<Vec<usize>> {
+    exprs
+        .into_iter()
+        .map(|e| e.downcast_ref::<Column>().map(Column::index))
+        .collect()
+}
+
+/// The memory snapshot behind `plan`, and the source column of each output
+/// column.
+fn memory(plan: &Arc<dyn ExecutionPlan>) -> Option<(Vec<&RecordBatch>, Vec<usize>)> {
+    let memory = plan
+        .downcast_ref::<DataSourceExec>()?
+        .data_source()
+        .downcast_ref::<MemorySourceConfig>()?;
+    let original = memory.original_schema().fields().len();
+    let columns: Vec<usize> = match memory.projection() {
+        Some(p) => p.clone(),
+        None => (0..original).collect(),
+    };
+    if columns.len() != plan.schema().fields().len() || columns.iter().any(|&c| c >= original) {
+        return None;
+    }
+    Some((memory.partitions().iter().flatten().collect(), columns))
+}
+
+/// Plans whose output rows are input rows with the same columns.
+fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>()
+}
+
+/// Per-column intervals of `plan`'s output; `None` is unknown.
+pub(crate) fn column_ranges(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<Option<Interval>> {
+    let width = plan.schema().fields().len();
+    if depth > MAX_DEPTH {
+        return vec![None; width];
+    }
+    if let Some((batches, columns)) = memory(plan) {
+        return columns
+            .iter()
+            .map(|&c| super::range::column_range(batches.iter().map(|b| b.column(c).as_ref())))
+            .collect();
+    }
+    if passthrough(plan) {
+        return column_ranges(plan.children()[0], depth + 1);
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        let input = column_ranges(filter.input(), depth + 1);
+        return match filter.projection() {
+            Some(p) => p.iter().map(|&i| input[i]).collect(),
+            None => input,
+        };
+    }
+    if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        let input = column_ranges(projection.input(), depth + 1);
+        return projection
+            .expr()
+            .iter()
+            .map(|e| {
+                e.expr
+                    .downcast_ref::<Column>()
+                    .and_then(|c| input[c.index()])
+            })
+            .collect();
+    }
+    if let Some(join) = hash_join(plan) {
+        let join: &HashJoinExec = join.downcast_ref().expect("hash join");
+        let left = column_ranges(join.left(), depth + 1);
+        let right = column_ranges(join.right(), depth + 1);
+        return join_origins(join)
+            .into_iter()
+            .map(|o| match o {
+                Origin::Left(i) => left[i],
+                Origin::Right(i) => right[i],
+                Origin::Mark => None,
+            })
+            .collect();
+    }
+    vec![None; width]
+}
+
+/// Whether `cols` of `plan`'s output never hold two rows with equal values
+/// (rows with a NULL in `cols` ignored). `false` is "not proven".
+pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize) -> bool {
+    if cols.is_empty() || depth > MAX_DEPTH {
+        return false;
+    }
+    if let Some((batches, columns)) = memory(plan) {
+        let source: Vec<usize> = cols.iter().map(|&c| columns[c]).collect();
+        return snapshot_unique(&batches, &source);
+    }
+    if passthrough(plan) {
+        return unique(plan.children()[0], cols, depth + 1);
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        let mapped: Vec<usize> = match filter.projection() {
+            Some(p) => cols.iter().map(|&c| p[c]).collect(),
+            None => cols.to_vec(),
+        };
+        return unique(filter.input(), &mapped, depth + 1);
+    }
+    if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        let exprs = projection.expr();
+        let Some(mapped) = columns(cols.iter().map(|&c| exprs[c].expr.clone())) else {
+            return false;
+        };
+        return unique(projection.input(), &mapped, depth + 1);
+    }
+    if let Some(join) = hash_join(plan) {
+        let join: &HashJoinExec = join.downcast_ref().expect("hash join");
+        let origins = join_origins(join);
+        let picked: Vec<Origin> = cols.iter().map(|&c| origins[c]).collect();
+        let lefts: Option<Vec<usize>> = picked
+            .iter()
+            .map(|o| match o {
+                Origin::Left(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        let rights: Option<Vec<usize>> = picked
+            .iter()
+            .map(|o| match o {
+                Origin::Right(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        let left_keys = key_columns(join, true);
+        let right_keys = key_columns(join, false);
+        return match join.join_type() {
+            JoinType::LeftSemi | JoinType::LeftAnti => {
+                lefts.is_some_and(|l| unique(join.left(), &l, depth + 1))
+            }
+            JoinType::RightSemi | JoinType::RightAnti => {
+                rights.is_some_and(|r| unique(join.right(), &r, depth + 1))
+            }
+            JoinType::Inner => {
+                // Columns of one side stay unique when each of its rows
+                // matches at most one row of the other side.
+                (rights
+                    .as_ref()
+                    .is_some_and(|r| unique(join.right(), r, depth + 1))
+                    && left_keys.is_some_and(|k| unique(join.left(), &k, depth + 1)))
+                    || (lefts
+                        .as_ref()
+                        .is_some_and(|l| unique(join.left(), l, depth + 1))
+                        && right_keys.is_some_and(|k| unique(join.right(), &k, depth + 1)))
+            }
+            _ => false,
+        };
+    }
+    if let Some(agg) = plan.downcast_ref::<AggregateExec>() {
+        let group = agg.group_expr();
+        let keys = group.expr().len();
+        let complete = matches!(
+            agg.mode(),
+            AggregateMode::Single
+                | AggregateMode::SinglePartitioned
+                | AggregateMode::Final
+                | AggregateMode::FinalPartitioned
+        );
+        // Output columns 0..keys are the group keys: unique together.
+        return complete
+            && keys > 0
+            && group.groups().len() == 1
+            && group.null_expr().is_empty()
+            && (0..keys).all(|k| cols.contains(&k));
+    }
+    false
+}
+
+/// Proven uniqueness of snapshot column sets, keyed by the identity of the
+/// scanned arrays. Planning asks again for every placement attempt; arrays
+/// are immutable, and each entry holds its arrays so their addresses are
+/// never reused while it lives. Cleared when full.
+type UniqueCache = HashMap<Vec<usize>, (bool, Vec<ArrayRef>)>;
+static UNIQUE_CACHE: Mutex<Option<UniqueCache>> = Mutex::new(None);
+const UNIQUE_CACHE_ENTRIES: usize = 256;
+
+/// Scan `cols` of `batches` for two valid rows with equal values.
+fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+    let arrays: Vec<ArrayRef> = batches
+        .iter()
+        .flat_map(|b| cols.iter().map(|&c| b.column(c).clone()))
+        .collect();
+    let key: Vec<usize> = arrays
+        .iter()
+        .map(|a| Arc::as_ptr(a) as *const () as usize)
+        .chain([cols.len()])
+        .collect();
+    if let Some((unique, _)) = UNIQUE_CACHE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|c| c.get(&key))
+    {
+        return *unique;
+    }
+    let unique = scan_unique(batches, cols);
+    let mut cache = UNIQUE_CACHE.lock().unwrap();
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() >= UNIQUE_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, (unique, arrays));
+    unique
+}
+
+fn scan_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    if let [c] = cols {
+        let integral = |b: &RecordBatch| -> Option<Vec<Option<i64>>> {
+            let a = b.column(*c);
+            Some(match a.data_type() {
+                DataType::Int32 => a
+                    .as_primitive::<Int32Type>()
+                    .iter()
+                    .map(|v| v.map(i64::from))
+                    .collect(),
+                DataType::Date32 => a
+                    .as_primitive::<Date32Type>()
+                    .iter()
+                    .map(|v| v.map(i64::from))
+                    .collect(),
+                DataType::Int64 => a.as_primitive::<Int64Type>().iter().collect(),
+                _ => return None,
+            })
+        };
+        if batches.iter().all(|b| integral(b).is_some()) {
+            let mut seen = HashSet::with_capacity(rows);
+            for b in batches {
+                for v in integral(b).expect("integral").into_iter().flatten() {
+                    if !seen.insert(v) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    let Some(first) = batches.first() else {
+        return true;
+    };
+    let fields: Vec<SortField> = cols
+        .iter()
+        .map(|&c| SortField::new(first.schema().field(c).data_type().clone()))
+        .collect();
+    let Ok(converter) = RowConverter::new(fields) else {
+        return false;
+    };
+    let mut seen = HashSet::with_capacity(rows);
+    for b in batches {
+        let arrays: Vec<ArrayRef> = cols.iter().map(|&c| b.column(c).clone()).collect();
+        let Ok(converted) = converter.convert_columns(&arrays) else {
+            return false;
+        };
+        for (i, row) in converted.iter().enumerate() {
+            if arrays.iter().any(|a| a.is_null(i)) {
+                continue;
+            }
+            if !seen.insert(row.owned()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// An upper bound of `join`'s output rows from its inputs' bounds.
+///
+/// Inner: the probe (right) bound when the build keys are unique, the build
+/// bound when the probe keys are unique, else their product. Semi and anti
+/// joins: their side's bound. Outer joins: the preserved side's bound when
+/// the other side's keys are unique, else that bound plus the product. A join
+/// filter only removes pairs, so it never raises a bound.
+pub(crate) fn join_bound(
+    plan: &Arc<dyn ExecutionPlan>,
+    depth: usize,
+    bound: impl Fn(&Arc<dyn ExecutionPlan>, usize) -> Placement<u64>,
+) -> Option<Placement<u64>> {
+    let join = hash_join(plan)?;
+    let join: &HashJoinExec = join.downcast_ref().expect("hash join");
+    let overflow = || reject("unknown_aggregate_bound", "join row bound overflow");
+    let left_keys = key_columns(join, true);
+    let right_keys = key_columns(join, false);
+    let left_unique = || {
+        left_keys
+            .as_ref()
+            .is_some_and(|k| unique(join.left(), k, depth + 1))
+    };
+    let right_unique = || {
+        right_keys
+            .as_ref()
+            .is_some_and(|k| unique(join.right(), k, depth + 1))
+    };
+    Some((|| {
+        let l = || bound(join.left(), depth + 1);
+        let r = || bound(join.right(), depth + 1);
+        let product = |l: u64, r: u64| l.checked_mul(r).ok_or_else(overflow);
+        Ok(match join.join_type() {
+            JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark => l()?,
+            JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => r()?,
+            JoinType::Inner => {
+                if left_unique() {
+                    r()?
+                } else if right_unique() {
+                    l()?
+                } else {
+                    product(l()?, r()?)?
+                }
+            }
+            JoinType::Left => {
+                let l = l()?;
+                if right_unique() {
+                    l
+                } else {
+                    l.checked_add(product(l, r()?)?).ok_or_else(overflow)?
+                }
+            }
+            JoinType::Right => {
+                let r = r()?;
+                if left_unique() {
+                    r
+                } else {
+                    r.checked_add(product(l()?, r)?).ok_or_else(overflow)?
+                }
+            }
+            JoinType::Full => {
+                let (l, r) = (l()?, r()?);
+                l.checked_add(r)
+                    .and_then(|s| s.checked_add(l.checked_mul(r)?))
+                    .ok_or_else(overflow)?
+            }
+        })
+    })())
+}
+
+/// An upper bound of an aggregate's output rows: its input's bound when
+/// grouped (each group has a row), one per input partition otherwise.
+pub(crate) fn aggregate_bound(
+    plan: &Arc<dyn ExecutionPlan>,
+    depth: usize,
+    bound: impl Fn(&Arc<dyn ExecutionPlan>, usize) -> Placement<u64>,
+) -> Option<Placement<u64>> {
+    let agg = plan.downcast_ref::<AggregateExec>()?;
+    if agg.group_expr().is_true_no_grouping() {
+        let parts = agg.input().output_partitioning().partition_count().max(1);
+        return Some(Ok(parts as u64));
+    }
+    let sets = agg.group_expr().groups().len().max(1) as u64;
+    Some(bound(agg.input(), depth + 1).and_then(|b| {
+        b.checked_mul(sets)
+            .ok_or_else(|| reject("unknown_aggregate_bound", "aggregate row bound overflow"))
+    }))
+}

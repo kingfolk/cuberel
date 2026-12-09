@@ -106,6 +106,12 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
     {
         return row_bound(plan.children()[0], depth + 1);
     }
+    if let Some(bound) = super::lineage::join_bound(plan, depth, row_bound) {
+        return bound;
+    }
+    if let Some(bound) = super::lineage::aggregate_bound(plan, depth, row_bound) {
+        return bound;
+    }
     Err(reject("unknown_aggregate_bound", plan.name()))
 }
 
