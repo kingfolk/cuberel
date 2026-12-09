@@ -477,6 +477,14 @@ pub(crate) fn emit_scalar(
             ScalarOp::IsNull(a) => {
                 body.register_with_result(&BoolNotOp::new(body.ctx_mut(), validities[a.index()]))
             }
+            // An invalid condition's payload is canonical false: the else
+            // branch, as SQL CASE takes it.
+            ScalarOp::Select(c, a, b) => body.register_with_result(&SelectOp::new(
+                body.ctx_mut(),
+                values[c.index()],
+                values[a.index()],
+                values[b.index()],
+            )),
         };
         let valid = match node.op() {
             ScalarOp::Column(id) if node.is_nullable() => {
@@ -576,6 +584,14 @@ pub(crate) fn emit_scalar(
                     _ => unreachable!(),
                 };
                 body.register_with_result(&BoolOrOp::new(body.ctx_mut(), value, known_false))
+            }
+            ScalarOp::Select(c, a, b) if node.is_nullable() => {
+                body.register_with_result(&SelectOp::new(
+                    body.ctx_mut(),
+                    values[c.index()],
+                    validities[a.index()],
+                    validities[b.index()],
+                ))
             }
             ScalarOp::Not(a)
             | ScalarOp::Cast(a, _)

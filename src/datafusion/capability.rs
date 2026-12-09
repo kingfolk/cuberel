@@ -5,8 +5,10 @@ use ::datafusion::{
     common::ScalarValue as SqlScalar,
     logical_expr::Operator,
     physical_expr::{
-        PhysicalExpr,
-        expressions::{BinaryExpr, CastExpr, Column, IsNotNullExpr, IsNullExpr, Literal, NotExpr},
+        PhysicalExpr, ScalarFunctionExpr,
+        expressions::{
+            BinaryExpr, CaseExpr, CastExpr, Column, IsNotNullExpr, IsNullExpr, Literal, NotExpr,
+        },
     },
 };
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema};
@@ -16,6 +18,31 @@ use super::range::{Interval, pow10};
 use crate::{
     DataType, Expr, Field, KernelProgram, Parameters, ScalarValue, Schema, col, param, prepare,
 };
+
+/// Years [`Translator::year`] spans with nested selects.
+const MAX_YEARS: i128 = 64;
+
+/// The proleptic Gregorian year of a Date32 day count (days since
+/// 1970-01-01), after H. Hinnant's `civil_from_days`.
+fn civil_year(days: i128) -> i128 {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    yoe + era * 400 + i128::from(mp >= 10)
+}
+
+/// The Date32 day count of January 1 of `year` (`days_from_civil`).
+fn january_first(year: i128) -> i128 {
+    // January counts as month 11 of the previous March-based year.
+    let y = year - 1;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * 10 + 2) / 5;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
 
 /// A stable reason for keeping an expression in the original CPU plan.
 /// Resolves a string column of the translated schema to its snapshot
@@ -455,7 +482,170 @@ impl Translator<'_> {
         if let Some(cast) = expr.downcast_ref::<CastExpr>() {
             return self.cast(expr, cast, depth);
         }
+        if let Some(case) = expr.downcast_ref::<CaseExpr>() {
+            return self.case(expr, case, depth);
+        }
+        if let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>()
+            && function.name() == "date_part"
+        {
+            return self.year(expr, function, depth);
+        }
         Err(reject("unsupported_operator", expr.to_string()))
+    }
+
+    /// `CASE WHEN c1 THEN v1 ... ELSE e END` as nested selects (G4). The
+    /// device evaluates every branch, DataFusion only the rows that reach it,
+    /// so a branch (or a later condition) that can raise a row error stays on
+    /// CPU. A missing ELSE is NULL.
+    fn case(
+        &mut self,
+        expr: &Arc<dyn PhysicalExpr>,
+        case: &CaseExpr,
+        depth: usize,
+    ) -> Result<Value, Unsupported> {
+        if case.expr().is_some() {
+            return Err(reject(
+                "unsupported_operator",
+                "CASE with a base expression",
+            ));
+        }
+        let output = self.sql_type(expr)?;
+        let ty = match output {
+            ArrowType::Boolean => DataType::Bool,
+            ref other => device_type(other)?,
+        };
+        let branch = |this: &mut Self, value: &Arc<dyn PhysicalExpr>| {
+            if this.sql_type(value)? != output {
+                return Err(reject(
+                    "semantic_mismatch",
+                    "CASE branch type differs from its result",
+                ));
+            }
+            let value = this.visit(value, depth + 1)?;
+            if value.effect {
+                return Err(reject(
+                    "semantic_mismatch",
+                    "CASE branch effects differ from eager evaluation",
+                ));
+            }
+            Ok(value)
+        };
+        let mut arms = Vec::with_capacity(case.when_then_expr().len());
+        for (i, (when, then)) in case.when_then_expr().iter().enumerate() {
+            if self.sql_type(when)? != ArrowType::Boolean {
+                return Err(reject("semantic_mismatch", "CASE condition is not Boolean"));
+            }
+            let condition = self.visit(when, depth + 1)?;
+            // Only the first condition is evaluated for every row.
+            if i > 0 && condition.effect {
+                return Err(reject(
+                    "semantic_mismatch",
+                    "CASE condition effects differ from eager evaluation",
+                ));
+            }
+            arms.push((condition, branch(self, then)?));
+        }
+        let otherwise = match case.else_expr() {
+            Some(value) => branch(self, value)?,
+            None => {
+                let null = match ty {
+                    DataType::I32 => ScalarValue::NullableI32(None),
+                    DataType::I64 => ScalarValue::NullableI64(None),
+                    DataType::F32 => ScalarValue::NullableF32(None),
+                    DataType::Bool => {
+                        return Err(reject("unsupported_type", "Boolean CASE without ELSE"));
+                    }
+                };
+                Value {
+                    expr: self.bind(ty, null, true),
+                    effect: false,
+                    range: (ty != DataType::F32).then(|| Interval::point(0)),
+                }
+            }
+        };
+        let effect = arms.first().is_some_and(|(c, _)| c.effect);
+        let mut range = otherwise.range;
+        let mut result = otherwise.expr;
+        for (condition, value) in arms.into_iter().rev() {
+            range = range.zip(value.range).map(|(a, b)| Interval {
+                lo: a.lo.min(b.lo),
+                hi: a.hi.max(b.hi),
+            });
+            result = condition.expr.select(value.expr, result);
+        }
+        Ok(Value {
+            expr: result,
+            effect,
+            range,
+        })
+    }
+
+    /// `date_part('YEAR', d)` over a Date32 `d` with a proven range of at
+    /// most [`MAX_YEARS`] years: the year whose January 1 is the last one at
+    /// or before `d`, as nested selects over the proleptic Gregorian
+    /// boundaries (G4). The device has no integer division.
+    fn year(
+        &mut self,
+        expr: &Arc<dyn PhysicalExpr>,
+        function: &ScalarFunctionExpr,
+        depth: usize,
+    ) -> Result<Value, Unsupported> {
+        let [part, date] = function.args() else {
+            return Err(reject("unsupported_operator", expr.to_string()));
+        };
+        let part = part
+            .downcast_ref::<Literal>()
+            .and_then(|l| match l.value() {
+                SqlScalar::Utf8(Some(s))
+                | SqlScalar::Utf8View(Some(s))
+                | SqlScalar::LargeUtf8(Some(s)) => Some(
+                    s.trim_matches(|c| c == '\'' || c == '"')
+                        .to_ascii_lowercase(),
+                ),
+                _ => None,
+            });
+        if part.as_deref() != Some("year")
+            || self.sql_type(date)? != ArrowType::Date32
+            || self.sql_type(expr)? != ArrowType::Int32
+        {
+            return Err(reject("unsupported_operator", expr.to_string()));
+        }
+        let date_nullable = date
+            .nullable(self.schema)
+            .map_err(|e| reject("binding", e.to_string()))?;
+        let value = self.visit(date, depth + 1)?;
+        let range = value
+            .range
+            .ok_or_else(|| reject("range_unproven", "EXTRACT(YEAR) of an unbounded date"))?;
+        let (first, last) = (civil_year(range.lo), civil_year(range.hi));
+        if last - first > MAX_YEARS {
+            return Err(reject(
+                "range_unproven",
+                format!("EXTRACT(YEAR) over more than {MAX_YEARS} years"),
+            ));
+        }
+        let literal = |this: &mut Self, v: i128| {
+            let v = i32::try_from(v).map_err(|_| reject("range_unproven", "year bound"))?;
+            Ok::<_, Unsupported>(this.bind(DataType::I32, ScalarValue::NullableI32(Some(v)), false))
+        };
+        let mut result = literal(self, first)?;
+        for year in first + 1..=last {
+            let start = literal(self, january_first(year))?;
+            let then = literal(self, year)?;
+            result = value.expr.clone().ge(start).select(then, result);
+        }
+        if date_nullable {
+            let null = self.bind(DataType::I32, ScalarValue::NullableI32(None), true);
+            result = value.expr.is_null().select(null, result);
+        }
+        Ok(Value {
+            expr: result,
+            effect: value.effect,
+            range: Some(Interval {
+                lo: first,
+                hi: last,
+            }),
+        })
     }
 
     fn binary(
@@ -698,5 +888,34 @@ impl Translator<'_> {
                 "only identity, Int32->Int64 and exact decimal widening casts",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{civil_year, january_first};
+    use arrow_array::{Date32Array, Int32Array};
+
+    /// Year boundaries match Arrow's `date_part(YEAR)` (proleptic Gregorian),
+    /// including leap centuries and days before 1970.
+    #[test]
+    fn years_match_arrow() {
+        let days: Vec<i32> = (-800_000..800_000).step_by(7).chain(-2..3).collect();
+        let dates = Date32Array::from(days.clone());
+        let years = ::datafusion::arrow::compute::kernels::temporal::date_part(
+            &dates,
+            ::datafusion::arrow::compute::kernels::temporal::DatePart::Year,
+        )
+        .unwrap();
+        let years = years.as_any().downcast_ref::<Int32Array>().unwrap();
+        for (i, &day) in days.iter().enumerate() {
+            let year = civil_year(i128::from(day));
+            assert_eq!(year, i128::from(years.value(i)), "day {day}");
+            assert!(january_first(year) <= i128::from(day), "day {day}");
+            assert!(i128::from(day) < january_first(year + 1), "day {day}");
+        }
+        assert_eq!(january_first(1970), 0);
+        assert_eq!(january_first(2000), 10_957);
+        assert_eq!(january_first(1969), -365);
     }
 }

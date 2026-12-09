@@ -1,0 +1,207 @@
+//! CASE and EXTRACT(YEAR) in device aggregates (TPC-H G4).
+#![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+use arrow_array::{ArrayRef, Date32Array, Decimal128Array, Int32Array, RecordBatch, StringArray};
+use arrow_schema::{DataType, Field, Schema};
+use cuberel::{
+    Executor,
+    datafusion::{AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, Placement, register},
+};
+use datafusion::{
+    arrow::util::pretty::pretty_format_batches,
+    datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    physical_plan::{ExecutionPlan, aggregates::AggregateExec, collect, displayable},
+    prelude::{SessionConfig, SessionContext},
+};
+use std::sync::Arc;
+
+/// `d`: dates over 1990..2000 with NULLs, including both sides of each
+/// January 1; `wide`: dates over three centuries; `q`: Int32 with NULLs; `p`:
+/// decimal with NULLs; `s`: a repetitive string with NULLs.
+fn table() -> (Arc<Schema>, Vec<RecordBatch>) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("d", DataType::Date32, true),
+        Field::new("wide", DataType::Date32, false),
+        Field::new("q", DataType::Int32, true),
+        Field::new("p", DataType::Decimal128(15, 2), true),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    // 1990-01-01 is day 7305; 2000-01-01 is day 10957.
+    let column = |i: i64| -> Vec<ArrayRef> {
+        let rows = i * 400..(i + 1) * 400;
+        vec![
+            Arc::new(Date32Array::from_iter(rows.clone().map(|r| {
+                (r % 19 != 0).then_some(match r % 5 {
+                    // The last and first day of a year.
+                    0 => 7305 + 365 * (r % 10) as i32 - 1,
+                    1 => 7305 + 365 * (r % 10) as i32 + 2,
+                    _ => 7305 + ((r * 7919) % 3650) as i32,
+                })
+            }))),
+            Arc::new(Date32Array::from_iter_values(
+                rows.clone()
+                    .map(|r| -25_000 + ((r * 104_729) % 73_000) as i32),
+            )),
+            Arc::new(Int32Array::from_iter(
+                rows.clone()
+                    .map(|r| (r % 7 != 0).then_some((r % 61) as i32 - 30)),
+            )),
+            Arc::new(
+                Decimal128Array::from_iter(
+                    rows.clone()
+                        .map(|r| (r % 13 != 0).then_some(i128::from((r % 37) * 125 - 2000))),
+                )
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+            ),
+            Arc::new(StringArray::from_iter(rows.map(|r| {
+                (r % 11 != 0).then(|| {
+                    ["PROMO tin", "PROMO box", "STANDARD", "ECONOMY"][r as usize % 4].to_string()
+                })
+            }))),
+        ]
+    };
+    let batches = (0..6)
+        .map(|i| RecordBatch::try_new(schema.clone(), column(i)).unwrap())
+        .collect();
+    (schema, batches)
+}
+
+fn context(executor: Option<&Executor>) -> SessionContext {
+    let config = SessionConfig::new().with_target_partitions(1);
+    let ctx = match executor {
+        Some(executor) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                AdapterOptions::with_executor(executor.clone())
+                    .with_group_aggregate_placement(Placement::Device),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    let (schema, batches) = table();
+    ctx.register_table(
+        "e",
+        Arc::new(MemTable::try_new(schema, vec![batches]).unwrap()),
+    )
+    .unwrap();
+    ctx
+}
+
+fn count<T: ExecutionPlan + 'static>(plan: &Arc<dyn ExecutionPlan>) -> usize {
+    usize::from(plan.is::<T>()) + plan.children().into_iter().map(count::<T>).sum::<usize>()
+}
+
+async fn run(ctx: &SessionContext, sql: &str) -> (Arc<dyn ExecutionPlan>, String) {
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    (plan, pretty_format_batches(&batches).unwrap().to_string())
+}
+
+/// Same rows as DataFusion; `device` says whether the aggregate left the CPU.
+async fn check(executor: &Executor, sql: &str, device: bool) {
+    let (_, expected) = run(&context(None), sql).await;
+    let (plan, actual) = run(&context(Some(executor)), sql).await;
+    let text = displayable(plan.as_ref()).indent(true).to_string();
+    let on_device = count::<CubeGroupAggregateExec>(&plan) + count::<CubeAggregateExec>(&plan) > 0;
+    assert_eq!(on_device, device, "{sql}\n{text}");
+    assert_eq!(count::<AggregateExec>(&plan) == 0, device, "{sql}\n{text}");
+    assert_eq!(actual, expected, "{sql}");
+}
+
+async fn expressions(executor: Executor) {
+    for (sql, device) in [
+        // EXTRACT(YEAR) as a GROUP BY key, NULL dates in their own group.
+        (
+            "SELECT EXTRACT(YEAR FROM d) AS y, count(*) AS c, sum(q) AS sq FROM e \
+             GROUP BY y ORDER BY y",
+            true,
+        ),
+        (
+            "SELECT date_part('year', d) AS y, s, sum(p) AS sp FROM e \
+             GROUP BY y, s ORDER BY y, s",
+            true,
+        ),
+        // Aggregated, and compared.
+        (
+            "SELECT min(date_part('year', d)) AS lo, max(date_part('year', d)) AS hi, \
+             sum(date_part('year', d)) AS total, \
+             sum(CASE WHEN date_part('year', d) = 1994 THEN 1 ELSE 0 END) AS c FROM e",
+            true,
+        ),
+        // CASE over a string predicate (Q12, Q14) and over integers.
+        (
+            "SELECT s, sum(CASE WHEN s = 'STANDARD' OR s = 'ECONOMY' THEN 1 ELSE 0 END) AS hi, \
+             sum(CASE WHEN q > 0 THEN p ELSE 0 END) AS pos FROM e GROUP BY s ORDER BY s",
+            true,
+        ),
+        (
+            "SELECT sum(CASE WHEN s LIKE 'PROMO%' THEN p * 2 ELSE 0 END) AS promo, \
+             sum(p) AS total FROM e",
+            true,
+        ),
+        // Several arms, NULL conditions, no ELSE (NULL).
+        (
+            "SELECT EXTRACT(YEAR FROM d) AS y, \
+             sum(CASE WHEN q IS NULL THEN 100 WHEN q < -10 THEN q WHEN q < 10 THEN q * 3 END) AS a, \
+             count(CASE WHEN p > 0 THEN q END) AS b, \
+             max(CASE WHEN d IS NULL THEN -1 ELSE q END) AS m \
+             FROM e GROUP BY y ORDER BY y",
+            true,
+        ),
+        // CASE as a GROUP BY key.
+        (
+            "SELECT CASE WHEN q < 0 THEN -1 WHEN q > 0 THEN 1 END AS sign, count(*) AS c \
+             FROM e GROUP BY sign ORDER BY sign",
+            true,
+        ),
+        // A date range over more than 64 years stays on CPU.
+        (
+            "SELECT EXTRACT(YEAR FROM wide) AS y, count(*) AS c FROM e GROUP BY y ORDER BY y",
+            false,
+        ),
+        // Other date parts stay on CPU.
+        (
+            "SELECT EXTRACT(MONTH FROM d) AS m, count(*) AS c FROM e GROUP BY m ORDER BY m",
+            false,
+        ),
+        // A CASE with a base expression stays on CPU.
+        (
+            "SELECT sum(CASE q WHEN 1 THEN p ELSE 0 END) AS a FROM e",
+            false,
+        ),
+    ] {
+        check(&executor, sql, device).await;
+    }
+}
+
+macro_rules! backends {
+    ($($name:ident),*) => {
+        #[cfg(feature = "cpu")]
+        mod cpu {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        mod metal {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+    };
+}
+backends!(expressions);
