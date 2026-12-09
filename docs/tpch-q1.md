@@ -35,12 +35,12 @@ DataFusion 55.2 的 decimal AVG（`DecimalAverager`）：
 - 结果 = `sum × 10^(ts − s) / count`，整数除法向零截断；超出结果精度时报 `Arithmetic Overflow in AvgAccumulator`；
 - 没有非 NULL 值时结果为 NULL。
 
-设备上的做法：
+设备上的做法（实现来自 C1，见 [B1 / B2 / C1](tpch-b1-b2-c1.md) 的 C1 一节）：
 
-- 参数和宽 SUM 一样，是一个 I64 程序（值域要能证明放得下 I64）。拆成高、低两个 I32 半字，再加一个 COUNT，一共三个设备聚合状态，全局和分组路径直接复用。
-- host 上把三个状态合成精确的 I128 和，再按上面的公式算平均值，包括截断方向和精度检查。
-- 只接受 `6 ≤ p ≤ 25`，也就是 DataFusion 用 Decimal128 求和的情况。Decimal64 求和（p ≤ 5）在极端输入下可能与精确和不同，Decimal256（p > 25）超出 I128 合成的范围，这两种都留在 CPU。
-- 整数和浮点的 AVG 结果是 Float64：DataFusion 按行顺序累加浮点，结果依赖累加顺序，没法精确复现，所以留在 CPU。
+- 参数和宽 SUM 一样，是一个 I64 程序（值域要能证明放得下 I64）。拆成高、低两个 I32 半字，再加一个 COUNT，全局和分组路径直接复用。
+- host 上把状态合成精确的 I128 和，再按上面的公式算平均值，包括截断方向和精度检查。
+- 只要结果类型与上面一致就接受，不区分 DataFusion 内部用 Decimal64、Decimal128 还是 Decimal256 求和：行数上界 ≤ 2^32 时，p ≤ 5 的 Decimal64 和不会溢出，I64 参数的和也总在 I128 内，所以三种求和都等于精确和。
+- 整数 AVG 是 `AVG(CAST(x AS Float64))`：只有 `行数上界 × max|x| < 2^53` 时放上设备，此时任何累加顺序的浮点部分和都精确，结果逐位一致；否则 `range_unproven`，留在 CPU。浮点参数的 AVG 留在 CPU。
 
 ## 测试
 
@@ -50,7 +50,7 @@ DataFusion 55.2 的 decimal AVG（`DecimalAverager`）：
 - decimal AVG：
   - 正负值混合（检查截断方向）、带 NULL、空选择（结果为 NULL），全局和分组都测；
   - decimal 表达式作为参数；
-  - Decimal256 求和、Decimal64 求和和整数 AVG 留在 CPU。
+  - Decimal256 求和、Decimal64 求和和整数 AVG 也上设备，结果与 CPU 一致。
 - 代入：
   - 能证明的 Int32 表达式被代入，计划里没有 `__common_expr`；
   - 证明不了的 `big + 7` 退回到原来的边界，聚合仍在设备上。

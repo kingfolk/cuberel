@@ -27,9 +27,11 @@ fn tables(partitions: usize) -> &'static [tpch::Table] {
 }
 
 /// Every device placement on: filter/project fragments, global and grouped
-/// aggregates.
+/// aggregates, inner hash joins.
 fn options(executor: Executor) -> AdapterOptions {
-    AdapterOptions::with_executor(executor).with_group_aggregate_placement(Placement::Device)
+    AdapterOptions::with_executor(executor)
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(Placement::Device)
 }
 
 fn context(partitions: usize, options: Option<AdapterOptions>) -> SessionContext {

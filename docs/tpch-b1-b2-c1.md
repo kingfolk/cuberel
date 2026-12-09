@@ -81,10 +81,42 @@ exact sum mod 2^64, matching DataFusion's wrapping SUM. With `|x| < 2^63` and
 COUNT over an I64 argument counts its `high_word` (same validity), because I64
 value planes are not exported.
 
-Not yet implemented (later stages): I64 / Decimal MIN / MAX, AVG's host-side
-division (C2, with Q1), and grouping keys other than a single Int32.
+**AVG** reuses the exact total and finishes on the host exactly as DataFusion
+55 does:
+
+- Decimal128(p, s) → Decimal128(min(38, p+4), min(38, s+4)):
+  `sum · 10^(ts−s) / count`, truncating; a multiplication overflow or a result
+  beyond the target precision is an execution error, as in DataFusion.
+- Int32 / Int64 (DataFusion plans `AVG(CAST(x AS Float64))`) → Float64
+  `sum / count`. Placed only when `rows × max|x| < 2^53`: then every f64
+  partial sum DataFusion forms, in any order and across partitions, is exact,
+  so the result is the single rounding of the exact quotient. Otherwise
+  `range_unproven`.
+
+**MIN / MAX** of Date32 use the I32 states directly. For Int64 and decimal
+arguments whose proven range `[lo, hi]` spans less than 2^32,
+`low_word_biased(x − lo) = x − lo − 2^31` is an order-preserving I32, so the
+existing I32 MIN/MAX runs on it and the host adds `lo + 2^31` back (`lo` is an
+I64 parameter). Wider or unknown ranges stay on CPU (`range_unproven`).
+
+**Computed projections.** The aggregate region used to stop at the first
+projection that was not a plain column. It now carries every region column as
+an expression over the source and substitutes it into predicates, keys and
+arguments, so DataFusion's common-subexpression projections (Q1's
+`l_extendedprice * (1 - l_discount)`) are evaluated in the aggregate kernel. A
+computed column may be unused or used only on filtered rows, so each one must
+translate and be unable to fail (no checked arithmetic). If the absorbed region
+cannot be placed, planning retries with the previous boundary.
+
+Grouping keys other than a single Int32 (Q1's two string keys) belong to B4 /
+C2.
 
 ## Q6
+
+`tests/tpch_q6.rs` also runs Q1's aggregates grouped by `l_linenumber`, global
+and grouped AVG / MIN / MAX over decimal, Date32, Int32 and Int64 arguments,
+empty selections, and the CPU fallbacks (float AVG and MIN / MAX ranges that
+cannot be proven; a decimal AVG that fails identically on both sides).
 
 DataFusion plans Q6 as `AggregateExec(sum(l_extendedprice * l_discount)) ←
 FilterExec(Date32 and Decimal(15,2) literal comparisons) ← DataSourceExec`

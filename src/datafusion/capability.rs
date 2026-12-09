@@ -50,6 +50,10 @@ pub struct TranslatedExpression {
     pub(crate) bindings: Vec<(String, ScalarValue)>,
     /// Input columns read as dictionary codes, with their dictionaries.
     pub(crate) dictionaries: Vec<(usize, Arc<Dictionary>)>,
+    /// Proven payload interval of the result, if known.
+    pub(crate) range: Option<Interval>,
+    /// Whether evaluation can raise a row error (checked arithmetic).
+    pub(crate) effect: bool,
 }
 
 impl TranslatedExpression {
@@ -149,6 +153,8 @@ pub(crate) fn translate_with(
         input_columns: translator.columns.keys().copied().collect(),
         bindings: translator.bindings,
         dictionaries: translator.dictionaries.into_iter().collect(),
+        range: value.range,
+        effect: value.effect,
     })
 }
 
@@ -178,6 +184,8 @@ pub(crate) fn translate_dictionary_column(
         input_columns: vec![index],
         bindings: Vec::new(),
         dictionaries: vec![(index, dictionary)],
+        range: None,
+        effect: false,
     })
 }
 

@@ -159,7 +159,7 @@ async fn q1(scale: Scale, executor: Executor) {
 }
 
 /// Decimal AVG: truncation toward zero (negative values), NULL for no rows,
-/// the global path; integer and Decimal64-summed AVGs stay on CPU.
+/// the global path, wide decimal arguments and exact integer AVG.
 async fn avg(executor: Executor) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("g", DataType::Int32, false),
@@ -209,10 +209,14 @@ async fn avg(executor: Executor) {
             "select g, avg(d * CAST(3 AS DECIMAL(3, 0)) - d) from t group by g order by g",
             true,
         ),
-        // Decimal(32, 2): DataFusion sums this AVG in Decimal256.
-        ("select avg(d * 3 - 1) from t", false),
-        ("select g, avg(i) from t group by g order by g", false),
-        ("select avg(small) from t", false),
+        // Decimal(32, 2): DataFusion sums this AVG in Decimal256; the device
+        // total is exact and the result is checked against the target
+        // precision, so it is placed too.
+        ("select avg(d * 3 - 1) from t", true),
+        // Integer AVG is AVG(CAST(x AS Float64)): placed when every partial
+        // sum is proven below 2^53.
+        ("select g, avg(i) from t group by g order by g", true),
+        ("select avg(small) from t", true),
     ] {
         let plan = same_result("t", &table, &options, sql).await;
         assert_eq!(plan.contains("Cube"), device, "{sql}\n{plan}");
