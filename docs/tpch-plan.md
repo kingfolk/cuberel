@@ -108,9 +108,9 @@ TPC-H 用到而现在没有的，按出现频率排列：
 | **B1 Int64 / Date32** | 类型系统、Arrow 适配、比较、加减乘、CAST Int32→Int64；EXTRACT(YEAR) | A1 | 语义测试；SQL 测试 |
 | **B2 值域分析 + Decimal** | 快照列 min / max；区间传播；接受可证明不溢出的环绕运算；Decimal(p≤18) 缩放 I64 的加、减、乘、比较、rescale CAST；补上减法节点 | B1 | 与 DataFusion 结果类型、值逐一一致；证明不了的表达式留 CPU 并给出原因 |
 | **B3 表达式补全** | CASE WHEN（原计划 E1）、IN 列表、NOT、BETWEEN 形状验证 | B2 | 未选分支不报错；NULL 行为 |
-| **B4 字典字符串** | 快照字典编码与缓存；等值 / IN；host 求值的 LIKE / SUBSTRING 查找表；读回解码 | A1 | Utf8 与 Utf8View；NULL；字面量不在字典中 |
+| **B4 字典字符串（已完成，SUBSTRING 查找表除外）** | 快照字典编码与缓存；等值 / IN；host 求值的 LIKE / SUBSTRING 查找表；读回解码 | A1 | Utf8 与 Utf8View；NULL；字面量不在字典中 |
 | **C1 decimal 聚合** | 128 位 SUM、AVG、I64 / decimal MIN / MAX，全局与分组 | B2 | **Q6 达到 L2** |
-| **C2 多列键与 I64 键（GB5）** | 定宽多字键；字符串码作键；SQL 接入 | B4、C1 | **Q1 达到 L2**；Q15 的 lineitem 聚合 L1 |
+| **C2 多列键与 I64 键（GB5）（I32 / 字符串码多列键已完成；I64 键待 B1）** | 定宽多字键；字符串码作键；SQL 接入 | B4、C1 | **Q1 达到 L2**；Q15 的 lineitem 聚合 L1 |
 | **D0 join 之上的行数上界** | 聚合的输入经过 HashJoinExec 时证明不了上界（A2 中 12 个查询）：按构建端键唯一传递探测端上界，或改用运行时上界（需单独决定，见 [基线 §3](benchmarks/tpch-baseline.md#3-发现)） | B1 | join 留在 CPU 时，其上的聚合可以上设备（L1） |
 | **D1 唯一键查表 join** | 独立的 `CubeHashJoinExec`（CollectLeft，内连接，单 / 多列键，重复键检测后报告不支持），Arrow 进出 | B1 | 正确性；Q3、Q5、Q10、Q12 的 join 上设备（L1） |
 | **D2 融合管线** | `CubePipelineExec`：过滤 → 查表* → 聚合，一个 kernel；构建端先行 | C2、D1 | Q3、Q5、Q7、Q8、Q9、Q10、Q11、Q12、Q14、Q17、Q19 **L2** |
@@ -148,6 +148,14 @@ TPC-H 用到而现在没有的，按出现频率排列：
 ### 4.2 A1 / A2 结果
 
 见 [TPC-H 基线](benchmarks/tpch-baseline.md)。22 个查询在 SF 0.01 / 0.1 / 1、1 / 4 分区、CPU / Metal 上全部 L0；DataFusion 依赖需要加上 `datetime_expressions` 和 `unicode_expressions`。目前没有任何算子上设备。两个影响后续阶段的发现：Date32 / Decimal 的比较被归为浮点比较（B1 / B2 要先把它们分出来），以及 join 之上的聚合缺少行数上界（新增 D0）。
+
+### 4.3 B4 / C2 结果
+
+- **C2 执行器层**：1 到 16 个 I32 键的宽键哈希表（标签 + 键字，“写入中 / 就绪”两态），局部预聚合、扩容、压缩读回和融合 kernel 都支持多列键，见 [GROUP BY §多列键](gpu-group-by.md#多列键c2)。没有采用“两个单字符键打包进一字”的快速路径：Q1 形状的筛选里宽键已经与 DataFusion 4 分区打平。
+- **B4**：快照字典（按字节排序，按快照缓存，执行时按缓冲区地址复用编码）、单列字符串谓词在字典上求值成码区间、字符串列作分组键并在读回时解码，见 [字符串](sql-strings.md)。字符串谓词交给 DataFusion 在字典上求值，所以 LIKE / ILIKE / `substr(...) = ...` 不需要单独的查找表；`SUBSTRING(...)` **作为分组键**的“码 → 新码”查找表（Q22）还没做。
+- **SQL**：分组聚合接受 1 到 16 个键（Int32 表达式或字符串列）。[筛选](benchmarks/gpu-group-by-c2.md)：6M 行的 Q1 形状（Int32 数值列）设备 4 分区 39.7 ms，DataFusion 4 分区 39.2 ms。
+- **覆盖率**（[SF 0.1，Metal，1 分区](benchmarks/gpu-group-by-c2-2026-12-08/tpch-coverage-metal-sf0.1-p1.md)，与 [A2 基线](benchmarks/tpch-baseline-2026-12-08/metal-sf0.1-p1.md) 比较）：“GROUP BY needs exactly one plain key”的 9 个拒绝（Q1、Q3、Q7、Q9、Q10、Q16、Q18、Q20）全部消失，这些聚合现在停在下一个原因上（join 之上没有行数上界、Int64 / Decimal）。设备上的算子数仍为 0，22 个查询结果全部一致。
+- **Q1 还没有到 L2**：真实的 Q1 用 Decimal 列、Date32 过滤、128 位 SUM 和 AVG，要等 B1、B2、C1。现在 Q1 的分组报告“string GROUP BY key without a snapshot dictionary”，原因不是类型：聚合区域只吸收过滤和**纯列**投影，而 Q1 的投影计算了公共子表达式 `l_extendedprice * (1 - l_discount)`，区域在这里停下，下面的过滤留在 CPU，聚合看到的键列是 CPU 过滤后的新数组，不是快照列。所以 Q1 到 L2 除了 B1 / B2 / C1，还需要聚合区域把计算列投影内联进来（把投影的表达式代入键、参数和谓词；代入后翻译失败时退回现在的边界）。这一步应在 C1 时一起做。
 
 ## 5. 风险
 

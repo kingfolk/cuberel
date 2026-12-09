@@ -86,7 +86,7 @@ async fn min_plan(batch: &RecordBatch, checked: bool) -> Arc<GlobalPlan> {
         )
         .unwrap(),
     );
-    Arc::new(GlobalPlan::compile(root).unwrap())
+    Arc::new(GlobalPlan::compile_with(root, false, None).unwrap())
 }
 
 fn child_then_error(

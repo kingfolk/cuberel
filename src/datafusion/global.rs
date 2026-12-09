@@ -1,7 +1,8 @@
 //! Bounded integer global aggregates. Merge completed scalar states, never rows.
 use super::{
     CubeExec, Unsupported,
-    capability::{check_expression_limits, translate_named},
+    capability::{check_expression_limits, translate_dictionary_column, translate_with},
+    dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
     fragment::{reject, remap},
 };
@@ -39,7 +40,7 @@ use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOpti
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -59,7 +60,15 @@ pub struct GlobalAggregateInspection {
 pub fn inspect_global_aggregate(
     plan: Arc<dyn ExecutionPlan>,
 ) -> Placement<GlobalAggregateInspection> {
-    Ok(GlobalPlan::compile(plan)?.inspection)
+    Ok(GlobalPlan::compile_with(plan, false, None)?.inspection)
+}
+
+/// How one GROUP BY output key column is produced from its I32 key.
+#[derive(Clone, Debug)]
+pub(crate) enum KeyOutput {
+    Int32,
+    /// Dictionary codes decoded to the column's string type.
+    Dictionary(Arc<Dictionary>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,8 +118,10 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
 fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
     let group = agg.group_expr();
     let grouping = if grouped {
-        // One plain key: no grouping sets, CUBE or ROLLUP.
-        group.expr().len() == 1 && group.null_expr().is_empty() && group.groups().len() == 1
+        // Plain keys: no grouping sets, CUBE or ROLLUP.
+        (1..=crate::MAX_GROUP_KEYS).contains(&group.expr().len())
+            && group.null_expr().is_empty()
+            && group.groups().len() == 1
     } else {
         group.is_true_no_grouping()
     };
@@ -118,7 +129,7 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
         return Err(reject(
             "unsupported_aggregate",
             if grouped {
-                "GROUP BY needs exactly one plain key"
+                "GROUP BY needs 1 to 16 plain keys"
             } else {
                 "global only"
             },
@@ -153,8 +164,12 @@ pub(crate) struct GlobalPlan {
     pub(crate) columns: Vec<usize>,
     pub(crate) input_schema: SchemaRef,
     pub(crate) input_program: KernelProgram,
-    /// GROUP BY key program (grouped plans only).
-    pub(crate) key: Option<KernelProgram>,
+    /// GROUP BY key column programs (grouped plans only), in SQL order.
+    pub(crate) keys: Vec<KernelProgram>,
+    /// How each key column is output, parallel to `keys`.
+    pub(crate) key_outputs: Vec<KeyOutput>,
+    /// Input columns read as dictionary codes, by source column.
+    pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
     pub(crate) filter_programs: Vec<KernelProgram>,
     /// Named aggregates in SQL output order.
@@ -164,12 +179,15 @@ pub(crate) struct GlobalPlan {
     cache: PipelineCache,
 }
 impl GlobalPlan {
-    pub(crate) fn compile(root: Arc<dyn ExecutionPlan>) -> Placement<Self> {
-        Self::compile_with(root, false)
-    }
-    /// `grouped` accepts exactly one GROUP BY key instead of none; its SQL
-    /// output field comes first.
-    pub(crate) fn compile_with(root: Arc<dyn ExecutionPlan>, grouped: bool) -> Placement<Self> {
+    /// `grouped` accepts 1 to 16 GROUP BY keys instead of none; their SQL
+    /// output fields come first. With `strings`, string columns of a memory
+    /// snapshot are read as dictionary codes (predicates over one string
+    /// column, and plain string keys).
+    pub(crate) fn compile_with(
+        root: Arc<dyn ExecutionPlan>,
+        grouped: bool,
+        strings: Option<&DictionaryCache>,
+    ) -> Placement<Self> {
         let agg = root
             .downcast_ref::<AggregateExec>()
             .ok_or_else(|| reject("unsupported_aggregate", "not AggregateExec"))?;
@@ -283,50 +301,91 @@ impl GlobalPlan {
         let mut pipeline = Pipeline::new();
         let mut parameters = Parameters::new();
         let mut columns = BTreeSet::new();
+        let mut dictionaries: BTreeMap<usize, Arc<Dictionary>> = BTreeMap::new();
         let mut first_program = None;
-        let mut translate =
-            |expr: &Arc<dyn PhysicalExpr>, namespace: String| -> Placement<KernelProgram> {
-                let t = translate_named(expr, &source, &namespace)?;
-                for (name, value) in t.literal_bindings() {
-                    parameters = parameters
-                        .clone()
-                        .with(name, *value)
-                        .map_err(|e| reject("binding", e.to_string()))?;
+        let resolve = |index: usize| -> Option<Arc<Dictionary>> {
+            let arrays = snapshot_arrays(&cursor, index)?;
+            let ty = source.fields().get(index)?.data_type();
+            strings?.get(ty, &arrays).ok()
+        };
+        let resolve: &dyn Fn(usize) -> Option<Arc<Dictionary>> = &resolve;
+        let mut translate = |expr: &Arc<dyn PhysicalExpr>,
+                             namespace: String,
+                             dictionary_key: Option<(usize, Arc<Dictionary>)>|
+         -> Placement<KernelProgram> {
+            let t = match dictionary_key {
+                Some((index, dictionary)) => {
+                    translate_dictionary_column(index, &source, dictionary)?
                 }
-                columns.extend(t.input_columns);
-                first_program.get_or_insert_with(|| t.program.clone());
-                Ok(t.program)
+                None => translate_with(expr, &source, &namespace, strings.map(|_| resolve))?,
             };
+            for (name, value) in t.literal_bindings() {
+                parameters = parameters
+                    .clone()
+                    .with(name, *value)
+                    .map_err(|e| reject("binding", e.to_string()))?;
+            }
+            columns.extend(t.input_columns);
+            dictionaries.extend(t.dictionaries);
+            first_program.get_or_insert_with(|| t.program.clone());
+            Ok(t.program)
+        };
         for (i, p) in predicates.iter().enumerate() {
-            pipeline = pipeline.filter(translate(p, format!("f{i}"))?);
+            pipeline = pipeline.filter(translate(p, format!("f{i}"), None)?);
         }
-        // The grouped key: one I32 expression over the raw rows, SQL field 0.
-        let key = if grouped {
-            let (expr, _) = &original.group_expr().expr()[0];
-            let field = root.schema().field(0).clone();
-            if field.data_type() != &ArrowType::Int32
-                || field
+        // The grouped keys over the raw rows, SQL fields 0..: I32
+        // expressions, or plain string columns read as dictionary codes.
+        let mut keys = Vec::new();
+        let mut key_outputs = Vec::new();
+        if grouped {
+            for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
+                let field = root.schema().field(k).clone();
+                if field
                     .metadata()
                     .keys()
                     .any(|k| k.starts_with("ARROW:extension:"))
-            {
-                return Err(reject("unsupported_type", "GROUP BY key must be Int32"));
+                {
+                    return Err(reject("unsupported_type", "GROUP BY key extension type"));
+                }
+                let expr = remap(expr, &positions, &argument_schema, &source)?;
+                let ty = expr
+                    .data_type(&source)
+                    .map_err(|e| reject("binding", e.to_string()))?;
+                let (program, output) =
+                    if field.data_type() == &ArrowType::Int32 && ty == ArrowType::Int32 {
+                        (translate(&expr, format!("k{k}"), None)?, KeyOutput::Int32)
+                    } else if is_string(field.data_type()) && &ty == field.data_type() {
+                        let index = expr
+                            .downcast_ref::<Column>()
+                            .ok_or_else(|| {
+                                reject("unsupported_type", "string GROUP BY key must be a column")
+                            })?
+                            .index();
+                        let dictionary = strings
+                            .and_then(|_| resolve(index))
+                            .filter(|d| d.data_type() == field.data_type())
+                            .ok_or_else(|| {
+                                reject(
+                                    "unsupported_type",
+                                    "string GROUP BY key without a snapshot dictionary",
+                                )
+                            })?;
+                        (
+                            translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?,
+                            KeyOutput::Dictionary(dictionary),
+                        )
+                    } else {
+                        return Err(reject(
+                            "unsupported_type",
+                            "GROUP BY key must be Int32 or a string column",
+                        ));
+                    };
+                keys.push(program);
+                key_outputs.push(output);
+                roots.push(expr);
             }
-            let expr = remap(expr, &positions, &argument_schema, &source)?;
-            if expr
-                .data_type(&source)
-                .map_err(|e| reject("binding", e.to_string()))?
-                != ArrowType::Int32
-            {
-                return Err(reject("unsupported_type", "GROUP BY key must be Int32"));
-            }
-            let program = translate(&expr, "k".into())?;
-            roots.push(expr);
-            Some(program)
-        } else {
-            None
-        };
-        let offset = usize::from(grouped);
+        }
+        let offset = keys.len();
         if root.schema().fields().len() != offset + original.aggr_expr().len() {
             return Err(reject("semantic_mismatch", "aggregate output width"));
         }
@@ -422,7 +481,7 @@ impl GlobalPlan {
                         "integer aggregate arguments require I32",
                     ));
                 }
-                let program = translate(&arg, format!("a{i}"))?;
+                let program = translate(&arg, format!("a{i}"), None)?;
                 roots.push(arg);
                 match kind {
                     Kind::Count => Aggregate::Count(program),
@@ -436,9 +495,19 @@ impl GlobalPlan {
             pipeline = pipeline.aggregate(format!("a{i}"), spec);
         }
         let columns: Vec<_> = columns.into_iter().collect();
+        // Dictionary columns reach the device as their Int32 codes.
         let fields: Vec<_> = columns
             .iter()
-            .map(|&i| source.field(i).clone().with_name(format!("c{i}")))
+            .map(|&i| {
+                let field = source.field(i).clone().with_name(format!("c{i}"));
+                if dictionaries.contains_key(&i) {
+                    field
+                        .with_data_type(ArrowType::Int32)
+                        .with_metadata(Default::default())
+                } else {
+                    field
+                }
+            })
             .collect();
         let own: Vec<_> = fields
             .iter()
@@ -501,13 +570,43 @@ impl GlobalPlan {
             columns,
             input_schema: Arc::new(ArrowSchema::new(fields)),
             input_program,
-            key,
+            keys,
+            key_outputs,
+            dictionaries,
             filter_programs,
             specs,
             roots,
             cache: PipelineCache::default(),
         })
     }
+    /// Source arrays encoded by value so far (not recognized as snapshot
+    /// arrays), across this plan's dictionaries.
+    pub(crate) fn dictionary_misses(&self) -> u64 {
+        self.dictionaries.values().map(|d| d.misses()).sum()
+    }
+
+    /// The device input of one source batch: the read columns, with every
+    /// dictionary string column replaced by its I32 codes.
+    pub(crate) fn input_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
+        let arrays = self
+            .columns
+            .iter()
+            .map(|&i| {
+                let column = batch.column(i);
+                match self.dictionaries.get(&i) {
+                    Some(dictionary) => dictionary.encode(column).map_err(execution),
+                    None => Ok(column.clone()),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        RecordBatch::try_new_with_options(
+            self.input_schema.clone(),
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)
+    }
+
     fn run(
         &self,
         executor: &Executor,
@@ -519,15 +618,7 @@ impl GlobalPlan {
         let prepare_timer = observation.prepare.timer();
         let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
-        let input = RecordBatch::try_new_with_options(
-            self.input_schema.clone(),
-            self.columns
-                .iter()
-                .map(|&i| batch.column(i).clone())
-                .collect(),
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
-        )
-        .map_err(execution)?;
+        let input = self.input_batch(batch)?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,
@@ -668,7 +759,11 @@ impl CubeAggregateExec {
 
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         Ok(Self {
-            plan: Arc::new(GlobalPlan::compile(root)?),
+            plan: Arc::new(GlobalPlan::compile_with(
+                root,
+                false,
+                Some(engine.dictionaries.as_ref()),
+            )?),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),

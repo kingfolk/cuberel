@@ -93,6 +93,10 @@ required-features = ["datafusion"]
 name = "tpch"
 required-features = ["datafusion"]
 
+[[example]]
+name = "bench_group_keys"
+required-features = ["datafusion"]
+
 [dev-dependencies]
 # TPC-H data for tests/tpch.rs and examples/tpch.rs. `arrow_59` builds the
 # generator against the pinned Arrow release instead of its default Arrow 60.
