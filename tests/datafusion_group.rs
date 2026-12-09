@@ -39,7 +39,11 @@ fn batches(rows: usize, per_batch: usize, distinct: u32, seed: u64) -> Vec<Recor
         let (mut keys, mut values) = (Vec::with_capacity(n), Vec::with_capacity(n));
         for _ in 0..n {
             let r = next();
-            keys.push((r % 50 != 0).then(|| ((r >> 8) % u64::from(distinct)) as i32 * 7919 - 3));
+            keys.push((r % 50 != 0).then(|| {
+                (((r >> 8) % u64::from(distinct)) as i32)
+                    .wrapping_mul(7919)
+                    .wrapping_sub(3)
+            }));
             values.push(match (r >> 40) % 10 {
                 0 => None,
                 1 => Some(i32::MAX),

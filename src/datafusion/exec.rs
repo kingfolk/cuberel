@@ -218,7 +218,7 @@ impl Engine {
             + Send
             + 'static,
     {
-        debug_assert!(!requests.is_empty() && requests.len() <= 2);
+        debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {
             context.request(
                 Some(observation.partition),

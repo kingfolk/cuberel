@@ -27,7 +27,7 @@ const THRESHOLD: i32 = 500;
 fn generate() -> (Vec<i32>, Vec<Option<i32>>, Vec<Option<i32>>) {
     let id: Vec<i32> = (0..ROWS as i32).collect();
     let x = (0..ROWS as i32)
-        .map(|i| (i % 5 != 1).then_some((i * 7919) % 1000))
+        .map(|i| (i % 5 != 1).then_some(i.wrapping_mul(7919) % 1000))
         .collect();
     let y = (0..ROWS as i32)
         .map(|i| (i % 5 != 3).then_some((i * 31) % 10_007 - 5_000))
