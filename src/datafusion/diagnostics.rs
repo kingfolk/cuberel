@@ -1,6 +1,6 @@
 //! Explicit placement decisions. No device work, stream polling or cost guessing.
 use super::{
-    AdapterOptions, CubeAggregateExec, CubeExec, Unsupported,
+    AdapterOptions, CubeAggregateExec, CubeExec, CubeGroupAggregateExec, Unsupported,
     fragment::{Region, reject},
     global::{GlobalPlan, row_bound},
 };
@@ -164,7 +164,18 @@ fn walk(
         },
     );
     let mut boundary = None;
-    let candidate = if let Some(exec) = plan.downcast_ref::<CubeAggregateExec>() {
+    let mut grouped = false;
+    let candidate = if let Some(exec) = plan.downcast_ref::<CubeGroupAggregateExec>() {
+        grouped = true;
+        let inspection = exec.inspection();
+        Some(Ok((
+            exec.plan.input.clone(),
+            exec.plan.nodes.len(),
+            inspection.filters,
+            inspection.aggregates,
+            Some(inspection.input_upper_bound),
+        )))
+    } else if let Some(exec) = plan.downcast_ref::<CubeAggregateExec>() {
         Some(Ok((
             exec.plan.input.clone(),
             exec.plan.nodes.len(),
@@ -181,8 +192,10 @@ fn walk(
             0,
             row_bound(&exec.input, 0).ok(),
         )))
-    } else if plan.is::<AggregateExec>() {
-        Some(GlobalPlan::compile(plan.clone()).map(|p| {
+    } else if let Some(agg) = plan.downcast_ref::<AggregateExec>() {
+        // A grouped aggregate reports why the GROUP BY placement rejects it.
+        grouped = !agg.group_expr().is_true_no_grouping();
+        Some(GlobalPlan::compile_with(plan.clone(), grouped).map(|p| {
             (
                 p.input,
                 p.nodes.len(),
@@ -214,7 +227,11 @@ fn walk(
                     && bound
                         .zip(engine)
                         .is_some_and(|(b, e)| b < e.min_device_rows);
-                let kept = kept_rows || kept_small;
+                let kept_groups = selected
+                    && grouped
+                    && !plan.is::<CubeGroupAggregateExec>()
+                    && engine.is_some_and(|e| e.group_aggregates != Placement::Device);
+                let kept = kept_rows || kept_small || kept_groups;
                 let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {
                     fragment_id: id.clone(),
@@ -234,6 +251,11 @@ fn walk(
                             POLICY,
                             "eligible row-output fragment kept on CPU by row fragment placement",
                         )
+                    } else if kept_groups {
+                        reject(
+                            POLICY,
+                            "eligible GROUP BY kept on CPU by group aggregate placement",
+                        )
                     } else if kept_small {
                         reject(
                             POLICY,
@@ -250,7 +272,11 @@ fn walk(
                     filters,
                     aggregates,
                     input_rows_upper_bound: bound,
-                    output_rows_upper_bound: if aggregates > 0 { Some(1) } else { bound },
+                    output_rows_upper_bound: if aggregates > 0 && !grouped {
+                        Some(1)
+                    } else {
+                        bound
+                    },
                     estimated_device_bytes: None,
                     fusion: if aggregates > 0 {
                         "M2 Auto; runtime preflight records actual fusion/fallback".into()

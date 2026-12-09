@@ -39,7 +39,8 @@ arrow-schema = { version = "=59.2.0", default-features = false, optional = true 
 # immutable Arrow value buffers can be uploaded without an extra host copy.
 cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
-datafusion = { version = "=55.2.0", default-features = false, features = ["sql"], optional = true }
+# EXTRACT and SUBSTRING (TPC-H Q7-Q9, Q22) are planned only with these function sets.
+datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "unicode_expressions"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
 futures = { version = "0.3", optional = true }
 serde_json = { version = "=1.0.154", optional = true }
@@ -87,3 +88,13 @@ required-features = ["datafusion"]
 [[example]]
 name = "query_timeline"
 required-features = ["datafusion"]
+
+[[example]]
+name = "tpch"
+required-features = ["datafusion"]
+
+[dev-dependencies]
+# TPC-H data for tests/tpch.rs and examples/tpch.rs. `arrow_59` builds the
+# generator against the pinned Arrow release instead of its default Arrow 60.
+tpchgen = "=4.0.0"
+tpchgen-arrow = { version = "=4.0.0", default-features = false, features = ["arrow_59"] }

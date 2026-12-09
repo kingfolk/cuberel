@@ -1,0 +1,215 @@
+//! TPC-H baseline and device coverage (A1 / A2 in `docs/tpch-plan.md`).
+//!
+//! Runs each query on DataFusion alone and with the Cuberel adapter (every
+//! device placement enabled), checks that the results are identical, and
+//! reports where the adapter placed work.
+//!
+//! ```sh
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans]
+//! ```
+//!
+//! `scale` defaults to 0.1, `partitions` (MemTable partitions and
+//! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`.
+#[path = "support/tpch.rs"]
+mod tpch;
+
+use cubecl::Device;
+use cuberel::{
+    Executor,
+    datafusion::{AdapterOptions, Placement, register},
+};
+use datafusion::{
+    execution::session_state::SessionStateBuilder,
+    prelude::{SessionConfig, SessionContext},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    error::Error,
+    time::Instant,
+};
+
+fn context(
+    tables: &[tpch::Table],
+    partitions: usize,
+    options: Option<AdapterOptions>,
+) -> Result<SessionContext, Box<dyn Error>> {
+    let config = SessionConfig::new().with_target_partitions(partitions);
+    let ctx = match options {
+        Some(options) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                options,
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    tpch::register_tables(&ctx, tables)?;
+    Ok(ctx)
+}
+
+fn ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1e3
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let plans = args.iter().any(|a| a == "--plans");
+    let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let device = match args.first().map(|s| s.as_str()) {
+        #[cfg(feature = "cpu")]
+        Some("cpu") => Device::cpu()?,
+        #[cfg(feature = "metal")]
+        Some("metal") => Device::metal(Default::default())?,
+        _ => return Err("usage: tpch cpu|metal [scale] [partitions] [queries] [--plans]".into()),
+    };
+    let scale: f64 = args.get(1).map_or(Ok(0.1), |s| s.parse())?;
+    let partitions: usize = args.get(2).map_or(Ok(1), |s| s.parse())?;
+    let queries: Vec<usize> = match args.get(3) {
+        Some(list) => list
+            .split(',')
+            .map(|q| q.trim().trim_start_matches(['q', 'Q']).parse())
+            .collect::<Result<_, _>>()?,
+        None => (1..=22).collect(),
+    };
+    let executor = Executor::new(device.client())?;
+    let options =
+        AdapterOptions::with_executor(executor).with_group_aggregate_placement(Placement::Device);
+
+    let start = Instant::now();
+    let tables = tpch::generate(scale, partitions, 8192);
+    eprintln!(
+        "generated SF {scale} in {:.0} ms: {}",
+        ms(start),
+        tables
+            .iter()
+            .map(|t| format!("{}={}", t.name, t.rows()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+
+    println!(
+        "| query | result | DataFusion ms | adapter ms | device nodes | CPU operators | device input rows / scanned rows | candidates left on CPU |"
+    );
+    println!("|---|---|---|---|---|---|---|---|");
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
+    let mut failures = 0;
+    for n in queries {
+        let sql = tpch::QUERIES[n - 1];
+        // One untimed run each first: kernel compilation and first-touch
+        // costs are not what this report measures.
+        let cpu_ctx = context(&tables, partitions, None)?;
+        tpch::run(&cpu_ctx, sql).await?;
+        let start = Instant::now();
+        let expected = tpch::run(&cpu_ctx, sql).await?;
+        let cpu_ms = ms(start);
+        let expected = tpch::canonical(&expected.plan, &expected.batches);
+        let device_ctx = context(&tables, partitions, Some(options.clone()))?;
+        let _ = tpch::run(&device_ctx, sql).await;
+        let start = Instant::now();
+        let actual = tpch::run(&device_ctx, sql).await;
+        let device_ms = ms(start);
+        let actual = match actual {
+            Ok(actual) => actual,
+            Err(e) => {
+                failures += 1;
+                println!(
+                    "| Q{n} | error: {} | {cpu_ms:.1} | | | | | |",
+                    e.to_string().replace('|', "/")
+                );
+                continue;
+            }
+        };
+        let result = match tpch::first_difference(
+            &expected,
+            &tpch::canonical(&actual.plan, &actual.batches),
+        ) {
+            None => format!("ok ({} rows)", expected.len() - 1),
+            Some(diff) => {
+                failures += 1;
+                eprintln!("Q{n} differs: {diff}");
+                "DIFF".into()
+            }
+        };
+        let c = tpch::coverage(&actual.plan, &options)?;
+        for (code, count) in &c.rejections {
+            *totals.entry(code.clone()).or_default() += count;
+        }
+        for (code, texts) in &c.rejection_details {
+            for text in texts {
+                details
+                    .entry(code.clone())
+                    .or_default()
+                    .entry(text.clone())
+                    .or_default()
+                    .insert(n);
+            }
+        }
+        let nodes = c
+            .device_nodes
+            .iter()
+            .map(|(name, count)| format!("{name}×{count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rejections = c
+            .rejections
+            .iter()
+            .map(|(code, count)| format!("{code}×{count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "| Q{n} | {result} | {cpu_ms:.1} | {device_ms:.1} | {} | {} | {} / {} | {} |",
+            if nodes.is_empty() {
+                "—".into()
+            } else {
+                nodes
+            },
+            c.cpu_operators,
+            c.device_input_rows,
+            c.scanned_rows,
+            if rejections.is_empty() {
+                "—".into()
+            } else {
+                rejections
+            },
+        );
+        if plans {
+            eprintln!("Q{n} plan:\n{}", tpch::indent(&actual.plan));
+        }
+    }
+    println!();
+    println!("| rejection code | candidates | detail (queries) |");
+    println!("|---|---|---|");
+    let mut totals: Vec<_> = totals.into_iter().collect();
+    totals.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for (code, count) in totals {
+        let mut texts: Vec<_> = details
+            .remove(&code)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        // Most widespread details first.
+        texts.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+        let shown = texts.len().min(6);
+        let mut cell = texts[..shown]
+            .iter()
+            .map(|(text, queries)| {
+                let text: String = text.chars().take(100).collect();
+                let queries: Vec<_> = queries.iter().map(|q| format!("Q{q}")).collect();
+                format!("{} ({})", text.replace('|', "/"), queries.join(" "))
+            })
+            .collect::<Vec<_>>()
+            .join("<br>");
+        if texts.len() > shown {
+            cell.push_str(&format!("<br>… {} more", texts.len() - shown));
+        }
+        println!("| {code} | {count} | {cell} |");
+    }
+    if failures > 0 {
+        return Err(format!("{failures} queries failed or differed").into());
+    }
+    Ok(())
+}
