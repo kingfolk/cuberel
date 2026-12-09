@@ -1,11 +1,12 @@
-//! Bounded single-key SQL GROUP BY (GB2, GB4): raw rows accumulate into one
-//! device hash table per stream, which grows on the device up to its cap; the
-//! host only merges tables spilled at the cap. See `docs/sql-group-by.md`.
+//! Bounded SQL GROUP BY (GB2, GB4, C2): raw rows accumulate into one device
+//! hash table per stream, which grows on the device up to its cap; the host
+//! only merges tables spilled at the cap. Keys are Int32 expressions or
+//! dictionary-coded string columns (B4). See `docs/sql-group-by.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
-    global::{GlobalPlan, Kind, merge},
+    global::{GlobalPlan, KeyOutput, Kind, merge},
 };
 use crate::{
     AggregateValue, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -24,6 +25,7 @@ use ::datafusion::{
     },
 };
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions};
+use arrow_schema::SchemaRef;
 use futures::TryStreamExt;
 use std::{
     collections::HashMap,
@@ -58,7 +60,7 @@ fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
         .iter()
         .map(|(name, spec)| (name.as_str(), spec.clone()))
         .collect();
-    crate::group::group_table_bytes(&aggregates, max_groups)
+    crate::group::group_table_bytes(&plan.keys, &aggregates, max_groups)
         .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
@@ -119,7 +121,7 @@ fn capacity(
 /// Per-stream device table and host spill, owned by the worker requests.
 struct State {
     table: Option<DeviceGroupTable>,
-    spilled: HashMap<Option<i32>, Vec<AggregateValue>>,
+    spilled: HashMap<Vec<Option<i32>>, Vec<AggregateValue>>,
     spills: u64,
 }
 impl State {
@@ -127,16 +129,17 @@ impl State {
     fn spill(&mut self, kinds: &[Kind]) -> Result<()> {
         let table = self.table.as_mut().expect("table");
         let groups = table.materialize().map_err(execution)?;
-        for (row, key) in groups.keys.iter().enumerate() {
+        for row in 0..groups.keys.len() {
+            let key = groups.key(row);
             let values: Vec<AggregateValue> = groups
                 .columns
                 .iter()
                 .map(|(_, column)| column[row].clone())
                 .collect();
-            match self.spilled.get_mut(key) {
+            match self.spilled.get_mut(&key) {
                 Some(states) => merge(kinds, states, values)?,
                 None => {
-                    self.spilled.insert(*key, values);
+                    self.spilled.insert(key, values);
                 }
             }
         }
@@ -181,6 +184,10 @@ impl fmt::Debug for LookupPlan {
 
 fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
     use ::datafusion::common::JoinType;
+    // Probe rows are uploaded as they are: no dictionary encoding.
+    if !plan.dictionaries.is_empty() {
+        return None;
+    }
     let exec = plan.input.downcast_ref::<super::join::CubeHashJoinExec>()?;
     let join = exec.hash_join();
     if join.filter().is_some() {
@@ -250,8 +257,9 @@ struct JoinRuntime {
     payload_bytes: u64,
 }
 
-/// One I32 GROUP BY key and COUNT/SUM/MIN/MAX over raw rows on the device.
-/// Emits every group at EOF, in unspecified order, as one partition.
+/// GROUP BY 1-16 keys (Int32 expressions or dictionary string columns) and
+/// COUNT/SUM/MIN/MAX over raw rows on the device. Emits every group at EOF,
+/// in unspecified order, as one partition.
 #[derive(Debug)]
 pub struct CubeGroupAggregateExec {
     pub(crate) plan: Arc<GlobalPlan>,
@@ -290,7 +298,7 @@ impl CubeGroupAggregateExec {
         )
     }
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
-        let plan = GlobalPlan::compile_with(root, true)?;
+        let plan = GlobalPlan::compile_with(root, true, Some(engine.dictionaries.as_ref()))?;
         let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
         let schema = plan.nodes[0].schema();
         let properties = Arc::new(PlanProperties::new(
@@ -339,9 +347,8 @@ impl CubeGroupAggregateExec {
                 .iter()
                 .map(|(name, spec)| (name.as_str(), spec.clone()))
                 .collect();
-            let key = plan.key.as_ref().expect("grouped plan");
             let mut table = executor
-                .group_table(key, &aggregates, initial_groups)
+                .group_table_keys(&plan.keys, &aggregates, initial_groups)
                 .map_err(execution)?;
             table.set_fusion(fusion);
             state.table = Some(table);
@@ -400,7 +407,8 @@ impl CubeGroupAggregateExec {
         Ok(())
     }
 
-    /// Upload one piece, apply the filters, accumulate and complete it.
+    /// Upload one piece (an input batch, see [`GlobalPlan::input_batch`]),
+    /// apply the filters, accumulate and complete it.
     fn accumulate(
         plan: &GlobalPlan,
         table: &mut DeviceGroupTable,
@@ -409,18 +417,9 @@ impl CubeGroupAggregateExec {
         observation: &super::observation::Observation,
     ) -> Result<()> {
         let _prepare = observation.prepare.timer();
-        let input = RecordBatch::try_new_with_options(
-            plan.input_schema.clone(),
-            plan.columns
-                .iter()
-                .map(|&i| batch.column(i).clone())
-                .collect(),
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
-        )
-        .map_err(execution)?;
         let arrow = ArrowBatch::try_new_with_mode(
             &plan.input_program,
-            &input,
+            batch,
             executor.input_validity_mode(),
         )
         .map_err(execution)?;
@@ -540,7 +539,11 @@ impl CubeGroupAggregateExec {
             .map_err(|_| execution("group state poisoned"))?;
         let spills = state.spills;
         let Some(table) = state.table.as_mut() else {
-            return Ok(GroupRows::default());
+            return Ok(GroupRows {
+                keys: vec![Vec::new(); plan.keys.len()],
+                values: vec![Vec::new(); plan.kinds.len()],
+                spills: 0,
+            });
         };
         if spills == 0 {
             let groups = table.materialize().map_err(execution)?;
@@ -548,21 +551,26 @@ impl CubeGroupAggregateExec {
             for (column, (_, out)) in values.iter_mut().zip(groups.columns) {
                 *column = out;
             }
+            let mut keys = vec![groups.keys];
+            keys.extend(groups.extra_keys);
             return Ok(GroupRows {
-                keys: groups.keys,
+                keys,
                 values,
                 spills: 0,
             });
         }
         state.spill(&plan.kinds)?;
         let spills = state.spills - 1;
+        let groups = state.spilled.len();
         let mut rows = GroupRows {
+            keys: vec![Vec::with_capacity(groups); plan.keys.len()],
+            values: vec![Vec::with_capacity(groups); plan.kinds.len()],
             spills,
-            values: vec![Vec::with_capacity(state.spilled.len()); plan.kinds.len()],
-            ..GroupRows::default()
         };
         for (key, states) in state.spilled.drain() {
-            rows.keys.push(key);
+            for (column, key) in rows.keys.iter_mut().zip(key) {
+                column.push(key);
+            }
             for (column, value) in rows.values.iter_mut().zip(states) {
                 column.push(value);
             }
@@ -572,7 +580,14 @@ impl CubeGroupAggregateExec {
 
     fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
         let mut arrays: Vec<ArrayRef> =
-            vec![Arc::new(Int32Array::from(rows.keys[start..end].to_vec()))];
+            Vec::with_capacity(rows.keys.len() + self.plan.outputs.len());
+        for (output, keys) in self.plan.key_outputs.iter().zip(&rows.keys) {
+            let keys = &keys[start..end];
+            arrays.push(match output {
+                KeyOutput::Int32 => Arc::new(Int32Array::from(keys.to_vec())),
+                KeyOutput::Dictionary(dictionary) => dictionary.decode(keys).map_err(execution)?,
+            });
+        }
         for output in &self.plan.outputs {
             arrays.push(output.array(end - start, |row, entry| &rows.values[entry][start + row])?);
         }
@@ -581,18 +596,29 @@ impl CubeGroupAggregateExec {
 }
 
 /// Completed groups, column-major, in unspecified order.
-#[derive(Default)]
 struct GroupRows {
-    keys: Vec<Option<i32>>,
+    /// One column per key.
+    keys: Vec<Vec<Option<i32>>>,
     values: Vec<Vec<AggregateValue>>,
     spills: u64,
+}
+impl GroupRows {
+    fn len(&self) -> usize {
+        self.keys.first().map_or(0, Vec::len)
+    }
 }
 
 impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys=1, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
+            "CubeGroupAggregateExec: keys={}, string_keys={}, aggregates={}, filters={}, input_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
+            self.plan.keys.len(),
+            self.plan
+                .key_outputs
+                .iter()
+                .filter(|k| matches!(k, KeyOutput::Dictionary(_)))
+                .count(),
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -778,6 +804,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 let slice = (exec.max_groups as usize)
                     .saturating_sub(2)
                     .clamp(1, REQUEST_ROWS - REQUEST_SLACK);
+                let misses = exec.plan.dictionary_misses();
                 let mut seen = 0_u64;
                 let mut pending: Vec<RecordBatch> = Vec::new();
                 let mut pending_rows = 0;
@@ -793,17 +820,27 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         }
                         if batch.num_rows() != 0 {
                             pending_rows += batch.num_rows();
-                            pending.push(batch.clone());
+                            // Project and dictionary-encode before any
+                            // concatenation, which would hide the snapshot
+                            // arrays the codes are cached for. A fused
+                            // lookup reads raw probe rows instead.
+                            pending.push(if runtime.is_some() {
+                                batch.clone()
+                            } else {
+                                exec.plan.input_batch(batch)?
+                            });
                         }
                     }
                     if pending_rows < slice && next.is_some() {
                         continue;
                     }
-                    let batch = match pending.len() {
-                        0 => RecordBatch::new_empty(input_schema.clone()),
-                        1 => pending.pop().expect("one batch"),
-                        _ => ::datafusion::arrow::compute::concat_batches(&input_schema, &pending)
-                            .map_err(execution)?,
+                    let batch = match (pending.len(), &runtime) {
+                        (1, _) => pending.pop().expect("one batch"),
+                        (_, Some(_)) => {
+                            ::datafusion::arrow::compute::concat_batches(&input_schema, &pending)
+                                .map_err(execution)?
+                        }
+                        (_, None) => concat_input(&exec.plan.input_schema, &pending)?,
                     };
                     pending.clear();
                     pending_rows = 0;
@@ -859,7 +896,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 }
                 let worker = exec.clone();
                 let worker_state = state.clone();
-                let empty = RecordBatch::new_empty(exec.plan.input.schema());
+                let empty = RecordBatch::new_empty(exec.plan.input_schema.clone());
                 let rows = engine
                     .run_observed(
                         empty,
@@ -870,11 +907,15 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     )
                     .await?;
                 stream_observation.add("group_spills", rows.spills);
-                stream_observation.add("output_groups", rows.keys.len() as u64);
+                stream_observation.add(
+                    "dictionary_misses",
+                    exec.plan.dictionary_misses().saturating_sub(misses),
+                );
+                stream_observation.add("output_groups", rows.len() as u64);
                 let mut batches = Vec::new();
                 let mut start = 0;
-                while start < rows.keys.len() {
-                    let end = (start + batch_size).min(rows.keys.len());
+                while start < rows.len() {
+                    let end = (start + batch_size).min(rows.len());
                     let batch = exec.output(&rows, start, end)?;
                     lease.workspace(batch.get_array_memory_size() as u64)?;
                     batches.push(lease.output(batch)?);
@@ -895,4 +936,18 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             stream,
         ))))
     }
+}
+
+/// Concatenate input batches (which may have no columns).
+fn concat_input(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<RecordBatch> {
+    if schema.fields().is_empty() {
+        let rows = batches.iter().map(RecordBatch::num_rows).sum();
+        return RecordBatch::try_new_with_options(
+            schema.clone(),
+            vec![],
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution);
+    }
+    ::datafusion::arrow::compute::concat_batches(schema, batches).map_err(execution)
 }

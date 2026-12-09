@@ -12,6 +12,24 @@
 //! lines. Word 0 is the slot's row count (COUNT(*)); see [`GroupLayout`] for
 //! the rest. MIN/MAX words hold the I32 bits with the sign bit flipped, which
 //! makes unsigned atomic min/max order them as signed values.
+//!
+//! Multi-column ("wide") keys (C2) use a different key plane: every slot
+//! owns `1 + W` words, a tag then the `W` key words (one per key column,
+//! plus a NULL bit mask word when some key column is nullable; a NULL
+//! column's word is 0). The tag is 31 bits of the key's hash: a lane claims
+//! a slot by compare-exchanging the tag from [`EMPTY`] to its *busy* form
+//! (low bit 0), writes the key words, then stores the *ready* form (low bit
+//! 1). A lane that sees its own hash's busy tag retries the same slot; one
+//! that sees a different tag moves on without reading key words; one that
+//! sees its ready tag compares the key words. The writer publishes the key
+//! words and then the ready tag with atomic exchanges right after its
+//! compare-exchange, in straight-line code, so it never waits itself. A
+//! retry re-reads the tag with an atomic OR of 0: on Metal a relaxed atomic
+//! load can keep returning a stale line, and a lane of another SIMD group
+//! waiting on it then never sees the ready tag.
+//! Wide keys use no fixed slots (any key bits are data). Materialization
+//! merges any repeated key on the host, so a stale key word read under
+//! relaxed ordering can only split a group, never mix two.
 use crate::kernel_key::WithSettings;
 use crate::{
     ExprId, KernelProgram,
@@ -25,10 +43,10 @@ use cubecl::{
         Builtin, UIntKind,
         dialect::{
             atomic::{
-                AtomicCompareExchangeWeakOp, AtomicIAddOp, AtomicLoadOp, AtomicStoreOp,
-                AtomicUMaxOp, AtomicUMinOp,
+                AtomicCompareExchangeWeakOp, AtomicExchangeOp, AtomicIAddOp, AtomicLoadOp,
+                AtomicOrOp, AtomicStoreOp, AtomicUMaxOp, AtomicUMinOp,
             },
-            bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
+            bitwise::{BitwiseAndOp, BitwiseOrOp, BitwiseXorOp, ShiftRightOp},
             branch::ReturnOp,
             cmp::{IEqualOp, INotEqualOp, UGreaterThanOp, ULessThanOp},
             general::{BoolAndOp, BoolOrOp, CastOp, ReadScalarOp, ReinterpretCastOp, SelectOp},
@@ -103,10 +121,42 @@ impl GroupArgument {
     }
 }
 
+/// The key columns: one I32 word each, by nullability.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct KeyLayout {
+    pub(crate) nullable: Vec<bool>,
+}
+impl KeyLayout {
+    pub(crate) fn columns(&self) -> usize {
+        self.nullable.len()
+    }
+    /// More than one key column: tagged slots of several key words.
+    pub(crate) fn wide(&self) -> bool {
+        self.nullable.len() > 1
+    }
+    /// A wide key carries a NULL mask word when any column is nullable.
+    pub(crate) fn null_word(&self) -> bool {
+        self.wide() && self.nullable.iter().any(|&n| n)
+    }
+    /// Key words of one row (excluding the tag).
+    pub(crate) fn words(&self) -> u32 {
+        if self.wide() {
+            self.nullable.len() as u32 + u32::from(self.null_word())
+        } else {
+            1
+        }
+    }
+    /// Key plane words per slot: the tag and key words, or the one key word.
+    pub(crate) fn slot_words(&self) -> u32 {
+        if self.wide() { self.words() + 1 } else { 1 }
+    }
+}
+
 /// Words per slot and the arguments that update them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GroupLayout {
     pub(crate) stride: u32,
+    pub(crate) keys: KeyLayout,
     pub(crate) arguments: Vec<GroupArgument>,
 }
 impl GroupLayout {
@@ -124,14 +174,16 @@ impl GroupLayout {
         }
         words
     }
-    /// Kernel buffers: key values, key validity, selected count, control,
-    /// keys, states, then every argument's inputs.
+    /// Planes kernel buffers: per key column its values and validity, the
+    /// selected count, control, keys, states, then every argument's inputs.
     pub(crate) fn buffer_count(&self) -> usize {
-        6 + self
-            .arguments
-            .iter()
-            .map(GroupArgument::input_planes)
-            .sum::<usize>()
+        2 * self.keys.columns()
+            + 4
+            + self
+                .arguments
+                .iter()
+                .map(GroupArgument::input_planes)
+                .sum::<usize>()
     }
 }
 
@@ -274,8 +326,10 @@ pub(crate) struct LocalPlan {
 }
 impl LocalPlan {
     /// Shared memory of the local keys and states.
-    pub(crate) fn shared_bytes(self, stride: u32) -> u64 {
-        (u64::from(self.slots) + u64::from(self.slots + 2) * u64::from(stride)) * 4
+    pub(crate) fn shared_bytes(self, stride: u32, key_words: u32) -> u64 {
+        (u64::from(self.slots) * u64::from(key_words)
+            + u64::from(self.slots + 2) * u64::from(stride))
+            * 4
     }
     pub(crate) fn rows_per_cube(self, cube: u32) -> u32 {
         cube * self.tiles
@@ -290,7 +344,7 @@ pub(crate) const LOCAL_PROBES: u32 = 32;
 pub(crate) enum GroupSource {
     /// Evaluated key/argument planes (one expression kernel each, or one
     /// selected projection). Selected reads are guarded by the device count.
-    Planes { key_nullable: bool, selected: bool },
+    Planes { selected: bool },
     /// E3: the key, the arguments and every predicate are evaluated in the
     /// accumulate kernel from the batch columns; nothing is written per row.
     Fused(Arc<FusedSource>),
@@ -300,11 +354,11 @@ pub(crate) enum GroupSource {
 pub(crate) struct FusedSource {
     /// Input ABI of the union of every program (columns and parameters).
     pub(crate) layout: BindingLayout,
-    /// The key and the distinct arguments, merged.
+    /// The key columns and the distinct arguments, merged.
     pub(crate) values: KernelProgram,
-    /// Roots in `values`: the key, then one per [`GroupLayout`] argument.
+    /// Roots in `values`: one per key column, then one per [`GroupLayout`]
+    /// argument.
     pub(crate) roots: Vec<ExprId>,
-    pub(crate) key_nullable: bool,
     /// Conjuncts in order. A row is accumulated when each is TRUE (not NULL).
     pub(crate) predicates: Vec<KernelProgram>,
 }
@@ -320,10 +374,10 @@ impl FusedSource {
 /// group slot, then updates the slot's state words with relaxed atomics. With
 /// a [`LocalPlan`] the rows go through a threadgroup table first.
 ///
-/// Planes ABI, in order: key values, key validity (or a read-only dummy),
-/// selected count (or a dummy), control, keys, states; then per argument its
-/// values (if read) and validity (if read). Scalars: logical input rows,
-/// capacity.
+/// Planes ABI, in order: per key column its values and validity (or a
+/// read-only dummy), selected count (or a dummy), control, keys, states;
+/// then per argument its values (if read) and validity (if read). Scalars:
+/// logical input rows, capacity.
 ///
 /// Fused ABI: the union layout's read-only inputs, then control, keys,
 /// states and the error words. Scalars: the layout's scalars, then capacity.
@@ -356,7 +410,7 @@ impl GroupAccumulateKernel {
     fn io(&self) -> Vec<BufferIOAttr> {
         match &self.source {
             GroupSource::Planes { .. } => {
-                let mut io = vec![BufferIOAttr::ReadOnly; 3];
+                let mut io = vec![BufferIOAttr::ReadOnly; 2 * self.layout.keys.columns() + 1];
                 io.extend([BufferIOAttr::ReadWrite; 3]);
                 io.resize(self.layout.buffer_count(), BufferIOAttr::ReadOnly);
                 io
@@ -443,10 +497,7 @@ impl GroupAccumulateKernel {
 impl KernelMetadata for GroupAccumulateKernel {
     fn id(&self) -> KernelId {
         let source = match &self.source {
-            GroupSource::Planes {
-                key_nullable,
-                selected,
-            } => (Some((*key_nullable, *selected)), None),
+            GroupSource::Planes { selected } => (Some(*selected), None),
             GroupSource::Fused(fused) => {
                 let identity = |p: &KernelProgram| {
                     ExpressionKernel::new(
@@ -460,11 +511,10 @@ impl KernelMetadata for GroupAccumulateKernel {
                 (
                     None,
                     Some((
-                        "fused-v1",
+                        "fused-v2",
                         fused.layout.clone(),
                         identity(&fused.values),
                         fused.roots.clone(),
-                        fused.key_nullable,
                         fused.predicates.iter().map(identity).collect::<Vec<_>>(),
                     )),
                 )
@@ -472,8 +522,8 @@ impl KernelMetadata for GroupAccumulateKernel {
         };
         KernelId::new::<Self>()
             .with_info((
-                4u32,
-                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1",
+                5u32,
+                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1;wide-tag-v1",
                 self.layout.clone(),
                 source,
                 self.local,
@@ -496,6 +546,20 @@ fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
 fn atomic_load(s: &Scope, buffer: Value, index: Value) -> Value {
     let p = ptr(s, buffer, index);
     s.register_with_result(&AtomicLoadOp::new(s.ctx_mut(), p))
+}
+
+/// A read-modify-write store: performed at the atomic's home immediately,
+/// where a plain relaxed store may be held back (see `find_slot_wide`).
+fn atomic_exchange(s: &Scope, buffer: Value, index: Value, value: Value) {
+    let p = ptr(s, buffer, index);
+    s.register_with_result(&AtomicExchangeOp::new(s.ctx_mut(), p, value));
+}
+
+/// A coherent read: an atomic OR with 0 returns the current value.
+fn atomic_read(s: &Scope, buffer: Value, index: Value) -> Value {
+    let p = ptr(s, buffer, index);
+    let zero = uint(s, 0);
+    s.register_with_result(&AtomicOrOp::new(s.ctx_mut(), p, zero))
 }
 
 fn atomic_store(s: &Scope, buffer: Value, index: Value, value: Value) {
@@ -649,6 +713,225 @@ fn find_slot(
     });
 }
 
+/// Seed of the wide key hash.
+const WIDE_SEED: u32 = 0x9747_b28c;
+/// Tag bits: 31 hash bits with the low bit clear (busy), never [`EMPTY`].
+const TAG_MASK: u32 = 0x7fff_fffe;
+
+/// Hash of a wide key's words: fmix32 folded over every word.
+fn wide_hash(s: &Scope, words: &[Value]) -> Value {
+    let mut h = uint(s, WIDE_SEED);
+    for &word in words {
+        let mixed = s.register_with_result(&BitwiseXorOp::new(s.ctx_mut(), h, word));
+        h = fmix32(s, mixed);
+    }
+    h
+}
+
+/// A row's wide key words: each column's bits (0 when NULL), then the NULL
+/// mask word (bit `i` set when column `i` is NULL) if the layout has one.
+fn wide_key_words(s: &Scope, keys: &KeyLayout, row: &[(Value, Option<Value>)]) -> Vec<Value> {
+    let mut words = Vec::with_capacity(keys.words() as usize);
+    let mut mask = keys.null_word().then(|| uint(s, 0));
+    for (i, &(bits, valid)) in row.iter().enumerate() {
+        match valid {
+            Some(valid) => {
+                let zero = uint(s, 0);
+                words.push(s.register_with_result(&SelectOp::new(s.ctx_mut(), valid, bits, zero)));
+                let zero = uint(s, 0);
+                let bit = uint(s, 1 << i);
+                let null = s.register_with_result(&SelectOp::new(s.ctx_mut(), valid, zero, bit));
+                let m = mask.expect("nullable wide key has a mask word");
+                mask = Some(s.register_with_result(&BitwiseOrOp::new(s.ctx_mut(), m, null)));
+            }
+            None => words.push(bits),
+        }
+    }
+    words.extend(mask);
+    words
+}
+
+/// Wide-key probe (see the module docs): leaves the claimed or matching
+/// slot in `slot_var`, or `EMPTY` when `limit` iterations found none. Every
+/// iteration counts toward `limit`, including a retry of a busy slot. A claim
+/// bumps `claims[CONTROL_GROUPS]` when given. `keys` holds `1 + words.len()`
+/// words per slot.
+#[allow(clippy::too_many_arguments)]
+fn find_slot_wide(
+    s: &Scope,
+    keys: Value,
+    claims: Option<Value>,
+    words: &[Value],
+    capacity: Value,
+    limit: Value,
+    slot_var: Value,
+) {
+    let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+    let width = words.len() as u32 + 1;
+    let h = wide_hash(s, words);
+    let tag_mask = uint(s, TAG_MASK);
+    let busy = s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), h, tag_mask));
+    let one = uint(s, 1);
+    let ready = s.register_with_result(&BitwiseOrOp::new(s.ctx_mut(), busy, one));
+    let none = uint(s, EMPTY);
+    s.register(&StoreOp::new(s.ctx_mut(), slot_var, none));
+    let mask = s.register_with_result(&ISubOp::new(s.ctx_mut(), capacity, one));
+    let start = s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), h, mask));
+    let pos_var = s.create_local_mut(u32_ty, None);
+    s.register(&StoreOp::new(s.ctx_mut(), pos_var, start));
+    let n_var = s.create_local_mut(u32_ty, None);
+    let zero = uint(s, 0);
+    s.register(&StoreOp::new(s.ctx_mut(), n_var, zero));
+    let seen_var = s.create_local_mut(u32_ty, None);
+    let match_var = s.create_local_mut(u32_ty, None);
+    let retry_var = s.create_local_mut(u32_ty, None);
+    let zero = uint(s, 0);
+    s.register(&StoreOp::new(s.ctx_mut(), retry_var, zero));
+    while_loop(
+        s,
+        |head| {
+            let slot = head.register_with_result(&LoadOp::new(head.ctx_mut(), slot_var));
+            let none = uint(head, EMPTY);
+            let missing = eq(head, slot, none);
+            let n = head.register_with_result(&LoadOp::new(head.ctx_mut(), n_var));
+            let more = head.register_with_result(&ULessThanOp::new(head.ctx_mut(), n, limit));
+            head.register_with_result(&BoolAndOp::new(head.ctx_mut(), missing, more))
+        },
+        |step| {
+            let pos = step.register_with_result(&LoadOp::new(step.ctx_mut(), pos_var));
+            let width_value = uint(step, width);
+            let base = mul(step, pos, width_value);
+            let zero = uint(step, 0);
+            step.register(&StoreOp::new(step.ctx_mut(), match_var, zero));
+            // A plain atomic load may return a stale line on Metal; a slot
+            // retried because it looked busy is re-read coherently.
+            let seen = atomic_load(step, keys, base);
+            step.register(&StoreOp::new(step.ctx_mut(), seen_var, seen));
+            let retry = step.register_with_result(&LoadOp::new(step.ctx_mut(), retry_var));
+            let zero = uint(step, 0);
+            let retry = ne(step, retry, zero);
+            branch(step, retry, |fresh| {
+                let seen = atomic_read(fresh, keys, base);
+                fresh.register(&StoreOp::new(fresh.ctx_mut(), seen_var, seen));
+            });
+            let seen = step.register_with_result(&LoadOp::new(step.ctx_mut(), seen_var));
+            let empty = uint(step, EMPTY);
+            let vacant = eq(step, seen, empty);
+            branch(step, vacant, |claim| {
+                let empty = uint(claim, EMPTY);
+                let p = ptr(claim, keys, base);
+                let old = claim.register_with_result(&AtomicCompareExchangeWeakOp::new(
+                    claim.ctx_mut(),
+                    p,
+                    empty,
+                    busy,
+                ));
+                claim.register(&StoreOp::new(claim.ctx_mut(), seen_var, old));
+                let won = eq(claim, old, empty);
+                branch(claim, won, |won| {
+                    for (i, &word) in words.iter().enumerate() {
+                        let offset = uint(won, i as u32 + 1);
+                        let index = add(won, base, offset);
+                        atomic_exchange(won, keys, index, word);
+                    }
+                    atomic_exchange(won, keys, base, ready);
+                    if let Some(control) = claims {
+                        let index = uint(won, CONTROL_GROUPS as u32);
+                        let one = uint(won, 1);
+                        atomic_add(won, control, index, one);
+                    }
+                    let one = uint(won, 1);
+                    won.register(&StoreOp::new(won.ctx_mut(), match_var, one));
+                    won.register(&StoreOp::new(won.ctx_mut(), seen_var, ready));
+                });
+            });
+            let seen = step.register_with_result(&LoadOp::new(step.ctx_mut(), seen_var));
+            let matched = step.register_with_result(&LoadOp::new(step.ctx_mut(), match_var));
+            let zero = uint(step, 0);
+            let unmatched = eq(step, matched, zero);
+            let is_ready = eq(step, seen, ready);
+            let compare =
+                step.register_with_result(&BoolAndOp::new(step.ctx_mut(), is_ready, unmatched));
+            branch(step, compare, |cmp| {
+                let mut all: Option<Value> = None;
+                for (i, &word) in words.iter().enumerate() {
+                    let offset = uint(cmp, i as u32 + 1);
+                    let index = add(cmp, base, offset);
+                    let stored = atomic_load(cmp, keys, index);
+                    let same = eq(cmp, stored, word);
+                    all = Some(match all {
+                        Some(all) => {
+                            cmp.register_with_result(&BoolAndOp::new(cmp.ctx_mut(), all, same))
+                        }
+                        None => same,
+                    });
+                }
+                let one = uint(cmp, 1);
+                let zero = uint(cmp, 0);
+                let all = all.expect("wide keys have words");
+                let value = cmp.register_with_result(&SelectOp::new(cmp.ctx_mut(), all, one, zero));
+                cmp.register(&StoreOp::new(cmp.ctx_mut(), match_var, value));
+            });
+            let matched = step.register_with_result(&LoadOp::new(step.ctx_mut(), match_var));
+            let zero = uint(step, 0);
+            let found = ne(step, matched, zero);
+            let none = uint(step, EMPTY);
+            let slot = step.register_with_result(&SelectOp::new(step.ctx_mut(), found, pos, none));
+            step.register(&StoreOp::new(step.ctx_mut(), slot_var, slot));
+            // Retry a slot another lane is still writing with our hash.
+            let wait = eq(step, seen, busy);
+            let one = uint(step, 1);
+            let zero = uint(step, 0);
+            let retry = step.register_with_result(&SelectOp::new(step.ctx_mut(), wait, one, zero));
+            step.register(&StoreOp::new(step.ctx_mut(), retry_var, retry));
+            let stay = step.register_with_result(&BoolOrOp::new(step.ctx_mut(), found, wait));
+            let one = uint(step, 1);
+            let next = add(step, pos, one);
+            let next = step.register_with_result(&BitwiseAndOp::new(step.ctx_mut(), next, mask));
+            let next = step.register_with_result(&SelectOp::new(step.ctx_mut(), stay, pos, next));
+            step.register(&StoreOp::new(step.ctx_mut(), pos_var, next));
+            let n = step.register_with_result(&LoadOp::new(step.ctx_mut(), n_var));
+            let n = add(step, n, one);
+            step.register(&StoreOp::new(step.ctx_mut(), n_var, n));
+        },
+    );
+}
+
+/// Finds or claims a row's slot in a table of `layout.keys`: the single-key
+/// probe (fixed slots for -1 and NULL) or the wide-key probe.
+#[allow(clippy::too_many_arguments)]
+fn find_key_slot(
+    s: &Scope,
+    keys_layout: &KeyLayout,
+    keys: Value,
+    claims: Option<Value>,
+    row: &[(Value, Option<Value>)],
+    capacity: Value,
+    limit: Value,
+    slot_var: Value,
+) {
+    if keys_layout.wide() {
+        let words = wide_key_words(s, keys_layout, row);
+        find_slot_wide(s, keys, claims, &words, capacity, limit, slot_var);
+    } else {
+        let (key, valid) = row[0];
+        find_slot(s, keys, claims, key, valid, capacity, limit, slot_var);
+    }
+}
+
+/// Re-probes stored wide key words (`words` loaded from a source slot) into
+/// `keys`; used when merging a local or old slot.
+fn find_stored_wide(
+    s: &Scope,
+    keys: Value,
+    claims: Value,
+    words: &[Value],
+    capacity: Value,
+    slot_var: Value,
+) {
+    find_slot_wide(s, keys, Some(claims), words, capacity, capacity, slot_var);
+}
+
 /// The global table's buffers and capacity.
 #[derive(Clone, Copy)]
 struct Tables {
@@ -658,11 +941,11 @@ struct Tables {
     capacity: Value,
 }
 
-/// One live row: the key bits, its validity (Bool) when nullable, and per
-/// argument its value bits (if read) and validity (Bool, if read).
+/// One live row: per key column its bits and validity (Bool) when
+/// nullable, and per argument its value bits (if read) and validity (Bool,
+/// if read).
 struct RowValues {
-    key: Value,
-    valid_key: Option<Value>,
+    keys: Vec<(Value, Option<Value>)>,
     arguments: Vec<(Option<Value>, Option<Value>)>,
 }
 
@@ -671,7 +954,8 @@ enum Env<'a> {
     Planes {
         rows: Value,
         selected_count: Value,
-        key_planes: (Value, Value),
+        /// Per key column: its values and validity (or dummy) planes.
+        key_planes: Vec<(Value, Value)>,
         /// Per argument: its values and validity planes, if read.
         inputs: Vec<(Option<Value>, Option<Value>)>,
     },
@@ -805,12 +1089,12 @@ impl GroupAccumulateKernel {
     /// The GB1 path: find or claim the global slot and update it, flagging
     /// overflow when the table has no room.
     fn global_row(&self, s: &Scope, tables: Tables, row: &RowValues, slot_var: Value) {
-        find_slot(
+        find_key_slot(
             s,
+            &self.layout.keys,
             tables.keys,
             Some(tables.control),
-            row.key,
-            row.valid_key,
+            &row.keys,
             tables.capacity,
             tables.capacity,
             slot_var,
@@ -854,14 +1138,10 @@ impl GroupAccumulateKernel {
             Env::Planes {
                 rows,
                 selected_count,
-                key_planes: (key_values, key_validity),
+                key_planes,
                 inputs,
             } => {
-                let GroupSource::Planes {
-                    key_nullable,
-                    selected,
-                } = self.source
-                else {
+                let GroupSource::Planes { selected } = self.source else {
                     unreachable!("planes environment");
                 };
                 let load_row = |s: &Scope| {
@@ -871,8 +1151,13 @@ impl GroupAccumulateKernel {
                         ne(s, v, z)
                     };
                     let values = RowValues {
-                        key: load(s, *key_values, row),
-                        valid_key: key_nullable.then(|| valid(s, *key_validity)),
+                        keys: key_planes
+                            .iter()
+                            .zip(&self.layout.keys.nullable)
+                            .map(|(&(values, validity), &nullable)| {
+                                (load(s, values, row), nullable.then(|| valid(s, validity)))
+                            })
+                            .collect(),
                         arguments: inputs
                             .iter()
                             .map(|&(values, validity)| {
@@ -954,17 +1239,23 @@ impl GroupAccumulateKernel {
                                 emitted.values[root.index()],
                             ))
                         };
-                        let key_root = source.roots[0];
+                        let key_columns = self.layout.keys.columns();
                         let values = RowValues {
-                            key: bits(s, key_root),
-                            valid_key: source
-                                .key_nullable
-                                .then(|| emitted.validities[key_root.index()]),
+                            keys: source.roots[..key_columns]
+                                .iter()
+                                .zip(&self.layout.keys.nullable)
+                                .map(|(&root, &nullable)| {
+                                    (
+                                        bits(s, root),
+                                        nullable.then(|| emitted.validities[root.index()]),
+                                    )
+                                })
+                                .collect(),
                             arguments: self
                                 .layout
                                 .arguments
                                 .iter()
-                                .zip(&source.roots[1..])
+                                .zip(&source.roots[key_columns..])
                                 .map(|(argument, &root)| {
                                     (
                                         argument.reads_values().then(|| bits(s, root)),
@@ -993,16 +1284,17 @@ impl GroupAccumulateKernel {
             AtomicType::get(s.ctx_mut(), ty).into();
         let stride = self.layout.stride;
         let cube = self.settings.cube_dim.x;
-        let key_array = ArrayType::get(s.ctx(), atomic, plan.slots as usize);
+        let key_words = self.layout.keys.slot_words();
+        let key_array = ArrayType::get(s.ctx(), atomic, (plan.slots * key_words) as usize);
         let state_array = ArrayType::get(s.ctx(), atomic, ((plan.slots + 2) * stride) as usize);
         let local_keys = s.create_shared(key_array, None);
         let local_states = s.create_shared(state_array, None);
         let lid = builtin(s, Builtin::UnitPos);
         let block = builtin(s, Builtin::CubePos);
         let step = uint(s, cube);
-        let slots = uint(s, plan.slots);
         let all_slots = uint(s, plan.slots + 2);
-        range_loop(s, lid, slots, step, |b, i| {
+        let key_plane = uint(s, plan.slots * key_words);
+        range_loop(s, lid, key_plane, step, |b, i| {
             let empty = uint(b, EMPTY);
             atomic_store(b, local_keys, i, empty);
         });
@@ -1031,12 +1323,12 @@ impl GroupAccumulateKernel {
             self.with_row(t_scope, env, row, |active, values| {
                 let slots = uint(active, plan.slots);
                 let limit = uint(active, LOCAL_PROBES.min(plan.slots));
-                find_slot(
+                find_key_slot(
                     active,
+                    &self.layout.keys,
                     local_keys,
                     None,
-                    values.key,
-                    values.valid_key,
+                    &values.keys,
                     slots,
                     limit,
                     slot_var,
@@ -1075,19 +1367,32 @@ impl GroupAccumulateKernel {
                 ));
                 p.register(&StoreOp::new(p.ctx_mut(), slot_var, special));
                 let hashed = p.register_with_result(&ULessThanOp::new(p.ctx_mut(), j, slots));
+                let keys_layout = &self.layout.keys;
                 branch(p, hashed, |h| {
-                    // Local keys are never -1 (that key uses a fixed slot).
-                    let key = atomic_load(h, local_keys, j);
-                    find_slot(
-                        h,
-                        tables.keys,
-                        Some(tables.control),
-                        key,
-                        None,
-                        tables.capacity,
-                        tables.capacity,
-                        slot_var,
-                    );
+                    if keys_layout.wide() {
+                        let words = stored_wide_words(h, keys_layout, local_keys, j, true);
+                        find_stored_wide(
+                            h,
+                            tables.keys,
+                            tables.control,
+                            &words,
+                            tables.capacity,
+                            slot_var,
+                        );
+                    } else {
+                        // Local keys are never -1 (that key uses a fixed slot).
+                        let key = atomic_load(h, local_keys, j);
+                        find_slot(
+                            h,
+                            tables.keys,
+                            Some(tables.control),
+                            key,
+                            None,
+                            tables.capacity,
+                            tables.capacity,
+                            slot_var,
+                        );
+                    }
                 });
                 let slot = p.register_with_result(&LoadOp::new(p.ctx_mut(), slot_var));
                 Self::place(&self.layout, p, tables, slot, |merge, base| {
@@ -1129,8 +1434,13 @@ impl GroupAccumulateKernel {
         builder.device_properties(self.client.properties_shared());
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let atomic = AtomicType::get(builder.scope.ctx_mut(), ty).into();
-        let key_values = builder.buffer(ty);
-        let key_validity = builder.buffer(ty);
+        let key_planes: Vec<(Value, Value)> = self
+            .layout
+            .keys
+            .nullable
+            .iter()
+            .map(|_| (builder.buffer(ty), builder.buffer(ty)))
+            .collect();
         let selected_count = builder.buffer(ty);
         let control = builder.buffer(atomic);
         let keys = builder.buffer(atomic);
@@ -1164,7 +1474,7 @@ impl GroupAccumulateKernel {
         let env = Env::Planes {
             rows,
             selected_count,
-            key_planes: (key_values, key_validity),
+            key_planes,
             inputs,
         };
         self.body(s, tables, &env, slot_var);
@@ -1237,10 +1547,33 @@ impl CubeKernel for GroupAccumulateKernel {
     }
 }
 
-/// Words per compacted group row: the slot index, the key word, then the
+/// Words per compacted group row: the slot index, the key words, then the
 /// slot's `stride` state words.
 pub(crate) fn compact_row_words(layout: &GroupLayout) -> u32 {
-    layout.stride + 2
+    layout.stride + 1 + layout.keys.words()
+}
+
+/// Loads slot `slot`'s stored wide key words (after its tag) from `keys`.
+fn stored_wide_words(
+    s: &Scope,
+    keys: &KeyLayout,
+    plane: Value,
+    slot: Value,
+    atomic: bool,
+) -> Vec<Value> {
+    let width = uint(s, keys.slot_words());
+    let base = mul(s, slot, width);
+    (0..keys.words())
+        .map(|i| {
+            let offset = uint(s, i + 1);
+            let index = add(s, base, offset);
+            if atomic {
+                atomic_load(s, plane, index)
+            } else {
+                load(s, plane, index)
+            }
+        })
+        .collect()
 }
 
 /// Registers `buffers` (with their IO) and U32 `scalars`, then launches one
@@ -1316,7 +1649,7 @@ impl KernelMetadata for GroupCompactKernel {
         KernelId::new::<Self>()
             .with_info((
                 1u32,
-                "slot-key-states-rows",
+                "slot-key-states-rows-v2",
                 self.layout.clone(),
                 self.settings.clone(),
                 self.client.name().to_string(),
@@ -1367,26 +1700,41 @@ impl CubeKernel for GroupCompactKernel {
                 let at = atomic_add(s, count, zero, one);
                 let fits = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), at, limit));
                 branch(s, fits, |s| {
-                    let width = uint(s, stride + 2);
+                    let key_words = self.layout.keys.words();
+                    let width = uint(s, stride + 1 + key_words);
                     let row = mul(s, at, width);
                     store(s, rows, row, slot);
                     // Fixed slots have no key word; their slot index says
-                    // which they are.
+                    // which they are. Wide keys use no fixed slots.
                     let hashed =
                         s.register_with_result(&ULessThanOp::new(s.ctx_mut(), slot, capacity));
-                    let one = uint(s, 1);
-                    let key_at = add(s, row, one);
-                    let zero = uint(s, 0);
-                    store(s, rows, key_at, zero);
+                    for i in 0..key_words {
+                        let at = uint(s, 1 + i);
+                        let key_at = add(s, row, at);
+                        let zero = uint(s, 0);
+                        store(s, rows, key_at, zero);
+                    }
+                    let layout = &self.layout;
                     branch(s, hashed, |s| {
-                        let key = load(s, keys, slot);
-                        store(s, rows, key_at, key);
+                        if layout.keys.wide() {
+                            let words = stored_wide_words(s, &layout.keys, keys, slot, false);
+                            for (i, word) in words.into_iter().enumerate() {
+                                let at = uint(s, 1 + i as u32);
+                                let key_at = add(s, row, at);
+                                store(s, rows, key_at, word);
+                            }
+                        } else {
+                            let one = uint(s, 1);
+                            let key_at = add(s, row, one);
+                            let key = load(s, keys, slot);
+                            store(s, rows, key_at, key);
+                        }
                     });
                     for offset in 0..stride {
                         let from = uint(s, offset);
                         let from = add(s, base, from);
                         let word = load(s, states, from);
-                        let to = uint(s, offset + 2);
+                        let to = uint(s, offset + 1 + key_words);
                         let to = add(s, row, to);
                         store(s, rows, to, word);
                     }
@@ -1438,7 +1786,7 @@ impl KernelMetadata for GroupRehashKernel {
         KernelId::new::<Self>()
             .with_info((
                 1u32,
-                "open-addressing-linear-probe-fmix32;load-then-cas;merge-slot",
+                "open-addressing-linear-probe-fmix32;load-then-cas;merge-slot;wide-tag-v1",
                 self.layout.clone(),
                 self.settings.clone(),
                 self.client.name().to_string(),
@@ -1504,17 +1852,22 @@ impl CubeKernel for GroupRehashKernel {
                 let hashed =
                     p.register_with_result(&ULessThanOp::new(p.ctx_mut(), j, old_capacity));
                 branch(p, hashed, |h| {
-                    let key = load(h, old_keys, j);
-                    find_slot(
-                        h,
-                        keys,
-                        Some(control),
-                        key,
-                        None,
-                        capacity,
-                        capacity,
-                        slot_var,
-                    );
+                    if layout.keys.wide() {
+                        let words = stored_wide_words(h, &layout.keys, old_keys, j, false);
+                        find_stored_wide(h, keys, control, &words, capacity, slot_var);
+                    } else {
+                        let key = load(h, old_keys, j);
+                        find_slot(
+                            h,
+                            keys,
+                            Some(control),
+                            key,
+                            None,
+                            capacity,
+                            capacity,
+                            slot_var,
+                        );
+                    }
                 });
                 let slot = p.register_with_result(&LoadOp::new(p.ctx_mut(), slot_var));
                 GroupAccumulateKernel::place(layout, p, tables, slot, |merge, base| {

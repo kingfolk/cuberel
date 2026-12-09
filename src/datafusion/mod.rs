@@ -8,6 +8,7 @@ mod capability;
 mod capture;
 mod completion_mode;
 mod diagnostics;
+mod dictionary;
 mod exec;
 mod fragment;
 mod global;

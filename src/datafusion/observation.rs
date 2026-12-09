@@ -98,6 +98,7 @@ impl Observation {
             "group_grows",
             "group_fused_batches",
             "output_groups",
+            "dictionary_misses",
             "join_pairs",
             "join_lookups",
         ];

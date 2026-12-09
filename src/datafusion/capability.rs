@@ -11,12 +11,17 @@ use ::datafusion::{
 };
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema};
 
+use super::dictionary::{self, Dictionary};
 use super::range::{Interval, pow10};
 use crate::{
     DataType, Expr, Field, KernelProgram, Parameters, ScalarValue, Schema, col, param, prepare,
 };
 
 /// A stable reason for keeping an expression in the original CPU plan.
+/// Resolves a string column of the translated schema to its snapshot
+/// dictionary (B4), or `None` when it has none.
+pub(crate) type StringColumns<'a> = &'a dyn Fn(usize) -> Option<Arc<Dictionary>>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
     pub code: &'static str,
@@ -43,6 +48,8 @@ pub struct TranslatedExpression {
     pub parameters: Parameters,
     pub input_columns: Vec<usize>,
     pub(crate) bindings: Vec<(String, ScalarValue)>,
+    /// Input columns read as dictionary codes, with their dictionaries.
+    pub(crate) dictionaries: Vec<(usize, Arc<Dictionary>)>,
     /// Proven payload interval of the result, if known.
     pub(crate) range: Option<Interval>,
     /// Whether evaluation can raise a row error (checked arithmetic).
@@ -88,6 +95,18 @@ pub(crate) fn translate_named(
     namespace: &str,
     ranges: &[Option<Interval>],
 ) -> Result<TranslatedExpression, Unsupported> {
+    translate_with(expr, schema, namespace, ranges, None)
+}
+
+/// [`translate_named`], with Boolean predicates over one dictionary string
+/// column evaluated on its dictionary and read as code ranges.
+pub(crate) fn translate_with(
+    expr: &Arc<dyn PhysicalExpr>,
+    schema: &ArrowSchema,
+    namespace: &str,
+    ranges: &[Option<Interval>],
+    strings: Option<StringColumns<'_>>,
+) -> Result<TranslatedExpression, Unsupported> {
     check_expression_limits(expr)?;
     let mut translator = Translator {
         schema,
@@ -97,6 +116,8 @@ pub(crate) fn translate_named(
         bindings: Vec::new(),
         fields: Vec::new(),
         visited: 0,
+        strings,
+        dictionaries: BTreeMap::new(),
     };
     let value = translator.visit(expr, 0)?;
     let columns: Vec<_> = translator.columns.values().cloned().collect();
@@ -131,8 +152,40 @@ pub(crate) fn translate_named(
         parameters,
         input_columns: translator.columns.keys().copied().collect(),
         bindings: translator.bindings,
+        dictionaries: translator.dictionaries.into_iter().collect(),
         range: value.range,
         effect: value.effect,
+    })
+}
+
+/// A dictionary string column read as its I32 codes (a GROUP BY key).
+pub(crate) fn translate_dictionary_column(
+    index: usize,
+    schema: &ArrowSchema,
+    dictionary: Arc<Dictionary>,
+) -> Result<TranslatedExpression, Unsupported> {
+    let field = schema
+        .fields()
+        .get(index)
+        .ok_or_else(|| reject("binding", "column index outside schema"))?;
+    if !dictionary::is_string(field.data_type()) || field.data_type() != dictionary.data_type() {
+        return Err(reject("unsupported_type", "not a dictionary string column"));
+    }
+    let name = format!("c{index}");
+    let own = Schema::from_fields(
+        &[Field::new(&name, DataType::I32).with_nullable(field.is_nullable())],
+        &[],
+    )
+    .map_err(|e| reject("binding", e.to_string()))?;
+    let program = prepare(&col(name), &own).map_err(|e| reject("binding", e.to_string()))?;
+    Ok(TranslatedExpression {
+        program,
+        parameters: Parameters::new(),
+        input_columns: vec![index],
+        bindings: Vec::new(),
+        dictionaries: vec![(index, dictionary)],
+        range: None,
+        effect: false,
     })
 }
 
@@ -163,6 +216,8 @@ struct Translator<'a> {
     bindings: Vec<(String, ScalarValue)>,
     fields: Vec<Field>,
     visited: usize,
+    strings: Option<StringColumns<'a>>,
+    dictionaries: BTreeMap<usize, Arc<Dictionary>>,
 }
 impl Translator<'_> {
     fn sql_type(&self, expr: &Arc<dyn PhysicalExpr>) -> Result<ArrowType, Unsupported> {
@@ -176,6 +231,83 @@ impl Translator<'_> {
             .push(Field::new(&name, ty).with_nullable(nullable));
         self.bindings.push((name.clone(), value));
         param(name)
+    }
+
+    fn code_literal(&mut self, value: i32) -> Expr {
+        self.bind(DataType::I32, ScalarValue::NullableI32(Some(value)), false)
+    }
+
+    /// A Boolean predicate over exactly one dictionary string column (and
+    /// literals): evaluated by DataFusion on the dictionary, then read as a
+    /// union of code ranges. `None` when `expr` is not such a predicate.
+    fn string_predicate(
+        &mut self,
+        expr: &Arc<dyn PhysicalExpr>,
+    ) -> Result<Option<Expr>, Unsupported> {
+        let Some(resolve) = self.strings else {
+            return Ok(None);
+        };
+        let columns = dictionary::columns(expr);
+        let Some(&index) = columns.first() else {
+            return Ok(None);
+        };
+        let field = self
+            .schema
+            .fields()
+            .get(index)
+            .ok_or_else(|| reject("binding", "column index outside schema"))?
+            .clone();
+        if columns.len() != 1
+            || !dictionary::is_string(field.data_type())
+            || expr
+                .data_type(self.schema)
+                .map_err(|e| reject("binding", e.to_string()))?
+                != ArrowType::Boolean
+        {
+            return Ok(None);
+        }
+        if !dictionary::deterministic(expr) {
+            return Err(reject(
+                "semantic_mismatch",
+                "string predicate is not deterministic",
+            ));
+        }
+        let dictionary = resolve(index).ok_or_else(|| {
+            reject(
+                "unsupported_type",
+                "string column without a snapshot dictionary",
+            )
+        })?;
+        let (ranges, null) = dictionary.evaluate(expr, index, field.name())?;
+        let name = format!("c{index}");
+        self.columns.insert(
+            index,
+            Field::new(&name, DataType::I32).with_nullable(field.is_nullable()),
+        );
+        self.dictionaries.insert(index, dictionary.clone());
+        let code = || col(name.clone());
+        let mut terms = Vec::with_capacity(ranges.len().max(1));
+        for &(start, end) in &ranges {
+            terms.push(if start == end {
+                code().eq_expr(self.code_literal(start))
+            } else if start == 0 && end as usize + 1 == dictionary.len() {
+                code().ge(self.code_literal(0))
+            } else {
+                code()
+                    .ge(self.code_literal(start))
+                    .and(code().le(self.code_literal(end)))
+            });
+        }
+        // No matching code: FALSE for every value, NULL for NULL.
+        let matches = terms
+            .into_iter()
+            .reduce(Expr::or)
+            .unwrap_or_else(|| code().lt(self.code_literal(0)));
+        Ok(Some(match (field.is_nullable(), null) {
+            (true, Some(true)) => code().is_null().or(matches),
+            (true, Some(false)) => (!code().is_null()).and(matches),
+            _ => matches,
+        }))
     }
 
     /// `value * factor` for a positive exact factor; `factor == 1` is the value.
@@ -216,6 +348,13 @@ impl Translator<'_> {
                 "semantic_mismatch",
                 "extension expression semantics",
             ));
+        }
+        if let Some(predicate) = self.string_predicate(expr)? {
+            return Ok(Value {
+                expr: predicate,
+                effect: false,
+                range: None,
+            });
         }
         if let Some(column) = expr.downcast_ref::<Column>() {
             let index = column.index();

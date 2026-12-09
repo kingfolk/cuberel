@@ -168,7 +168,7 @@ async fn semantics(executor: Executor) {
         let exec = check(&executor, parts, partitions, ALL).await;
         let shown = displayable(exec.as_ref()).one_line().to_string();
         assert!(
-            shown.contains("CubeGroupAggregateExec: keys=1, aggregates=5"),
+            shown.contains("CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5"),
             "{shown}"
         );
         for sql in [
@@ -261,8 +261,8 @@ async fn fusion(executor: Executor) {
 async fn placement(executor: Executor) {
     let data = vec![batches(1000, 500, 10, 5)];
     for sql in [
-        // Two keys, Int64 keys and grouping sets stay on CPU.
-        "SELECT k, x, count(*) FROM t GROUP BY k, x",
+        // Int64 keys and grouping sets stay on CPU (several keys are
+        // placed: see `datafusion_strings.rs`).
         "SELECT CAST(k AS BIGINT), count(*) FROM t GROUP BY CAST(k AS BIGINT)",
         "SELECT k, count(*) FROM t GROUP BY ROLLUP(k)",
         // DataFusion's I32 `+` wraps; it is placed only when the snapshot

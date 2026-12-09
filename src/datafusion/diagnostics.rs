@@ -195,15 +195,22 @@ fn walk(
     } else if let Some(agg) = plan.downcast_ref::<AggregateExec>() {
         // A grouped aggregate reports why the GROUP BY placement rejects it.
         grouped = !agg.group_expr().is_true_no_grouping();
-        Some(GlobalPlan::compile_with(plan.clone(), grouped).map(|p| {
-            (
-                p.input,
-                p.nodes.len(),
-                p.inspection.filters,
-                p.inspection.aggregates,
-                Some(p.inspection.input_upper_bound),
+        Some(
+            GlobalPlan::compile_with(
+                plan.clone(),
+                grouped,
+                Some(&super::dictionary::DictionaryCache::default()),
             )
-        }))
+            .map(|p| {
+                (
+                    p.input,
+                    p.nodes.len(),
+                    p.inspection.filters,
+                    p.inspection.aggregates,
+                    Some(p.inspection.input_upper_bound),
+                )
+            }),
+        )
     } else if plan.is::<FilterExec>() || plan.is::<ProjectionExec>() {
         Some(Region::discover(plan.clone()).map(|(r, p)| {
             boundary = Some(r.boundary);
