@@ -2,14 +2,27 @@ use std::{collections::BTreeSet, fmt};
 
 use crate::{Error, InputKind};
 
-/// Logical expression types. F32 and checked I32 inputs are supported.
-/// Bool is currently an expression result type.
+/// Logical expression types. F32, checked I32 and wrapping I64 inputs are
+/// supported. Bool is currently an expression result type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataType {
     F32,
     I32,
     /// Boolean expression result; boolean inputs are not supported yet.
     Bool,
+    /// Two's-complement 64-bit integer with wrapping arithmetic. Usable as an
+    /// input and inside expressions; expression outputs are not supported yet.
+    I64,
+}
+
+impl DataType {
+    /// Bytes of one device payload; Bool payloads are U32 words.
+    pub(crate) const fn size_bytes(self) -> u64 {
+        match self {
+            Self::I64 => 8,
+            _ => 4,
+        }
+    }
 }
 
 impl fmt::Display for DataType {
@@ -18,6 +31,7 @@ impl fmt::Display for DataType {
             Self::F32 => "f32",
             Self::I32 => "i32",
             Self::Bool => "bool",
+            Self::I64 => "i64",
         })
     }
 }
