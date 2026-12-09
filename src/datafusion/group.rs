@@ -25,7 +25,6 @@ use ::datafusion::{
     },
 };
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, RecordBatchOptions};
-use arrow_schema::SchemaRef;
 use futures::TryStreamExt;
 use std::{
     collections::HashMap,
@@ -868,7 +867,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 &pending,
                             )
                             .map_err(execution)?,
-                            (_, None) => concat_input(&exec.plan.input_schema, &pending)?,
+                            (_, None) => exec.plan.concat_input(&pending)?,
                         };
                         pending.clear();
                         pending_rows = 0;
@@ -986,18 +985,4 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             stream,
         ))))
     }
-}
-
-/// Concatenate input batches (which may have no columns).
-fn concat_input(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<RecordBatch> {
-    if schema.fields().is_empty() {
-        let rows = batches.iter().map(RecordBatch::num_rows).sum();
-        return RecordBatch::try_new_with_options(
-            schema.clone(),
-            vec![],
-            &RecordBatchOptions::new().with_row_count(Some(rows)),
-        )
-        .map_err(execution);
-    }
-    ::datafusion::arrow::compute::concat_batches(schema, batches).map_err(execution)
 }

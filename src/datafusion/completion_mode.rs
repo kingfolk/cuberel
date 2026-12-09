@@ -7,8 +7,10 @@ pub enum AggregateCompletionMode {
     PerBatch,
     /// Retain at most two original batches/requests, then complete the window.
     /// [`AdapterOptions::with_aggregate_window_requests`](super::AdapterOptions::with_aggregate_window_requests)
-    /// can raise that bound. Input batches are never coalesced and all original
-    /// caps still apply.
+    /// can raise that bound. A window never coalesces its requests (each is a
+    /// source batch, or a gathered request with
+    /// [`AdapterOptions::with_aggregate_request_rows`](super::AdapterOptions::with_aggregate_request_rows))
+    /// and all original caps still apply.
     Windowed,
 }
 

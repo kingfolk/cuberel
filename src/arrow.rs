@@ -206,23 +206,13 @@ impl<'a> ArrowBatch<'a> {
                     let a = any
                         .downcast_ref::<Decimal128Array>()
                         .expect("Decimal128 array");
-                    // NULL payloads are arbitrary: canonicalize them to zero.
-                    let nulls = a.nulls();
-                    let narrow = a
-                        .values()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &v)| {
-                            if nulls.is_some_and(|n| n.is_null(i)) {
-                                Ok(0)
-                            } else {
-                                i64::try_from(v).map_err(|_| ArrowAdapterError::ValueRange {
-                                    name: slot.name().into(),
-                                    index: i,
-                                })
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut narrow = Vec::new();
+                    narrow_decimal(a.values(), a.nulls(), &mut narrow).map_err(|index| {
+                        ArrowAdapterError::ValueRange {
+                            name: slot.name().into(),
+                            index,
+                        }
+                    })?;
                     narrowed = true;
                     (
                         ColumnData::I64(&[]),
@@ -325,6 +315,45 @@ impl<'a> ArrowBatch<'a> {
 // Read each logical 64-bit bitmap block once. Arrow handles arbitrary bit
 // offsets and masks the tail; values and validity never share an offset. Keep
 // the dense U32 device ABI and allocate only the final validity plane.
+/// Append Decimal128 unscaled `values` narrowed to I64 to `out`, with NULL
+/// payloads (arbitrary in Arrow) canonicalized to zero. `Err(i)`: the first
+/// valid value outside I64, at index `i` of `values`; `out` is then
+/// unspecified.
+///
+/// One branch-free pass narrows and checks; only when some payload is outside
+/// I64 does a second pass decide whether that payload is a valid row.
+pub(crate) fn narrow_decimal(
+    values: &[i128],
+    nulls: Option<&NullBuffer>,
+    out: &mut Vec<i64>,
+) -> Result<(), usize> {
+    let start = out.len();
+    out.resize(start + values.len(), 0);
+    let narrow = &mut out[start..];
+    // Nonzero when some value's high half is not its low half's sign extension.
+    let mut wide = 0_i64;
+    for (out, &v) in narrow.iter_mut().zip(values) {
+        let low = v as i64;
+        wide |= ((v >> 64) as i64) ^ (low >> 63);
+        *out = low;
+    }
+    let valid = |i: usize| nulls.is_none_or(|n| n.is_valid(i));
+    if wide != 0
+        && let Some(i) = values
+            .iter()
+            .enumerate()
+            .position(|(i, &v)| valid(i) && i64::try_from(v).is_err())
+    {
+        return Err(i);
+    }
+    if let Some(nulls) = nulls.filter(|n| n.null_count() != 0) {
+        for (out, valid) in narrow.iter_mut().zip(nulls.iter()) {
+            *out &= -i64::from(valid);
+        }
+    }
+    Ok(())
+}
+
 fn expand_validity(nulls: &NullBuffer) -> Vec<u32> {
     let chunks = nulls.inner().bit_chunks();
     let mut validity = Vec::with_capacity(nulls.len());
@@ -748,5 +777,65 @@ mod export_packing_tests {
             let all = NullableI32::new(vec![7; rows], vec![1; rows]).into_arrow();
             assert!(all.nulls().is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod narrow_decimal_tests {
+    use super::narrow_decimal;
+    use arrow_buffer::NullBuffer;
+
+    /// Per-row oracle: NULL payloads are 0, valid values must fit I64.
+    fn oracle(values: &[i128], valid: Option<&[bool]>) -> Result<Vec<i64>, usize> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                if valid.is_some_and(|valid| !valid[i]) {
+                    Ok(0)
+                } else {
+                    i64::try_from(v).map_err(|_| i)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_oracle_at_i64_boundaries_and_nulls() {
+        let min = i128::from(i64::MIN);
+        let max = i128::from(i64::MAX);
+        let cases: Vec<Vec<i128>> = vec![
+            vec![],
+            vec![0, 1, -1, max, min, 12_345, -98_765],
+            vec![3, max + 1, 4],
+            vec![min - 1, 0],
+            vec![i128::MAX, i128::MIN, 7],
+            vec![1 << 64, -(1 << 64)],
+        ];
+        for values in &cases {
+            for pattern in 0..4usize {
+                let valid: Option<Vec<bool>> = (pattern != 0)
+                    .then(|| (0..values.len()).map(|i| (i + pattern) % 3 != 0).collect());
+                let nulls = valid.clone().map(NullBuffer::from);
+                // A non-empty prefix checks that results are appended.
+                let mut out = vec![42];
+                let got =
+                    narrow_decimal(values, nulls.as_ref(), &mut out).map(|()| out[1..].to_vec());
+                assert_eq!(
+                    got,
+                    oracle(values, valid.as_deref()),
+                    "{values:?} {valid:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_range_null_payloads_are_zeroed() {
+        let values = [5, i128::MAX, -6];
+        let nulls = NullBuffer::from(vec![true, false, true]);
+        let mut out = Vec::new();
+        narrow_decimal(&values, Some(&nulls), &mut out).unwrap();
+        assert_eq!(out, [5, 0, -6]);
     }
 }

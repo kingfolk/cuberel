@@ -86,6 +86,8 @@ impl AdapterOptions {
     ///   aggregate readback on `executor`;
     /// - Batched input upload on the native CPU and Metal runtimes, where it was
     ///   verified; other runtimes keep the executor's upload mode;
+    /// - global aggregate requests of [`THROUGHPUT_AGGREGATE_REQUEST_ROWS`]
+    ///   gathered source rows ([`Self::with_aggregate_request_rows`]);
     /// - Windowed aggregate completion with up to [`MAX_WINDOW_REQUESTS`]
     ///   requests per window (growth stays within the shared limits and their
     ///   fair reserve);
@@ -119,6 +121,7 @@ impl AdapterOptions {
         Self::with_resources(executor, resources)
             .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
+            .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
             .with_row_fragment_placement(Placement::Cpu)
             .with_min_device_rows(min_rows)
     }
@@ -172,6 +175,20 @@ impl AdapterOptions {
                 completion_mode::DEFAULT_WINDOW_REQUESTS,
                 MAX_WINDOW_REQUESTS,
             );
+        }
+        self
+    }
+    /// Gather a global aggregate's source batches into device requests of at
+    /// least `rows` rows (the last request may be smaller; a
+    /// [`BatchPolicy`]'s `max_request_rows` caps it). 0 (default) keeps one
+    /// request per source batch. Each request pays a fixed upload, launch and
+    /// completion cost, which DataFusion's 8192-row batches would otherwise
+    /// pay per batch. Gathered requests are new arrays, so an input cache
+    /// ([`Self::with_input_cache`]) turns gathering off. Rebuild queries to
+    /// apply it.
+    pub fn with_aggregate_request_rows(mut self, rows: usize) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).aggregate_request_rows = rows;
         }
         self
     }
@@ -292,6 +309,9 @@ impl AdapterOptions {
     }
 }
 
+/// Rows per global aggregate request in [`AdapterOptions::throughput`].
+pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
+
 /// Input rows below which [`AdapterOptions::throughput`] keeps fragments on CPU
 /// on the native Metal runtime. Measured on Apple M1 for the F6 global
 /// aggregate (one batch, one partition): Metal / DataFusion CPU was 1.4-1.7x
@@ -370,6 +390,10 @@ mod preset_tests {
             AggregateCompletionMode::Windowed
         );
         assert_eq!(engine.aggregate_window_requests, MAX_WINDOW_REQUESTS);
+        assert_eq!(
+            engine.aggregate_request_rows,
+            super::THROUGHPUT_AGGREGATE_REQUEST_ROWS
+        );
         assert_eq!(engine.row_fragments, Placement::Cpu);
         let min_rows = if e.client.name() == "metal" {
             super::THROUGHPUT_MIN_DEVICE_ROWS

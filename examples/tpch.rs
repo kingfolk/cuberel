@@ -75,7 +75,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => (1..=22).collect(),
     };
     let executor = Executor::new(device.client())?;
-    let options = AdapterOptions::with_executor(executor)
+    // The throughput execution modes (gathered requests, MultiRow, Compact,
+    // Batched, windowed completion), with every placement on the device and
+    // no small-input threshold: the defaults pay a full device round trip
+    // per 8192-row batch.
+    let options = AdapterOptions::throughput(executor)
+        .with_row_fragment_placement(Placement::Device)
+        .with_min_device_rows(0)
         .with_group_aggregate_placement(Placement::Device)
         .with_join_placement(Placement::Device);
 

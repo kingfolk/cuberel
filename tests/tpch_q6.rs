@@ -314,6 +314,114 @@ async fn unproven(executor: Executor) {
     }
 }
 
+/// Global aggregates gather source batches into larger requests, narrowing
+/// decimals to I64 as they concatenate: NULL decimals, an empty batch, and
+/// requests that end mid-input and at a remainder all match DataFusion. The
+/// grouped path concatenates its requests the same way.
+async fn gathered(executor: Executor) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int32, false),
+        Field::new("price", DataType::Decimal128(15, 2), true),
+        Field::new("qty", DataType::Decimal128(15, 2), false),
+    ]));
+    let batches: Vec<RecordBatch> = [0usize, 7, 0, 5, 9, 1, 12]
+        .iter()
+        .scan(0i32, |base, &rows| {
+            let start = *base;
+            *base += rows as i32;
+            let ids: Vec<i32> = (start..start + rows as i32).collect();
+            let price = Decimal128Array::from(
+                ids.iter()
+                    .map(|&i| (i % 4 != 1).then(|| i128::from(i) * 1_234 - 9_000))
+                    .collect::<Vec<_>>(),
+            )
+            .with_precision_and_scale(15, 2)
+            .unwrap();
+            let qty = Decimal128Array::from(
+                ids.iter()
+                    .map(|&i| i128::from(i % 9) * 100)
+                    .collect::<Vec<_>>(),
+            )
+            .with_precision_and_scale(15, 2)
+            .unwrap();
+            Some(
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(datafusion::arrow::array::Int32Array::from(
+                            ids.iter().map(|i| i % 3).collect::<Vec<_>>(),
+                        )),
+                        Arc::new(price),
+                        Arc::new(qty),
+                    ],
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
+    let queries = [
+        (
+            "select sum(price), count(price), count(*), sum(price * qty) from t where qty < 6",
+            false,
+        ),
+        ("select min(price), max(price), avg(price) from t", false),
+        (
+            "select k, sum(price), count(price), sum(qty) from t group by k order by k",
+            true,
+        ),
+    ];
+    for request_rows in [1, 3, 8, 1 << 17] {
+        for (sql, grouped) in queries {
+            let mut results = Vec::new();
+            for device in [false, true] {
+                let config = SessionConfig::new().with_target_partitions(1);
+                let ctx = if device {
+                    let options = AdapterOptions::throughput(executor.clone())
+                        .with_min_device_rows(0)
+                        .with_aggregate_request_rows(request_rows)
+                        .with_group_aggregate_placement(Placement::Device);
+                    SessionContext::new_with_state(
+                        register(
+                            SessionStateBuilder::new_with_default_features().with_config(config),
+                            options,
+                        )
+                        .build(),
+                    )
+                } else {
+                    SessionContext::new_with_config(config)
+                };
+                ctx.register_table(
+                    "t",
+                    Arc::new(MemTable::try_new(schema.clone(), vec![batches.clone()]).unwrap()),
+                )
+                .unwrap();
+                let plan = ctx
+                    .sql(sql)
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap();
+                let text = displayable(plan.as_ref()).indent(true).to_string();
+                if device {
+                    let node = if grouped {
+                        "CubeGroupAggregateExec"
+                    } else {
+                        "CubeAggregateExec"
+                    };
+                    assert!(text.contains(node), "{sql}\n{text}");
+                }
+                let out = collect(plan, ctx.task_ctx()).await.unwrap();
+                results.push(pretty_format_batches(&out).unwrap().to_string());
+            }
+            assert_eq!(
+                results[0], results[1],
+                "{sql} (request rows {request_rows})"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "cpu")]
 mod cpu {
     const SCALE: super::Scale = super::Scale::Sf0001;
@@ -335,6 +443,10 @@ mod cpu {
     #[tokio::test(flavor = "multi_thread")]
     async fn unproven() {
         super::unproven(executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gathered() {
+        super::gathered(executor()).await;
     }
 }
 
@@ -359,5 +471,9 @@ mod metal {
     #[tokio::test(flavor = "multi_thread")]
     async fn unproven() {
         super::unproven(executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gathered() {
+        super::gathered(executor()).await;
     }
 }

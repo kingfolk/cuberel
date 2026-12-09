@@ -45,9 +45,10 @@ use ::datafusion::{
     },
 };
 use arrow_array::{
-    ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array, RecordBatch,
-    RecordBatchOptions,
+    Array, ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array,
+    RecordBatch, RecordBatchOptions,
 };
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
@@ -531,6 +532,10 @@ pub(crate) struct GlobalPlan {
     pub(crate) kinds: Vec<Kind>,
     pub(crate) columns: Vec<usize>,
     pub(crate) input_schema: SchemaRef,
+    /// `input_schema` with decimal columns as Int64: the schema of the
+    /// requests [`Self::concat_input`] builds. [`Self::input_batch`]
+    /// recognizes them by this `Arc`.
+    device_schema: SchemaRef,
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
@@ -1117,6 +1122,19 @@ impl GlobalPlan {
             cursor
         };
         nodes.extend(maps);
+        let input_schema = Arc::new(ArrowSchema::new(fields));
+        let device_schema = Arc::new(ArrowSchema::new(
+            input_schema
+                .fields()
+                .iter()
+                .map(|f| match f.data_type() {
+                    ArrowType::Decimal128(..) => {
+                        Arc::new(f.as_ref().clone().with_data_type(ArrowType::Int64))
+                    }
+                    _ => f.clone(),
+                })
+                .collect::<Vec<_>>(),
+        ));
         Ok(Self {
             nodes,
             input,
@@ -1132,7 +1150,8 @@ impl GlobalPlan {
             parameters,
             kinds,
             columns,
-            input_schema: Arc::new(ArrowSchema::new(fields)),
+            input_schema,
+            device_schema,
             input_program,
             keys,
             key_outputs,
@@ -1152,7 +1171,11 @@ impl GlobalPlan {
 
     /// The device input of one source batch: the read columns, with every
     /// dictionary string column replaced by its I32 codes.
+    /// A request [`Self::concat_input`] built is already a device input.
     pub(crate) fn input_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
+        if Arc::ptr_eq(batch.schema_ref(), &self.device_schema) {
+            return Ok(batch.clone());
+        }
         let arrays = self
             .columns
             .iter()
@@ -1172,6 +1195,40 @@ impl GlobalPlan {
         .map_err(execution)
     }
 
+    /// One request from device inputs ([`Self::input_batch`] results, or
+    /// earlier requests and their slices), in order. Decimal columns are
+    /// narrowed to Int64 while they are concatenated, so each payload is
+    /// copied once, and the adapter binds the result without another copy.
+    /// A value outside I64 is the adapter's `ValueRange` error.
+    pub(crate) fn concat_input(&self, batches: &[RecordBatch]) -> Result<RecordBatch> {
+        if batches.is_empty() {
+            return Ok(RecordBatch::new_empty(self.device_schema.clone()));
+        }
+        let rows = batches.iter().map(RecordBatch::num_rows).sum();
+        let arrays = self
+            .input_schema
+            .fields()
+            .iter()
+            .enumerate()
+            .map(|(i, field)| {
+                let parts: Vec<&ArrayRef> = batches.iter().map(|b| b.column(i)).collect();
+                if matches!(field.data_type(), ArrowType::Decimal128(..)) {
+                    narrow_concat(field.name(), &parts, rows)
+                } else if let [part] = parts[..] {
+                    Ok(part.clone())
+                } else {
+                    let parts: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
+                    ::datafusion::arrow::compute::concat(&parts).map_err(execution)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        RecordBatch::try_new_with_options(
+            self.device_schema.clone(),
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)
+    }
     fn run(
         &self,
         executor: &Executor,
@@ -1250,6 +1307,115 @@ impl GlobalPlan {
             .collect::<Result<Vec<_>>>()?;
         RecordBatch::try_new(self.schema.clone(), arrays).map_err(execution)
     }
+}
+
+/// `input`'s nonempty batches gathered into requests of at least `rows` rows
+/// (the last may be smaller), built by [`GlobalPlan::concat_input`]. Each
+/// source batch is projected and dictionary-encoded first, while its arrays
+/// are still the snapshot's. An input error after gathered rows is returned
+/// only after the request holding them, so it cannot hide their checked SQL
+/// errors (as with one request per batch).
+fn gather(
+    input: SendableRecordBatchStream,
+    plan: Arc<GlobalPlan>,
+    rows: usize,
+    observation: Arc<super::observation::Observation>,
+) -> SendableRecordBatchStream {
+    struct State {
+        input: SendableRecordBatchStream,
+        /// An error to return after the request gathered before it.
+        deferred: Option<::datafusion::common::DataFusionError>,
+        done: bool,
+    }
+    let schema = plan.device_schema.clone();
+    let state = State {
+        input,
+        deferred: None,
+        done: false,
+    };
+    let stream = futures::stream::try_unfold(state, move |mut state| {
+        let plan = plan.clone();
+        let observation = observation.clone();
+        async move {
+            if let Some(error) = state.deferred.take() {
+                return Err(error);
+            }
+            if state.done {
+                return Ok(None);
+            }
+            let mut pending = Vec::new();
+            let mut pending_rows = 0;
+            while pending_rows < rows {
+                let next = match state.input.try_next().await {
+                    Ok(Some(batch)) if batch.num_rows() == 0 => continue,
+                    Ok(Some(batch)) => {
+                        let _adapt = observation.arrow_adapt.timer();
+                        plan.input_batch(&batch)
+                    }
+                    Ok(None) => {
+                        state.done = true;
+                        break;
+                    }
+                    Err(error) => Err(error),
+                };
+                match next {
+                    Ok(batch) => {
+                        pending_rows += batch.num_rows();
+                        pending.push(batch);
+                    }
+                    Err(error) if pending.is_empty() => return Err(error),
+                    Err(error) => {
+                        state.deferred = Some(error);
+                        break;
+                    }
+                }
+            }
+            if pending.is_empty() {
+                return Ok(None);
+            }
+            let _adapt = observation.arrow_adapt.timer();
+            let request = plan.concat_input(&pending)?;
+            Ok(Some((request, state)))
+        }
+    });
+    Box::pin(RecordBatchStreamAdapter::new(schema, stream))
+}
+
+/// Decimal128 parts (or Int64 parts already narrowed by an earlier
+/// concatenation) as one Int64 column of `rows` rows.
+fn narrow_concat(name: &str, parts: &[&ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let mut values = Vec::with_capacity(rows);
+    let mut nulls = parts
+        .iter()
+        .any(|a| a.null_count() != 0)
+        .then(|| BooleanBufferBuilder::new(rows));
+    for part in parts {
+        if let Some(a) = part.as_any().downcast_ref::<Decimal128Array>() {
+            crate::arrow::narrow_decimal(a.values(), a.nulls(), &mut values).map_err(|index| {
+                execution(crate::arrow::ArrowAdapterError::ValueRange {
+                    name: name.into(),
+                    index,
+                })
+            })?;
+        } else if let Some(a) = part.as_any().downcast_ref::<Int64Array>() {
+            values.extend_from_slice(a.values());
+        } else {
+            return Err(execution(format!(
+                "decimal input {name:?} is {}",
+                part.data_type()
+            )));
+        }
+        if let Some(builder) = nulls.as_mut() {
+            match part.nulls() {
+                Some(n) => builder.append_buffer(n.inner()),
+                None => builder.append_n(part.len(), true),
+            }
+        }
+    }
+    Ok(Arc::new(Int64Array::new(
+        values.into(),
+        nulls.map(|mut b| NullBuffer::new(b.finish())),
+    )))
 }
 
 pub(crate) fn merge(
@@ -1332,7 +1498,7 @@ impl DisplayAs for CubeAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, aggregate_completion={:?}, aggregate_window_requests={}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
+            "CubeAggregateExec: global=true, aggregates={}, filters={}, input_upper_bound={}, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, per_batch_estimate=runtime, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, input_upload={:?}, input_validity={:?}, aggregate_reduction={:?}, aggregate_completion={:?}, aggregate_window_requests={}, aggregate_request_rows={}, profiling={:?}, stage_graph_capture_limit={}, host_timeline={}",
             self.plan.kinds.len(),
             self.plan.inspection.filters,
             self.plan.inspection.input_upper_bound,
@@ -1346,6 +1512,7 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.executor.aggregate_reduction_mode(),
             self.engine.aggregate_completion,
             self.engine.aggregate_window_requests,
+            self.engine.aggregate_request_rows,
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()
@@ -1427,6 +1594,13 @@ impl ExecutionPlan for CubeAggregateExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
+        let request_rows = match engine.batch_policy {
+            Some(policy) => engine.aggregate_request_rows.min(policy.max_request_rows()),
+            None => engine.aggregate_request_rows,
+        };
+        if request_rows > 1 && engine.input_cache.is_none() {
+            input = gather(input, plan.clone(), request_rows, observation.clone());
+        }
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
         let stream = futures::stream::once(async move {
