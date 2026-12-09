@@ -164,10 +164,49 @@ async fn exercise(executor: Executor) {
             .value(0),
         "two"
     );
+    assert_ne!(
+        executor.stats(),
+        before,
+        "a string pass-through is taken on the host at device-selected rows"
+    );
+    // A string comparison is evaluated on its snapshot dictionary (G3): the
+    // filter runs on the device, the computed upper() above it on CPU.
+    let before = executor.stats();
+    let upper = texts
+        .sql("SELECT upper(label) AS u FROM t WHERE label > 'one'")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        upper[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(0),
+        "TWO"
+    );
+    assert_ne!(
+        executor.stats(),
+        before,
+        "a dictionary string predicate runs on the device"
+    );
+    // A computed string output with no device filter stays on CPU.
+    let before = executor.stats();
+    let upper = texts
+        .sql("SELECT upper(label) AS u FROM t")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(upper.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
     assert_eq!(
         executor.stats(),
         before,
-        "unsupported pass-through must remain CPU"
+        "unsupported computed output must remain CPU"
     );
     // A failed request cannot become a successful CPU retry, and budget checks
     // happen before upload. A healthy request on the shared device still works.

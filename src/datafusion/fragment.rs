@@ -1,5 +1,8 @@
 //! Normalize a contiguous physical region without moving effects or partitions.
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use ::datafusion::{
     common::{
@@ -17,7 +20,8 @@ use arrow_schema::{Schema as ArrowSchema, SchemaRef};
 
 use super::{
     Unsupported,
-    capability::{check_expression_limits, device_type, translate_named},
+    capability::{check_expression_limits, device_type, translate_named, translate_with},
+    dictionary::{Dictionary, DictionaryCache, snapshot_arrays},
     range::source_ranges,
 };
 use crate::{
@@ -108,6 +112,15 @@ impl Region {
     pub(crate) fn discover(
         root: Arc<dyn ExecutionPlan>,
     ) -> std::result::Result<(Self, Fragment), Unsupported> {
+        Self::discover_with(root, None)
+    }
+
+    /// [`discover`](Self::discover), with string predicates over snapshot
+    /// string columns evaluated on dictionaries from `strings` (G3).
+    pub(crate) fn discover_with(
+        root: Arc<dyn ExecutionPlan>,
+        strings: Option<&DictionaryCache>,
+    ) -> std::result::Result<(Self, Fragment), Unsupported> {
         let mut nodes = Vec::new();
         let mut cursor = root;
         let boundary = loop {
@@ -155,7 +168,7 @@ impl Region {
                     failure.clone()
                 },
             };
-            match Fragment::compile(&region) {
+            match Fragment::compile(&region, strings) {
                 Ok(fragment) => return Ok((region, fragment)),
                 Err(reason) => failure = reason,
             }
@@ -241,13 +254,36 @@ pub(crate) struct Fragment {
     output_schema: SchemaRef,
     pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
     pub(crate) filter_count: usize,
+    /// Per output: the source column the host takes at the selected rows, or
+    /// `None` for a device projection.
+    passthrough: Vec<Option<usize>>,
+    /// Input string columns uploaded as dictionary codes, parallel to
+    /// `input_columns` (G3).
+    dictionaries: Vec<Option<Arc<Dictionary>>>,
+    /// Region input columns; [`Self::with_codes`] appends one code column
+    /// per dictionary after them.
+    source_width: usize,
+    /// The region input schema plus the code columns, when there are any.
+    coded_schema: Option<SchemaRef>,
 }
 impl Fragment {
-    fn compile(region: &Region) -> std::result::Result<Self, Unsupported> {
+    fn compile(
+        region: &Region,
+        strings: Option<&DictionaryCache>,
+    ) -> std::result::Result<Self, Unsupported> {
         if region.input.boundedness() != Boundedness::Bounded {
             return Err(reject("unbounded_input", "finite input required"));
         }
         let source = region.input.schema();
+        // A string column's dictionary: the snapshot column it carries.
+        let resolve = |index: usize| -> Option<Arc<Dictionary>> {
+            let arrays = snapshot_arrays(&region.input, index)?;
+            strings?
+                .get_repetitive(source.fields().get(index)?.data_type(), &arrays)
+                .ok()
+        };
+        let resolve: &dyn Fn(usize) -> Option<Arc<Dictionary>> = &resolve;
+        let mut dictionaries: BTreeMap<usize, Arc<Dictionary>> = BTreeMap::new();
         let ranges = source_ranges(&region.input);
         let mut positions: Vec<_> = (0..source.fields().len()).collect();
         let mut predicates = Vec::new();
@@ -312,23 +348,59 @@ impl Fragment {
         let mut parameters = Parameters::new();
         let mut columns = BTreeSet::new();
         let mut first_program = None;
+        let mut passthrough = vec![None; roots.len() - filter_count];
         for (index, expr) in roots.iter().enumerate() {
-            let t = translate_named(expr, &source, &format!("e{index}"), &ranges)?;
             if index >= filter_count {
                 let field = &output_schema.fields()[index - filter_count];
-                // Projections export only these Arrow types; Int64, Date32 and
-                // decimal values are device inputs, not fragment outputs (yet).
+                // Projections export only these Arrow types. Any other output
+                // must be a plain input column: the device selects the rows,
+                // the host takes them (G1 in docs/tpch-status.md).
                 if !matches!(
                     field.data_type(),
                     arrow_schema::DataType::Int32
                         | arrow_schema::DataType::Float32
                         | arrow_schema::DataType::Boolean
                 ) {
-                    return Err(reject(
-                        "unsupported_type",
-                        format!("fragment output {}", field.data_type()),
-                    ));
+                    let column = expr.downcast_ref::<Column>().filter(|_| filter_count > 0);
+                    let Some(column) = column else {
+                        return Err(reject(
+                            "unsupported_type",
+                            format!(
+                                "fragment output {}{}",
+                                field.data_type(),
+                                if filter_count > 0 {
+                                    " computed"
+                                } else {
+                                    " without a device filter"
+                                }
+                            ),
+                        ));
+                    };
+                    if source.field(column.index()).data_type() != field.data_type()
+                        || field
+                            .metadata()
+                            .keys()
+                            .any(|k| k.starts_with("ARROW:extension:"))
+                    {
+                        return Err(reject(
+                            "semantic_mismatch",
+                            "SQL output field type/extension differs",
+                        ));
+                    }
+                    passthrough[index - filter_count] = Some(column.index());
+                    continue;
                 }
+            }
+            let t = translate_with(
+                expr,
+                &source,
+                &format!("e{index}"),
+                &ranges,
+                strings.map(|_| resolve),
+            )?;
+            dictionaries.extend(t.dictionaries.iter().cloned());
+            if index >= filter_count {
+                let field = &output_schema.fields()[index - filter_count];
                 if field.data_type()
                     != &expr
                         .data_type(&source)
@@ -363,7 +435,11 @@ impl Fragment {
         let mut own_fields = Vec::new();
         let mut nodes = Vec::new();
         for &index in &input_columns {
-            let field = source.field(index).clone().with_name(format!("c{index}"));
+            let mut field = source.field(index).clone().with_name(format!("c{index}"));
+            if dictionaries.contains_key(&index) {
+                // Uploaded as its I32 codes.
+                field = field.with_data_type(arrow_schema::DataType::Int32);
+            }
             let ty = device_type(field.data_type())?;
             own_fields.push(Field::new(field.name(), ty).with_nullable(field.is_nullable()));
             nodes.push(ExprNode::Column(field.name().clone()));
@@ -382,13 +458,66 @@ impl Fragment {
         Ok(Self {
             pipeline,
             parameters,
-            input_columns,
             input_program,
             input_schema: Arc::new(ArrowSchema::new(fields)),
             output_schema: region.root().schema(),
             roots,
             filter_count,
+            passthrough,
+            dictionaries: input_columns
+                .iter()
+                .map(|i| dictionaries.get(i).cloned())
+                .collect(),
+            input_columns,
+            source_width: source.fields().len(),
+            coded_schema: (!dictionaries.is_empty()).then(|| {
+                let mut fields: Vec<_> = source.fields().iter().cloned().collect();
+                fields.extend(dictionaries.keys().map(|i| {
+                    Arc::new(arrow_schema::Field::new(
+                        format!("__cuberel_codes_{i}"),
+                        arrow_schema::DataType::Int32,
+                        true,
+                    ))
+                }));
+                Arc::new(ArrowSchema::new(fields))
+            }),
         })
+    }
+    /// `batch` (a region input batch) with the dictionary code column of each
+    /// dictionary-coded input appended, in input column order. Encoding a
+    /// source batch reads its snapshot slice's cached codes; a concatenation
+    /// of several batches would be encoded string by string (G3).
+    pub(crate) fn with_codes(
+        &self,
+        batch: RecordBatch,
+        observation: &super::observation::Observation,
+    ) -> Result<RecordBatch> {
+        let Some(schema) = &self.coded_schema else {
+            return Ok(batch);
+        };
+        let mut columns = batch.columns().to_vec();
+        for (&i, dictionary) in self.input_columns.iter().zip(&self.dictionaries) {
+            if let Some(dictionary) = dictionary {
+                let misses = dictionary.misses();
+                columns.push(
+                    dictionary
+                        .encode(batch.column(i))
+                        .map_err(super::exec::execution)?,
+                );
+                observation.add("dictionary_misses", dictionary.misses() - misses);
+            }
+        }
+        RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(super::exec::execution)
+    }
+    /// Whether the stream gathers input batches into larger requests: only
+    /// fragments with pass-through outputs do.
+    pub(crate) fn coalesces(&self) -> bool {
+        self.passthrough.iter().any(Option::is_some)
     }
     pub(crate) fn outputs(&self) -> usize {
         self.output_schema.fields().len()
@@ -408,11 +537,29 @@ impl Fragment {
         let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let error = |e| super::exec::execution(e);
+        // Code columns appended by `with_codes`, in input column order.
+        let coded = self.coded_schema.is_some() && input.num_columns() > self.source_width;
+        let mut code_column = self.source_width;
         let columns = self
             .input_columns
             .iter()
-            .map(|&i| input.column(i).clone())
-            .collect();
+            .zip(&self.dictionaries)
+            .map(|(&i, dictionary)| match dictionary {
+                Some(_) if coded => {
+                    code_column += 1;
+                    Ok(input.column(code_column - 1).clone())
+                }
+                Some(dictionary) => {
+                    let misses = dictionary.misses();
+                    let codes = dictionary
+                        .encode(input.column(i))
+                        .map_err(super::exec::execution)?;
+                    observation.add("dictionary_misses", dictionary.misses() - misses);
+                    Ok(codes)
+                }
+                None => Ok(input.column(i).clone()),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let renamed = RecordBatch::try_new_with_options(
             self.input_schema.clone(),
             columns,
@@ -468,12 +615,45 @@ impl Fragment {
         let materialized = result
             .materialize_arrow()
             .map_err(super::exec::execution)?
-            .projections
-            .ok_or_else(|| super::exec::execution("missing projection"))?;
-        let result =
-            RecordBatch::try_new(self.output_schema.clone(), materialized.columns().to_vec())
-                .map_err(super::exec::execution)?;
-        let result = lease.output(result)?;
+            .projections;
+        let result = if self.passthrough.iter().all(Option::is_none) {
+            let materialized =
+                materialized.ok_or_else(|| super::exec::execution("missing projection"))?;
+            let result =
+                RecordBatch::try_new(self.output_schema.clone(), materialized.columns().to_vec())
+                    .map_err(super::exec::execution)?;
+            lease.output(result)?
+        } else {
+            let indices = result
+                .selection_indices()
+                .map_err(super::exec::execution)?
+                .ok_or_else(|| super::exec::execution("missing selection"))?;
+            let indices = arrow_array::UInt32Array::from(indices);
+            let mut device = materialized
+                .map(|b| b.columns().to_vec())
+                .unwrap_or_default()
+                .into_iter();
+            let columns = self
+                .passthrough
+                .iter()
+                .map(|p| match p {
+                    Some(i) => ::datafusion::arrow::compute::take(input.column(*i), &indices, None)
+                        .map_err(super::exec::execution),
+                    None => device
+                        .next()
+                        .ok_or_else(|| super::exec::execution("missing projection")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let result = RecordBatch::try_new_with_options(
+                self.output_schema.clone(),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(indices.len())),
+            )
+            .map_err(super::exec::execution)?;
+            // Taken columns are not covered by the per-row workspace estimate
+            // (strings, decimals): own their buffers exactly.
+            lease.own(result)?
+        };
         drop(complete_timer);
         drop(complete_timer_trace);
         drop(_execute_timer);

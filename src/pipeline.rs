@@ -224,6 +224,15 @@ impl DevicePipeline {
             aggregate_rows,
         ))
     }
+    /// Source rows the filters selected, in order, or `None` without
+    /// filters. Completes the pipeline first.
+    pub(crate) fn selection_indices(&self) -> Result<Option<Vec<u32>>, ExecutionError> {
+        self.finish()?;
+        self.selection
+            .as_ref()
+            .map(DeviceSelection::materialize)
+            .transpose()
+    }
     pub fn complete(&self) -> Result<u32, ExecutionError> {
         self.finish().map(|(rows, _)| rows)
     }
@@ -455,8 +464,15 @@ impl Executor {
                 "pipeline supports at most 16 filters and 32 outputs",
             ));
         }
-        if pipeline.projections.is_empty() && pipeline.aggregates.is_empty() {
-            return Err(invalid("pipeline needs a projection or aggregate output"));
+        // A filter-only pipeline's output is its selection (selected row
+        // indices; see `DevicePipeline::selection_indices`).
+        if pipeline.projections.is_empty()
+            && pipeline.aggregates.is_empty()
+            && pipeline.filters.is_empty()
+        {
+            return Err(invalid(
+                "pipeline needs a filter, projection or aggregate output",
+            ));
         }
         let mut names = BTreeSet::new();
         for name in pipeline
@@ -517,7 +533,10 @@ impl Executor {
         };
         let prepared = if pipeline.fusion == FusionMode::Unfused {
             Err("fusion disabled by caller")
-        } else if !pipeline.projections.is_empty() || pipeline.filters.len() > 1 {
+        } else if !pipeline.projections.is_empty()
+            || pipeline.filters.len() > 1
+            || aggregate_refs.is_empty()
+        {
             Err("fusion supports aggregate-only fragments with at most one predicate")
         } else {
             FusedPlan::prepare(
@@ -729,6 +748,10 @@ impl Executor {
                 }
             }
         };
+        if terminals.is_empty() {
+            // Filter-only: the selection is the result.
+            terminals.push(graph.stages.len() - 1);
+        }
         graph.push(StageKind::Materialize, terminals);
         debug_assert_eq!(estimate.stages, graph.stages.len() as u64);
         Ok(DevicePipeline {

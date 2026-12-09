@@ -63,13 +63,15 @@ pub struct PlacementReport {
     pub row_fragment_placement: Option<Placement>,
     /// See [`AdapterOptions::with_min_device_rows`].
     pub min_device_rows: Option<u64>,
+    /// See [`AdapterOptions::with_max_device_groups`].
+    pub max_device_groups: Option<u64>,
     pub decisions: Vec<PlacementDecision>,
 }
 impl fmt::Display for PlacementReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, row_fragments={:?}, min_device_rows={:?}",
+            "placement={:?}, device={:?}, semantic_profile={}, per_request_budget={:?}, shared_limits={:?}, batch_policy={:?}, aggregate_readback={:?}, aggregate_reduction={:?}, input_upload={:?}, input_validity={:?}, profiling={:?}, row_fragments={:?}, min_device_rows={:?}, max_device_groups={:?}",
             self.mode,
             self.device,
             self.semantic_profile,
@@ -82,7 +84,8 @@ impl fmt::Display for PlacementReport {
             self.input_validity_mode,
             self.profiling_mode,
             self.row_fragment_placement,
-            self.min_device_rows
+            self.min_device_rows,
+            self.max_device_groups
         )?;
         for d in &self.decisions {
             writeln!(
@@ -141,6 +144,7 @@ pub fn placement_report(
         shared_limits: options.engine.as_ref().map(|e| e.resources.limits()),
         row_fragment_placement: options.engine.as_ref().map(|e| e.row_fragments),
         min_device_rows: options.engine.as_ref().map(|e| e.min_device_rows),
+        max_device_groups: options.engine.as_ref().map(|e| e.max_device_groups),
         decisions: Vec::new(),
     };
     walk(plan, "root".into(), options, &mut report)?;
@@ -165,9 +169,12 @@ fn walk(
     );
     let mut boundary = None;
     let mut grouped = false;
+    // A grouped candidate's proven groups bound.
+    let mut groups = None;
     let candidate = if let Some(exec) = plan.downcast_ref::<CubeGroupAggregateExec>() {
         grouped = true;
         let inspection = exec.inspection();
+        groups = Some(inspection.groups_upper_bound);
         Some(Ok((
             exec.plan.input.clone(),
             exec.plan.nodes.len(),
@@ -202,6 +209,9 @@ fn walk(
                 Some(&super::dictionary::DictionaryCache::default()),
             )
             .map(|p| {
+                if grouped {
+                    groups = Some(p.groups_upper_bound);
+                }
                 (
                     p.input,
                     p.nodes.len(),
@@ -212,11 +222,17 @@ fn walk(
             }),
         )
     } else if plan.is::<FilterExec>() || plan.is::<ProjectionExec>() {
-        Some(Region::discover(plan.clone()).map(|(r, p)| {
-            boundary = Some(r.boundary);
-            let bound = row_bound(&r.input, 0).ok();
-            (r.input, r.nodes.len(), p.filter_count, 0, bound)
-        }))
+        Some(
+            Region::discover_with(
+                plan.clone(),
+                Some(&super::dictionary::DictionaryCache::default()),
+            )
+            .map(|(r, p)| {
+                boundary = Some(r.boundary);
+                let bound = row_bound(&r.input, 0).ok();
+                (r.input, r.nodes.len(), p.filter_count, 0, bound)
+            }),
+        )
     } else {
         None
     };
@@ -238,7 +254,13 @@ fn walk(
                     && grouped
                     && !plan.is::<CubeGroupAggregateExec>()
                     && engine.is_some_and(|e| e.group_aggregates != Placement::Device);
-                let kept = kept_rows || kept_small || kept_groups;
+                // Same rule as the rewrite: a proven groups bound over the limit.
+                let kept_many = selected
+                    && !kept_groups
+                    && groups
+                        .zip(engine)
+                        .is_some_and(|(g, e)| e.too_many_groups(g));
+                let kept = kept_rows || kept_small || kept_groups || kept_many;
                 let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {
                     fragment_id: id.clone(),
@@ -262,6 +284,11 @@ fn walk(
                         reject(
                             POLICY,
                             "eligible GROUP BY kept on CPU by group aggregate placement",
+                        )
+                    } else if kept_many {
+                        reject(
+                            POLICY,
+                            "eligible GROUP BY kept on CPU: groups bound above max device groups",
                         )
                     } else if kept_small {
                         reject(

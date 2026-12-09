@@ -75,12 +75,85 @@ pub fn inspect_global_aggregate(
     Ok(GlobalPlan::compile_with(plan, false, None)?.inspection)
 }
 
-/// How one GROUP BY output key column is produced from its I32 key.
+/// How one GROUP BY output key column is produced from its I32 key words.
 #[derive(Clone, Debug)]
 pub(crate) enum KeyOutput {
     Int32,
     /// Dictionary codes decoded to the column's string type.
     Dictionary(Arc<Dictionary>),
+    /// Date32 days, the key word itself.
+    Date32,
+    /// An I64 payload (Int64, or a decimal's unscaled value) whose proven
+    /// range spans less than 2^32, as one order-preserving word:
+    /// `value = word + base`.
+    Narrow {
+        data_type: ArrowType,
+        base: i128,
+    },
+    /// An I64 payload as two words, `HighWord` then `LowWordBiased`:
+    /// `value = high * 2^32 + low + 2^31`.
+    Wide {
+        data_type: ArrowType,
+    },
+}
+impl KeyOutput {
+    /// Device key words this output reads.
+    pub(crate) fn words(&self) -> usize {
+        match self {
+            Self::Wide { .. } => 2,
+            _ => 1,
+        }
+    }
+    /// The output column of `words` (this output's key words, each with one
+    /// entry per group) for groups `start..end`.
+    pub(crate) fn array(
+        &self,
+        words: &[Vec<Option<i32>>],
+        start: usize,
+        end: usize,
+    ) -> std::result::Result<ArrayRef, String> {
+        use arrow_array::{Date32Array, Decimal128Array, Int64Array};
+        let first = &words[0][start..end];
+        let payload = |values: Vec<Option<i64>>,
+                       data_type: &ArrowType|
+         -> std::result::Result<ArrayRef, String> {
+            Ok(match data_type {
+                ArrowType::Int64 => Arc::new(Int64Array::from(values)),
+                ArrowType::Decimal128(p, s) => Arc::new(
+                    Decimal128Array::from_iter(values.into_iter().map(|v| v.map(i128::from)))
+                        .with_precision_and_scale(*p, *s)
+                        .map_err(|e| e.to_string())?,
+                ),
+                other => return Err(format!("GROUP BY key payload type {other}")),
+            })
+        };
+        Ok(match self {
+            Self::Int32 => Arc::new(arrow_array::Int32Array::from(first.to_vec())),
+            Self::Dictionary(dictionary) => dictionary.decode(first)?,
+            Self::Date32 => Arc::new(Date32Array::from(first.to_vec())),
+            Self::Narrow { data_type, base } => payload(
+                first
+                    .iter()
+                    .map(|w| {
+                        w.map(|w| i64::try_from(i128::from(w) + base).expect("proven key range"))
+                    })
+                    .collect(),
+                data_type,
+            )?,
+            Self::Wide { data_type } => payload(
+                first
+                    .iter()
+                    .zip(&words[1][start..end])
+                    .map(|(h, l)| {
+                        h.zip(*l).map(|(h, l)| {
+                            (i64::from(h) << 32).wrapping_add(i64::from(l) + (1 << 31))
+                        })
+                    })
+                    .collect(),
+                data_type,
+            )?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,6 +196,14 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
         || plan.is::<CubeExec>()
     {
         return row_bound(plan.children()[0], depth + 1);
+    }
+    // A device GROUP BY outputs one row per group; a global aggregate bounds
+    // its rows like the aggregate it replaces.
+    if let Some(group) = plan.downcast_ref::<super::CubeGroupAggregateExec>() {
+        return Ok(group.plan.groups_upper_bound);
+    }
+    if let Some(global) = plan.downcast_ref::<CubeAggregateExec>() {
+        return row_bound(&global.source_plan(), depth + 1);
     }
     if let Some(bound) = super::lineage::join_bound(plan, depth, row_bound) {
         return bound;
@@ -517,6 +598,7 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
         Op::Cast(a, ty) => ExprNode::Cast(a, ty),
         Op::HighWord(a) => ExprNode::HighWord(a),
         Op::LowWordBiased(a) => ExprNode::LowWordBiased(a),
+        Op::Select(c, a, b) => ExprNode::Select(c, a, b),
     }
 }
 
@@ -539,8 +621,12 @@ pub(crate) struct GlobalPlan {
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
-    /// How each key column is output, parallel to `keys`.
+    /// How each key column is output, one per SQL key.
     pub(crate) key_outputs: Vec<KeyOutput>,
+    /// Proven upper bound on the groups (grouped plans): the input row bound,
+    /// or the product of the keys' domains (each proven value range or
+    /// dictionary, plus NULL) when smaller.
+    pub(crate) groups_upper_bound: u64,
     /// Input columns read as dictionary codes, by source column.
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
@@ -554,6 +640,17 @@ pub(crate) struct GlobalPlan {
     cache: PipelineCache,
 }
 impl GlobalPlan {
+    /// Hash slots the device table may claim: the groups bound for a one-word
+    /// key, else the input row bound. A multi-word key's probe may split a
+    /// group under relaxed reads (materialization merges it back), so only
+    /// one claim per row bounds its slots.
+    pub(crate) fn claim_bound(&self) -> u64 {
+        if self.keys.len() == 1 {
+            self.groups_upper_bound
+        } else {
+            self.inspection.input_upper_bound
+        }
+    }
     /// `grouped` accepts 1 to 16 GROUP BY keys instead of none; their SQL
     /// output fields come first. With `strings`, string columns of a memory
     /// snapshot are read as dictionary codes (predicates over one string
@@ -754,9 +851,19 @@ impl GlobalPlan {
             pipeline = pipeline.filter(translate(p, format!("f{i}"), None)?.0);
         }
         // The grouped keys over the raw rows, SQL fields 0..: I32
-        // expressions, or plain string columns read as dictionary codes.
+        // expressions, plain string columns read as dictionary codes, Date32
+        // days, or Int64 / decimal payloads as one or two I32 words.
         let mut keys = Vec::new();
         let mut key_outputs = Vec::new();
+        // MIN/MAX and key offsets, bound as parameters after translation.
+        let mut offsets = Vec::new();
+        // Product of the key domains: distinct values plus NULL each.
+        let mut domains: u128 = 1;
+        let domain = |range: Option<Interval>| -> u128 {
+            range.map_or(u128::MAX, |r| {
+                u128::try_from(r.hi - r.lo).map_or(u128::MAX, |span| span.saturating_add(2))
+            })
+        };
         if grouped {
             for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
                 let field = root.schema().field(k).clone();
@@ -771,41 +878,85 @@ impl GlobalPlan {
                 let ty = expr
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
-                let (program, output) =
-                    if field.data_type() == &ArrowType::Int32 && ty == ArrowType::Int32 {
-                        (translate(&expr, format!("k{k}"), None)?.0, KeyOutput::Int32)
-                    } else if is_string(field.data_type()) && &ty == field.data_type() {
-                        let index = expr
-                            .downcast_ref::<Column>()
-                            .ok_or_else(|| {
-                                reject("unsupported_type", "string GROUP BY key must be a column")
-                            })?
-                            .index();
-                        let dictionary = strings
-                            .and_then(|_| resolve(index))
-                            .filter(|d| d.data_type() == field.data_type())
-                            .ok_or_else(|| {
-                                reject(
-                                    "unsupported_type",
-                                    "string GROUP BY key without a snapshot dictionary",
-                                )
-                            })?;
+                let (program, output) = if field.data_type() == &ArrowType::Int32
+                    && ty == ArrowType::Int32
+                {
+                    let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    domains = domains.saturating_mul(domain(range));
+                    (program, KeyOutput::Int32)
+                } else if is_string(field.data_type()) && &ty == field.data_type() {
+                    let index = expr
+                        .downcast_ref::<Column>()
+                        .ok_or_else(|| {
+                            reject("unsupported_type", "string GROUP BY key must be a column")
+                        })?
+                        .index();
+                    let dictionary = strings
+                        .and_then(|_| resolve(index))
+                        .filter(|d| d.data_type() == field.data_type())
+                        .ok_or_else(|| {
+                            reject(
+                                "unsupported_type",
+                                "string GROUP BY key without a snapshot dictionary",
+                            )
+                        })?;
+                    domains = domains.saturating_mul(dictionary.len() as u128 + 1);
+                    (
+                        translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?.0,
+                        KeyOutput::Dictionary(dictionary),
+                    )
+                } else if &ty == field.data_type()
+                    && matches!(
+                        ty,
+                        ArrowType::Date32 | ArrowType::Int64 | ArrowType::Decimal128(..)
+                    )
+                {
+                    let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    domains = domains.saturating_mul(domain(range));
+                    if program.output_type() == crate::DataType::I32 {
+                        (program, KeyOutput::Date32)
+                    } else if let Some(lo) = range.filter(|r| r.hi - r.lo < 1 << 32).map(|r| r.lo) {
+                        // x in [lo, lo + 2^32): low_word_biased(x - lo)
+                        // = x - lo - 2^31 is exact and order-preserving.
+                        let parameter = format!("k{k}o");
+                        let lo64 = i64::try_from(lo)
+                            .map_err(|_| reject("range_unproven", "GROUP BY key offset"))?;
+                        offsets.push((parameter.clone(), lo64));
                         (
-                            translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?.0,
-                            KeyOutput::Dictionary(dictionary),
+                            offset_low(&program, &parameter)?,
+                            KeyOutput::Narrow {
+                                data_type: ty.clone(),
+                                base: lo + (1 << 31),
+                            },
                         )
                     } else {
-                        return Err(reject(
-                            "unsupported_type",
-                            "GROUP BY key must be Int32 or a string column",
-                        ));
-                    };
+                        let (high, low) = split(&program)?;
+                        keys.push(high);
+                        (
+                            low,
+                            KeyOutput::Wide {
+                                data_type: ty.clone(),
+                            },
+                        )
+                    }
+                } else {
+                    return Err(reject(
+                        "unsupported_type",
+                        "GROUP BY key must be Int32, Int64, Date32, decimal or a string column",
+                    ));
+                };
                 keys.push(program);
                 key_outputs.push(output);
                 roots.push(expr);
             }
         }
-        let offset = keys.len();
+        if keys.len() > crate::MAX_GROUP_KEYS {
+            return Err(reject(
+                "fragment_limit",
+                format!("at most {} GROUP BY key words", crate::MAX_GROUP_KEYS),
+            ));
+        }
+        let offset = key_outputs.len();
         if root.schema().fields().len() != offset + original.aggr_expr().len() {
             return Err(reject("semantic_mismatch", "aggregate output width"));
         }
@@ -813,8 +964,6 @@ impl GlobalPlan {
         let mut specs = Vec::new();
         let mut kinds = Vec::new();
         let mut outputs = Vec::new();
-        // MIN/MAX offsets, bound as parameters after translation.
-        let mut offsets = Vec::new();
         let mut add = |name: String, kind: Kind, aggregate: Aggregate| -> usize {
             kinds.push(kind);
             specs.push((name.clone(), aggregate.clone()));
@@ -1140,6 +1289,7 @@ impl GlobalPlan {
             input,
             schema: root.schema(),
             properties: root.properties().clone(),
+            groups_upper_bound: u64::try_from(domains).unwrap_or(u64::MAX).min(bound),
             inspection: GlobalAggregateInspection {
                 input_upper_bound: bound,
                 aggregates: kinds.len(),
@@ -1427,6 +1577,18 @@ pub(crate) fn merge(
         return Err(execution("aggregate state width"));
     }
     for ((kind, state), value) in kinds.iter().zip(states).zip(batch) {
+        merge_one(kind, state, value)?;
+    }
+    Ok(())
+}
+
+/// Fold one partial aggregate state into `state`.
+pub(crate) fn merge_one(
+    kind: &Kind,
+    state: &mut AggregateValue,
+    value: AggregateValue,
+) -> Result<()> {
+    {
         match (kind, state, value) {
             (Kind::Count, AggregateValue::Count(n), AggregateValue::Count(v)) => {
                 *n = n

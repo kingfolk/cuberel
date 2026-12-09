@@ -36,7 +36,9 @@ pub enum Comparison {
 /// error) and I64 wraps in two's complement. `Cast` widens I32 to I64 exactly.
 /// `HighWord` / `LowWordBiased` split an I64 `x` into I32 halves with
 /// `x = HighWord(x) * 2^32 + LowWordBiased(x) + 2^31`, so exact wide sums can
-/// reuse I32 reductions.
+/// reuse I32 reductions. `Select(c, a, b)` is SQL `CASE WHEN c THEN a ELSE
+/// b END`: `a` where `c` is true, `b` where it is false or NULL. Both branches
+/// are evaluated, so a checked I32 overflow in either one is a row error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprNode {
     Column(String),
@@ -52,6 +54,7 @@ pub enum ExprNode {
     Cast(ExprId, DataType),
     HighWord(ExprId),
     LowWordBiased(ExprId),
+    Select(ExprId, ExprId, ExprId),
 }
 
 impl ExprNode {
@@ -70,6 +73,7 @@ impl ExprNode {
             Self::Cast(a, ty) => Self::Cast(rebase(a), ty),
             Self::HighWord(a) => Self::HighWord(rebase(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(rebase(a)),
+            Self::Select(c, a, b) => Self::Select(rebase(c), rebase(a), rebase(b)),
             leaf => leaf,
         }
     }
@@ -138,6 +142,28 @@ impl Expr {
     /// The low 32 bits of an I64 minus 2^31, as I32 (no overflow is possible).
     pub fn low_word_biased(self) -> Self {
         self.unary(ExprNode::LowWordBiased)
+    }
+
+    /// SQL `CASE WHEN self THEN then ELSE otherwise END` over a Bool `self`;
+    /// `then` and `otherwise` have one type. A NULL condition selects
+    /// `otherwise`.
+    pub fn select(mut self, then: Self, otherwise: Self) -> Self {
+        let mut invalid = self.root.0 >= self.nodes.len();
+        let condition = self.root;
+        let mut append = |nodes: &mut Vec<ExprNode>, other: Self| {
+            let offset = nodes.len();
+            invalid |= other.root.0 >= other.nodes.len();
+            nodes.extend(other.nodes.into_iter().map(|node| node.rebased(offset)));
+            ExprId(other.root.0.saturating_add(offset))
+        };
+        let then = append(&mut self.nodes, then);
+        let otherwise = append(&mut self.nodes, otherwise);
+        let root = ExprId(self.nodes.len());
+        self.nodes
+            .push(ExprNode::Select(condition, then, otherwise));
+        // Appending other arenas must not make a bad raw root valid.
+        self.root = if invalid { ExprId(usize::MAX) } else { root };
+        self
     }
 
     fn unary(mut self, op: impl FnOnce(ExprId) -> ExprNode) -> Self {
@@ -242,12 +268,16 @@ pub enum ScalarOp {
     Cast(ExprId, DataType),
     HighWord(ExprId),
     LowWordBiased(ExprId),
+    Select(ExprId, ExprId, ExprId),
 }
 
 impl ScalarOp {
     /// Operands in order; leaves have none.
     pub fn operands(self) -> impl Iterator<Item = ExprId> {
         let (a, b) = match self {
+            Self::Select(c, a, b) => {
+                return [Some(c), Some(a), Some(b)].into_iter().flatten();
+            }
             Self::Column(_) | Self::Parameter(_) => (None, None),
             Self::Add(a, b)
             | Self::Sub(a, b)
@@ -261,7 +291,7 @@ impl ScalarOp {
             | Self::HighWord(a)
             | Self::LowWordBiased(a) => (Some(a), None),
         };
-        a.into_iter().chain(b)
+        [a, b, None].into_iter().flatten()
     }
     /// The same operation with every operand mapped; leaves are unchanged.
     pub(crate) fn map_operands(self, mut f: impl FnMut(ExprId) -> ExprId) -> Self {
@@ -277,6 +307,7 @@ impl ScalarOp {
             Self::Cast(a, ty) => Self::Cast(f(a), ty),
             Self::HighWord(a) => Self::HighWord(f(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(f(a)),
+            Self::Select(c, a, b) => Self::Select(f(c), f(a), f(b)),
             leaf => leaf,
         }
     }
@@ -527,6 +558,19 @@ pub fn prepare_with_limits(
                 validate_operand(&nodes, node_id, *a, DataType::I32)?;
                 (ScalarOp::Cast(*a, *to), depths[a.0] + 1, DataType::I64)
             }
+            ExprNode::Select(c, a, b) => {
+                validate_operand(&nodes, node_id, *c, DataType::Bool)?;
+                let ty = nodes
+                    .get(a.index())
+                    .ok_or(Error::InvalidReference {
+                        node: node_id,
+                        operand: *a,
+                    })?
+                    .data_type;
+                validate_operand(&nodes, node_id, *b, ty)?;
+                let depth = depths[c.0].max(depths[a.0]).max(depths[b.0]) + 1;
+                (ScalarOp::Select(*c, *a, *b), depth, ty)
+            }
             ExprNode::HighWord(a) | ExprNode::LowWordBiased(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::I64)?;
                 let op = match node {
@@ -547,6 +591,8 @@ pub fn prepare_with_limits(
             ScalarOp::Column(id) => schema.columns()[id.index()].is_nullable(),
             ScalarOp::Parameter(id) => schema.parameters()[id.index()].is_nullable(),
             ScalarOp::IsNull(_) => false,
+            // A NULL condition selects the else branch.
+            ScalarOp::Select(_, a, b) => nodes[a.index()].nullable || nodes[b.index()].nullable,
             op => op.operands().any(|a| nodes[a.index()].nullable),
         };
         nodes.push(TypedExpr {

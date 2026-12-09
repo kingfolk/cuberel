@@ -58,6 +58,9 @@ pub(crate) struct Engine {
     /// Fragments whose proven input row bound is below this stay on CPU.
     /// Zero (default) places every eligible fragment.
     pub(crate) min_device_rows: u64,
+    /// Keep a GROUP BY on CPU when its proven groups bound exceeds this;
+    /// 0 places every size.
+    pub(crate) max_device_groups: u64,
     pub(crate) gate: Arc<Semaphore>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
@@ -67,6 +70,11 @@ pub(crate) struct Engine {
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
 }
 impl Engine {
+    /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
+    /// keeps a GROUP BY with this proven groups bound on CPU.
+    pub(crate) fn too_many_groups(&self, groups: u64) -> bool {
+        self.max_device_groups != 0 && groups > self.max_device_groups
+    }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
     pub(crate) fn new(executor: Executor) -> Self {
         Self::with_resources(executor, SharedResources::default())
@@ -86,6 +94,7 @@ impl Engine {
             joins: super::Placement::Cpu,
             group_fusion: true,
             min_device_rows: 0,
+            max_device_groups: 0,
             gate: resources.gate(),
             resources,
             input_cache: None,
@@ -342,7 +351,7 @@ impl CubeExec {
         region: Arc<dyn ExecutionPlan>,
         engine: Arc<Engine>,
     ) -> std::result::Result<Self, Unsupported> {
-        let (region, fragment) = Region::discover(region)?;
+        let (region, fragment) = Region::discover_with(region, Some(&engine.dictionaries))?;
         Ok(Self {
             input: region.input.clone(),
             properties: region.root().properties().clone(),
@@ -456,6 +465,7 @@ impl ExecutionPlan for CubeExec {
             fragment_id: self.id.clone(),
             observation: observation.clone(),
             lease: None,
+            held: None,
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             if state.lease.is_none() {
@@ -476,7 +486,7 @@ impl ExecutionPlan for CubeExec {
                 );
             }
             let result: Result<Option<arrow_array::RecordBatch>> = async {
-                let Some(batch) = state.input.try_next().await? else {
+                let Some(batch) = state.next_request().await? else {
                     return Ok(None);
                 };
                 state.observation.input(batch.num_rows());
@@ -540,6 +550,59 @@ struct StreamState {
     batch: usize,
     observation: Arc<Observation>,
     lease: Option<StreamLease>,
+    /// An input batch read ahead that did not fit the previous request.
+    held: Option<arrow_array::RecordBatch>,
+}
+
+/// Rows a pass-through fragment request gathers from its input batches.
+const PASSTHROUGH_REQUEST_ROWS: usize = 1 << 18;
+
+impl StreamState {
+    /// The next request: one input batch, or for fragments with pass-through
+    /// outputs (G1), consecutive input batches concatenated up to
+    /// [`PASSTHROUGH_REQUEST_ROWS`] (and the batch policy's request ceiling).
+    /// Their device work is a predicate over a few columns, so the per-request
+    /// round trip dominates at the source's batch size.
+    async fn next_request(&mut self) -> Result<Option<arrow_array::RecordBatch>> {
+        let first = match self.held.take() {
+            Some(batch) => batch,
+            None => match self.input.try_next().await? {
+                Some(batch) => self.fragment.with_codes(batch, &self.observation)?,
+                None => return Ok(None),
+            },
+        };
+        if !self.fragment.coalesces() {
+            return Ok(Some(first));
+        }
+        let limit = self
+            .engine
+            .batch_policy
+            .map_or(PASSTHROUGH_REQUEST_ROWS, |p| {
+                p.max_request_rows().min(PASSTHROUGH_REQUEST_ROWS)
+            });
+        let mut rows = first.num_rows();
+        let mut batches = vec![first];
+        while rows < limit {
+            let Some(batch) = self.input.try_next().await? else {
+                break;
+            };
+            let batch = self.fragment.with_codes(batch, &self.observation)?;
+            if rows + batch.num_rows() > limit {
+                self.held = Some(batch);
+                break;
+            }
+            rows += batch.num_rows();
+            batches.push(batch);
+        }
+        if batches.len() == 1 {
+            return Ok(batches.pop());
+        }
+        concat_requests(&batches).map(Some)
+    }
+}
+
+fn concat_requests(batches: &[arrow_array::RecordBatch]) -> Result<arrow_array::RecordBatch> {
+    ::datafusion::arrow::compute::concat_batches(&batches[0].schema(), batches).map_err(execution)
 }
 
 pub(crate) fn rewrite(
@@ -564,6 +627,7 @@ fn rewrite_at(
         && let Ok(mut exec) =
             super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
+        && !engine.too_many_groups(exec.plan.groups_upper_bound)
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
