@@ -58,7 +58,7 @@ fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
         .iter()
         .map(|(name, spec)| (name.as_str(), spec.clone()))
         .collect();
-    crate::group::group_table_bytes(&aggregates, max_groups)
+    crate::group::group_table_bytes(plan.key.as_slice(), &aggregates, max_groups)
         .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
