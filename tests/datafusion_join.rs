@@ -1,0 +1,294 @@
+//! SQL inner equi-joins on the device (D1) against DataFusion's own join.
+#![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+use arrow_array::{
+    Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray,
+};
+use arrow_schema::{DataType, Field, Schema};
+use cuberel::{
+    Executor,
+    datafusion::{AdapterOptions, CubeHashJoinExec, Placement, register},
+};
+use datafusion::{
+    arrow::util::display::{ArrayFormatter, FormatOptions},
+    datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    physical_plan::{ExecutionPlan, collect, displayable, joins::HashJoinExec},
+    prelude::{SessionConfig, SessionContext},
+};
+use std::sync::Arc;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+fn dim_schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![
+        Field::new("d_key", DataType::Int64, true),
+        Field::new("d_k2", DataType::Int32, false),
+        Field::new("d_date", DataType::Date32, true),
+        Field::new("d_dec", DataType::Decimal128(12, 2), true),
+        Field::new("d_name", DataType::Utf8, true),
+    ]))
+}
+
+fn fact_schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![
+        Field::new("f_key", DataType::Int64, true),
+        Field::new("f_k2", DataType::Int32, false),
+        Field::new("f_date", DataType::Date32, true),
+        Field::new("f_dec", DataType::Decimal128(12, 2), true),
+        Field::new("f_val", DataType::Int32, true),
+        Field::new("f_s", DataType::Utf8View, true),
+    ]))
+}
+
+/// The dimension: `rows` rows, `d_key` unique (one NULL) and large values,
+/// `d_date`/`d_dec` with repeats.
+fn dim(rows: usize) -> RecordBatch {
+    let key: Int64Array = (0..rows as i64)
+        .map(|i| (i != 3).then_some(i * 0x1_0000_0001 - 500))
+        .collect();
+    let k2: Int32Array = (0..rows as i32).map(|i| i % 3).collect();
+    let date: Date32Array = (0..rows as i32)
+        .map(|i| (i % 7 != 0).then_some(9000 + i % 50))
+        .collect();
+    let dec = Decimal128Array::from(
+        (0..rows as i128)
+            .map(|i| (i % 5 != 0).then_some(-1234 + (i % 40) * 25))
+            .collect::<Vec<_>>(),
+    )
+    .with_precision_and_scale(12, 2)
+    .unwrap();
+    let name: StringArray = (0..rows)
+        .map(|i| (i % 11 != 0).then(|| format!("n{i}")))
+        .collect();
+    RecordBatch::try_new(
+        dim_schema(),
+        vec![
+            Arc::new(key),
+            Arc::new(k2),
+            Arc::new(date),
+            Arc::new(dec),
+            Arc::new(name),
+        ],
+    )
+    .unwrap()
+}
+
+/// Fact batches: keys mostly hitting the dimension, some misses and NULLs.
+fn fact(rows: usize, per_batch: usize, dim_rows: usize, seed: u64) -> Vec<RecordBatch> {
+    let mut rng = Rng(seed | 1);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < rows {
+        let n = per_batch.min(rows - start);
+        let mut key = Vec::new();
+        let mut k2 = Vec::new();
+        let mut date = Vec::new();
+        let mut dec = Vec::new();
+        let mut val = Vec::new();
+        let mut s = Vec::new();
+        for _ in 0..n {
+            let r = rng.next();
+            let i = (r % (dim_rows as u64 + 20)) as i64;
+            key.push(match (r >> 20) % 30 {
+                0 => None,
+                _ => Some(i * 0x1_0000_0001 - 500),
+            });
+            k2.push(((r >> 30) % 3) as i32);
+            date.push((!(r >> 34).is_multiple_of(13)).then_some(9000 + ((r >> 38) % 60) as i32));
+            dec.push(
+                (!(r >> 44).is_multiple_of(9)).then_some(-1234 + ((r >> 48) % 45) as i128 * 25),
+            );
+            val.push((!(r >> 52).is_multiple_of(17)).then_some((r >> 40) as i32 % 1000));
+            s.push((!(r >> 56).is_multiple_of(5)).then(|| format!("s{}", r % 97)));
+        }
+        out.push(
+            RecordBatch::try_new(
+                fact_schema(),
+                vec![
+                    Arc::new(Int64Array::from(key)),
+                    Arc::new(Int32Array::from(k2)),
+                    Arc::new(Date32Array::from(date)),
+                    Arc::new(
+                        Decimal128Array::from(dec)
+                            .with_precision_and_scale(12, 2)
+                            .unwrap(),
+                    ),
+                    Arc::new(Int32Array::from(val)),
+                    Arc::new(StringViewArray::from_iter(s)),
+                ],
+            )
+            .unwrap(),
+        );
+        start += n;
+    }
+    out
+}
+
+fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
+    let config = SessionConfig::new().with_target_partitions(partitions);
+    let ctx = match executor {
+        Some(executor) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                AdapterOptions::with_executor(executor).with_join_placement(Placement::Device),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    let dim_rows = 1500;
+    let facts = fact(40_000, 4096, dim_rows, 17);
+    let mut fact_parts = vec![Vec::new(); partitions];
+    for (i, batch) in facts.into_iter().enumerate() {
+        fact_parts[i % partitions].push(batch);
+    }
+    ctx.register_table(
+        "dim",
+        Arc::new(MemTable::try_new(dim_schema(), vec![vec![dim(dim_rows)]]).unwrap()),
+    )
+    .unwrap();
+    ctx.register_table(
+        "fact",
+        Arc::new(MemTable::try_new(fact_schema(), fact_parts).unwrap()),
+    )
+    .unwrap();
+    ctx
+}
+
+fn find<T: ExecutionPlan + 'static>(plan: &Arc<dyn ExecutionPlan>) -> usize {
+    usize::from(plan.is::<T>()) + plan.children().into_iter().map(find::<T>).sum::<usize>()
+}
+
+/// Rows formatted and sorted, so join output order does not matter.
+async fn run(ctx: &SessionContext, sql: &str) -> (Arc<dyn ExecutionPlan>, Vec<String>) {
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    let options = FormatOptions::default().with_null("NULL");
+    let mut rows = Vec::new();
+    for batch in &batches {
+        let columns: Vec<_> = batch
+            .columns()
+            .iter()
+            .map(|c| ArrayFormatter::try_new(c.as_ref(), &options).unwrap())
+            .collect();
+        for row in 0..batch.num_rows() {
+            rows.push(
+                columns
+                    .iter()
+                    .map(|c| c.value(row).to_string())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            );
+        }
+    }
+    rows.sort_unstable();
+    (plan, rows)
+}
+
+const QUERIES: &[(&str, usize)] = &[
+    // Unique Int64 key, Utf8 and Utf8View payloads.
+    (
+        "SELECT f_val, d_name, f_s FROM fact JOIN dim ON f_key = d_key",
+        1,
+    ),
+    // Two keys (Int64, Int32).
+    (
+        "SELECT f_val, d_k2, d_name FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2",
+        1,
+    ),
+    // Date32 key: duplicate build keys, many pairs per probe row.
+    (
+        "SELECT f_val, d_name, d_date FROM fact JOIN dim ON f_date = d_date WHERE f_val < 40",
+        1,
+    ),
+    // Decimal key with duplicates.
+    (
+        "SELECT f_dec, d_name FROM fact JOIN dim ON f_dec = d_dec WHERE f_val > 950",
+        1,
+    ),
+    // A join below a CPU aggregate, and a filtered build side.
+    (
+        "SELECT d_k2, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key WHERE d_name LIKE 'n1%' GROUP BY d_k2",
+        1,
+    ),
+    // Two joins: fact x dim x dim.
+    (
+        "SELECT a.d_name, b.d_name, f_val FROM fact JOIN dim a ON f_key = a.d_key JOIN dim b ON f_date = b.d_date WHERE f_val < 20",
+        2,
+    ),
+    // Only build columns in the output, and no output columns at all.
+    ("SELECT d_name FROM fact JOIN dim ON f_key = d_key", 1),
+    ("SELECT count(*) FROM fact JOIN dim ON f_key = d_key", 1),
+];
+
+async fn semantics(executor: Executor) {
+    for partitions in [1, 4] {
+        let cpu = context(partitions, None);
+        let device = context(partitions, Some(executor.clone()));
+        for &(sql, joins) in QUERIES {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(find::<CubeHashJoinExec>(&plan), joins, "{sql}\n{shown}");
+            assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual.len(), expected.len(), "{sql}\n{shown}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+}
+
+/// Unsupported joins stay on CPU: outer joins, join filters, and keys of
+/// other types.
+async fn placement(executor: Executor) {
+    let device = context(1, Some(executor));
+    for sql in [
+        "SELECT f_val, d_name FROM fact LEFT JOIN dim ON f_key = d_key",
+        "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key AND f_val > d_k2",
+        "SELECT f_val FROM fact JOIN dim ON f_s = d_name",
+    ] {
+        let cpu = context(1, None);
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) = run(&device, sql).await;
+        assert_eq!(find::<CubeHashJoinExec>(&plan), 0, "{sql}");
+        assert_eq!(actual, expected, "{sql}");
+    }
+}
+
+macro_rules! backends {
+    ($($name:ident),*) => {
+        #[cfg(feature = "cpu")]
+        mod cpu {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        mod metal {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() {
+                    super::$name(cuberel::Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap()).await;
+                }
+            )*
+        }
+    };
+}
+backends!(semantics, placement);

@@ -75,8 +75,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => (1..=22).collect(),
     };
     let executor = Executor::new(device.client())?;
-    let options =
-        AdapterOptions::with_executor(executor).with_group_aggregate_placement(Placement::Device);
+    let options = AdapterOptions::with_executor(executor)
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(Placement::Device);
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);

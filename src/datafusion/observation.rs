@@ -98,6 +98,7 @@ impl Observation {
             "group_grows",
             "group_fused_batches",
             "output_groups",
+            "join_pairs",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()
