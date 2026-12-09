@@ -8,12 +8,16 @@ mod capability;
 mod capture;
 mod completion_mode;
 mod diagnostics;
+mod dictionary;
 mod exec;
 mod fragment;
 mod global;
 mod group;
 mod input_cache;
+mod join;
+mod lineage;
 mod observation;
+mod range;
 mod resources;
 mod snapshot;
 pub use crate::profiling::ProfilingMode;
@@ -29,6 +33,7 @@ pub use fragment::{FragmentInspection, inspect_fragment};
 pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_aggregate};
 pub use group::{CubeGroupAggregateExec, GroupAggregateInspection};
 pub use input_cache::{InputCache, InputCacheStats};
+pub use join::CubeHashJoinExec;
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
@@ -223,6 +228,18 @@ impl AdapterOptions {
     pub fn with_group_aggregate_placement(mut self, placement: Placement) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).group_aggregates = placement;
+        }
+        self
+    }
+    /// Place inner equi-joins (`HashJoinExec`, CollectLeft, no join filter,
+    /// Int32/Date32/Int64/Decimal(<=18) keys) on the device as one
+    /// [`CubeHashJoinExec`], or keep them on CPU (default). The build side's
+    /// keys are hashed into a device table once per execution; probe keys
+    /// are matched on the device and the output gathered on the host.
+    /// Rebuild queries to apply it.
+    pub fn with_join_placement(mut self, placement: Placement) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).joins = placement;
         }
         self
     }

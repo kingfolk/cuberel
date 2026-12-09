@@ -63,6 +63,8 @@ mod group_kernel;
 mod input;
 mod input_bytes;
 mod ir_support;
+mod join;
+mod join_kernel;
 mod kernel_key;
 mod pipeline;
 mod profiling;
@@ -88,9 +90,11 @@ pub use expr::{
     param, prepare, prepare_with_limits,
 };
 pub use group::{
-    DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUPS,
+    DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUP_KEYS,
+    MAX_GROUPS,
 };
 pub use input::{Batch, ColumnData, Parameters, ScalarValue};
+pub use join::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
 pub use pipeline::{
     DevicePipeline, FusionMode, Pipeline, PipelineResult, PipelineStage, StageGraph, StageKind,
 };

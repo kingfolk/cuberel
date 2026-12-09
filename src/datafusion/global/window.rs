@@ -11,7 +11,7 @@ use crate::{
     AggregateValue, DevicePipeline, Executor, arrow::ArrowBatch, pipeline::StagedPipeline,
 };
 use ::datafusion::{common::Result, physical_plan::SendableRecordBatchStream};
-use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_array::RecordBatch;
 use futures::TryStreamExt;
 use std::sync::{
     Arc,
@@ -22,15 +22,7 @@ impl GlobalPlan {
     /// Host-only device estimate for one admitted batch, as staging computes it.
     /// Allocation-free; used only to decide whether a window may grow.
     fn window_device_estimate(&self, executor: &Executor, batch: &RecordBatch) -> Option<u64> {
-        let input = RecordBatch::try_new_with_options(
-            self.input_schema.clone(),
-            self.columns
-                .iter()
-                .map(|&i| batch.column(i).clone())
-                .collect(),
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
-        )
-        .ok()?;
+        let input = self.input_batch(batch).ok()?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,
@@ -58,15 +50,7 @@ impl GlobalPlan {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
         let adapt = observation.arrow_adapt.timer();
-        let input = RecordBatch::try_new_with_options(
-            self.input_schema.clone(),
-            self.columns
-                .iter()
-                .map(|&i| batch.column(i).clone())
-                .collect(),
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
-        )
-        .map_err(execution)?;
+        let input = self.input_batch(batch)?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,

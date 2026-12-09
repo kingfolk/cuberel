@@ -4,7 +4,8 @@
 use std::{collections::BTreeMap, error::Error as StdError, fmt, sync::Arc};
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float32Array, Int32Array, Int64Array, RecordBatch, UInt64Array,
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Int32Array,
+    Int64Array, RecordBatch, UInt64Array,
 };
 use arrow_buffer::{BooleanBuffer, NullBuffer};
 use arrow_schema::{DataType as ArrowDataType, Schema as ArrowSchema};
@@ -39,6 +40,20 @@ struct ArrowColumn<'a> {
     bitmap: Option<crate::validity::BitmapView<'a>>,
     /// Refcounted owner of exactly `values`, allowing upload without a host copy.
     owner: bytes::Bytes,
+    /// Decimal128 payloads narrowed to I64; `values` is then a placeholder and
+    /// the view is rebuilt from `owner`.
+    narrowed: bool,
+}
+
+/// Native-endian I64 payloads owned as upload bytes.
+struct I64Owner(Vec<i64>);
+impl AsRef<[u8]> for I64Owner {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: I64 has no padding; the byte view covers exactly the values.
+        unsafe {
+            std::slice::from_raw_parts(self.0.as_ptr().cast::<u8>(), size_of_val(&self.0[..]))
+        }
+    }
 }
 
 /// Arrow buffers are immutable once shared; this exposes one as upload bytes.
@@ -87,7 +102,24 @@ impl<'a> ArrowBatch<'a> {
                 columns.push((slot.name(), array.as_ref()));
             }
         }
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false)
+    }
+
+    /// Like [`Self::try_new_with_mode`], but binds only the program columns
+    /// present in `input`; the others are supplied on the device later.
+    pub(crate) fn try_new_partial(
+        program: &KernelProgram,
+        input: &'a RecordBatch,
+        mode: crate::InputValidityMode,
+    ) -> Result<Self, ArrowAdapterError> {
+        let schema = input.schema();
+        let columns: Vec<(&str, &dyn Array)> = schema
+            .fields()
+            .iter()
+            .zip(input.columns())
+            .map(|(f, a)| (f.name().as_str(), a.as_ref()))
+            .collect();
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, true)
     }
 
     /// Bind named Float32/Int32 arrays directly. All supplied arrays must match the
@@ -97,13 +129,20 @@ impl<'a> ArrowBatch<'a> {
         row_count: usize,
         columns: &[(&str, &'a dyn Array)],
     ) -> Result<Self, ArrowAdapterError> {
-        Self::from_columns_mode(program, row_count, columns, crate::InputValidityMode::Dense)
+        Self::from_columns_mode(
+            program,
+            row_count,
+            columns,
+            crate::InputValidityMode::Dense,
+            false,
+        )
     }
     fn from_columns_mode(
         program: &KernelProgram,
         row_count: usize,
         columns: &[(&str, &'a dyn Array)],
         mode: crate::InputValidityMode,
+        partial: bool,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         // Enforce the existing byte/row ABI limits before expanding any bitmap.
@@ -123,7 +162,11 @@ impl<'a> ArrowBatch<'a> {
         let mut selected = Vec::new();
         for slot in layout.buffers() {
             if let BufferSource::Column(id) = slot.source() {
-                let array = *named.get(slot.name()).ok_or_else(|| missing(slot.name()))?;
+                let array = match named.get(slot.name()) {
+                    Some(array) => *array,
+                    None if partial => continue,
+                    None => return Err(missing(slot.name()).into()),
+                };
                 let actual = numeric_type(slot.name(), array.data_type())?;
                 let expected = program.schema().columns()[id.index()].data_type();
                 if actual != expected {
@@ -133,27 +176,59 @@ impl<'a> ArrowBatch<'a> {
                         actual,
                     });
                 }
-                let (values, buffer) = match actual {
-                    DataType::F32 => {
-                        let values = array
-                            .as_any()
-                            .downcast_ref::<Float32Array>()
-                            .expect("Float32 array")
-                            .values();
-                        (ColumnData::F32(values.as_ref()), values.inner())
-                    }
-                    DataType::I32 => {
-                        let values = array
-                            .as_any()
-                            .downcast_ref::<Int32Array>()
-                            .expect("Int32 array")
-                            .values();
-                        (ColumnData::I32(values.as_ref()), values.inner())
-                    }
-                    _ => unreachable!(),
+                let any = array.as_any();
+                let mut narrowed = false;
+                // A ScalarBuffer's inner Buffer is already sliced to `values`.
+                let shared = |buffer: &arrow_buffer::Buffer| {
+                    bytes::Bytes::from_owner(ArrowOwner(buffer.clone()))
                 };
-                // The ScalarBuffer's inner Buffer is already sliced to `values`.
-                let owner = bytes::Bytes::from_owner(ArrowOwner(buffer.clone()));
+                let (values, owner) = if let Some(a) = any.downcast_ref::<Float32Array>() {
+                    (
+                        ColumnData::F32(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
+                } else if let Some(a) = any.downcast_ref::<Int32Array>() {
+                    (
+                        ColumnData::I32(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
+                } else if let Some(a) = any.downcast_ref::<Date32Array>() {
+                    (
+                        ColumnData::I32(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
+                } else if let Some(a) = any.downcast_ref::<Int64Array>() {
+                    (
+                        ColumnData::I64(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
+                } else {
+                    let a = any
+                        .downcast_ref::<Decimal128Array>()
+                        .expect("Decimal128 array");
+                    // NULL payloads are arbitrary: canonicalize them to zero.
+                    let nulls = a.nulls();
+                    let narrow = a
+                        .values()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &v)| {
+                            if nulls.is_some_and(|n| n.is_null(i)) {
+                                Ok(0)
+                            } else {
+                                i64::try_from(v).map_err(|_| ArrowAdapterError::ValueRange {
+                                    name: slot.name().into(),
+                                    index: i,
+                                })
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    narrowed = true;
+                    (
+                        ColumnData::I64(&[]),
+                        bytes::Bytes::from_owner(I64Owner(narrow)),
+                    )
+                };
                 if !program.schema().columns()[id.index()].is_nullable() && array.null_count() != 0
                 {
                     return Err(Error::UnexpectedNull {
@@ -192,6 +267,7 @@ impl<'a> ArrowBatch<'a> {
                     validity,
                     bitmap,
                     owner,
+                    narrowed,
                 });
             }
         }
@@ -210,12 +286,26 @@ impl<'a> ArrowBatch<'a> {
     pub fn as_batch(&self) -> Result<Batch<'_>, Error> {
         let mut batch = Batch::new(self.row_count);
         for column in &self.columns {
-            let data = match (column.values, &column.validity) {
+            let values = if column.narrowed {
+                // SAFETY: the owner is an I64Owner: aligned, initialized I64s.
+                ColumnData::I64(unsafe {
+                    std::slice::from_raw_parts(
+                        column.owner.as_ptr().cast::<i64>(),
+                        column.owner.len() / 8,
+                    )
+                })
+            } else {
+                column.values
+            };
+            let data = match (values, &column.validity) {
                 (ColumnData::F32(values), Some(validity)) => {
                     ColumnData::NullableF32 { values, validity }
                 }
                 (ColumnData::I32(values), Some(validity)) => {
                     ColumnData::NullableI32 { values, validity }
+                }
+                (ColumnData::I64(values), Some(validity)) => {
+                    ColumnData::NullableI64 { values, validity }
                 }
                 (values, None) => values,
                 _ => unreachable!("normalized Arrow payload"),
@@ -270,6 +360,11 @@ impl Executor {
                 self.execute_nullable_i32(program, &batch, parameters)?
                     .into_arrow(),
             )),
+            DataType::I64 => Err(ExecutionError::OutputType {
+                expected: DataType::I32,
+                actual: DataType::I64,
+            }
+            .into()),
         }
     }
 
@@ -359,6 +454,7 @@ fn projection_record_batch(columns: Vec<SelectedColumn>) -> Result<RecordBatch, 
             DataType::F32 => ArrowDataType::Float32,
             DataType::I32 => ArrowDataType::Int32,
             DataType::Bool => ArrowDataType::Boolean,
+            DataType::I64 => ArrowDataType::Int64,
         };
         fields.push(arrow_schema::Field::new(
             column.field.name(),
@@ -432,10 +528,13 @@ impl NullableI32 {
     }
 }
 
+/// Device payload types: Date32 is I32 days; Decimal128 is its unscaled value,
+/// narrowed to I64 (a value outside I64 is a [`ArrowAdapterError::ValueRange`]).
 fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapterError> {
     match ty {
         ArrowDataType::Float32 => Ok(DataType::F32),
-        ArrowDataType::Int32 => Ok(DataType::I32),
+        ArrowDataType::Int32 | ArrowDataType::Date32 => Ok(DataType::I32),
+        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) => Ok(DataType::I64),
         _ => Err(ArrowAdapterError::UnsupportedType {
             name: name.into(),
             data_type: ty.clone(),
@@ -493,6 +592,11 @@ pub enum ArrowAdapterError {
         name: String,
         data_type: ArrowDataType,
     },
+    /// A Decimal128 value at `index` does not fit the I64 device payload.
+    ValueRange {
+        name: String,
+        index: usize,
+    },
 }
 
 impl From<Error> for ArrowAdapterError {
@@ -527,7 +631,11 @@ impl fmt::Display for ArrowAdapterError {
             Self::Execution(error) => error.fmt(f),
             Self::UnsupportedType { name, data_type } => write!(
                 f,
-                "Arrow column {name:?} has unsupported type {data_type}; expected Float32 or Int32"
+                "Arrow column {name:?} has unsupported type {data_type}; expected Float32, Int32, Date32, Int64 or Decimal128"
+            ),
+            Self::ValueRange { name, index } => write!(
+                f,
+                "Arrow column {name:?} row {index} does not fit the I64 device payload"
             ),
         }
     }
@@ -539,7 +647,9 @@ impl StdError for ArrowAdapterError {
             Self::Input(e) => Some(e),
             Self::Binding(e) => Some(e),
             Self::Execution(e) => Some(e),
-            Self::UnsupportedType { .. } | Self::TypeMismatch { .. } => None,
+            Self::UnsupportedType { .. } | Self::TypeMismatch { .. } | Self::ValueRange { .. } => {
+                None
+            }
         }
     }
 }

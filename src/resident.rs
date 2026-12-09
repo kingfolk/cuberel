@@ -4,7 +4,7 @@ use crate::completion::{ExitContext, check_all, synchronize};
 use crate::{
     Batch, DataType, Error, ExecutionError, Executor, Field, InputKind, KernelProgram,
     NullableBool, NullableF32, NullableI32, Parameters,
-    abi::{BindingError, BindingLayout, BufferSource, PhysicalType},
+    abi::{BindingError, BindingLayout, BufferSource},
     executor::{OutputBytes, SubmittedExpression, decode_validity, read_plane},
 };
 use cubecl::{bytes::Bytes, prelude::Client, server::Handle};
@@ -185,6 +185,35 @@ impl DeviceBatch {
     pub(crate) fn logical_bytes(&self) -> Result<u64, crate::BudgetError> {
         Ok(self.source.input_bytes)
     }
+    /// This batch plus device planes produced for it (same row count):
+    /// `(name, type, nullable, values, dense validity)`. The planes become
+    /// dense-validity columns; a name already present is an error.
+    pub(crate) fn with_planes(
+        &self,
+        planes: Vec<(String, DataType, bool, Handle, Handle)>,
+    ) -> Result<Self, ExecutionError> {
+        let mut columns = self.columns.clone();
+        let mut bytes = self.source.input_bytes;
+        for (name, ty, nullable, values, validity) in planes {
+            bytes += values.size_in_used() + validity.size_in_used();
+            let column = ResidentColumn {
+                field: Field::new(&name, ty).with_nullable(nullable),
+                has_null: nullable,
+                validity_kind: crate::abi::InputValidity::Dense,
+                values: (self.rows != 0).then_some(values),
+                validity: (self.rows != 0).then_some(validity),
+            };
+            if columns.insert(name, column).is_some() {
+                return Err(ExecutionError::InvalidProjectionName);
+            }
+        }
+        Ok(Self {
+            client: self.client.clone(),
+            rows: self.rows,
+            source: Arc::new(crate::backing::BatchSource::new(bytes, None)),
+            columns,
+        })
+    }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         self.columns
             .values()
@@ -259,10 +288,7 @@ impl DeviceBatch {
                         name: slot.name().into(),
                     })
                 })?;
-                let expected = match slot.element_type() {
-                    PhysicalType::F32 => DataType::F32,
-                    _ => DataType::I32,
-                };
+                let expected = slot.element_type().numeric();
                 if column.field.data_type() != expected {
                     return Err(BindingError::from(Error::TypeMismatch {
                         kind: InputKind::Column,
@@ -619,7 +645,7 @@ impl Executor {
     ) -> Result<DeviceBatch, ExecutionError> {
         use cubecl::server::{MemoryLayoutDescriptor, MemoryLayoutStrategy};
         let payload_bytes =
-            crate::budget::upload_bytes(batch.row_count() as u64, batch.columns().count())?;
+            crate::budget::upload_bytes(batch.row_count() as u64, &batch.value_widths())?;
         let plane_count =
             batch
                 .columns()
@@ -629,6 +655,7 @@ impl Executor {
                     component: "input plane descriptors",
                 })?;
         let mut descriptors = Vec::with_capacity(plane_count);
+        let mut lengths = Vec::with_capacity(plane_count);
         let mut columns = BTreeMap::new();
         for (name, data) in batch.columns() {
             let validity = data.validity();
@@ -651,6 +678,7 @@ impl Executor {
                 bytes
             };
             for bytes in [values, flags] {
+                lengths.push(bytes.len() as u64);
                 descriptors.push((
                     MemoryLayoutDescriptor::new(
                         MemoryLayoutStrategy::Contiguous,
@@ -686,12 +714,17 @@ impl Executor {
         );
         let id = layouts[0].memory.memory.clone().binding().id().value;
         assert!(
-            layouts
-                .iter()
-                .all(|l| l.memory.memory.clone().binding().id().value == id
-                    && l.memory.size() == backing_bytes
-                    && l.memory.size_in_used() == batch.row_count() as u64 * 4
-                    && l.strides[0] == 1),
+            layouts.iter().zip(&lengths).all(|(l, &len)| l
+                .memory
+                .memory
+                .clone()
+                .binding()
+                .id()
+                .value
+                == id
+                && l.memory.size() == backing_bytes
+                && l.memory.size_in_used() == len
+                && l.strides[0] == 1),
             "pinned contiguous backing layout changed"
         );
         self.counters.uploads.fetch_add(1, Ordering::Relaxed);
@@ -951,6 +984,13 @@ pub(crate) fn decode_host_column(
         )),
         DataType::Bool => {
             HostColumn::Bool(NullableBool::new(decode_validity(&bytes.values)?, validity))
+        }
+        // Preflight rejects I64 expression outputs before any submission.
+        DataType::I64 => {
+            return Err(ExecutionError::OutputType {
+                expected: DataType::I32,
+                actual: DataType::I64,
+            });
         }
     })
 }

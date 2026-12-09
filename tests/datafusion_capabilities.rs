@@ -60,11 +60,27 @@ fn positions_types_nulls_and_literal_values_have_separate_contracts() {
     assert!(a.program.output_nullable());
     let null = translate_expression(&lit(ScalarValue::Int32(None)), &s).unwrap();
     assert!(null.program.output_nullable());
-    assert!(translate_expression(&lit(ScalarValue::Int64(Some(1))), &s).is_err());
+    // Int64 literals bind as I64; Int32 -> Int64 is an exact widening cast.
+    let wide = translate_expression(&lit(ScalarValue::Int64(Some(1))), &s).unwrap();
+    assert_eq!(wide.program.output_type(), cuberel::DataType::I64);
     let cast: Arc<dyn PhysicalExpr> = Arc::new(CastExpr::new(column(0), DataType::Int64, None));
+    assert_eq!(
+        translate_expression(&cast, &s)
+            .unwrap()
+            .program
+            .output_type(),
+        cuberel::DataType::I64
+    );
+    let cast: Arc<dyn PhysicalExpr> = Arc::new(CastExpr::new(column(0), DataType::Float32, None));
     assert_eq!(
         translate_expression(&cast, &s).unwrap_err().code,
         "unsupported_cast"
+    );
+    // Without a snapshot range proof, decimal columns stay on CPU.
+    let decimal = Schema::new(vec![Field::new("d", DataType::Decimal128(15, 2), false)]);
+    assert_eq!(
+        translate_expression(&column(0), &decimal).unwrap_err().code,
+        "range_unproven"
     );
 }
 

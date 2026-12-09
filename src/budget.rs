@@ -126,12 +126,12 @@ pub(crate) fn add(a: u64, b: u64, component: &'static str) -> Result<u64, Budget
 pub(crate) fn mul(a: u64, b: u64, component: &'static str) -> Result<u64, BudgetError> {
     a.checked_mul(b).ok_or(BudgetError::Overflow { component })
 }
-pub(crate) fn upload_bytes(rows: u64, columns: usize) -> Result<u64, BudgetError> {
-    mul(
-        mul(rows, 8, "upload column planes")?,
-        columns as u64,
-        "upload columns",
-    )
+/// Dense value plus U32 validity planes; `widths` are value element sizes.
+pub(crate) fn upload_bytes(rows: u64, widths: &[u64]) -> Result<u64, BudgetError> {
+    widths.iter().try_fold(0, |total, &width| {
+        let planes = mul(rows, width + 4, "upload column planes")?;
+        add(total, planes, "upload columns")
+    })
 }
 pub(crate) fn inputs(
     batch: &DeviceBatch,

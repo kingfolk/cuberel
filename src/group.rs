@@ -15,12 +15,16 @@ use crate::{
     group_kernel::{
         CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedSource, GroupAccumulateKernel,
         GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
-        GroupRehashKernel, GroupSource, LocalPlan, SIGN, compact_row_words,
+        GroupRehashKernel, GroupSource, KeyLayout, LocalPlan, SIGN, compact_row_words,
     },
     resident::ExecutionCounters,
 };
 use cubecl::{prelude::Client, server::Handle};
-use std::{collections::BTreeSet, sync::Arc, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    sync::atomic::Ordering,
+};
 
 /// Largest accepted `max_groups`. The table holds `2 * max_groups` rounded up
 /// to a power of two; materialization compacts the present groups on the
@@ -30,6 +34,9 @@ pub const MAX_GROUPS: u32 = 1 << 22;
 /// Largest number of input rows one table accepts across all batches. Keeps
 /// U32 counts exact and every I64 SUM inside its range, as for global SUM.
 pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
+
+/// Most key columns of one table (each NULL takes one bit of a mask word).
+pub const MAX_GROUP_KEYS: usize = 16;
 
 /// Largest fused program (key, arguments and predicates, in expression
 /// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
@@ -60,7 +67,7 @@ const LOCAL_TILES: u32 = 16;
 fn local_plan(
     client: &Client,
     max_groups: u32,
-    stride: u32,
+    (stride, key_words): (u32, u32),
     shared_limit: usize,
 ) -> Option<LocalPlan> {
     if client.name() == "cpu" {
@@ -74,24 +81,45 @@ fn local_plan(
         slots: slots as u32,
         tiles: LOCAL_TILES,
     };
-    (plan.shared_bytes(stride) <= LOCAL_BUDGET.min(shared_limit as u64)).then_some(plan)
+    (plan.shared_bytes(stride, key_words) <= LOCAL_BUDGET.min(shared_limit as u64)).then_some(plan)
 }
 
 /// Completed groups, one row per distinct key, in unspecified order (as SQL
 /// GROUP BY). Use [`sorted`](Self::sorted) for a deterministic order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupedResult {
+    /// The first key column.
     pub keys: Vec<Option<i32>>,
+    /// The other key columns of a multi-column key, in request order, each
+    /// with one value per group (empty for a single key).
+    pub extra_keys: Vec<Vec<Option<i32>>>,
     /// One column per aggregate, in request order, each with one value per key.
     pub columns: Vec<(String, Vec<AggregateValue>)>,
 }
 impl GroupedResult {
-    /// Reorder rows by key ascending, with the NULL key last.
+    /// Group `row`'s key, column by column.
+    pub fn key(&self, row: usize) -> Vec<Option<i32>> {
+        std::iter::once(self.keys[row])
+            .chain(self.extra_keys.iter().map(|column| column[row]))
+            .collect()
+    }
+    /// Reorder rows by key ascending (column by column), with NULL after
+    /// every value of its column.
     pub fn sorted(self) -> Self {
         let mut order: Vec<usize> = (0..self.keys.len()).collect();
-        order.sort_unstable_by_key(|&row| (self.keys[row].is_none(), self.keys[row]));
+        order.sort_unstable_by_key(|&row| {
+            self.key(row)
+                .into_iter()
+                .map(|k| (k.is_none(), k))
+                .collect::<Vec<_>>()
+        });
         Self {
             keys: order.iter().map(|&row| self.keys[row]).collect(),
+            extra_keys: self
+                .extra_keys
+                .iter()
+                .map(|column| order.iter().map(|&row| column[row]).collect())
+                .collect(),
             columns: self
                 .columns
                 .into_iter()
@@ -170,7 +198,8 @@ pub struct DeviceGroupTable {
     executor: Executor,
     client: Client,
     counters: Arc<ExecutionCounters>,
-    key: KernelProgram,
+    /// Key column programs, in key order.
+    keys_programs: Vec<KernelProgram>,
     /// Distinct argument programs, parallel to `layout.arguments`.
     arguments: Vec<KernelProgram>,
     layout: GroupLayout,
@@ -218,8 +247,19 @@ const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
 /// Validate named aggregates and lay out their slot words: distinct argument
 /// programs, the state layout, and how each aggregate decodes.
 fn group_layout(
+    keys: &[KernelProgram],
     aggregates: &[(&str, Aggregate)],
 ) -> Result<(Vec<KernelProgram>, GroupLayout, Vec<Entry>), ExecutionError> {
+    if keys.is_empty() || keys.len() > MAX_GROUP_KEYS {
+        return Err(ExecutionError::InvalidAggregation {
+            reason: "a group table needs 1 to MAX_GROUP_KEYS key columns",
+        });
+    }
+    if keys.iter().any(|key| key.output_type() != DataType::I32) {
+        return Err(ExecutionError::InvalidAggregation {
+            reason: "group key must be an I32 expression",
+        });
+    }
     if aggregates.is_empty() {
         return Err(ExecutionError::InvalidAggregation {
             reason: "at least one named aggregate is required",
@@ -229,6 +269,9 @@ fn group_layout(
     let mut arguments: Vec<KernelProgram> = Vec::new();
     let mut layout = GroupLayout {
         stride: 1,
+        keys: KeyLayout {
+            nullable: keys.iter().map(KernelProgram::output_nullable).collect(),
+        },
         arguments: Vec::new(),
     };
     let mut entries = Vec::with_capacity(aggregates.len());
@@ -299,12 +342,20 @@ fn group_layout(
 /// allocating it: the exact size [`Executor::group_table`] and
 /// [`DeviceGroupTable::grow`] charge.
 pub(crate) fn group_table_bytes(
+    keys: &[KernelProgram],
     aggregates: &[(&str, Aggregate)],
     max_groups: u32,
 ) -> Result<u64, ExecutionError> {
-    let (_, layout, _) = group_layout(aggregates)?;
+    let (_, layout, _) = group_layout(keys, aggregates)?;
     let capacity = (u64::from(max_groups.max(1)) * 2).next_power_of_two();
-    Ok((capacity + (capacity + 2) * u64::from(layout.stride) + CONTROL_WORDS as u64) * 4)
+    Ok(table_words(&layout, capacity) * 4)
+}
+
+/// Words of every plane of a table with `capacity` slots.
+fn table_words(layout: &GroupLayout, capacity: u64) -> u64 {
+    capacity * u64::from(layout.keys.slot_words())
+        + (capacity + 2) * u64::from(layout.stride)
+        + CONTROL_WORDS as u64
 }
 
 impl Executor {
@@ -318,17 +369,24 @@ impl Executor {
         aggregates: &[(&str, Aggregate)],
         max_groups: u32,
     ) -> Result<DeviceGroupTable, ExecutionError> {
-        if key.output_type() != DataType::I32 {
-            return Err(ExecutionError::InvalidAggregation {
-                reason: "group key must be an I32 expression",
-            });
-        }
+        self.group_table_keys(std::slice::from_ref(key), aggregates, max_groups)
+    }
+
+    /// [`group_table`](Self::group_table) over a multi-column key: up to
+    /// [`MAX_GROUP_KEYS`] I32 expressions, each NULL value equal to the
+    /// other NULLs of its column. One key column is the single-key table.
+    pub fn group_table_keys(
+        &self,
+        keys: &[KernelProgram],
+        aggregates: &[(&str, Aggregate)],
+        max_groups: u32,
+    ) -> Result<DeviceGroupTable, ExecutionError> {
         if !(1..=MAX_GROUPS).contains(&max_groups) {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "max_groups must be between 1 and MAX_GROUPS",
             });
         }
-        let (arguments, layout, entries) = group_layout(aggregates)?;
+        let (arguments, layout, entries) = group_layout(keys, aggregates)?;
         let hw = &self.client.properties().hardware;
         if layout.buffer_count() as u64 + 1 > u64::from(hw.max_bindings) {
             return Err(ExecutionError::UnsupportedDevice {
@@ -336,18 +394,18 @@ impl Executor {
             });
         }
         let (capacity, table_bytes) = self.group_table_size(&layout, max_groups)?;
-        let (control, keys, states) = self.group_planes(&layout, capacity);
+        let (control, key_plane, states) = self.group_planes(&layout, capacity);
         let local = local_plan(
             &self.client,
             max_groups,
-            layout.stride,
+            (layout.stride, layout.keys.slot_words()),
             hw.max_shared_memory_size,
         );
         Ok(DeviceGroupTable {
             executor: self.clone(),
             client: self.client.clone(),
             counters: self.counters.clone(),
-            key: key.clone(),
+            keys_programs: keys.to_vec(),
             arguments,
             layout,
             entries,
@@ -355,7 +413,7 @@ impl Executor {
             max_groups,
             local,
             control,
-            keys,
+            keys: key_plane,
             states,
             claimed: 0,
             pending: Vec::new(),
@@ -383,9 +441,15 @@ impl Executor {
         let hw = &self.client.properties().hardware;
         let capacity = (u64::from(max_groups) * 2).next_power_of_two() as u32;
         let state_words = u64::from(capacity + 2) * u64::from(layout.stride);
-        let table_bytes = (u64::from(capacity) + state_words + CONTROL_WORDS as u64) * 4;
-        let blocks = state_words.div_ceil(u64::from(self.cube_size()));
-        if blocks > u64::from(hw.max_cube_count.0) || state_words > u64::from(u32::MAX) {
+        let key_words = u64::from(capacity) * u64::from(layout.keys.slot_words());
+        let table_bytes = table_words(layout, u64::from(capacity)) * 4;
+        let blocks = state_words
+            .max(key_words)
+            .div_ceil(u64::from(self.cube_size()));
+        if blocks > u64::from(hw.max_cube_count.0)
+            || state_words > u64::from(u32::MAX)
+            || key_words > u64::from(u32::MAX)
+        {
             return Err(ExecutionError::GridTooLarge {
                 required: blocks.min(u64::from(u32::MAX)) as u32,
                 max: hw.max_cube_count.0,
@@ -405,8 +469,9 @@ impl Executor {
     /// Allocate and initialize (one kernel) the control, key and state planes.
     fn group_planes(&self, layout: &GroupLayout, capacity: u32) -> (Handle, Handle, Handle) {
         let state_words = (capacity + 2) * layout.stride;
+        let key_words = capacity * layout.keys.slot_words();
         let control = self.allocate(CONTROL_WORDS * 4);
-        let keys = self.allocate(capacity as usize * 4);
+        let keys = self.allocate(key_words as usize * 4);
         let states = self.allocate(state_words as usize * 4);
         GroupInitKernel::new(
             vec![vec![0], vec![EMPTY], layout.init()],
@@ -416,7 +481,7 @@ impl Executor {
         )
         .launch(&[
             (control.clone(), CONTROL_WORDS as u32),
-            (keys.clone(), capacity),
+            (keys.clone(), key_words),
             (states.clone(), state_words),
         ]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
@@ -452,7 +517,7 @@ impl DeviceGroupTable {
         self.local = local_plan(
             &self.client,
             seen.min(self.max_groups),
-            self.layout.stride,
+            (self.layout.stride, self.layout.keys.slot_words()),
             hw.max_shared_memory_size,
         );
         self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
@@ -472,7 +537,10 @@ impl DeviceGroupTable {
         )
         .launch(&[
             (self.control.clone(), CONTROL_WORDS as u32),
-            (self.keys.clone(), self.capacity),
+            (
+                self.keys.clone(),
+                self.capacity * self.layout.keys.slot_words(),
+            ),
             (self.states.clone(), state_words),
         ]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
@@ -532,7 +600,7 @@ impl DeviceGroupTable {
         self.local = local_plan(
             &self.client,
             max_groups,
-            self.layout.stride,
+            (self.layout.stride, self.layout.keys.slot_words()),
             hw.max_shared_memory_size,
         );
         self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
@@ -547,7 +615,7 @@ impl DeviceGroupTable {
         if let Some(plan) = plan {
             let limit = self.client.properties().hardware.max_shared_memory_size as u64;
             assert!(
-                plan.shared_bytes(self.layout.stride) <= limit,
+                plan.shared_bytes(self.layout.stride, self.layout.keys.slot_words()) <= limit,
                 "local table exceeds the device's shared memory"
             );
         }
@@ -676,7 +744,6 @@ impl DeviceGroupTable {
                     layout,
                     values: programs.values.clone(),
                     roots: programs.roots.clone(),
-                    key_nullable: self.key.output_nullable(),
                     predicates: programs.predicates.clone(),
                 });
                 cache.source = Some(source.clone());
@@ -791,7 +858,7 @@ impl DeviceGroupTable {
     }
 
     fn programs(&self) -> Vec<&KernelProgram> {
-        std::iter::once(&self.key).chain(&self.arguments).collect()
+        self.keys_programs.iter().chain(&self.arguments).collect()
     }
 
     fn accumulate_impl(
@@ -862,32 +929,32 @@ impl DeviceGroupTable {
                 dependencies.push(Dependency::Selected(projection));
             }
         }
-        let missing = ExecutionError::InvalidAggregation {
+        let missing = || ExecutionError::InvalidAggregation {
             reason: "group input plane missing",
         };
-        let (key_values, key_validity) = planes[0].clone();
-        let key_values = key_values.ok_or(missing)?;
-        let dummy = key_values.clone();
-        let key_validity = match (self.key.output_nullable(), key_validity) {
-            (true, Some(validity)) => validity,
-            (true, None) => {
-                return Err(ExecutionError::InvalidAggregation {
-                    reason: "group input plane missing",
-                });
-            }
-            (false, _) => dummy.clone(),
-        };
-        let mut buffers = vec![
-            key_values,
-            key_validity,
+        let key_columns = self.layout.keys.columns();
+        let mut buffers = Vec::with_capacity(self.layout.buffer_count());
+        for (nullable, (values, validity)) in self.layout.keys.nullable.iter().zip(&planes) {
+            let values = values.clone().ok_or_else(missing)?;
+            let validity = match (nullable, validity) {
+                (true, Some(validity)) => validity.clone(),
+                (true, None) => return Err(missing()),
+                (false, _) => values.clone(),
+            };
+            buffers.extend([values, validity]);
+        }
+        let dummy = buffers[0].clone();
+        buffers.extend([
             selection
                 .map(DeviceSelection::count_handle)
                 .unwrap_or_else(|| dummy.clone()),
             self.control.clone(),
             self.keys.clone(),
             self.states.clone(),
-        ];
-        for (argument, (values, validity)) in self.layout.arguments.iter().zip(&planes[1..]) {
+        ]);
+        for (argument, (values, validity)) in
+            self.layout.arguments.iter().zip(&planes[key_columns..])
+        {
             if argument.reads_values() {
                 buffers.push(values.clone().ok_or(ExecutionError::InvalidAggregation {
                     reason: "group input plane missing",
@@ -908,7 +975,6 @@ impl DeviceGroupTable {
         GroupAccumulateKernel::new(
             self.layout.clone(),
             GroupSource::Planes {
-                key_nullable: self.key.output_nullable(),
                 selected: selection.is_some(),
             },
             local,
@@ -1047,7 +1113,11 @@ impl DeviceGroupTable {
             u32::from_ne_bytes(data[index * 4..index * 4 + 4].try_into().expect("word"))
         };
         let slots = 0..present as usize;
-        let mut out_keys = Vec::with_capacity(slots.len());
+        let key_columns = self.layout.keys.columns();
+        let key_words = self.layout.keys.words() as usize;
+        let mut out_keys: Vec<Vec<Option<i32>>> = (0..key_columns)
+            .map(|_| Vec::with_capacity(slots.len()))
+            .collect();
         let mut columns: Vec<Vec<AggregateValue>> = self
             .entries
             .iter()
@@ -1056,13 +1126,24 @@ impl DeviceGroupTable {
         for row in slots.clone() {
             let base = row * width;
             let slot = word(base) as usize;
-            out_keys.push(match slot {
-                s if s == capacity + 1 => None,
-                s if s == capacity => Some(EMPTY as i32),
-                _ => Some(word(base + 1) as i32),
-            });
+            if self.layout.keys.wide() {
+                let mask = if self.layout.keys.null_word() {
+                    word(base + key_words)
+                } else {
+                    0
+                };
+                for (i, column) in out_keys.iter_mut().enumerate() {
+                    column.push((mask & (1 << i) == 0).then(|| word(base + 1 + i) as i32));
+                }
+            } else {
+                out_keys[0].push(match slot {
+                    s if s == capacity + 1 => None,
+                    s if s == capacity => Some(EMPTY as i32),
+                    _ => Some(word(base + 1) as i32),
+                });
+            }
             // Every aggregate of this group reads the same slot words.
-            let w = |offset: u32| word(base + 2 + offset as usize);
+            let w = |offset: u32| word(base + 1 + key_words + offset as usize);
             for (entry, column) in self.entries.iter().zip(&mut columns) {
                 column.push(match entry.decode {
                     Decode::Count { count } => AggregateValue::Count(u64::from(w(count))),
@@ -1076,16 +1157,90 @@ impl DeviceGroupTable {
                 });
             }
         }
+        if self.layout.keys.wide() {
+            merge_repeated_keys(&self.entries, &mut out_keys, &mut columns);
+        }
         let columns = self
             .entries
             .iter()
             .map(|entry| entry.name.clone())
             .zip(columns)
             .collect();
+        let mut out_keys = out_keys.into_iter();
         Ok(GroupedResult {
-            keys: out_keys,
+            keys: out_keys.next().expect("one key column"),
+            extra_keys: out_keys.collect(),
             columns,
         })
+    }
+}
+
+/// Folds rows of a repeated wide key into the first one (see the
+/// `group_kernel` module docs: a relaxed read of a key word written by
+/// another lane can split a group across two slots). Normally nothing
+/// repeats and nothing moves.
+fn merge_repeated_keys(
+    entries: &[Entry],
+    keys: &mut [Vec<Option<i32>>],
+    columns: &mut [Vec<AggregateValue>],
+) {
+    let rows = keys.first().map_or(0, Vec::len);
+    let mut first: HashMap<Vec<Option<i32>>, usize> = HashMap::with_capacity(rows);
+    let mut repeated = Vec::new();
+    for row in 0..rows {
+        let key: Vec<_> = keys.iter().map(|column| column[row]).collect();
+        match first.get(&key) {
+            Some(&into) => repeated.push((row, into)),
+            None => {
+                first.insert(key, row);
+            }
+        }
+    }
+    if repeated.is_empty() {
+        return;
+    }
+    for &(row, into) in &repeated {
+        for (entry, column) in entries.iter().zip(columns.iter_mut()) {
+            let value = column[row].clone();
+            column[into] = merge_value(entry.decode, &column[into], &value);
+        }
+    }
+    let drop: BTreeSet<usize> = repeated.iter().map(|&(row, _)| row).collect();
+    fn keep<T>(column: &mut Vec<T>, drop: &BTreeSet<usize>) {
+        let mut row = 0;
+        column.retain(|_| {
+            row += 1;
+            !drop.contains(&(row - 1))
+        });
+    }
+    keys.iter_mut().for_each(|column| keep(column, &drop));
+    columns.iter_mut().for_each(|column| keep(column, &drop));
+}
+
+fn merge_value(decode: Decode, a: &AggregateValue, b: &AggregateValue) -> AggregateValue {
+    match (decode, a, b) {
+        (Decode::Count { .. }, AggregateValue::Count(a), AggregateValue::Count(b)) => {
+            AggregateValue::Count(a + b)
+        }
+        (Decode::Sum { .. }, AggregateValue::I64(a), AggregateValue::I64(b)) => {
+            AggregateValue::I64(match (a, b) {
+                (Some(a), Some(b)) => Some(a.wrapping_add(*b)),
+                (a, b) => a.or(*b),
+            })
+        }
+        (Decode::Min { .. }, AggregateValue::I32(a), AggregateValue::I32(b)) => {
+            AggregateValue::I32(match (a, b) {
+                (Some(a), Some(b)) => Some(*a.min(b)),
+                (a, b) => a.or(*b),
+            })
+        }
+        (Decode::Max { .. }, AggregateValue::I32(a), AggregateValue::I32(b)) => {
+            AggregateValue::I32(match (a, b) {
+                (Some(a), Some(b)) => Some(*a.max(b)),
+                (a, b) => a.or(*b),
+            })
+        }
+        _ => unreachable!("one decode per aggregate column"),
     }
 }
 
