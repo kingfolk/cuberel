@@ -197,6 +197,41 @@ fn edges(executor: Executor) {
     assert!(table.probe(&probe.keys(false, false)).is_err());
 }
 
+/// Visited marks (left semi/anti joins) over several probe batches equal
+/// the oracle's matched build rows; an empty probe marks nothing.
+fn marks(executor: Executor) {
+    let build = side(3000, 500, 7);
+    for two in [false, true] {
+        for nullable in [false, true] {
+            let table = executor.join_table(&build.keys(two, nullable)).unwrap();
+            let visited = table.visited().unwrap();
+            assert!(table.read_visited(&visited).unwrap().iter().all(|v| !v));
+            let mut expected = vec![false; 3000];
+            for seed in [21, 22, 23] {
+                let probe = side(700, 900, seed);
+                table.mark(&probe.keys(two, nullable), &visited).unwrap();
+                for &b in &oracle(&build, &probe, two, nullable).build {
+                    expected[b as usize] = true;
+                }
+            }
+            table
+                .mark(&side(0, 1, 1).keys(two, nullable), &visited)
+                .unwrap();
+            let actual = table.read_visited(&visited).unwrap();
+            assert_eq!(actual, expected, "two={two} nullable={nullable}");
+            assert!(actual.iter().any(|v| *v) && !actual.iter().all(|v| *v));
+        }
+    }
+    let empty = executor
+        .join_table(&side(0, 1, 1).keys(false, false))
+        .unwrap();
+    let visited = empty.visited().unwrap();
+    empty
+        .mark(&side(50, 5, 2).keys(false, false), &visited)
+        .unwrap();
+    assert!(empty.read_visited(&visited).unwrap().is_empty());
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -219,4 +254,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(unique_build, duplicates, edges);
+backends!(unique_build, duplicates, edges, marks);

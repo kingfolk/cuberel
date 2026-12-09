@@ -1,21 +1,30 @@
-//! Device equi-join (TPC-H stage D1): replaces DataFusion's
-//! `HashJoinExec(CollectLeft, Inner)` without a join filter. The build side is
-//! collected once and shared by every probe partition; its keys are hashed
-//! into the device join table (`crate::join`). Each probe request uploads its
-//! key columns and reads back the matched (probe row, build row) pairs; the
-//! output columns are gathered on the host with Arrow `take`, so payload
-//! columns of any type pass through. See `docs/tpch-d1-join.md`.
+//! Device equi-join (TPC-H stages D1, D3): replaces DataFusion's
+//! `HashJoinExec(CollectLeft)` without a join filter, for inner, semi and
+//! anti joins. The build side is collected once and shared by every probe
+//! partition; its keys are hashed into the device join table (`crate::join`).
+//! Each probe request uploads its key columns, then
+//!
+//! - inner: reads back the matched (probe row, build row) pairs; the output
+//!   columns are gathered on the host with Arrow `take`, so payload columns
+//!   of any type pass through;
+//! - right semi/anti: reads back each probe row's first match and keeps the
+//!   probe rows with (without) one;
+//! - left semi/anti: marks the matched build rows in a device plane; the
+//!   last probe stream to finish reads it and emits the build rows that
+//!   were (were not) marked.
+//!
+//! See `docs/tpch-d1-join.md` and `docs/tpch-d3-semi-anti.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
     resources::StreamLease,
 };
-use crate::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches};
+use crate::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
 use ::datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray, UInt32Array},
-        compute::{concat_batches, take},
+        array::{Array, ArrayRef, AsArray, BooleanArray, UInt32Array},
+        compute::{concat_batches, filter_record_batch, take},
         datatypes::{DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, SchemaRef},
     },
     common::{JoinType, NullEquality, Result, tree_node::TreeNodeRecursion},
@@ -34,7 +43,10 @@ use arrow_array::{RecordBatch, RecordBatchOptions};
 use futures::{StreamExt, TryStreamExt};
 use std::{
     fmt,
-    sync::{Arc, Mutex, Weak, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use tokio::sync::OnceCell;
 
@@ -61,7 +73,14 @@ pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinEx
     if *join.partition_mode() != PartitionMode::CollectLeft {
         return Err(reject("unsupported_join", "only CollectLeft hash joins"));
     }
-    if *join.join_type() != JoinType::Inner {
+    if !matches!(
+        join.join_type(),
+        JoinType::Inner
+            | JoinType::LeftSemi
+            | JoinType::LeftAnti
+            | JoinType::RightSemi
+            | JoinType::RightAnti
+    ) {
         return Err(reject(
             "unsupported_join",
             format!("join type {}", join.join_type()),
@@ -165,6 +184,11 @@ pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) ->
 pub(crate) struct Build {
     pub(crate) batch: RecordBatch,
     pub(crate) table: Mutex<DeviceJoinTable>,
+    /// Left semi/anti joins: the build rows some probe row matched.
+    visited: Option<VisitedRows>,
+    /// Left semi/anti joins: probe streams that have not finished; the last
+    /// one emits the build rows.
+    unfinished: AtomicUsize,
     /// Holds the table's device bytes until every probe stream ends.
     _lease: Mutex<StreamLease>,
 }
@@ -273,20 +297,55 @@ impl CubeHashJoinExec {
         let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
         let mut lease = engine.resources.stream(1)?;
         lease.device(table_bytes)?;
-        let table = engine
+        let left_side = matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti);
+        if left_side {
+            lease.device(rows.max(1) * 4)?;
+        }
+        let probe_streams = join.right().output_partitioning().partition_count();
+        let (table, visited) = engine
             .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
                 let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                executor
+                let table = executor
                     .join_table(&join_keys(&keys, &valid))
-                    .map_err(execution)
+                    .map_err(execution)?;
+                let visited = if left_side {
+                    Some(table.visited().map_err(execution)?)
+                } else {
+                    None
+                };
+                Ok((table, visited))
             })
             .await?;
         lease.finish(false);
         Ok(Arc::new(Build {
             batch,
             table: Mutex::new(table),
+            visited,
+            unfinished: AtomicUsize::new(probe_streams),
             _lease: Mutex::new(lease),
         }))
+    }
+
+    /// `side`'s rows where `keep`, as the join's (projected) output; for
+    /// semi and anti joins the output columns are one side's.
+    fn select(
+        join: &HashJoinExec,
+        schema: &SchemaRef,
+        side: &RecordBatch,
+        keep: Vec<bool>,
+    ) -> Result<RecordBatch> {
+        let kept = filter_record_batch(side, &BooleanArray::from(keep)).map_err(execution)?;
+        let rows = kept.num_rows();
+        let columns = match join.projection.as_deref() {
+            Some(indices) => indices.iter().map(|&i| kept.column(i).clone()).collect(),
+            None => kept.columns().to_vec(),
+        };
+        RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)
     }
 
     /// The output columns of matched pairs: `take` from the build batch and
@@ -333,8 +392,14 @@ impl DisplayAs for CubeHashJoinExec {
             .collect();
         write!(
             f,
-            "CubeHashJoinExec: join_type=Inner, on=[{}], table=device_row_id_hash, gather=host_take, fragment_id={}, device={}",
+            "CubeHashJoinExec: join_type={}, on=[{}], table=device_row_id_hash, {}, fragment_id={}, device={}",
+            join.join_type(),
             on.join(", "),
+            match join.join_type() {
+                JoinType::Inner => "gather=host_take",
+                JoinType::LeftSemi | JoinType::LeftAnti => "output=device_visited_build_rows",
+                _ => "output=device_first_match",
+            },
             self.id,
             self.engine.executor.client.name(),
         )
@@ -353,12 +418,24 @@ struct ProbeState {
     schema: SchemaRef,
     batch_size: usize,
     done: bool,
+    /// Left semi/anti: this stream has emitted (or left to another stream)
+    /// the build rows.
+    finished: bool,
 }
 
 impl ProbeState {
     /// One probe request: the next up to [`REQUEST_ROWS`] input rows.
     async fn step(&mut self) -> Result<Option<Vec<RecordBatch>>> {
-        if self.done {
+        let left_side = matches!(
+            self.source
+                .downcast_ref::<HashJoinExec>()
+                .expect("hash join source")
+                .join_type(),
+            JoinType::LeftSemi | JoinType::LeftAnti
+        );
+        // A left semi/anti stream ends with one more step that emits (or
+        // leaves to another stream) the build rows.
+        if self.done && (self.finished || !left_side) {
             return Ok(None);
         }
         let build = self
@@ -375,7 +452,7 @@ impl ProbeState {
             .clone();
         let mut pending = Vec::new();
         let mut rows = 0;
-        while rows < REQUEST_ROWS {
+        while !self.done && rows < REQUEST_ROWS {
             match self.input.next().await.transpose()? {
                 Some(batch) => {
                     self.observation.input(batch.num_rows());
@@ -390,17 +467,74 @@ impl ProbeState {
                 }
             }
         }
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
+        let join_type = *join.join_type();
         if rows == 0 {
-            return Ok(if self.done { None } else { Some(Vec::new()) });
+            if !self.done {
+                return Ok(Some(Vec::new()));
+            }
+            return match join_type {
+                JoinType::LeftSemi | JoinType::LeftAnti => self.finish(&build).await,
+                _ => Ok(None),
+            };
         }
         let probe = match pending.len() {
             1 => pending.pop().expect("one batch"),
             _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
         };
-        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
+        match join_type {
+            JoinType::Inner => {}
+            JoinType::LeftSemi | JoinType::LeftAnti => {
+                self.engine
+                    .run_observed(
+                        probe,
+                        scratch,
+                        self.cancellation.0.clone(),
+                        Some(self.observation.clone()),
+                        move |_, batch, _| {
+                            let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                            let table = worker
+                                .table
+                                .lock()
+                                .map_err(|_| execution("join table poisoned"))?;
+                            let visited = worker.visited.as_ref().expect("left join marks");
+                            table
+                                .mark(&join_keys(&keys, &valid), visited)
+                                .map_err(execution)
+                        },
+                    )
+                    .await?;
+                return Ok(Some(Vec::new()));
+            }
+            _ => {
+                let anti = join_type == JoinType::RightAnti;
+                let first = self
+                    .engine
+                    .run_observed(
+                        probe.clone(),
+                        scratch,
+                        self.cancellation.0.clone(),
+                        Some(self.observation.clone()),
+                        move |_, batch, _| {
+                            let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                            let table = worker
+                                .table
+                                .lock()
+                                .map_err(|_| execution("join table poisoned"))?;
+                            table
+                                .probe_first(&join_keys(&keys, &valid))
+                                .map_err(execution)
+                        },
+                    )
+                    .await?;
+                let keep: Vec<bool> = first.iter().map(|&b| (b != u32::MAX) != anti).collect();
+                let batch = CubeHashJoinExec::select(join, &self.schema, &probe, keep)?;
+                return self.emit(batch);
+            }
+        }
         let matches = self
             .engine
             .run_observed(
@@ -432,6 +566,57 @@ impl ProbeState {
             self.lease.workspace(batch.get_array_memory_size() as u64)?;
             out.push(self.lease.output(batch)?);
             start = end;
+        }
+        Ok(Some(out))
+    }
+
+    /// Left semi/anti, at this stream's end: the last stream to finish reads
+    /// the marks and emits the build rows; the others emit nothing.
+    async fn finish(&mut self, build: &Arc<Build>) -> Result<Option<Vec<RecordBatch>>> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.finished = true;
+        if build.unfinished.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return Ok(None);
+        }
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
+        let anti = *join.join_type() == JoinType::LeftAnti;
+        let worker = build.clone();
+        let visited = self
+            .engine
+            .run_observed(
+                RecordBatch::new_empty(build.batch.schema()),
+                0,
+                self.cancellation.0.clone(),
+                None,
+                move |_, _, _| {
+                    let table = worker
+                        .table
+                        .lock()
+                        .map_err(|_| execution("join table poisoned"))?;
+                    table
+                        .read_visited(worker.visited.as_ref().expect("left join marks"))
+                        .map_err(execution)
+                },
+            )
+            .await?;
+        let keep: Vec<bool> = visited.into_iter().map(|v| v != anti).collect();
+        let batch = CubeHashJoinExec::select(join, &self.schema, &build.batch, keep)?;
+        self.emit(batch)
+    }
+
+    /// `batch` in output batches of at most `batch_size` rows.
+    fn emit(&mut self, batch: RecordBatch) -> Result<Option<Vec<RecordBatch>>> {
+        self.observation.add("join_pairs", batch.num_rows() as u64);
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start < batch.num_rows() {
+            let len = self.batch_size.min(batch.num_rows() - start);
+            let part = batch.slice(start, len);
+            self.lease.workspace(part.get_array_memory_size() as u64)?;
+            out.push(self.lease.output(part)?);
+            start += len;
         }
         Ok(Some(out))
     }
@@ -508,6 +693,7 @@ impl ExecutionPlan for CubeHashJoinExec {
             lease: self.engine.resources.stream(1)?,
             schema: self.schema(),
             done: false,
+            finished: false,
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             match state.step().await {

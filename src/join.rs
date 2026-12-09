@@ -121,6 +121,13 @@ pub(crate) struct Lookup {
     pub(crate) columns: Vec<(Handle, Handle)>,
 }
 
+/// One device word per build row: whether some probe row matched it
+/// (left semi and anti joins).
+pub struct VisitedRows {
+    plane: Handle,
+    rows: u32,
+}
+
 /// Build-side keys resident on the device, hashed into a row-id table.
 pub struct DeviceJoinTable {
     executor: Executor,
@@ -388,7 +395,7 @@ impl DeviceJoinTable {
         probe: &JoinKeys<'_>,
         payload: &BuildPayload,
     ) -> Result<Lookup, ExecutionError> {
-        if !self.unique() {
+        if !self.unique() && !payload.widths.is_empty() {
             return Err(invalid("device lookup needs unique build keys"));
         }
         let rows = self.check(probe)?;
@@ -455,6 +462,79 @@ impl DeviceJoinTable {
             flag_valid,
             columns,
         })
+    }
+
+    /// A zeroed device plane with one word per build row, for
+    /// [`Self::mark`]. Synchronous.
+    pub fn visited(&self) -> Result<VisitedRows, ExecutionError> {
+        let e = &self.executor;
+        let bytes = u64::from(self.rows.max(1)) * 4;
+        e.enforce(ResourceEstimate {
+            partial_bytes: bytes,
+            device_bytes: bytes,
+            retained_bytes: bytes,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let words = self.rows.max(1);
+        let plane = e.allocate(words as usize * 4);
+        crate::group_kernel::GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            e.settings(),
+            e.define_count.clone(),
+        )
+        .launch(&[(plane.clone(), words)]);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        synchronize(&self.client, std::slice::from_ref(&plane))?;
+        Ok(VisitedRows {
+            plane,
+            rows: self.rows,
+        })
+    }
+
+    /// Mark every build row that some row of `probe` matches. Synchronous:
+    /// the marks are complete when this returns, so another thread may read
+    /// `visited` afterwards.
+    pub fn mark(&self, probe: &JoinKeys<'_>, visited: &VisitedRows) -> Result<(), ExecutionError> {
+        let rows = self.check(probe)?;
+        if visited.rows != self.rows {
+            return Err(invalid("visited rows belong to another join table"));
+        }
+        if rows == 0 || self.rows == 0 {
+            return Ok(());
+        }
+        let e = &self.executor;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 4,
+            device_bytes: rows as u64 * 12,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let mut buffers = self.probe_inputs(probe);
+        buffers.push((visited.plane.clone(), BufferIOAttr::ReadWrite));
+        e.join_kernel(JoinStage::Mark, &self.layout, probe.valid.is_some())
+            .launch(&buffers, rows as u32, self.capacity);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        synchronize(&self.client, std::slice::from_ref(&visited.plane))
+    }
+
+    /// Which build rows [`Self::mark`] has marked so far.
+    pub fn read_visited(&self, visited: &VisitedRows) -> Result<Vec<bool>, ExecutionError> {
+        if visited.rows == 0 {
+            return Ok(Vec::new());
+        }
+        let bytes = self.executor.counters.read(
+            &self.client,
+            visited.plane.clone(),
+            visited.rows as usize * 4,
+        )?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_ne_bytes(*w) != 0)
+            .collect())
     }
 
     /// Every matching (probe row, build row) pair, ordered by probe row.

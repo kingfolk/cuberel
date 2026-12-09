@@ -1,4 +1,5 @@
-//! SQL inner equi-joins on the device (D1) against DataFusion's own join.
+//! SQL inner (D1), semi and anti (D3) equi-joins on the device against
+//! DataFusion's own join.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
     Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray,
@@ -334,13 +335,9 @@ async fn bounds(executor: Executor) {
             .unwrap_or_else(|| panic!("grouped aggregate not placed: {sql}\n{shown}"));
         assert_eq!(exec.inspection().input_upper_bound, bound, "{sql}\n{shown}");
         // Unique build keys of an inner device join fuse the lookup into the
-        // aggregate (D2); the semi join of the last query does not.
+        // aggregate (D2), and so does the semi join of the last query (D3).
         let fused = shown.contains("join_lookup=fused");
-        assert_eq!(
-            fused,
-            bound == FACT && !shown.contains("RightSemi"),
-            "{sql}\n{shown}"
-        );
+        assert_eq!(fused, bound == FACT, "{sql}\n{shown}");
     }
     let sql = "SELECT count(*), sum(f_val), max(f_k2) FROM fact JOIN dim ON f_key = d_key";
     let (_, expected) = run(&cpu, sql).await;
@@ -386,6 +383,57 @@ async fn fused(executor: Executor) {
     }
 }
 
+/// D3: EXISTS / NOT EXISTS / IN as device semi and anti joins, with the
+/// build on either side, duplicate and NULL keys, and several probe
+/// partitions (left joins: the last probe stream emits the build rows).
+async fn semi_anti(executor: Executor) {
+    let mut seen = std::collections::BTreeSet::new();
+    for partitions in [1, 4] {
+        let cpu = context(partitions, None);
+        let device = context(partitions, Some(executor.clone()));
+        for sql in [
+            // Probe the small dimension with the fact table.
+            "SELECT f_val, f_s FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+            "SELECT f_val, f_key FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+            // Duplicate build keys; two-column keys.
+            "SELECT f_val FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_date = f_date) AND f_val < 100",
+            "SELECT f_val FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 = f_k2)",
+            // Build rows that some fact row matches (or none does).
+            "SELECT d_name, d_key FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+            "SELECT d_name, d_date FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+            "SELECT d_name FROM dim WHERE d_date IN (SELECT f_date FROM fact WHERE f_val > 990)",
+            "SELECT d_dec FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_dec = d_dec AND f_val > 900)",
+            // Semi and anti joins below device aggregates.
+            "SELECT f_k2, count(*), sum(f_val) FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_date = f_date AND d_k2 = 1) GROUP BY f_k2",
+            "SELECT f_k2, count(f_val), min(f_val) FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key) GROUP BY f_k2",
+            "SELECT count(*), sum(f_val) FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+            assert!(find::<CubeHashJoinExec>(&plan) > 0, "{sql}\n{shown}");
+            for ty in ["LeftSemi", "LeftAnti", "RightSemi", "RightAnti"] {
+                if shown.contains(&format!("join_type={ty}")) {
+                    seen.insert(ty);
+                }
+            }
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    // NOT IN is a NULL-aware anti join: it stays on the CPU.
+    let sql =
+        "SELECT d_name FROM dim WHERE d_key NOT IN (SELECT f_key FROM fact WHERE f_val > 500)";
+    let cpu = context(1, None);
+    let device = context(1, Some(executor));
+    let (_, expected) = run(&cpu, sql).await;
+    let (plan, actual) = run(&device, sql).await;
+    assert_eq!(actual, expected, "{sql}");
+    assert_eq!(find::<CubeHashJoinExec>(&plan), 0, "{sql}");
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -408,4 +456,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, placement, bounds, fused);
+backends!(semantics, placement, bounds, fused, semi_anti);

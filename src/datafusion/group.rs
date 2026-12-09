@@ -150,7 +150,8 @@ impl State {
 const MATCHED: &str = "__cuberel_join_matched";
 
 /// A fused lookup (TPC-H D2): the region's input is a device inner join whose
-/// build keys are proven unique, so each probe row matches at most once. The
+/// build keys are proven unique, so each probe row matches at most once, or
+/// a right semi/anti join (D3), which only asks whether a match exists. The
 /// aggregate then reads probe batches directly; per request the probe keys
 /// are matched on the device and the build columns the aggregate reads are
 /// gathered on the device into probe-aligned planes. The pairs never come
@@ -179,6 +180,7 @@ impl fmt::Debug for LookupPlan {
 }
 
 fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
+    use ::datafusion::common::JoinType;
     let exec = plan.input.downcast_ref::<super::join::CubeHashJoinExec>()?;
     let join = exec.hash_join();
     if ::datafusion::physical_plan::ExecutionPlanProperties::output_partitioning(join.right())
@@ -187,10 +189,19 @@ fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
     {
         return None;
     }
-    let keys = super::lineage::key_columns(join, true)?;
-    if !super::lineage::unique(join.left(), &keys, 0) {
-        return None;
-    }
+    let anti = match join.join_type() {
+        JoinType::Inner => {
+            let keys = super::lineage::key_columns(join, true)?;
+            if !super::lineage::unique(join.left(), &keys, 0) {
+                return None;
+            }
+            false
+        }
+        // Existence only: the first match decides, duplicates are harmless.
+        JoinType::RightSemi => false,
+        JoinType::RightAnti => true,
+        _ => return None,
+    };
     let origins = super::lineage::join_origins(join);
     let mut probe = Vec::new();
     let mut build = Vec::new();
@@ -210,7 +221,12 @@ fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
         &[],
     )
     .ok()?;
-    let matched = crate::prepare(&!crate::col(MATCHED).is_null(), &schema).ok()?;
+    let matched = if anti {
+        crate::col(MATCHED).is_null()
+    } else {
+        !crate::col(MATCHED).is_null()
+    };
+    let matched = crate::prepare(&matched, &schema).ok()?;
     let mut predicates = vec![matched];
     predicates.extend(plan.filter_programs.iter().cloned());
     Some(LookupPlan {
@@ -721,7 +737,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                             .lock()
                             .map_err(|_| execution("join table poisoned"))?
                             .unique();
-                        if !unique {
+                        if !unique && !lookup.build.is_empty() {
                             // The plan proved the build keys unique on the
                             // same snapshot; anything else is a bug.
                             return Err(execution("fused lookup found duplicate build keys"));
