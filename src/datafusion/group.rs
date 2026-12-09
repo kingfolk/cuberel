@@ -116,6 +116,26 @@ fn capacity(
     ))
 }
 
+/// The stream's one request in flight. Dropping the stream aborts the task
+/// awaiting it (the blocking worker sees the stream's cancellation).
+struct InFlight(Option<tokio::task::JoinHandle<Result<()>>>);
+impl InFlight {
+    /// Wait for the request in flight, if any, and return its outcome.
+    async fn wait(&mut self) -> Result<()> {
+        match self.0.take() {
+            Some(task) => task.await.map_err(execution)?,
+            None => Ok(()),
+        }
+    }
+}
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
+}
+
 /// Per-stream device table and host spill, owned by the worker requests.
 struct State {
     table: Option<DeviceGroupTable>,
@@ -550,39 +570,61 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 let mut seen = 0_u64;
                 let mut pending: Vec<RecordBatch> = Vec::new();
                 let mut pending_rows = 0;
+                // At most one request is in flight: the next one is gathered
+                // from the input while it runs, and submitted only after it
+                // completes, so requests (and checked errors) keep row order.
+                let mut inflight = InFlight(None);
                 loop {
-                    let next = input.try_next().await?;
-                    if let Some(batch) = &next {
-                        stream_observation.input(batch.num_rows());
-                        seen = seen
-                            .checked_add(batch.num_rows() as u64)
-                            .ok_or_else(|| execution("input count overflow"))?;
-                        if seen > exec.plan.inspection.input_upper_bound {
-                            return Err(execution("input violated proven aggregate row bound"));
+                    // Host-side gathering; an error here surfaces only after
+                    // the request in flight, whose rows came first.
+                    let gathered = async {
+                        let next = input.try_next().await?;
+                        if let Some(batch) = &next {
+                            stream_observation.input(batch.num_rows());
+                            seen = seen
+                                .checked_add(batch.num_rows() as u64)
+                                .ok_or_else(|| execution("input count overflow"))?;
+                            if seen > exec.plan.inspection.input_upper_bound {
+                                return Err(execution("input violated proven aggregate row bound"));
+                            }
+                            if batch.num_rows() != 0 {
+                                pending_rows += batch.num_rows();
+                                pending.push(batch.clone());
+                            }
                         }
-                        if batch.num_rows() != 0 {
-                            pending_rows += batch.num_rows();
-                            pending.push(batch.clone());
+                        if pending_rows < slice && next.is_some() {
+                            return Ok((next.is_some(), None));
                         }
+                        let batch = match pending.len() {
+                            0 => RecordBatch::new_empty(exec.plan.input.schema()),
+                            1 => pending.pop().expect("one batch"),
+                            _ => ::datafusion::arrow::compute::concat_batches(
+                                &exec.plan.input.schema(),
+                                &pending,
+                            )
+                            .map_err(execution)?,
+                        };
+                        pending.clear();
+                        pending_rows = 0;
+                        Ok((next.is_some(), Some(batch)))
                     }
-                    if pending_rows < slice && next.is_some() {
-                        continue;
-                    }
-                    let batch = match pending.len() {
-                        0 => RecordBatch::new_empty(exec.plan.input.schema()),
-                        1 => pending.pop().expect("one batch"),
-                        _ => ::datafusion::arrow::compute::concat_batches(
-                            &exec.plan.input.schema(),
-                            &pending,
-                        )
-                        .map_err(execution)?,
+                    .await;
+                    let (more, batch) = match gathered {
+                        Ok(gathered) => gathered,
+                        Err(e) => {
+                            inflight.wait().await?;
+                            return Err(e);
+                        }
                     };
-                    pending.clear();
-                    pending_rows = 0;
+                    if inflight.0.as_ref().is_some_and(|task| task.is_finished()) {
+                        // Fail fast: stop gathering after a failed request.
+                        inflight.wait().await?;
+                    }
+                    let Some(batch) = batch else { continue };
                     let mut start = 0;
                     while start < batch.num_rows() {
                         let len = slice.min(batch.num_rows() - start);
-                        if len < slice && next.is_some() {
+                        if len < slice && more {
                             // A partial slice waits for more input rather
                             // than becoming its own small request.
                             pending.push(batch.slice(start, len));
@@ -591,6 +633,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         }
                         let part = batch.slice(start, len);
                         start += len;
+                        inflight.wait().await?;
                         let scratch = super::resources::aggregate_workspace(
                             len,
                             exec.plan.columns.len(),
@@ -599,34 +642,40 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         let worker = exec.clone();
                         let worker_state = state.clone();
                         let worker_observation = stream_observation.clone();
-                        engine
-                            .run_observed(
-                                part,
-                                scratch,
-                                cancellation.0.clone(),
-                                Some(stream_observation.clone()),
-                                move |executor, batch, lease| {
-                                    Self::run(
-                                        &worker.plan,
-                                        (
-                                            worker.initial_groups,
-                                            worker.max_groups,
-                                            worker.engine.group_fusion,
-                                        ),
-                                        &worker_state,
-                                        executor,
-                                        batch,
-                                        lease,
-                                        &worker_observation,
-                                    )
-                                },
-                            )
-                            .await?;
+                        let request_engine = engine.clone();
+                        let canceled = cancellation.0.clone();
+                        let observed = Some(stream_observation.clone());
+                        inflight.0 = Some(tokio::spawn(async move {
+                            request_engine
+                                .run_observed(
+                                    part,
+                                    scratch,
+                                    canceled,
+                                    observed,
+                                    move |executor, batch, lease| {
+                                        Self::run(
+                                            &worker.plan,
+                                            (
+                                                worker.initial_groups,
+                                                worker.max_groups,
+                                                worker.engine.group_fusion,
+                                            ),
+                                            &worker_state,
+                                            executor,
+                                            batch,
+                                            lease,
+                                            &worker_observation,
+                                        )
+                                    },
+                                )
+                                .await
+                        }));
                     }
-                    if next.is_none() {
+                    if !more {
                         break;
                     }
                 }
+                inflight.wait().await?;
                 let worker = exec.clone();
                 let worker_state = state.clone();
                 let empty = RecordBatch::new_empty(exec.plan.input.schema());

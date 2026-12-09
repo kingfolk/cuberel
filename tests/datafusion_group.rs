@@ -10,10 +10,13 @@ use datafusion::{
     arrow::util::pretty::pretty_format_batches,
     datasource::MemTable,
     execution::session_state::SessionStateBuilder,
-    physical_plan::{ExecutionPlan, aggregates::AggregateExec, collect, displayable},
+    physical_plan::{
+        ExecutionPlan, aggregates::AggregateExec, collect, displayable, execute_stream,
+    },
     prelude::{SessionConfig, SessionContext},
 };
-use std::sync::Arc;
+use futures::StreamExt;
+use std::{sync::Arc, time::Duration};
 
 fn schema() -> Arc<Schema> {
     Arc::new(Schema::new(vec![
@@ -254,6 +257,62 @@ async fn fusion(executor: Executor) {
     }
 }
 
+async fn pipeline(executor: Executor) {
+    // The next request is gathered while one runs. Input batches smaller or
+    // larger than a request (split, with partial slices carried over) give
+    // exact rows either way.
+    for per_batch in [1000, 400_000] {
+        let data = batches(600_000, per_batch, 2000, 29);
+        let exec = check(&executor, vec![data], 1, ALL).await;
+        assert_eq!(metric(&exec, "output_groups"), 2001);
+    }
+    // A source error after several requests surfaces (once the request in
+    // flight has completed) instead of a result.
+    let mut data = batches(600_000, 8192, 300, 31);
+    data.push(
+        RecordBatch::try_new(
+            schema(),
+            vec![
+                Arc::new(Int32Array::from(vec![Some(999_999)])),
+                Arc::new(Int32Array::from(vec![Some(1)])),
+            ],
+        )
+        .unwrap(),
+    );
+    let ctx = context(vec![data], 1, Some(executor.clone()));
+    // DataFusion's wrapping `-` keeps the projection on CPU, where the last
+    // batch divides by zero.
+    let sql = "SELECT k, sum(one) FROM (SELECT k, CAST(1 AS INT) / (k - CAST(999999 AS INT)) AS one FROM t) GROUP BY k";
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    assert!(
+        find::<CubeGroupAggregateExec>(&plan).is_some(),
+        "{}",
+        displayable(plan.as_ref()).indent(true)
+    );
+    let error = collect(plan, ctx.task_ctx()).await.unwrap_err();
+    assert!(error.to_string().contains("Divide by zero"), "{error}");
+    // Dropping the stream mid-way cancels it; the next query runs normally.
+    let data = batches(600_000, 8192, 300, 37);
+    let ctx = context(vec![data.clone()], 1, Some(executor.clone()));
+    let plan = ctx
+        .sql(ALL)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let mut stream = execute_stream(plan, ctx.task_ctx()).unwrap();
+    let _ = tokio::time::timeout(Duration::from_millis(2), stream.next()).await;
+    drop(stream);
+    check(&executor, vec![data], 1, ALL).await;
+}
+
 async fn placement(executor: Executor) {
     let data = vec![batches(1000, 500, 10, 5)];
     for sql in [
@@ -320,4 +379,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, spills, grows, fusion, placement);
+backends!(semantics, spills, grows, fusion, pipeline, placement);
