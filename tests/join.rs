@@ -56,7 +56,7 @@ fn side(rows: usize, distinct: u64, seed: u64) -> Side {
         let k = r % distinct;
         s.a.push(match k {
             k if (k as usize) < special.len() => special[k as usize],
-            k => (k as i64) * 0x1_0000_0007 - 12345,
+            k => (k as i64).wrapping_mul(0x1_0000_0007).wrapping_sub(12345),
         });
         s.b.push(match (r >> 32) % 3 {
             0 => -1,
