@@ -17,7 +17,8 @@ use arrow_schema::{Schema as ArrowSchema, SchemaRef};
 
 use super::{
     Unsupported,
-    capability::{check_expression_limits, translate_named},
+    capability::{check_expression_limits, device_type, translate_named},
+    range::source_ranges,
 };
 use crate::{
     Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters, Pipeline, Schema,
@@ -51,7 +52,13 @@ pub fn inspect_fragment(
         .iter()
         .enumerate()
         .map(|(index, expr)| {
-            translate_named(expr, &region.input.schema(), &format!("e{index}")).map(|t| t.program)
+            translate_named(
+                expr,
+                &region.input.schema(),
+                &format!("e{index}"),
+                &source_ranges(&region.input),
+            )
+            .map(|t| t.program)
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(FragmentInspection {
@@ -241,6 +248,7 @@ impl Fragment {
             return Err(reject("unbounded_input", "finite input required"));
         }
         let source = region.input.schema();
+        let ranges = source_ranges(&region.input);
         let mut positions: Vec<_> = (0..source.fields().len()).collect();
         let mut predicates = Vec::new();
         let mut outputs = None;
@@ -305,9 +313,22 @@ impl Fragment {
         let mut columns = BTreeSet::new();
         let mut first_program = None;
         for (index, expr) in roots.iter().enumerate() {
-            let t = translate_named(expr, &source, &format!("e{index}"))?;
+            let t = translate_named(expr, &source, &format!("e{index}"), &ranges)?;
             if index >= filter_count {
                 let field = &output_schema.fields()[index - filter_count];
+                // Projections export only these Arrow types; Int64, Date32 and
+                // decimal values are device inputs, not fragment outputs (yet).
+                if !matches!(
+                    field.data_type(),
+                    arrow_schema::DataType::Int32
+                        | arrow_schema::DataType::Float32
+                        | arrow_schema::DataType::Boolean
+                ) {
+                    return Err(reject(
+                        "unsupported_type",
+                        format!("fragment output {}", field.data_type()),
+                    ));
+                }
                 if field.data_type()
                     != &expr
                         .data_type(&source)
@@ -343,11 +364,7 @@ impl Fragment {
         let mut nodes = Vec::new();
         for &index in &input_columns {
             let field = source.field(index).clone().with_name(format!("c{index}"));
-            let ty = match field.data_type() {
-                arrow_schema::DataType::Int32 => crate::DataType::I32,
-                arrow_schema::DataType::Float32 => crate::DataType::F32,
-                _ => return Err(reject("unsupported_type", "only numeric fragment inputs")),
-            };
+            let ty = device_type(field.data_type())?;
             own_fields.push(Field::new(field.name(), ty).with_nullable(field.is_nullable()));
             nodes.push(ExprNode::Column(field.name().clone()));
             fields.push(field);

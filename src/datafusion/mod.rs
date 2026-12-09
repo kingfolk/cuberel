@@ -14,6 +14,7 @@ mod global;
 mod group;
 mod input_cache;
 mod observation;
+mod range;
 mod resources;
 mod snapshot;
 pub use crate::profiling::ProfilingMode;

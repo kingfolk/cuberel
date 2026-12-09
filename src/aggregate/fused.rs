@@ -336,6 +336,7 @@ impl FusedPlan {
                     ScalarArgument::U32(v) => launcher.register_scalar(v),
                     ScalarArgument::F32(v) => launcher.register_scalar(v),
                     ScalarArgument::I32(v) => launcher.register_scalar(v),
+                    ScalarArgument::I64(v) => launcher.register_scalar(v),
                 }
             }
             guard.0.take().expect("registered launcher").launch(

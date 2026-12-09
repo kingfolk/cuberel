@@ -90,11 +90,17 @@ for IR construction, floating-point policy and the verification report.
 
 ## Checked I32 expressions
 
-I32 supports same-type add/mul and signed comparisons, including nullable columns
+I32 supports same-type add/sub/mul and signed comparisons, including nullable columns
 and parameters. Use `execute_i32` or `execute_nullable_i32`. Valid arithmetic that
 overflows returns `IntegerOverflow { row }`; NULL operands suppress that operation's
 overflow. There are no implicit F32/I32 casts. The optional Arrow adapter accepts
 Int32Array too. See [checked integer semantics and ABI](docs/checked-i32.md).
+
+I64 columns and parameters support wrapping add/sub/mul, signed comparisons,
+`cast(DataType::I64)` from I32 and exact `high_word`/`low_word_biased` I32 splits;
+I64 is not an output plane. The Arrow adapter binds Int64, Date32 (as I32 days) and
+Decimal128 (unscaled, narrowed to I64). With range proofs and exact wide SUM this
+places TPC-H Q6 on the device; see [TPC-H B1/B2/C1](docs/tpch-b1-b2-c1.md).
 
 ```sh
 cargo run --locked --example checked_i32 -- cpu
