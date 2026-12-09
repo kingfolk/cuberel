@@ -39,7 +39,11 @@ fn batches(rows: usize, per_batch: usize, distinct: u32, seed: u64) -> Vec<Recor
         let (mut keys, mut values) = (Vec::with_capacity(n), Vec::with_capacity(n));
         for _ in 0..n {
             let r = next();
-            keys.push((r % 50 != 0).then(|| ((r >> 8) % u64::from(distinct)) as i32 * 7919 - 3));
+            keys.push((r % 50 != 0).then(|| {
+                (((r >> 8) % u64::from(distinct)) as i32)
+                    .wrapping_mul(7919)
+                    .wrapping_sub(3)
+            }));
             values.push(match (r >> 40) % 10 {
                 0 => None,
                 1 => Some(i32::MAX),
@@ -164,7 +168,7 @@ async fn semantics(executor: Executor) {
         let exec = check(&executor, parts, partitions, ALL).await;
         let shown = displayable(exec.as_ref()).one_line().to_string();
         assert!(
-            shown.contains("CubeGroupAggregateExec: keys=1, aggregates=5"),
+            shown.contains("CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5"),
             "{shown}"
         );
         for sql in [
@@ -257,13 +261,14 @@ async fn fusion(executor: Executor) {
 async fn placement(executor: Executor) {
     let data = vec![batches(1000, 500, 10, 5)];
     for sql in [
-        // Two keys, DISTINCT, Int64 keys and grouping sets stay on CPU.
-        "SELECT k, x, count(*) FROM t GROUP BY k, x",
+        // DISTINCT, Int64 keys and grouping sets stay on CPU (several
+        // keys are placed: see `datafusion_strings.rs`).
         "SELECT k, count(DISTINCT x) FROM t GROUP BY k",
         "SELECT CAST(k AS BIGINT), count(*) FROM t GROUP BY CAST(k AS BIGINT)",
         "SELECT k, count(*) FROM t GROUP BY ROLLUP(k)",
-        // DataFusion's I32 `+` wraps; only checked arithmetic is placed.
-        "SELECT k + CAST(1 AS INT), count(*) FROM t GROUP BY k + CAST(1 AS INT)",
+        // DataFusion's I32 `+` wraps; it is placed only when the snapshot
+        // range proves it cannot overflow, which this constant prevents.
+        "SELECT k + CAST(2147483647 AS INT), count(*) FROM t GROUP BY k + CAST(2147483647 AS INT)",
     ] {
         let ctx = context(data.clone(), 1, Some(executor.clone()));
         let (plan, _) = run(&ctx, sql).await;

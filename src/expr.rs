@@ -1,5 +1,5 @@
 use std::{
-    ops::{Add, Mul, Not},
+    ops::{Add, Mul, Not, Sub},
     sync::Arc,
 };
 
@@ -31,6 +31,12 @@ pub enum Comparison {
 }
 
 /// An unbound node. Binary operands must precede their parent in the arena.
+///
+/// Arithmetic is same-type: F32 is IEEE, I32 is checked (overflow is a row
+/// error) and I64 wraps in two's complement. `Cast` widens I32 to I64 exactly.
+/// `HighWord` / `LowWordBiased` split an I64 `x` into I32 halves with
+/// `x = HighWord(x) * 2^32 + LowWordBiased(x) + 2^31`, so exact wide sums can
+/// reuse I32 reductions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprNode {
     Column(String),
@@ -42,6 +48,10 @@ pub enum ExprNode {
     Or(ExprId, ExprId),
     Not(ExprId),
     IsNull(ExprId),
+    Sub(ExprId, ExprId),
+    Cast(ExprId, DataType),
+    HighWord(ExprId),
+    LowWordBiased(ExprId),
 }
 
 impl ExprNode {
@@ -50,12 +60,16 @@ impl ExprNode {
         let rebase = |id: ExprId| ExprId(id.0.saturating_add(offset));
         match self {
             Self::Add(a, b) => Self::Add(rebase(a), rebase(b)),
+            Self::Sub(a, b) => Self::Sub(rebase(a), rebase(b)),
             Self::Mul(a, b) => Self::Mul(rebase(a), rebase(b)),
             Self::Compare(op, a, b) => Self::Compare(op, rebase(a), rebase(b)),
             Self::And(a, b) => Self::And(rebase(a), rebase(b)),
             Self::Or(a, b) => Self::Or(rebase(a), rebase(b)),
             Self::Not(a) => Self::Not(rebase(a)),
             Self::IsNull(a) => Self::IsNull(rebase(a)),
+            Self::Cast(a, ty) => Self::Cast(rebase(a), ty),
+            Self::HighWord(a) => Self::HighWord(rebase(a)),
+            Self::LowWordBiased(a) => Self::LowWordBiased(rebase(a)),
             leaf => leaf,
         }
     }
@@ -113,8 +127,20 @@ impl Expr {
     pub fn is_null(self) -> Self {
         self.unary(ExprNode::IsNull)
     }
+    /// Exact conversion; only I32 to I64 is supported.
+    pub fn cast(self, to: DataType) -> Self {
+        self.unary(|a| ExprNode::Cast(a, to))
+    }
+    /// The signed high 32 bits of an I64 (arithmetic shift right by 32).
+    pub fn high_word(self) -> Self {
+        self.unary(ExprNode::HighWord)
+    }
+    /// The low 32 bits of an I64 minus 2^31, as I32 (no overflow is possible).
+    pub fn low_word_biased(self) -> Self {
+        self.unary(ExprNode::LowWordBiased)
+    }
 
-    fn unary(mut self, op: fn(ExprId) -> ExprNode) -> Self {
+    fn unary(mut self, op: impl FnOnce(ExprId) -> ExprNode) -> Self {
         let invalid_root = self.root.index() >= self.nodes.len();
         let root = ExprId(self.nodes.len());
         self.nodes.push(op(self.root));
@@ -170,6 +196,13 @@ impl Mul for Expr {
     }
 }
 
+impl Sub for Expr {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        self.combine(rhs, ExprNode::Sub)
+    }
+}
+
 impl Not for Expr {
     type Output = Self;
     fn not(self) -> Self {
@@ -205,6 +238,62 @@ pub enum ScalarOp {
     Or(ExprId, ExprId),
     Not(ExprId),
     IsNull(ExprId),
+    Sub(ExprId, ExprId),
+    Cast(ExprId, DataType),
+    HighWord(ExprId),
+    LowWordBiased(ExprId),
+}
+
+impl ScalarOp {
+    /// Operands in order; leaves have none.
+    pub fn operands(self) -> impl Iterator<Item = ExprId> {
+        let (a, b) = match self {
+            Self::Column(_) | Self::Parameter(_) => (None, None),
+            Self::Add(a, b)
+            | Self::Sub(a, b)
+            | Self::Mul(a, b)
+            | Self::Compare(_, a, b)
+            | Self::And(a, b)
+            | Self::Or(a, b) => (Some(a), Some(b)),
+            Self::Not(a)
+            | Self::IsNull(a)
+            | Self::Cast(a, _)
+            | Self::HighWord(a)
+            | Self::LowWordBiased(a) => (Some(a), None),
+        };
+        a.into_iter().chain(b)
+    }
+    /// The same operation with every operand mapped; leaves are unchanged.
+    pub(crate) fn map_operands(self, mut f: impl FnMut(ExprId) -> ExprId) -> Self {
+        match self {
+            Self::Add(a, b) => Self::Add(f(a), f(b)),
+            Self::Sub(a, b) => Self::Sub(f(a), f(b)),
+            Self::Mul(a, b) => Self::Mul(f(a), f(b)),
+            Self::Compare(op, a, b) => Self::Compare(op, f(a), f(b)),
+            Self::And(a, b) => Self::And(f(a), f(b)),
+            Self::Or(a, b) => Self::Or(f(a), f(b)),
+            Self::Not(a) => Self::Not(f(a)),
+            Self::IsNull(a) => Self::IsNull(f(a)),
+            Self::Cast(a, ty) => Self::Cast(f(a), ty),
+            Self::HighWord(a) => Self::HighWord(f(a)),
+            Self::LowWordBiased(a) => Self::LowWordBiased(f(a)),
+            leaf => leaf,
+        }
+    }
+}
+
+/// Reachability from `root` over an operand-before-parent arena.
+fn reachable_from(nodes: &[TypedExpr], root: ExprId) -> Vec<bool> {
+    let mut reachable = vec![false; nodes.len()];
+    reachable[root.index()] = true;
+    for index in (0..nodes.len()).rev() {
+        if reachable[index] {
+            for operand in nodes[index].op.operands() {
+                reachable[operand.index()] = true;
+            }
+        }
+    }
+    reachable
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -274,14 +363,18 @@ impl KernelProgram {
     pub(crate) fn reachable(&self) -> &[bool] {
         &self.reachable
     }
-    /// Whether the output depends on checked I32 add/mul (requires an error plane).
+    /// Whether the output depends on checked I32 add/sub/mul (requires an
+    /// error plane). Wrapping I64 arithmetic has no error plane.
     pub fn has_integer_arithmetic(&self) -> bool {
         self.nodes
             .iter()
             .zip(self.reachable.iter())
             .any(|(node, &used)| {
                 used && node.data_type == DataType::I32
-                    && matches!(node.op, ScalarOp::Add(..) | ScalarOp::Mul(..))
+                    && matches!(
+                        node.op,
+                        ScalarOp::Add(..) | ScalarOp::Sub(..) | ScalarOp::Mul(..)
+                    )
             })
     }
 
@@ -315,7 +408,7 @@ pub fn prepare(expr: &Expr, schema: &Schema) -> Result<KernelProgram, Error> {
 }
 
 /// Validate the entire topologically ordered arena and resolve names to IDs.
-/// Referenced inputs must be F32 or I32; operands must match exactly. No reassociation, constant
+/// Referenced inputs must be F32, I32 or I64; operands must match exactly. No reassociation, constant
 /// folding or device compilation is performed.
 pub fn prepare_with_limits(
     expr: &Expr,
@@ -366,6 +459,7 @@ pub fn prepare_with_limits(
                 (ScalarOp::Parameter(id), 1, ty)
             }
             ExprNode::Add(a, b)
+            | ExprNode::Sub(a, b)
             | ExprNode::Mul(a, b)
             | ExprNode::Compare(_, a, b)
             | ExprNode::And(a, b)
@@ -397,6 +491,7 @@ pub fn prepare_with_limits(
                 let depth = depths[a.0].max(depths[b.0]) + 1;
                 let (op, ty) = match node {
                     ExprNode::Add(..) => (ScalarOp::Add(*a, *b), expected),
+                    ExprNode::Sub(..) => (ScalarOp::Sub(*a, *b), expected),
                     ExprNode::Mul(..) => (ScalarOp::Mul(*a, *b), expected),
                     ExprNode::Compare(cmp, ..) => (ScalarOp::Compare(*cmp, *a, *b), DataType::Bool),
                     ExprNode::And(..) => (ScalarOp::And(*a, *b), DataType::Bool),
@@ -418,6 +513,27 @@ pub fn prepare_with_limits(
                 }
                 (ScalarOp::IsNull(*a), depths[a.0] + 1, DataType::Bool)
             }
+            ExprNode::Cast(a, to) => {
+                // The only supported conversion is the exact I32 -> I64 widening.
+                if *to != DataType::I64 {
+                    return Err(Error::OperandTypeMismatch {
+                        node: node_id,
+                        operand: *a,
+                        expected: DataType::I64,
+                        actual: *to,
+                    });
+                }
+                validate_operand(&nodes, node_id, *a, DataType::I32)?;
+                (ScalarOp::Cast(*a, *to), depths[a.0] + 1, DataType::I64)
+            }
+            ExprNode::HighWord(a) | ExprNode::LowWordBiased(a) => {
+                validate_operand(&nodes, node_id, *a, DataType::I64)?;
+                let op = match node {
+                    ExprNode::HighWord(_) => ScalarOp::HighWord(*a),
+                    _ => ScalarOp::LowWordBiased(*a),
+                };
+                (op, depths[a.0] + 1, DataType::I32)
+            }
         };
         if depth > limits.max_depth {
             return Err(Error::ExpressionTooDeep {
@@ -429,13 +545,8 @@ pub fn prepare_with_limits(
         let nullable = match op {
             ScalarOp::Column(id) => schema.columns()[id.index()].is_nullable(),
             ScalarOp::Parameter(id) => schema.parameters()[id.index()].is_nullable(),
-            ScalarOp::Add(a, b)
-            | ScalarOp::Mul(a, b)
-            | ScalarOp::Compare(_, a, b)
-            | ScalarOp::And(a, b)
-            | ScalarOp::Or(a, b) => nodes[a.index()].nullable || nodes[b.index()].nullable,
-            ScalarOp::Not(a) => nodes[a.index()].nullable,
             ScalarOp::IsNull(_) => false,
+            op => op.operands().any(|a| nodes[a.index()].nullable),
         };
         nodes.push(TypedExpr {
             op,
@@ -444,25 +555,7 @@ pub fn prepare_with_limits(
         });
         depths.push(depth);
     }
-    let mut reachable = vec![false; nodes.len()];
-    reachable[expr.root.index()] = true;
-    for index in (0..nodes.len()).rev() {
-        if !reachable[index] {
-            continue;
-        }
-        match nodes[index].op {
-            ScalarOp::Add(a, b)
-            | ScalarOp::Mul(a, b)
-            | ScalarOp::Compare(_, a, b)
-            | ScalarOp::And(a, b)
-            | ScalarOp::Or(a, b) => {
-                reachable[a.index()] = true;
-                reachable[b.index()] = true;
-            }
-            ScalarOp::Not(a) | ScalarOp::IsNull(a) => reachable[a.index()] = true,
-            _ => {}
-        }
-    }
+    let reachable = reachable_from(&nodes, expr.root);
     Ok(KernelProgram {
         reachable: reachable.into(),
         schema: Arc::new(schema.clone()),
@@ -472,7 +565,7 @@ pub fn prepare_with_limits(
 }
 
 fn require_numeric(kind: InputKind, name: &str, data_type: DataType) -> Result<(), Error> {
-    if !matches!(data_type, DataType::F32 | DataType::I32) {
+    if !matches!(data_type, DataType::F32 | DataType::I32 | DataType::I64) {
         return Err(Error::UnsupportedType {
             kind,
             name: name.into(),
@@ -549,15 +642,7 @@ pub(crate) fn merge_programs(
                         .parameter_id(program.schema().parameters()[id.index()].name())
                         .expect("merged parameter"),
                 ),
-                ScalarOp::Add(a, b) => ScalarOp::Add(remap[a.index()], remap[b.index()]),
-                ScalarOp::Mul(a, b) => ScalarOp::Mul(remap[a.index()], remap[b.index()]),
-                ScalarOp::Compare(op, a, b) => {
-                    ScalarOp::Compare(op, remap[a.index()], remap[b.index()])
-                }
-                ScalarOp::And(a, b) => ScalarOp::And(remap[a.index()], remap[b.index()]),
-                ScalarOp::Or(a, b) => ScalarOp::Or(remap[a.index()], remap[b.index()]),
-                ScalarOp::Not(a) => ScalarOp::Not(remap[a.index()]),
-                ScalarOp::IsNull(a) => ScalarOp::IsNull(remap[a.index()]),
+                op => op.map_operands(|a| remap[a.index()]),
             };
             let canonical = node.with_op(op);
             let id = *interned.entry(canonical.clone()).or_insert_with(|| {
@@ -597,25 +682,7 @@ pub(crate) fn merge_programs(
         return Err("fused arena exceeds node limit");
     }
     let root = root.expect("roots");
-    let mut reachable = vec![false; nodes.len()];
-    reachable[root.index()] = true;
-    for i in (0..nodes.len()).rev() {
-        if !reachable[i] {
-            continue;
-        }
-        match nodes[i].op() {
-            ScalarOp::Add(a, b)
-            | ScalarOp::Mul(a, b)
-            | ScalarOp::Compare(_, a, b)
-            | ScalarOp::And(a, b)
-            | ScalarOp::Or(a, b) => {
-                reachable[a.index()] = true;
-                reachable[b.index()] = true;
-            }
-            ScalarOp::Not(a) | ScalarOp::IsNull(a) => reachable[a.index()] = true,
-            _ => {}
-        }
-    }
+    let reachable = reachable_from(&nodes, root);
     Ok((
         KernelProgram {
             schema: Arc::new(schema),

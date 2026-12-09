@@ -16,6 +16,11 @@ pub enum ColumnData<'a> {
         values: &'a [i32],
         validity: &'a [u32],
     },
+    I64(&'a [i64]),
+    NullableI64 {
+        values: &'a [i64],
+        validity: &'a [u32],
+    },
 }
 
 impl<'a> ColumnData<'a> {
@@ -31,24 +36,32 @@ impl<'a> ColumnData<'a> {
             _ => None,
         }
     }
-    pub fn validity(self) -> Option<&'a [u32]> {
+    pub fn as_i64(self) -> Option<&'a [i64]> {
         match self {
-            Self::NullableF32 { validity, .. } | Self::NullableI32 { validity, .. } => {
-                Some(validity)
-            }
+            Self::I64(v) | Self::NullableI64 { values: v, .. } => Some(v),
             _ => None,
         }
     }
+    pub fn validity(self) -> Option<&'a [u32]> {
+        match self {
+            Self::NullableF32 { validity, .. }
+            | Self::NullableI32 { validity, .. }
+            | Self::NullableI64 { validity, .. } => Some(validity),
+            _ => None,
+        }
+    }
+    /// The same payload without its dense validity.
+    pub(crate) fn values_only(self) -> Self {
+        match self {
+            Self::F32(v) | Self::NullableF32 { values: v, .. } => Self::F32(v),
+            Self::I32(v) | Self::NullableI32 { values: v, .. } => Self::I32(v),
+            Self::I64(v) | Self::NullableI64 { values: v, .. } => Self::I64(v),
+        }
+    }
     pub(crate) fn to_bytes(self) -> cubecl::bytes::Bytes {
-        let (pointer, length) = match self {
-            Self::F32(v) | Self::NullableF32 { values: v, .. } => {
-                (v.as_ptr().cast::<u8>(), size_of_val(v))
-            }
-            Self::I32(v) | Self::NullableI32 { values: v, .. } => {
-                (v.as_ptr().cast::<u8>(), size_of_val(v))
-            }
-        };
-        // SAFETY: I32/F32 have no padding and all payloads (including NULL
+        let (pointer, length) = self.value_extent();
+        let pointer = pointer as *const u8;
+        // SAFETY: I32/I64/F32 have no padding and all payloads (including NULL
         // rows) are initialized by ColumnData's slice contract. Read only the
         // borrowed slice extent, then copy it into independent owned storage.
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
@@ -63,6 +76,9 @@ impl<'a> ColumnData<'a> {
             Self::I32(v) | Self::NullableI32 { values: v, .. } => {
                 (v.as_ptr() as usize, size_of_val(v))
             }
+            Self::I64(v) | Self::NullableI64 { values: v, .. } => {
+                (v.as_ptr() as usize, size_of_val(v))
+            }
         }
     }
 
@@ -70,6 +86,7 @@ impl<'a> ColumnData<'a> {
         match self {
             Self::F32(_) | Self::NullableF32 { .. } => DataType::F32,
             Self::I32(_) | Self::NullableI32 { .. } => DataType::I32,
+            Self::I64(_) | Self::NullableI64 { .. } => DataType::I64,
         }
     }
     pub fn len(self) -> usize {
@@ -77,6 +94,7 @@ impl<'a> ColumnData<'a> {
             Self::F32(v) => v.len(),
             Self::NullableF32 { values, .. } => values.len(),
             Self::I32(v) | Self::NullableI32 { values: v, .. } => v.len(),
+            Self::I64(v) | Self::NullableI64 { values: v, .. } => v.len(),
         }
     }
     pub fn is_empty(self) -> bool {
@@ -130,6 +148,13 @@ impl<'a> Batch<'a> {
     }
     pub fn row_count(&self) -> usize {
         self.row_count
+    }
+    /// Value element sizes of the columns, in column order.
+    pub(crate) fn value_widths(&self) -> Vec<u64> {
+        self.columns
+            .values()
+            .map(|data| data.data_type().size_bytes())
+            .collect()
     }
     pub(crate) fn columns(&self) -> impl Iterator<Item = (&str, ColumnData<'a>)> {
         self.columns
@@ -205,6 +230,8 @@ pub enum ScalarValue {
     NullableF32(Option<f32>),
     I32(i32),
     NullableI32(Option<i32>),
+    I64(i64),
+    NullableI64(Option<i64>),
 }
 
 impl ScalarValue {
@@ -212,7 +239,19 @@ impl ScalarValue {
         match self {
             Self::F32(_) | Self::NullableF32(_) => DataType::F32,
             Self::I32(_) | Self::NullableI32(_) => DataType::I32,
+            Self::I64(_) | Self::NullableI64(_) => DataType::I64,
         }
+    }
+}
+
+impl From<i64> for ScalarValue {
+    fn from(value: i64) -> Self {
+        Self::I64(value)
+    }
+}
+impl From<Option<i64>> for ScalarValue {
+    fn from(value: Option<i64>) -> Self {
+        Self::NullableI64(value)
     }
 }
 

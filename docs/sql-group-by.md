@@ -1,6 +1,6 @@
-# SQL GROUP BY 接入（GB2、GB4、E3）
+# SQL GROUP BY 接入（GB2、GB4、E3、C2、B4）
 
-DataFusion 适配器可以把单键的分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
+DataFusion 适配器可以把分组聚合放到设备上执行，用的是 [GB1 / GB3 的设备哈希表](gpu-group-by.md)。
 
 **目前需要显式开启**：`AdapterOptions::with_group_aggregate_placement(Placement::Device)`，默认仍由 DataFusion 在 CPU 上执行（包括 throughput 预设）。原因是 M1 上它还不是在所有基数下都比 4 分区的 DataFusion 快：E3 之后是 0.95–1.7 倍（GB4 时 1.0–2.0 倍，GB2 时 2.0–4.4 倍）；比 1 分区的 DataFusion 快 1.6–3.8 倍。见[限制](#限制)和 [E3 报告](benchmarks/gpu-group-by-e3.md)。
 
@@ -13,22 +13,22 @@ GROUP BY k;
 放置后，这一段计划变成一个 `CubeGroupAggregateExec`，在 EXPLAIN 里可以看到：
 
 ```
-CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., initial_groups=..., table_bytes=..., local_preaggregation=adaptive, fusion=hash_kernel, merge=device_table+device_grow+host_spill, partitions=1, ...
+CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_upper_bound=..., max_groups=..., initial_groups=..., table_bytes=..., local_preaggregation=adaptive, fusion=hash_kernel, merge=device_table+device_grow+host_spill, partitions=1, ...
 ```
 
 ## 接受的形状
 
 - **聚合节点**：一个 `Single` 或 `SinglePartitioned` 的 AggregateExec；或者一个完整的 `Final` / `FinalPartitioned ← [CoalescePartitions | Repartition]* ← Partial` 区域，两层的聚合表达式和输入 schema 必须一致。一个算子替换整个区域，直接读原始行，不会把 Partial 的中间状态当作原始行。
-- **分组键**：恰好一个，类型为 Int32，可以是 checked 的 I32 表达式。不支持多列键、grouping sets、ROLLUP 和 CUBE。Int64 键和 DataFusion 默认的环绕 I32 运算（例如 `k + 1`）留在 CPU 上。
-- **聚合**：与[全局聚合](sql-global-aggregates.md)相同：COUNT(*)、COUNT(expr)、SUM(Int32) → Int64、MIN / MAX(Int32)。不支持 DISTINCT、FILTER、ORDER BY 和 limit。字段的类型、可空性和名字与 DataFusion 一致。
-- **过滤**：聚合下面紧挨着的过滤和纯列映射。E3 起，过滤条件和键、参数一起在哈希 kernel 里逐行求值，按原来的顺序：前面的过滤都通过的行，才计算后面过滤的错误。`AdapterOptions::with_group_fusion(false)` 时按原来的方式，在设备上依次做选择，再用单独的 kernel 求键和参数。
+- **分组键**：1 到 16 个（C2），每个是 Int32 的 checked I32 表达式，或者一个字符串**列**（Utf8 / LargeUtf8 / Utf8View，按快照字典的码分组，输出时解码，见 [字符串](sql-strings.md)）。多个键用设备上的[宽键表](gpu-group-by.md#多列键c2)。不支持 grouping sets、ROLLUP 和 CUBE。Int64 键、字符串表达式键和 DataFusion 默认的环绕 I32 运算（例如 `k + 1`）留在 CPU 上。
+- **聚合**：COUNT(*)、COUNT(expr)、SUM(Int32) → Int64、MIN / MAX(Int32)；Int64 和 decimal 的精确宽 SUM（[B1 / B2 / C1](tpch-b1-b2-c1.md)）；decimal AVG（见 [Q1](tpch-q1.md#decimal-avg)）。全局聚合也接受同样的 SUM 和 AVG。不支持 DISTINCT、FILTER、ORDER BY 和 limit。字段的类型、可空性和名字与 DataFusion 一致。
+- **过滤和投影**：聚合下面紧挨着的过滤和投影。计算列的投影（例如 DataFusion 为公共子表达式生成的 `__common_expr_1`）被代入键、参数和谓词，见 [Q1](tpch-q1.md#计算列投影)；代入后放不上设备时，退回到在第一个计算列投影处停下。只引用一个字符串列的谓词在字典上求值，变成码区间（见 [字符串](sql-strings.md#谓词)）。E3 起，过滤条件和键、参数一起在哈希 kernel 里逐行求值，按原来的顺序：前面的过滤都通过的行，才计算后面过滤的错误。`AdapterOptions::with_group_fusion(false)` 时按原来的方式，在设备上依次做选择，再用单独的 kernel 求键和参数。
 - **行数上界**：与全局聚合相同，必须从不可变的 MemTable 快照证明。这个上界决定表的大小。如果查询里有 SUM，上界还必须不超过 2^32 − 1。
 - **放置门槛**：`min_device_rows` 同样适用。
 
 ## 语义
 
 - 每个出现过的组输出一行，顺序不确定（与 SQL 相同）。需要确定顺序时加 ORDER BY。输入为空时输出零行，这一点与全局聚合不同。
-- NULL 键自成一组。组内参数全为 NULL 时，SUM / MIN / MAX 为 NULL，COUNT 为 0。
+- NULL 键自成一组；多列键里每一列的 NULL 各自与同列的 NULL 相等。组内参数全为 NULL 时，SUM / MIN / MAX 为 NULL，COUNT 为 0。
 - 执行时报告 checked I32 错误，CPU 不会重试，出错后也不输出任何行。
 - 实际输入行数一旦超过证明的上界，查询就失败。
 
@@ -43,7 +43,7 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
    - 每一块的工作是：上传，一个 kernel 完成过滤、键和参数求值以及累加（E3），然后一次完成等待，在这里检查错误。不融合时是上传、过滤选择、每个表达式一个 kernel、累加，完成后释放这一块的中间平面。
 4. **自适应局部预聚合（GB4）**：每块完成后，按已认领的组数重新选择 GB3 的局部表。实际组数不超过 64 时，后面的块先在共享内存里预聚合（只在 GPU 上）。
 5. **输出**：EOF 时用设备端压缩读回存在的组（GB4），读回量与组数成正比。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
-6. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）和 `output_groups`。
+6. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）、`output_groups`，以及 `dictionary_misses`（没有识别为快照数组、按值编码的数组数，正常为 0）。
 
 ## 限制
 
@@ -56,4 +56,5 @@ CubeGroupAggregateExec: keys=1, aggregates=5, filters=1, input_upper_bound=..., 
 
 ```sh
 cargo test --release --locked --all-features --test datafusion_group
+cargo test --release --locked --all-features --test datafusion_strings
 ```

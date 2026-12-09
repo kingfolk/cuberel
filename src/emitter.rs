@@ -11,7 +11,7 @@ use cubecl::{
         Builtin, ConstantValue, FloatKind, IntKind, OpInserter, UIntKind,
         attributes::{BoolAttr, FloatAttr},
         dialect::{
-            bitwise::{BitwiseAndOp, ShiftRightOp},
+            bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
             branch::{IfOp, ReturnOp},
             cmp::{
                 FEqualOp, FGreaterThanOp, FGreaterThanOrEqualOp, FLessThanOp, FLessThanOrEqualOp,
@@ -21,7 +21,7 @@ use cubecl::{
             general::{
                 BoolAndOp, BoolNotOp, BoolOrOp, CastOp, ReadBuiltinOp, ReinterpretCastOp, SelectOp,
             },
-            math::{FMulOp, FmaOp, IAddOp, IMulOp, SMulHiOp, UDivOp, URemOp},
+            math::{FMulOp, FmaOp, IAddOp, IMulOp, ISubOp, SMulHiOp, UDivOp, URemOp},
             memory::{IndexOp, LoadOp, StoreOp},
         },
         pliron::{
@@ -44,7 +44,9 @@ use crate::{
     cubecl_abi::KernelDeclaration,
 };
 
-// Change when emitted semantics or instruction policy changes.
+// Change when emitted semantics or instruction policy changes. Programs using
+// only the original operations keep their identities; new operations (I64,
+// Sub, Cast, word splits) are distinguished by their typed nodes.
 pub const CODEGEN_VERSION: u32 = 11;
 const COMPACT_INPUT_CODEGEN_VERSION: u32 = 12;
 
@@ -109,18 +111,7 @@ impl ExpressionKernel {
         // Remove duplicate pure nodes; preserve operand order and floating-point
         // grouping. All arena nodes, including dead inputs, still participate.
         for node in self.program.nodes() {
-            let op = match node.op() {
-                ScalarOp::Add(a, b) => ScalarOp::Add(remapped[a.index()], remapped[b.index()]),
-                ScalarOp::Mul(a, b) => ScalarOp::Mul(remapped[a.index()], remapped[b.index()]),
-                ScalarOp::Compare(op, a, b) => {
-                    ScalarOp::Compare(op, remapped[a.index()], remapped[b.index()])
-                }
-                ScalarOp::And(a, b) => ScalarOp::And(remapped[a.index()], remapped[b.index()]),
-                ScalarOp::Or(a, b) => ScalarOp::Or(remapped[a.index()], remapped[b.index()]),
-                ScalarOp::Not(a) => ScalarOp::Not(remapped[a.index()]),
-                ScalarOp::IsNull(a) => ScalarOp::IsNull(remapped[a.index()]),
-                leaf => leaf,
-            };
+            let op = node.op().map_operands(|a| remapped[a.index()]);
             let canonical = node.with_op(op);
             let id = *interned.entry(canonical.clone()).or_insert_with(|| {
                 let id = ExprId::new(nodes.len());
@@ -320,6 +311,7 @@ pub(crate) fn emit_scalar(
     let valid_true =
         scope.register_with_result(&ConstantOp::new(scope.ctx_mut(), Box::new(BoolAttr(true))));
     let int_zero = literal(scope, ConstantValue::Int(0), ElemType::Int(IntKind::I32));
+    let long_zero = literal(scope, ConstantValue::Int(0), ElemType::Int(IntKind::I64));
     let mut overflow_any =
         scope.register_with_result(&ConstantOp::new(scope.ctx_mut(), Box::new(BoolAttr(false))));
     let bool_ty = ElemType::Bool.to_type(body.ctx());
@@ -347,15 +339,68 @@ pub(crate) fn emit_scalar(
             // fp_math_mode. fma(1,a,b) is exactly one rounded addition
             // (1*a is exact), including signed zeros. It avoids that
             // pattern and never fuses arithmetic across expression nodes.
-            ScalarOp::Add(a, b) | ScalarOp::Mul(a, b) if node.data_type() == DataType::I32 => {
-                let (value, flag) = checked_i32(
-                    body,
-                    values[a.index()],
-                    values[b.index()],
-                    matches!(node.op(), ScalarOp::Mul(..)),
-                );
+            ScalarOp::Add(a, b) | ScalarOp::Sub(a, b) | ScalarOp::Mul(a, b)
+                if node.data_type() == DataType::I32 =>
+            {
+                let op = match node.op() {
+                    ScalarOp::Add(..) => IntOp::Add,
+                    ScalarOp::Sub(..) => IntOp::Sub,
+                    _ => IntOp::Mul,
+                };
+                let (value, flag) = checked_i32(body, values[a.index()], values[b.index()], op);
                 overflow = Some(flag);
                 value
+            }
+            ScalarOp::Add(a, b) | ScalarOp::Sub(a, b) | ScalarOp::Mul(a, b)
+                if node.data_type() == DataType::I64 =>
+            {
+                let op = match node.op() {
+                    ScalarOp::Add(..) => IntOp::Add,
+                    ScalarOp::Sub(..) => IntOp::Sub,
+                    _ => IntOp::Mul,
+                };
+                wrapping_i64(body, values[a.index()], values[b.index()], op)
+            }
+            ScalarOp::Sub(a, b) => {
+                // fma(-1,b,a) is exactly one rounded subtraction (-1*b is exact).
+                let minus_one = FloatAttr::from_f64(scope.ctx(), f32_ty, -1.0);
+                let minus_one = scope
+                    .register_with_result(&ConstantOp::new(scope.ctx_mut(), Box::new(minus_one)));
+                body.register_with_result(&FmaOp::new(
+                    body.ctx_mut(),
+                    minus_one,
+                    values[b.index()],
+                    values[a.index()],
+                ))
+            }
+            ScalarOp::Cast(a, _) => {
+                // Signed widening I32 -> I64 (sign extension), always exact.
+                let ty = ElemType::Int(IntKind::I64).to_type(body.ctx());
+                body.register_with_result(&CastOp::new(body.ctx_mut(), ty, values[a.index()]))
+            }
+            ScalarOp::HighWord(a) | ScalarOp::LowWordBiased(a) => {
+                let u64_ty = ElemType::UInt(UIntKind::U64).to_type(body.ctx());
+                let u32_ty = ElemType::UInt(UIntKind::U32).to_type(body.ctx());
+                let i32_ty = ElemType::Int(IntKind::I32).to_type(body.ctx());
+                let bits = body.register_with_result(&ReinterpretCastOp::new(
+                    body.ctx_mut(),
+                    u64_ty,
+                    values[a.index()],
+                ));
+                let word = if matches!(node.op(), ScalarOp::HighWord(_)) {
+                    // Logical shift of the unsigned bits, then reinterpretation:
+                    // the high word's own sign bit carries the sign.
+                    let shift = literal(body, ConstantValue::UInt(32), UIntKind::U64.into());
+                    let high =
+                        body.register_with_result(&ShiftRightOp::new(body.ctx_mut(), bits, shift));
+                    body.register_with_result(&CastOp::new(body.ctx_mut(), u32_ty, high))
+                } else {
+                    let low = body.register_with_result(&CastOp::new(body.ctx_mut(), u32_ty, bits));
+                    let bias =
+                        literal(body, ConstantValue::UInt(0x8000_0000), UIntKind::U32.into());
+                    body.register_with_result(&BitwiseXorOp::new(body.ctx_mut(), low, bias))
+                };
+                body.register_with_result(&ReinterpretCastOp::new(body.ctx_mut(), i32_ty, word))
             }
             ScalarOp::Add(a, b) => body.register_with_result(&FmaOp::new(
                 body.ctx_mut(),
@@ -369,7 +414,10 @@ pub(crate) fn emit_scalar(
                 values[b.index()],
             )),
             ScalarOp::Compare(comparison, a, b) => {
-                let integer = program.nodes()[a.index()].data_type() == DataType::I32;
+                let integer = matches!(
+                    program.nodes()[a.index()].data_type(),
+                    DataType::I32 | DataType::I64
+                );
                 let (a, b) = (values[a.index()], values[b.index()]);
                 if integer {
                     match comparison {
@@ -488,7 +536,10 @@ pub(crate) fn emit_scalar(
                     .expect("nullable parameter validity");
                 body.register_with_result(&CastOp::new(body.ctx_mut(), bool_ty, raw))
             }
-            ScalarOp::Add(a, b) | ScalarOp::Mul(a, b) | ScalarOp::Compare(_, a, b)
+            ScalarOp::Add(a, b)
+            | ScalarOp::Sub(a, b)
+            | ScalarOp::Mul(a, b)
+            | ScalarOp::Compare(_, a, b)
                 if node.is_nullable() =>
             {
                 body.register_with_result(&BoolAndOp::new(
@@ -526,7 +577,14 @@ pub(crate) fn emit_scalar(
                 };
                 body.register_with_result(&BoolOrOp::new(body.ctx_mut(), value, known_false))
             }
-            ScalarOp::Not(a) if node.is_nullable() => validities[a.index()],
+            ScalarOp::Not(a)
+            | ScalarOp::Cast(a, _)
+            | ScalarOp::HighWord(a)
+            | ScalarOp::LowWordBiased(a)
+                if node.is_nullable() =>
+            {
+                validities[a.index()]
+            }
             _ => valid_true,
         };
         // Every payload load is initialized. Canonicalize invalid F32 to +0
@@ -544,6 +602,12 @@ pub(crate) fn emit_scalar(
                     valid,
                     value,
                     int_zero,
+                )),
+                DataType::I64 => body.register_with_result(&SelectOp::new(
+                    body.ctx_mut(),
+                    valid,
+                    value,
+                    long_zero,
                 )),
             }
         } else {
@@ -590,22 +654,47 @@ fn literal(scope: &Scope, value: ConstantValue, ty: ElemType) -> Value {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntOp {
+    Add,
+    Sub,
+    Mul,
+}
+
+fn unsigned_op(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
+    match op {
+        IntOp::Add => scope.register_with_result(&IAddOp::new(scope.ctx_mut(), a, b)),
+        IntOp::Sub => scope.register_with_result(&ISubOp::new(scope.ctx_mut(), a, b)),
+        IntOp::Mul => scope.register_with_result(&IMulOp::new(scope.ctx_mut(), a, b)),
+    }
+}
+
+// Two's-complement wrapping I64 arithmetic, evaluated on U64 bits so no signed
+// overflow is ever evaluated.
+fn wrapping_i64(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
+    let u64_ty = ElemType::UInt(UIntKind::U64).to_type(scope.ctx());
+    let i64_ty = ElemType::Int(IntKind::I64).to_type(scope.ctx());
+    let ua = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, a));
+    let ub = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, b));
+    let bits = unsigned_op(scope, ua, ub, op);
+    scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), i64_ty, bits))
+}
+
 // All low-word arithmetic is U32 modulo 2^32, so no signed overflow is
 // evaluated; overflow is a separate flag. Multiplication overflowed exactly
 // when the signed high half of the 64-bit product is not the sign extension of
 // the low half. One high multiply replaces the former limit / |b| division,
-// which the GPU emulates in a long instruction sequence.
-fn checked_i32(scope: &Scope, a: Value, b: Value, multiply: bool) -> (Value, Value) {
+// which the GPU emulates in a long instruction sequence. Addition overflowed
+// when both operands share a sign the result lacks; subtraction when the
+// operands' signs differ and the result's sign differs from the minuend's.
+fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp) -> (Value, Value) {
+    let multiply = op == IntOp::Mul;
     let u32_ty = ElemType::UInt(UIntKind::U32).to_type(scope.ctx());
     let i32_ty = ElemType::Int(IntKind::I32).to_type(scope.ctx());
     let int_zero = literal(scope, ConstantValue::Int(0), IntKind::I32.into());
     let ua = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u32_ty, a));
     let ub = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u32_ty, b));
-    let low = if multiply {
-        scope.register_with_result(&IMulOp::new(scope.ctx_mut(), ua, ub))
-    } else {
-        scope.register_with_result(&IAddOp::new(scope.ctx_mut(), ua, ub))
-    };
+    let low = unsigned_op(scope, ua, ub, op);
     let result = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), i32_ty, low));
     let negative_result =
         scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), result, int_zero));
@@ -623,6 +712,11 @@ fn checked_i32(scope: &Scope, a: Value, b: Value, multiply: bool) -> (Value, Val
         let neg_a = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), a, int_zero));
         let neg_b = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), b, int_zero));
         let same_sign = bool_equal(scope, neg_a, neg_b);
+        let same_sign = if op == IntOp::Sub {
+            scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), same_sign))
+        } else {
+            same_sign
+        };
         let same_result_sign = bool_equal(scope, neg_a, negative_result);
         let changed_sign =
             scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), same_result_sign));

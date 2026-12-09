@@ -57,6 +57,9 @@ pub(crate) struct Engine {
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
     pub(crate) input_cache: Option<super::InputCache>,
+    /// Snapshot dictionaries of string columns (B4), shared by every plan
+    /// this engine places.
+    pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
 }
 impl Engine {
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -79,6 +82,7 @@ impl Engine {
             gate: resources.gate(),
             resources,
             input_cache: None,
+            dictionaries: Default::default(),
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -218,7 +222,7 @@ impl Engine {
             + Send
             + 'static,
     {
-        debug_assert!(!requests.is_empty() && requests.len() <= 2);
+        debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {
             context.request(
                 Some(observation.partition),

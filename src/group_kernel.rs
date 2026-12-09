@@ -479,6 +479,7 @@ impl GroupAccumulateKernel {
                         ScalarArgument::U32(v) => launcher.register_scalar(v),
                         ScalarArgument::F32(v) => launcher.register_scalar(v),
                         ScalarArgument::I32(v) => launcher.register_scalar(v),
+                        ScalarArgument::I64(v) => launcher.register_scalar(v),
                     }
                 }
             }

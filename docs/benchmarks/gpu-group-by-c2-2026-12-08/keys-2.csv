@@ -1,0 +1,14 @@
+rows=6291456 batch=8192 warm=10 backend=metal
+query,variant,first_ms,median_ms,min_ms,max_ms
+q1_shape,datafusion_p1,111.8,111.0,109.5,172.3
+q1_shape,datafusion_p4,32.4,32.0,30.9,194.4
+q1_shape,sql_device_p1,672.2,39.4,37.4,42.6
+q1_shape,sql_device_p4,435.6,41.1,39.6,48.1
+int_keys_64k,datafusion_p1,95.6,96.1,91.3,119.4
+int_keys_64k,datafusion_p4,60.3,56.8,52.2,104.6
+int_keys_64k,sql_device_p1,148.7,67.5,61.5,87.0
+int_keys_64k,sql_device_p4,63.6,67.6,64.8,79.3
+string_filter,datafusion_p1,13.9,13.9,13.8,14.2
+string_filter,datafusion_p4,5.9,5.9,5.6,8.2
+string_filter,sql_device_p1,550.7,28.3,26.5,29.5
+string_filter,sql_device_p4,452.0,28.7,27.4,32.0

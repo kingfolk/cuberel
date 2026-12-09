@@ -85,11 +85,11 @@ fn export(device: Device) {
                 .value(0),
             n as u64
         );
-        // Int64 is an aggregate output type, not a newly supported input type.
+        // Int64 is also an input type now; the UInt64 COUNT column is not.
         assert!(matches!(
             schema_from_arrow(output.schema().as_ref(), &[]),
             Err(ArrowAdapterError::UnsupportedType {
-                data_type: ArrowType::Int64,
+                data_type: ArrowType::UInt64,
                 ..
             })
         ));

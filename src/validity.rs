@@ -35,12 +35,16 @@ impl Executor {
     }
     pub(crate) fn input_bytes_batch(&self, batch: &Batch<'_>) -> Result<u64, ExecutionError> {
         if self.input_validity == InputValidityMode::Dense {
-            return self.input_bytes(batch.row_count() as u64, batch.columns().count());
+            return self.input_bytes(batch.row_count() as u64, &batch.value_widths());
         }
         let mut bytes = 0;
         for (name, data) in batch.columns() {
             let sizes = [
-                crate::budget::mul(batch.row_count() as u64, 4, "compact input values")?,
+                crate::budget::mul(
+                    batch.row_count() as u64,
+                    data.data_type().size_bytes(),
+                    "compact input values",
+                )?,
                 if self.input_kind(batch, name, data) == InputValidity::Bitmap {
                     (batch.row_count() as u64).div_ceil(32) * 4
                 } else {
