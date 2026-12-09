@@ -264,6 +264,14 @@ pub(crate) enum JoinStage {
     /// ABI: build key planes, slots, probe key planes, [probe valid], offsets,
     /// pairs. Scalars: rows, capacity.
     Expand,
+    /// Lane per probe row: copy the matched build row's payload words and
+    /// validity (`layout` holds the payload widths), or zeros when unmatched,
+    /// and write the match flag (1 or 0).
+    /// ABI: first, per payload column (values, validity), match flag twice
+    /// (as values and as validity: one buffer is never bound twice), per
+    /// payload column (out values, out validity). Scalars: rows, capacity
+    /// (unused).
+    Gather,
 }
 
 pub(crate) struct JoinKernel {
@@ -337,6 +345,7 @@ impl CubeKernel for JoinKernel {
             JoinStage::Duplicates => "cuberel_join_duplicates",
             JoinStage::Probe { .. } => "cuberel_join_probe",
             JoinStage::Expand => "cuberel_join_expand",
+            JoinStage::Gather => "cuberel_join_gather",
         };
         let mut builder = KernelBuilder::new(
             self.settings
@@ -516,6 +525,66 @@ impl CubeKernel for JoinKernel {
                     });
                 });
                 finish(s, "join expand")
+            }
+            JoinStage::Gather => {
+                let first = builder.buffer(ty);
+                let inputs: Vec<(Value, Value)> = (0..columns)
+                    .map(|_| (builder.buffer(ty), builder.buffer(ty)))
+                    .collect();
+                let flag = builder.buffer(ty);
+                let flag_valid = builder.buffer(ty);
+                let outputs: Vec<(Value, Value)> = (0..columns)
+                    .map(|_| (builder.buffer(ty), builder.buffer(ty)))
+                    .collect();
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let (rows, _) = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let inside = lt(s, i, rows);
+                let widths = self.layout.widths.clone();
+                branch(s, inside, |s| {
+                    let b = load(s, first, i);
+                    let empty = uint(s, EMPTY);
+                    let matched = ne(s, b, empty);
+                    let one = uint(s, 1);
+                    let zero = uint(s, 0);
+                    let m = s.register_with_result(&SelectOp::new(s.ctx_mut(), matched, one, zero));
+                    store(s, flag, i, m);
+                    store(s, flag_valid, i, m);
+                    // Unmatched rows read build row 0 (every plane has a
+                    // word) and keep zeros.
+                    let zero = uint(s, 0);
+                    let at = s.register_with_result(&SelectOp::new(s.ctx_mut(), matched, b, zero));
+                    for ((&(values, valid), &(out, out_valid)), &width) in
+                        inputs.iter().zip(&outputs).zip(&widths)
+                    {
+                        for k in 0..width {
+                            let w = word(s, values, at, width, k);
+                            let zero = uint(s, 0);
+                            let w = s.register_with_result(&SelectOp::new(
+                                s.ctx_mut(),
+                                matched,
+                                w,
+                                zero,
+                            ));
+                            let to = if width == 1 {
+                                i
+                            } else {
+                                let wv = uint(s, width);
+                                let base = mul(s, i, wv);
+                                let k = uint(s, k);
+                                add(s, base, k)
+                            };
+                            store(s, out, to, w);
+                        }
+                        let v = load(s, valid, at);
+                        let zero = uint(s, 0);
+                        let v =
+                            s.register_with_result(&SelectOp::new(s.ctx_mut(), matched, v, zero));
+                        store(s, out_valid, i, v);
+                    }
+                });
+                finish(s, "join gather")
             }
         }
         builder.build()

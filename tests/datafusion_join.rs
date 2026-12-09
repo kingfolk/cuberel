@@ -136,6 +136,10 @@ fn fact(rows: usize, per_batch: usize, dim_rows: usize, seed: u64) -> Vec<Record
 }
 
 fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
+    context_with(partitions, executor, true)
+}
+
+fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(partitions);
     let ctx = match executor {
         Some(executor) => SessionContext::new_with_state(
@@ -143,7 +147,8 @@ fn context(partitions: usize, executor: Option<Executor>) -> SessionContext {
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 AdapterOptions::with_executor(executor)
                     .with_join_placement(Placement::Device)
-                    .with_group_aggregate_placement(Placement::Device),
+                    .with_group_aggregate_placement(Placement::Device)
+                    .with_group_fusion(fusion),
             )
             .build(),
         ),
@@ -328,6 +333,14 @@ async fn bounds(executor: Executor) {
         let exec = first::<CubeGroupAggregateExec>(&plan)
             .unwrap_or_else(|| panic!("grouped aggregate not placed: {sql}\n{shown}"));
         assert_eq!(exec.inspection().input_upper_bound, bound, "{sql}\n{shown}");
+        // Unique build keys of an inner device join fuse the lookup into the
+        // aggregate (D2); the semi join of the last query does not.
+        let fused = shown.contains("join_lookup=fused");
+        assert_eq!(
+            fused,
+            bound == FACT && !shown.contains("RightSemi"),
+            "{sql}\n{shown}"
+        );
     }
     let sql = "SELECT count(*), sum(f_val), max(f_k2) FROM fact JOIN dim ON f_key = d_key";
     let (_, expected) = run(&cpu, sql).await;
@@ -339,6 +352,38 @@ async fn bounds(executor: Executor) {
         shown.contains(&format!("input_upper_bound={FACT},")),
         "{shown}"
     );
+}
+
+/// D2: probe -> lookup -> aggregate with the pairs kept on the device. The
+/// aggregate reads build columns (keys, arguments, filters) gathered on the
+/// device; unmatched and NULL-key probe rows never reach the table.
+async fn fused(executor: Executor) {
+    let cpu = context(1, None);
+    // The hash kernel evaluates the match flag and filters (default), or
+    // they run as a selection chain over the same gathered planes.
+    for fusion in [true, false] {
+        let device = context_with(1, Some(executor.clone()), fusion);
+        for sql in [
+            // Group key from the build side.
+            "SELECT d_k2, count(*), sum(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
+            // Build-side arguments (Int32, Date32 days) and a NULL-able build key.
+            "SELECT f_k2, count(d_date), min(d_k2), max(d_k2), sum(d_k2) FROM fact JOIN dim ON f_key = d_key GROUP BY f_k2",
+            // Expressions over both sides' columns in the arguments.
+            "SELECT f_k2, sum(f_val + d_k2), count(f_val - d_k2), max(f_val * d_k2) FROM fact JOIN dim ON f_key = d_key GROUP BY f_k2",
+            // A build-side group key with a probe-side argument over 4 batches.
+            "SELECT d_k2, count(f_date), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
+            // Two-column join key.
+            "SELECT d_k2, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2 GROUP BY d_k2",
+        ] {
+            let sql = format!("{sql} ORDER BY 1");
+            let (_, expected) = run(&cpu, &sql).await;
+            let (plan, actual) = run(&device, &sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(shown.contains("join_lookup=fused"), "{sql}\n{shown}");
+            assert!(!expected.is_empty(), "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
 }
 
 macro_rules! backends {
@@ -363,4 +408,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, placement, bounds);
+backends!(semantics, placement, bounds, fused);

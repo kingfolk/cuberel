@@ -102,7 +102,24 @@ impl<'a> ArrowBatch<'a> {
                 columns.push((slot.name(), array.as_ref()));
             }
         }
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false)
+    }
+
+    /// Like [`Self::try_new_with_mode`], but binds only the program columns
+    /// present in `input`; the others are supplied on the device later.
+    pub(crate) fn try_new_partial(
+        program: &KernelProgram,
+        input: &'a RecordBatch,
+        mode: crate::InputValidityMode,
+    ) -> Result<Self, ArrowAdapterError> {
+        let schema = input.schema();
+        let columns: Vec<(&str, &dyn Array)> = schema
+            .fields()
+            .iter()
+            .zip(input.columns())
+            .map(|(f, a)| (f.name().as_str(), a.as_ref()))
+            .collect();
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, true)
     }
 
     /// Bind named Float32/Int32 arrays directly. All supplied arrays must match the
@@ -112,13 +129,20 @@ impl<'a> ArrowBatch<'a> {
         row_count: usize,
         columns: &[(&str, &'a dyn Array)],
     ) -> Result<Self, ArrowAdapterError> {
-        Self::from_columns_mode(program, row_count, columns, crate::InputValidityMode::Dense)
+        Self::from_columns_mode(
+            program,
+            row_count,
+            columns,
+            crate::InputValidityMode::Dense,
+            false,
+        )
     }
     fn from_columns_mode(
         program: &KernelProgram,
         row_count: usize,
         columns: &[(&str, &'a dyn Array)],
         mode: crate::InputValidityMode,
+        partial: bool,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         // Enforce the existing byte/row ABI limits before expanding any bitmap.
@@ -138,7 +162,11 @@ impl<'a> ArrowBatch<'a> {
         let mut selected = Vec::new();
         for slot in layout.buffers() {
             if let BufferSource::Column(id) = slot.source() {
-                let array = *named.get(slot.name()).ok_or_else(|| missing(slot.name()))?;
+                let array = match named.get(slot.name()) {
+                    Some(array) => *array,
+                    None if partial => continue,
+                    None => return Err(missing(slot.name()).into()),
+                };
                 let actual = numeric_type(slot.name(), array.data_type())?;
                 let expected = program.schema().columns()[id.index()].data_type();
                 if actual != expected {

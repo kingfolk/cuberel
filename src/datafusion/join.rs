@@ -98,13 +98,13 @@ pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinEx
 }
 
 /// Key values owned for one request.
-enum KeyData {
+pub(crate) enum KeyData {
     I32(Vec<i32>),
     I64(Vec<i64>),
 }
 
 /// Evaluate `exprs` on `batch` into key columns and a combined validity.
-fn evaluate_keys(
+pub(crate) fn evaluate_keys(
     exprs: &[Arc<dyn PhysicalExpr>],
     batch: &RecordBatch,
 ) -> Result<(Vec<KeyData>, Option<Vec<u32>>)> {
@@ -147,7 +147,7 @@ fn key_data(array: &ArrayRef) -> Result<KeyData> {
     })
 }
 
-fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) -> JoinKeys<'a> {
+pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) -> JoinKeys<'a> {
     JoinKeys {
         columns: keys
             .iter()
@@ -162,9 +162,9 @@ fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) -> JoinKeys<'
 
 /// The collected build side and its device table, shared by the probe
 /// streams of one execution.
-struct Build {
-    batch: RecordBatch,
-    table: Mutex<DeviceJoinTable>,
+pub(crate) struct Build {
+    pub(crate) batch: RecordBatch,
+    pub(crate) table: Mutex<DeviceJoinTable>,
     /// Holds the table's device bytes until every probe stream ends.
     _lease: Mutex<StreamLease>,
 }
@@ -194,7 +194,7 @@ impl CubeHashJoinExec {
     pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
         self.source.clone()
     }
-    fn join(&self) -> &HashJoinExec {
+    pub(crate) fn hash_join(&self) -> &HashJoinExec {
         self.source.downcast_ref().expect("hash join source")
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
@@ -228,6 +228,24 @@ impl CubeHashJoinExec {
         let shared = Arc::new(OnceCell::new());
         *weak = Arc::downgrade(&shared);
         shared
+    }
+
+    /// The build of the current execution (shared with this join's own
+    /// probe streams), built on first use.
+    pub(crate) fn build_future(
+        &self,
+        context: Arc<TaskContext>,
+        cancel: Arc<AtomicBool>,
+    ) -> impl std::future::Future<Output = Result<Arc<Build>>> + Send + 'static {
+        let shared = self.shared_build();
+        let source = self.source.clone();
+        let engine = self.engine.clone();
+        async move {
+            shared
+                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel))
+                .await
+                .cloned()
+        }
     }
 
     /// Collect the build side and build its device table.
@@ -307,7 +325,7 @@ impl CubeHashJoinExec {
 
 impl DisplayAs for CubeHashJoinExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let join = self.join();
+        let join = self.hash_join();
         let on: Vec<String> = join
             .on()
             .iter()
@@ -468,7 +486,7 @@ impl ExecutionPlan for CubeHashJoinExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let join = self.join();
+        let join = self.hash_join();
         let input = join.right().execute(partition, context.clone())?;
         let observation = super::observation::Observation::cached(
             &self.observations,
@@ -511,4 +529,68 @@ impl ExecutionPlan for CubeHashJoinExec {
             stream,
         ))))
     }
+}
+
+/// One build-side column as device payload words (I32/Date32/F32: one word,
+/// Int64 and Decimal128 narrowed to I64: two) and dense validity.
+pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadColumn> {
+    use ::datafusion::arrow::datatypes::Float32Type;
+    let valid: Vec<u32> = (0..array.len())
+        .map(|i| u32::from(array.is_valid(i)))
+        .collect();
+    let (values, width) = match array.data_type() {
+        DataType::Int32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Int32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Date32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Date32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Float32 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Float32Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            1,
+        ),
+        DataType::Int64 => (
+            crate::input_bytes::copy(
+                array
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .inner()
+                    .as_slice(),
+            ),
+            2,
+        ),
+        DataType::Decimal128(..) => {
+            let KeyData::I64(v) = key_data(array)? else {
+                unreachable!("decimal narrows to I64")
+            };
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            (crate::input_bytes::copy(&bytes), 2)
+        }
+        other => return Err(execution(format!("unsupported join payload type {other}"))),
+    };
+    Ok(crate::join::PayloadColumn {
+        values,
+        width,
+        valid,
+    })
 }
