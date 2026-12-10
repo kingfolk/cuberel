@@ -191,3 +191,19 @@ Cuberel 的 throughput 请求可为 2^18 行，U16 装不下。只有 future til
 | hash/tag | 强制 hash/tag 碰撞、全不命中、多列与重复键、NULL | probe 次数、key word 读取、tag 假阳性、额外字节 | 宽键低命中与单 I32 高命中控制 |
 
 实验前明确 cases、进程/样本预算和 parent/candidate；使用匹配的 release、profiling Off 样本、轮换 A/B、保留不利结果。GPU 路径必须验证 native Metal；CPU 后端代替不了设备同步/原子正确性。没有实测前，不预报倍数收益。
+
+
+## 六层实施记录（2026-12-10）
+
+上文为初始源码调研快照；后续实现和实测分别记录在以下 stacked draft PR 中。按表中顺序 review/合并，每层 base 均为上一层分支，第一层 base 为 main。
+
+| 层 | 实现 | PR | 作用范围与记录 |
+|---|---|---|---|
+| 1 | 字典区间/位图自适应 | [#143](https://github.com/kingfolk/cuberel/pull/143) | [SQL/表达式 ABI、预算与验证](lingodb-01-dictionary-bitmaps.md) |
+| 2 | 分段 join payload、按需 gather | [#145](https://github.com/kingfolk/cuberel/pull/145) | [分段保留、allocation 级 reservation 与完整测量](lingodb-02-segmented-join.md) |
+| 3 | 对齐 scratch backing 与完成边界 | [#147](https://github.com/kingfolk/cuberel/pull/147) | [group/join 分配、padding 和 grow 峰值预算](lingodb-03-grouped-scratch.md) |
+| 4 | 原生 Utf8View 常量等值比较 | [#148](https://github.com/kingfolk/cuberel/pull/148) | [可复用设备列的受限显式 API；未自动扩大 SQL 放置](lingodb-04-native-utf8view.md) |
+| 5 | 宽键 join full-hash 预过滤 | [#149](https://github.com/kingfolk/cuberel/pull/149) | [精确碰撞回退、预算及宽键/I32 控制测量](lingodb-05-join-hash-prefilter.md) |
+| 6 | 受限局部预聚合与分片状态复用 | [#150](https://github.com/kingfolk/cuberel/pull/150) | [显式 policy 和设备 fragment merge；默认 SQL 策略保持原样](lingodb-06-group-state-reuse.md) |
+
+每层均有 native CPU/Metal 正确性检查及相关预算/生命周期验证。第1、2、5层保留固定样本及不利结果；第3、4、6层以接口、计数和语义验证限定结论，没有未经测量的端到端提速承诺。尤其第2层 Q12 控制组退化、第5层 I32 p95 上升均保留在各自证据中。第4层暂不包括通用字符串表达式/LIKE/排序或 SQL 自动放置；第6层暂不包括通用 group-state join 索引和自动 SQL 分片状态复用。
