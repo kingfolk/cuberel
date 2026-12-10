@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] (env TPCH_DEVICE_MIB sets the shared device limit)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
                 .into(),
         ),
     };
@@ -92,6 +92,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     if let Ok(mib) = env::var("TPCH_DEVICE_MIB") {
         limits.max_device_bytes = mib.parse::<u64>()? << 20;
+    }
+    if let Ok(requests) = env::var("TPCH_DEVICE_REQUESTS") {
+        limits.max_device_requests = requests.parse()?;
     }
     let options = AdapterOptions::throughput_with_resources(
         executor,

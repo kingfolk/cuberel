@@ -9,7 +9,7 @@ per-batch boundaries; Off/Host can use window scheduling.
 Each input's full Arrow backing and conservative host workspace are admitted
 before retaining it across the next child poll. The shared device permit is
 never held while polling input. One blocking worker owns both batches/leases,
-the single shared permit and their pending states through checked completion or
+one device permit and their pending states through checked completion or
 drain, even after cancellation drops the awaiting stream. Each request's full
 device estimate is admitted before its first upload/allocation. Count all
 retained requests simultaneously; do not enlarge caps or hide estimates.

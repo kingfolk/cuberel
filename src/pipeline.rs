@@ -224,20 +224,30 @@ impl DevicePipeline {
             aggregate_rows,
         ))
     }
-    /// Source rows the filters selected, in order, or `None` without
-    /// filters. Completes the pipeline first.
-    pub(crate) fn selection_indices(&self) -> Result<Option<Vec<u32>>, ExecutionError> {
-        self.finish()?;
-        self.selection
+    /// [`Self::materialize`] and the selected source rows ([`None`] without
+    /// filters) from one completion: one synchronization and one count read
+    /// instead of three (G8).
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn materialize_selected(
+        &self,
+    ) -> Result<(PipelineResult, Option<Vec<u32>>), ExecutionError> {
+        let (rows, aggregate_rows) = self.finish()?;
+        let indices = self
+            .selection
             .as_ref()
-            .map(DeviceSelection::materialize)
-            .transpose()
+            .map(|s| s.read_indices(rows))
+            .transpose()?;
+        Ok((self.read(rows, aggregate_rows)?, indices))
     }
     pub fn complete(&self) -> Result<u32, ExecutionError> {
         self.finish().map(|(rows, _)| rows)
     }
     pub fn materialize(&self) -> Result<PipelineResult, ExecutionError> {
         let (rows, aggregate_rows) = self.finish()?;
+        self.read(rows, aggregate_rows)
+    }
+    /// Read the results of a finished pipeline.
+    fn read(&self, rows: u32, aggregate_rows: u32) -> Result<PipelineResult, ExecutionError> {
         let projections = if let Some(p) = &self.selected {
             p.read_columns(rows)?
         } else if let Some(p) = &self.dense {

@@ -1551,6 +1551,7 @@ dependencies = [
  "bytes",
  "cubecl",
  "cubecl-common",
+ "cubecl-environment",
  "datafusion",
  "futures",
  "serde_json",

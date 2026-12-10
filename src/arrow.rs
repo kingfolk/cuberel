@@ -529,6 +529,15 @@ impl DevicePipeline {
     pub fn materialize_arrow(&self) -> Result<PipelineArrowResult, ArrowAdapterError> {
         self.materialize()?.into_arrow()
     }
+    /// [`Self::materialize_arrow`] and the selected source rows from one
+    /// completion.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn materialize_arrow_selected(
+        &self,
+    ) -> Result<(PipelineArrowResult, Option<Vec<u32>>), ArrowAdapterError> {
+        let (result, indices) = self.materialize_selected()?;
+        Ok((result.into_arrow()?, indices))
+    }
 }
 
 impl NullableF32 {

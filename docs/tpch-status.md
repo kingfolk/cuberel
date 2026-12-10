@@ -46,7 +46,7 @@
 | G5 | **聚合结果的值域** | 8 个 | Q2、Q6、Q11、Q15、Q18、Q19 | D0 没有把值域传过 SUM 的输出，HAVING / 子查询比较 SUM 结果时证明不了 I64 能装下。行数都很少，留在 CPU 无代价，优先级最低 |
 | G6 | **聚合形状** | 2 个 | Q16、Q22 | 没有聚合函数的去重分组；全局 decimal AVG 的输出可空性与 DataFusion 不一致 |
 | G7 | **多分区（D5）**（已完成，见 [G7](tpch-g7-partitioned-joins.md)：Partitioned join 可上设备，吞吐预设默认留在 CPU；修复 SF 1 / 4 分区下 Q15、Q17 的计划错误） | 4 分区下少 4 个 join | Q4、Q10、Q12 | `target_partitions = 4` 时这些 join 被选成 Partitioned 模式，整段退回 CPU |
-| G8 | **性能（E）**（第一批 join 已完成，见 [G8](tpch-g8-join-performance.md)：按键链接的设备表、输出所有权不再重复校验、view buffer 去重；SF 1 总计 3038 → 2269 ms，低于 DataFusion 的 2414 ms） | — | 几乎全部 | 仍落后的主要是 Q21、Q7、Q3、Q14、Q11：设备上 lineitem 行片段的主机开销（拼接请求、上传、收集输出），构建端拼接，探测键上传 |
+| G8 | **性能（E）**（第一批 join 已完成，见 [G8](tpch-g8-join-performance.md)：按键链接的设备表、输出所有权不再重复校验、view buffer 去重；SF 1 总计 3038 → 2269 ms，低于 DataFusion 的 2414 ms。第二批见 [G8 设备并发](tpch-g8-device-concurrency.md)：设备请求并发（默认 4 个，各用独立 stream），4 分区总计 1660 → 1525 ms，DataFusion 为 1052 ms） | — | 几乎全部 | 仍落后的主要是 Q21、Q7、Q3、Q14、Q11：设备上 lineitem 行片段的主机开销（拼接请求、上传、收集输出），构建端拼接，探测键上传 |
 
 ## 4. 本 PR 的修复（SF 1 下的 join 输出）
 

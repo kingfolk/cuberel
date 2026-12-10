@@ -21,7 +21,7 @@ arrow = [
     "dep:cubecl-common",
 ]
 # SQL planning remains opt-in and does not require a CubeCL runtime.
-datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json"]
+datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment"]
 
 [dependencies]
 # kingfolk/cubecl: `main` mirrors upstream, `main-rel` carries cuberel's changes.
@@ -39,6 +39,9 @@ arrow-schema = { version = "=59.2.0", default-features = false, optional = true 
 # immutable Arrow value buffers can be uploaded without an extra host copy.
 cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
+# Same pinned CubeCL revision; names the device stream (`StreamId`) each
+# concurrent SQL device request runs on. `cubecl` does not re-export it.
+cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["std"], optional = true }
 # EXTRACT and SUBSTRING (TPC-H Q7-Q9, Q22) are planned only with these function sets.
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "unicode_expressions"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
