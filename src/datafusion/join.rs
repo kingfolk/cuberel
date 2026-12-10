@@ -370,11 +370,18 @@ impl CubeHashJoinExec {
             .sum();
         let scratch = engine
             .executor
-            .scratch_layout(&[
-                ((rows * 2).next_power_of_two().max(2) * 4) as usize,
-                (rows.max(1) * 4) as usize,
-                crate::join_kernel::JOIN_CONTROL_WORDS * 4,
-            ])
+            .scratch_layout(&crate::join::table_scratch_sizes(
+                (rows * 2).next_power_of_two().max(2),
+                rows,
+                join.on()
+                    .iter()
+                    .map(|(l, _)| {
+                        key_width(&l.data_type(&left.schema()).expect("checked key type"))
+                            .expect("checked key type")
+                    })
+                    .sum::<u32>()
+                    > 1,
+            ))
             .map_err(execution)?;
         // Conservative validity and empty-key padding; all are admitted before upload.
         let table_bytes =

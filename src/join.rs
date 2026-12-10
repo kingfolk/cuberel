@@ -147,6 +147,20 @@ pub struct DeviceJoinTable {
     /// Per build row: the next build row with the same key, or `EMPTY`.
     next: Handle,
     duplicate_rows: u32,
+    hashes: Option<Handle>,
+}
+
+/// Allocation geometry shared by executor admission and SQL reservations.
+pub(crate) fn table_scratch_sizes(capacity: u64, rows: u64, wide: bool) -> Vec<usize> {
+    let mut sizes = vec![
+        (capacity * 4) as usize,
+        (rows.max(1) * 4) as usize,
+        JOIN_CONTROL_WORDS * 4,
+    ];
+    if wide {
+        sizes.push((rows.max(1) * 4) as usize);
+    }
+    sizes
 }
 
 impl Executor {
@@ -165,11 +179,15 @@ impl Executor {
             .iter()
             .map(|c| padded(c.bytes()).len() as u64)
             .sum();
-        let scratch = self.scratch_layout(&[
-            capacity as usize * 4,
-            rows.max(1) as usize * 4,
-            JOIN_CONTROL_WORDS * 4,
-        ])?;
+        let bindings = layout.columns() as u64 * 2 + 5 + u64::from(layout.prefilter());
+        if bindings > u64::from(self.client.properties().hardware.max_bindings) {
+            return Err(invalid("join keys exceed device buffer bindings"));
+        }
+        let scratch = self.scratch_layout(&table_scratch_sizes(
+            u64::from(capacity),
+            u64::from(rows),
+            layout.prefilter(),
+        ))?;
         let table_bytes =
             scratch.bytes + key_bytes + build.valid.map_or(0, |v| nonempty(v).len() as u64 * 4);
         self.enforce(ResourceEstimate {
@@ -187,10 +205,11 @@ impl Executor {
         let valid = build
             .valid
             .map(|v| self.upload_owned_bytes(input_bytes::words(nonempty(v))));
-        let [slots, next, control]: [Handle; 3] = scratch
-            .allocate(self)
-            .try_into()
-            .expect("three join planes");
+        let mut planes = scratch.allocate(self).into_iter();
+        let slots = planes.next().expect("slots");
+        let next = planes.next().expect("chain");
+        let control = planes.next().expect("control");
+        let hashes = planes.next();
         // `next` is written by the build kernel for every valid row; never
         // read for the others.
         crate::group_kernel::GroupInitKernel::new(
@@ -218,11 +237,13 @@ impl Executor {
             let mut buffers = side.clone();
             buffers.push((slots.clone(), BufferIOAttr::ReadWrite));
             buffers.push((next.clone(), BufferIOAttr::ReadWrite));
+            buffers.extend(hashes.clone().map(|h| (h, BufferIOAttr::WriteOnly)));
             self.join_kernel(JoinStage::Build, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
             let mut buffers = side;
             buffers.push((slots.clone(), BufferIOAttr::ReadOnly));
             buffers.push((next.clone(), BufferIOAttr::ReadOnly));
+            buffers.extend(hashes.clone().map(|h| (h, BufferIOAttr::ReadOnly)));
             buffers.push((control.clone(), BufferIOAttr::ReadWrite));
             self.join_kernel(JoinStage::Duplicates, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
@@ -248,6 +269,7 @@ impl Executor {
             slots,
             next,
             duplicate_rows,
+            hashes,
         })
     }
 
@@ -325,6 +347,7 @@ impl DeviceJoinTable {
             .iter()
             .cloned()
             .chain([self.slots.clone(), self.next.clone()])
+            .chain(self.hashes.clone())
             .chain(probe)
             .map(|h| (h, BufferIOAttr::ReadOnly))
             .collect()

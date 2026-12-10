@@ -60,6 +60,9 @@ pub(crate) struct JoinKeyLayout {
 }
 
 impl JoinKeyLayout {
+    pub(crate) fn prefilter(&self) -> bool {
+        self.widths.iter().sum::<u32>() > 1
+    }
     pub(crate) fn columns(&self) -> usize {
         self.widths.len()
     }
@@ -70,6 +73,8 @@ impl JoinKeyLayout {
 struct KeyPlanes {
     planes: Vec<Value>,
     valid: Option<Value>,
+    /// Written once per valid build row; only read after Build completes.
+    hashes: Option<Value>,
 }
 
 fn add(s: &Scope, a: Value, b: Value) -> Value {
@@ -138,8 +143,8 @@ fn fmix32(s: &Scope, key: Value) -> Value {
     h
 }
 
-/// The start slot of `row`'s key: fmix32 chained over every key word.
-fn hash_row(s: &Scope, layout: &JoinKeyLayout, side: &KeyPlanes, row: Value, mask: Value) -> Value {
+/// Full hash of `row`'s key: fmix32 chained over every key word.
+fn hash_row(s: &Scope, layout: &JoinKeyLayout, side: &KeyPlanes, row: Value) -> Value {
     let mut h = uint(s, HASH_SEED);
     for (&plane, &width) in side.planes.iter().zip(&layout.widths) {
         for k in 0..width {
@@ -148,7 +153,7 @@ fn hash_row(s: &Scope, layout: &JoinKeyLayout, side: &KeyPlanes, row: Value, mas
             h = fmix32(s, x);
         }
     }
-    s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), h, mask))
+    h
 }
 
 const HASH_SEED: u32 = 0x9e37_79b9;
@@ -207,7 +212,8 @@ fn find_head(
 ) -> Value {
     let one = uint(s, 1);
     let mask = s.register_with_result(&ISubOp::new(s.ctx_mut(), capacity, one));
-    let start = hash_row(s, layout, side, row, mask);
+    let hash = hash_row(s, layout, side, row);
+    let start = s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), hash, mask));
     let h_var = local(s, start);
     let zero = uint(s, 0);
     let n_var = local(s, zero);
@@ -233,7 +239,24 @@ fn find_head(
         |step| {
             let h = get(step, h_var);
             let q = load(step, slots, h);
-            let same = keys_equal(step, layout, build, q, side, row);
+            let same = if let Some(hashes) = build.hashes {
+                let tag = load(step, hashes, q);
+                let possible = eq(step, tag, hash);
+                let zero = uint(step, 0);
+                let exact = local(step, zero);
+                // A tag match is only a candidate: compare every key word.
+                branch(step, possible, |s| {
+                    let same = keys_equal(s, layout, build, q, side, row);
+                    branch(s, same, |s| {
+                        let one = uint(s, 1);
+                        set(s, exact, one);
+                    });
+                });
+                let one = uint(step, 1);
+                eq(step, get(step, exact), one)
+            } else {
+                keys_equal(step, layout, build, q, side, row)
+            };
             branch(step, same, |hit| {
                 set(hit, head, q);
                 let one = uint(hit, 1);
@@ -318,7 +341,15 @@ fn matches_of(
     let valid = row_valid(s, side, row);
     guarded(s, valid, |s| {
         walk(
-            s, layout, build, slots, next, side, row, capacity, stop,
+            s,
+            layout,
+            build,
+            slots,
+            next,
+            side,
+            row,
+            capacity,
+            stop,
             |s, q| {
                 let current = get(s, first_var);
                 let empty = uint(s, EMPTY);
@@ -429,7 +460,7 @@ impl KernelMetadata for JoinKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .with_info((
-                1u32,
+                if self.layout.prefilter() { 2u32 } else { 1u32 },
                 "row-id-linear-probe-fmix32-chain",
                 self.stage,
                 self.layout.clone(),
@@ -470,12 +501,14 @@ impl CubeKernel for JoinKernel {
         let planes = |builder: &mut KernelBuilder, valid: bool| KeyPlanes {
             planes: (0..columns).map(|_| builder.buffer(ty)).collect(),
             valid: valid.then(|| builder.buffer(ty)),
+            hashes: None,
         };
         match self.stage {
             JoinStage::Build => {
-                let build = planes(&mut builder, self.nullable);
+                let mut build = planes(&mut builder, self.nullable);
                 let slots = builder.buffer(atomic);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let (rows, capacity) = scalars(&mut builder);
                 let s = &builder.scope;
                 let (rows, capacity) = read_scalars(s, rows, capacity);
@@ -490,9 +523,10 @@ impl CubeKernel for JoinKernel {
                 finish(s, "join build")
             }
             JoinStage::Duplicates => {
-                let build = planes(&mut builder, self.nullable);
+                let mut build = planes(&mut builder, self.nullable);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let control = builder.buffer(atomic);
                 let (rows, capacity) = scalars(&mut builder);
                 let s = &builder.scope;
@@ -527,9 +561,10 @@ impl CubeKernel for JoinKernel {
                 finish(s, "join duplicates")
             }
             JoinStage::Probe => {
-                let build = planes(&mut builder, false);
+                let mut build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let probe = planes(&mut builder, self.nullable);
                 let first = builder.buffer(ty);
                 let (rows, capacity) = scalars(&mut builder);
@@ -539,18 +574,18 @@ impl CubeKernel for JoinKernel {
                 let inside = lt(s, i, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let (first_var, _) = matches_of(
-                        s, &layout, &build, slots, next, &probe, i, capacity, true,
-                    );
+                    let (first_var, _) =
+                        matches_of(s, &layout, &build, slots, next, &probe, i, capacity, true);
                     let f = get(s, first_var);
                     store(s, first, i, f);
                 });
                 finish(s, "join probe")
             }
             JoinStage::Compact => {
-                let build = planes(&mut builder, false);
+                let mut build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let probe = planes(&mut builder, self.nullable);
                 let cursor = builder.buffer(atomic);
                 let list = builder.buffer(ty);
@@ -561,9 +596,8 @@ impl CubeKernel for JoinKernel {
                 let inside = lt(s, i, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let (first_var, count_var) = matches_of(
-                        s, &layout, &build, slots, next, &probe, i, capacity, false,
-                    );
+                    let (first_var, count_var) =
+                        matches_of(s, &layout, &build, slots, next, &probe, i, capacity, false);
                     let n = get(s, count_var);
                     let zero = uint(s, 0);
                     let any = ne(s, n, zero);
@@ -588,9 +622,10 @@ impl CubeKernel for JoinKernel {
                 finish(s, "join compact")
             }
             JoinStage::ExpandRows => {
-                let build = planes(&mut builder, false);
+                let mut build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let probe = planes(&mut builder, false);
                 let listed = builder.buffer(ty);
                 let offsets = builder.buffer(ty);
@@ -627,9 +662,10 @@ impl CubeKernel for JoinKernel {
                 finish(s, "join expand rows")
             }
             JoinStage::Mark => {
-                let build = planes(&mut builder, false);
+                let mut build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
+                build.hashes = self.layout.prefilter().then(|| builder.buffer(ty));
                 let probe = planes(&mut builder, self.nullable);
                 let visited = builder.buffer(ty);
                 let (rows, capacity) = scalars(&mut builder);
@@ -742,7 +778,11 @@ impl JoinKernel {
     ) {
         let one = uint(s, 1);
         let mask = s.register_with_result(&ISubOp::new(s.ctx_mut(), capacity, one));
-        let start = hash_row(s, &self.layout, build, r, mask);
+        let hash = hash_row(s, &self.layout, build, r);
+        if let Some(hashes) = build.hashes {
+            store(s, hashes, r, hash);
+        }
+        let start = s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), hash, mask));
         let h_var = local(s, start);
         let zero = uint(s, 0);
         let done = local(s, zero);
