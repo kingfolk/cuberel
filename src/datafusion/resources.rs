@@ -393,14 +393,24 @@ impl SharedResources {
         self.wrap(batch, &buffers)
     }
     fn wrap(&self, batch: RecordBatch, buffers: &BTreeMap<usize, u64>) -> Result<RecordBatch> {
-        let lease = Arc::new(OutputLease {
-            resources: self.clone(),
-            ids: buffers.keys().copied().collect(),
-        });
+        // One ownership token per allocation. Retaining a projected column
+        // must not pin the reservation of unrelated buffers in its old batch.
+        let leases: BTreeMap<_, _> = buffers
+            .keys()
+            .map(|&id| {
+                (
+                    id,
+                    Arc::new(OutputLease {
+                        resources: self.clone(),
+                        id,
+                    }),
+                )
+            })
+            .collect();
         let arrays = batch
             .columns()
             .iter()
-            .map(|a| wrap_data(a.to_data(), &lease).map(make_array))
+            .map(|a| wrap_data(a.to_data(), &leases).map(make_array))
             .collect::<Result<Vec<_>>>()?;
         RecordBatch::try_new_with_options(
             batch.schema(),
@@ -615,12 +625,12 @@ impl Drop for RequestLease {
 }
 struct OutputLease {
     resources: SharedResources,
-    ids: Vec<usize>,
+    id: usize,
 }
 impl Drop for OutputLease {
     fn drop(&mut self) {
         let mut state = self.resources.0.state.lock().unwrap();
-        state.release(&self.ids);
+        state.release(std::slice::from_ref(&self.id));
         state.update();
     }
 }
@@ -653,10 +663,17 @@ fn batch_buffers(batch: &RecordBatch) -> BTreeMap<usize, u64> {
 // The owner pins both original allocation and reservation. Rebuilding ArrayData
 // preserves concrete Arrow array types, offsets and validity without copies.
 struct BufferOwner {
-    _buffer: Buffer,
+    // Release this ID before the allocation can be freed and its address reused.
+    // Fields drop in declaration order, including through nested wrappers.
     _lease: Arc<OutputLease>,
+    _buffer: Buffer,
 }
-fn wrap_buffer(buffer: Buffer, lease: &Arc<OutputLease>) -> Buffer {
+fn wrap_buffer(buffer: Buffer, leases: &BTreeMap<usize, Arc<OutputLease>>) -> Buffer {
+    let id = buffer.data_ptr().as_ptr() as usize;
+    let Some(lease) = leases.get(&id) else {
+        debug_assert_eq!(buffer.capacity(), 0);
+        return buffer;
+    };
     let ptr: NonNull<u8> = buffer.data_ptr();
     let len = buffer.len();
     let offset = buffer.ptr_offset();
@@ -670,15 +687,15 @@ fn wrap_buffer(buffer: Buffer, lease: &Arc<OutputLease>) -> Buffer {
     unsafe { Buffer::from_custom_allocation(ptr, offset + len, owner) }
         .slice_with_length(offset, len)
 }
-fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
+fn wrap_data(data: ArrayData, leases: &BTreeMap<usize, Arc<OutputLease>>) -> Result<ArrayData> {
     let buffers = data
         .buffers()
         .iter()
-        .map(|b| wrap_buffer(b.clone(), lease))
+        .map(|b| wrap_buffer(b.clone(), leases))
         .collect();
     let nulls = data.nulls().map(|n| {
         NullBuffer::new(BooleanBuffer::new(
-            wrap_buffer(n.inner().inner().clone(), lease),
+            wrap_buffer(n.inner().inner().clone(), leases),
             n.offset(),
             n.len(),
         ))
@@ -687,7 +704,7 @@ fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
         .child_data()
         .iter()
         .cloned()
-        .map(|d| wrap_data(d, lease))
+        .map(|d| wrap_data(d, leases))
         .collect::<Result<Vec<_>>>()?;
     let builder = data
         .into_builder()
@@ -755,6 +772,54 @@ mod tests {
         drop(slice);
         assert_eq!(resources.snapshot().host_bytes, 0);
         assert_eq!(resources.snapshot().active_requests, 0);
+    }
+    #[test]
+    fn retaining_one_column_releases_unrelated_allocation_reservations() {
+        let resources = SharedResources::default();
+        let x = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
+        let y = Arc::new(Int32Array::from(vec![5, 6, 7, 8]));
+        let x_bytes = x.get_buffer_memory_size() as u64;
+        let y_bytes = y.get_buffer_memory_size() as u64;
+        let b = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("x", DataType::Int32, false),
+                Field::new("y", DataType::Int32, false),
+            ])),
+            vec![x, y],
+        )
+        .unwrap();
+        let owned = resources.own(b).unwrap();
+        assert_eq!(resources.snapshot().host_bytes, x_bytes + y_bytes);
+        let keep = owned.column(0).slice(1, 2);
+        drop(owned);
+        assert_eq!(
+            resources.snapshot().host_bytes,
+            x_bytes,
+            "the other column is no longer retained"
+        );
+        assert_eq!(
+            keep.as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[2, 3]
+        );
+        // A second wrapper of the same allocation keeps its reservation but
+        // does not add its capacity twice.
+        let again = resources
+            .own(
+                RecordBatch::try_new(
+                    Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)])),
+                    vec![keep.clone()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        drop(keep);
+        assert_eq!(resources.snapshot().host_bytes, x_bytes);
+        drop(again);
+        assert_eq!(resources.snapshot().host_bytes, 0);
     }
     #[test]
     fn device_holds_grow_on_demand_and_release() {
