@@ -1,0 +1,3 @@
+backend=metal scale=1 warm=10 source_partitions=1 source_batch_rows=8192
+table_rows=nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215
+Error: External(Exhausted { resource: "host_bytes", required: 561100788, limit: 536870912 })
