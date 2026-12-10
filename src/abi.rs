@@ -17,6 +17,8 @@ use crate::{
 pub const BINDING_ABI_VERSION: u32 = 4;
 /// Input bitmap/all-valid layouts; dense output planes retain the v4 contract.
 pub const COMPACT_INPUT_ABI_VERSION: u32 = 5;
+/// Fixed-length, read-only bitmap lookup bindings.
+pub const BITMAP_LOOKUP_ABI_VERSION: u32 = 6;
 
 /// Input-only representation; outputs and checked-error planes remain dense.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -79,6 +81,8 @@ pub enum BufferSource {
     Output,
     OutputValidity,
     OutputError,
+    /// Immutable packed lookup words, independent of the invocation row count.
+    Bitmap(usize),
 }
 
 /// A scalar F32/I32 payload or U32 validity/mask/error buffer.
@@ -153,6 +157,7 @@ pub struct BindingLayout {
     buffers: Vec<BufferSlot>,
     scalars: Vec<ScalarSlot>,
     input_validities: Vec<(ColumnId, InputValidity)>,
+    bitmap_lengths: Vec<u64>,
 }
 
 impl BindingLayout {
@@ -190,6 +195,16 @@ impl BindingLayout {
                     element_type: PhysicalType::U32,
                 });
             }
+        }
+        for (table, words) in program.bitmap_tables().iter().enumerate() {
+            buffers.push(BufferSlot {
+                index: buffers.len(),
+                source: BufferSource::Bitmap(table),
+                name: format!("bitmap_{table}"),
+                access: BufferAccess::ReadOnly,
+                element_type: PhysicalType::U32,
+            });
+            debug_assert!(!words.is_empty());
         }
         buffers.push(BufferSlot {
             index: buffers.len(),
@@ -269,11 +284,20 @@ impl BindingLayout {
             }
         }
         Self {
-            version: BINDING_ABI_VERSION,
+            version: if program.bitmap_tables().is_empty() {
+                BINDING_ABI_VERSION
+            } else {
+                BITMAP_LOOKUP_ABI_VERSION
+            },
             address_type: AddressType::U32,
             buffers,
             scalars,
             input_validities: Vec::new(),
+            bitmap_lengths: program
+                .bitmap_tables()
+                .iter()
+                .map(|b| b.len() as u64)
+                .collect(),
         }
     }
 
@@ -295,7 +319,11 @@ impl BindingLayout {
             })
             .collect();
         if !formats.is_empty() {
-            layout.version = COMPACT_INPUT_ABI_VERSION;
+            layout.version = if layout.bitmap_lengths.is_empty() {
+                COMPACT_INPUT_ABI_VERSION
+            } else {
+                BITMAP_LOOKUP_ABI_VERSION
+            };
             layout.input_validities = formats;
             let all_valid: BTreeSet<_> = layout
                 .input_validities
@@ -317,7 +345,9 @@ impl BindingLayout {
             .map_or(InputValidity::Dense, |(_, format)| *format)
     }
     pub(crate) fn buffer_len(&self, slot: &BufferSlot, rows: u64) -> u64 {
-        if matches!(slot.source, BufferSource::ColumnValidity(id) if self.input_validity(id) == InputValidity::Bitmap)
+        if let BufferSource::Bitmap(table) = slot.source {
+            self.bitmap_lengths[table]
+        } else if matches!(slot.source, BufferSource::ColumnValidity(id) if self.input_validity(id) == InputValidity::Bitmap)
         {
             rows.div_ceil(32)
         } else {
@@ -595,6 +625,9 @@ impl Hash for BindingLayout {
         self.scalars.hash(state);
         if !self.input_validities.is_empty() {
             self.input_validities.hash(state);
+        }
+        if !self.bitmap_lengths.is_empty() {
+            self.bitmap_lengths.hash(state);
         }
     }
 }

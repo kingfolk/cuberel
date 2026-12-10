@@ -599,6 +599,9 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
         Op::HighWord(a) => ExprNode::HighWord(a),
         Op::LowWordBiased(a) => ExprNode::LowWordBiased(a),
         Op::Select(c, a, b) => ExprNode::Select(c, a, b),
+        Op::BitmapContains(a, table) => {
+            ExprNode::BitmapContains(a, program.bitmap_tables()[table].clone())
+        }
     }
 }
 

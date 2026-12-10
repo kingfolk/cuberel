@@ -152,7 +152,11 @@ struct Encoded {
 
 /// Inclusive code ranges a predicate keeps, and its result for a NULL value
 /// (`None` when that result is NULL).
-pub(crate) type CodeRanges = (Vec<(i32, i32)>, Option<bool>);
+pub(crate) enum CodeMatches {
+    Ranges(Vec<(i32, i32)>),
+    Bitmap(Arc<[u32]>),
+}
+pub(crate) type CodeRanges = (CodeMatches, Option<bool>);
 
 /// One snapshot column's sorted distinct values and its encoded arrays.
 pub(crate) struct Dictionary {
@@ -366,7 +370,7 @@ impl Dictionary {
     /// dictionary's column, named `name` in the plan) on every distinct
     /// value and on NULL: the codes where it is TRUE, as sorted inclusive
     /// ranges, and its result for a NULL input. Refused when a value's
-    /// result is NULL, or there are more than [`MAX_CODE_RANGES`] ranges.
+    /// result is NULL. Dispersed matches use a bitmap once the range limit is exceeded.
     pub(crate) fn evaluate(
         &self,
         expr: &Arc<dyn PhysicalExpr>,
@@ -415,21 +419,26 @@ impl Dictionary {
                     "string predicate is NULL for a non-NULL value",
                 ));
             }
-            if result.value(code) {
+            if result.value(code) && ranges.len() <= MAX_CODE_RANGES {
                 match ranges.last_mut() {
                     Some((_, end)) if *end + 1 == code as i32 => *end = code as i32,
                     _ => ranges.push((code as i32, code as i32)),
                 }
             }
         }
-        if ranges.len() > MAX_CODE_RANGES {
-            return Err(reject(
-                "dictionary_ranges",
-                format!("string predicate matches {} code ranges", ranges.len()),
-            ));
-        }
+        let matches = if ranges.len() <= MAX_CODE_RANGES {
+            CodeMatches::Ranges(ranges)
+        } else {
+            let mut words = vec![0u32; n.div_ceil(32)];
+            for code in 0..n {
+                if result.value(code) {
+                    words[code / 32] |= 1 << (code % 32);
+                }
+            }
+            CodeMatches::Bitmap(words.into())
+        };
         let null = result.is_valid(n).then(|| result.value(n));
-        Ok((ranges, null))
+        Ok((matches, null))
     }
 }
 

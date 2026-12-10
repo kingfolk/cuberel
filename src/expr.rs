@@ -55,6 +55,8 @@ pub enum ExprNode {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    /// Membership of an I32 code in immutable, packed U32 words. NULL propagates.
+    BitmapContains(ExprId, Arc<[u32]>),
 }
 
 impl ExprNode {
@@ -68,6 +70,7 @@ impl ExprNode {
             Self::Compare(op, a, b) => Self::Compare(op, rebase(a), rebase(b)),
             Self::And(a, b) => Self::And(rebase(a), rebase(b)),
             Self::Or(a, b) => Self::Or(rebase(a), rebase(b)),
+            Self::BitmapContains(a, words) => Self::BitmapContains(rebase(a), words),
             Self::Not(a) => Self::Not(rebase(a)),
             Self::IsNull(a) => Self::IsNull(rebase(a)),
             Self::Cast(a, ty) => Self::Cast(rebase(a), ty),
@@ -164,6 +167,14 @@ impl Expr {
         // Appending other arenas must not make a bad raw root valid.
         self.root = if invalid { ExprId(usize::MAX) } else { root };
         self
+    }
+
+    /// Test membership in a packed bitmap: bit `code % 32` of word `code / 32`.
+    /// Negative/out-of-range codes return false; NULL stays NULL. Empty tables
+    /// match nothing. Table contents are runtime data, not kernel specialization.
+    pub fn in_bitmap(self, words: impl Into<Arc<[u32]>>) -> Self {
+        let words = words.into();
+        self.unary(|a| ExprNode::BitmapContains(a, words))
     }
 
     fn unary(mut self, op: impl FnOnce(ExprId) -> ExprNode) -> Self {
@@ -269,6 +280,8 @@ pub enum ScalarOp {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    /// Membership of an I32 code in immutable, packed U32 words. NULL propagates.
+    BitmapContains(ExprId, usize),
 }
 
 impl ScalarOp {
@@ -289,7 +302,8 @@ impl ScalarOp {
             | Self::IsNull(a)
             | Self::Cast(a, _)
             | Self::HighWord(a)
-            | Self::LowWordBiased(a) => (Some(a), None),
+            | Self::LowWordBiased(a)
+            | Self::BitmapContains(a, _) => (Some(a), None),
         };
         [a, b, None].into_iter().flatten()
     }
@@ -302,6 +316,7 @@ impl ScalarOp {
             Self::Compare(op, a, b) => Self::Compare(op, f(a), f(b)),
             Self::And(a, b) => Self::And(f(a), f(b)),
             Self::Or(a, b) => Self::Or(f(a), f(b)),
+            Self::BitmapContains(a, table) => Self::BitmapContains(f(a), table),
             Self::Not(a) => Self::Not(f(a)),
             Self::IsNull(a) => Self::IsNull(f(a)),
             Self::Cast(a, ty) => Self::Cast(f(a), ty),
@@ -361,10 +376,12 @@ pub struct KernelProgram {
     nodes: Arc<[TypedExpr]>,
     root: ExprId,
     reachable: Arc<[bool]>,
+    bitmaps: Arc<[Arc<[u32]>]>,
 }
 
 impl KernelProgram {
-    pub(crate) fn rebind_schema(&self, schema: &Schema) -> Self {
+    pub(crate) fn rebind_to(&self, union: &Self) -> Self {
+        let schema = union.schema();
         let nodes = self
             .nodes()
             .iter()
@@ -380,6 +397,14 @@ impl KernelProgram {
                             .parameter_id(self.schema().parameters()[id.index()].name())
                             .expect("union parameter"),
                     ),
+                    ScalarOp::BitmapContains(a, table) => ScalarOp::BitmapContains(
+                        a,
+                        union
+                            .bitmaps
+                            .iter()
+                            .position(|b| *b == self.bitmaps[table])
+                            .expect("union bitmap"),
+                    ),
                     other => other,
                 })
             })
@@ -389,7 +414,15 @@ impl KernelProgram {
             nodes: nodes.into(),
             root: self.root,
             reachable: self.reachable.clone(),
+            bitmaps: union.bitmaps.clone(),
         }
+    }
+    /// Immutable lookup payloads. Their lengths, but not contents, enter the ABI.
+    pub fn bitmap_tables(&self) -> &[Arc<[u32]>] {
+        &self.bitmaps
+    }
+    pub(crate) fn bitmap_bytes(&self) -> u64 {
+        self.bitmaps.iter().map(|b| b.len() as u64 * 4).sum()
     }
     pub(crate) fn reachable(&self) -> &[bool] {
         &self.reachable
@@ -415,6 +448,7 @@ impl KernelProgram {
     /// for `count(x)`, `sum(x)`, `min(x)`, which then share one argument).
     pub(crate) fn same_program(&self, other: &Self) -> bool {
         self.root == other.root
+            && self.bitmaps == other.bitmaps
             && (Arc::ptr_eq(&self.nodes, &other.nodes) || self.nodes == other.nodes)
             && (Arc::ptr_eq(&self.schema, &other.schema) || self.schema == other.schema)
     }
@@ -465,6 +499,7 @@ pub fn prepare_with_limits(
     }
     let mut nodes: Vec<TypedExpr> = Vec::with_capacity(node_count);
     let mut depths = Vec::<usize>::with_capacity(node_count);
+    let mut bitmaps: Vec<Arc<[u32]>> = Vec::new();
     for (index, node) in expr.nodes.iter().enumerate() {
         let node_id = ExprId(index);
         let (op, depth, data_type) = match node {
@@ -531,6 +566,31 @@ pub fn prepare_with_limits(
                     _ => unreachable!(),
                 };
                 (op, depth, ty)
+            }
+            ExprNode::BitmapContains(a, words) => {
+                validate_operand(&nodes, node_id, *a, DataType::I32)?;
+                let max = u32::MAX as usize / 4;
+                if words.len() > max {
+                    return Err(Error::LookupTableTooLarge {
+                        words: words.len(),
+                        max,
+                    });
+                }
+                let words = if words.is_empty() {
+                    Arc::from([0u32])
+                } else {
+                    words.clone()
+                };
+                let table = bitmaps.iter().position(|b| *b == words).unwrap_or_else(|| {
+                    let id = bitmaps.len();
+                    bitmaps.push(words);
+                    id
+                });
+                (
+                    ScalarOp::BitmapContains(*a, table),
+                    depths[a.0] + 1,
+                    DataType::Bool,
+                )
             }
             ExprNode::Not(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::Bool)?;
@@ -608,6 +668,7 @@ pub fn prepare_with_limits(
         schema: Arc::new(schema.clone()),
         nodes: nodes.into(),
         root: expr.root,
+        bitmaps: bitmaps.into(),
     })
 }
 
@@ -675,6 +736,7 @@ pub(crate) fn merge_programs(
     let mut nodes = Vec::new();
     let mut interned = HashMap::new();
     let mut roots = Vec::new();
+    let mut bitmaps: Vec<Arc<[u32]>> = Vec::new();
     for program in programs {
         let mut remap: Vec<ExprId> = Vec::new();
         for node in program.nodes() {
@@ -689,6 +751,15 @@ pub(crate) fn merge_programs(
                         .parameter_id(program.schema().parameters()[id.index()].name())
                         .expect("merged parameter"),
                 ),
+                ScalarOp::BitmapContains(a, table) => {
+                    let words = &program.bitmaps[table];
+                    let table = bitmaps.iter().position(|b| b == words).unwrap_or_else(|| {
+                        let id = bitmaps.len();
+                        bitmaps.push(words.clone());
+                        id
+                    });
+                    ScalarOp::BitmapContains(remap[a.index()], table)
+                }
                 op => op.map_operands(|a| remap[a.index()]),
             };
             let canonical = node.with_op(op);
@@ -736,6 +807,7 @@ pub(crate) fn merge_programs(
             nodes: nodes.into(),
             root,
             reachable: reachable.into(),
+            bitmaps: bitmaps.into(),
         },
         roots,
     ))

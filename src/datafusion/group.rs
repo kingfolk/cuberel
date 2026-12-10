@@ -484,8 +484,19 @@ impl CubeGroupAggregateExec {
         let lookup_bytes = runtime.map_or(0, |r| {
             r.payload_bytes + total as u64 * 4 * (3 * r.plan.build.len() as u64 + 6)
         });
+        let bitmap_bytes = plan
+            .filter_programs
+            .iter()
+            .chain(&plan.keys)
+            .chain(plan.specs.iter().filter_map(|(_, a)| a.program()))
+            .try_fold(0u64, |sum, p| sum.checked_add(p.bitmap_bytes()))
+            .ok_or_else(|| execution("group bitmap byte estimate overflow"))?;
+        // Each piece completes before the next: lookup payloads do not overlap
+        // across pieces, while the unfused path may upload each program's table.
         lease.device(
-            total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes,
+            (total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes)
+                .checked_add(if total == 0 { 0 } else { bitmap_bytes })
+                .ok_or_else(|| execution("group device estimate overflow"))?,
         )?;
         let mut cap = u64::from(max_groups);
         // Slots claimed after a piece of `len` rows when at most `held` are:

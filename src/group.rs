@@ -778,12 +778,9 @@ impl DeviceGroupTable {
             return None;
         }
         Some(FusedPrograms {
-            values: merged.rebind_schema(union.schema()),
+            values: merged.rebind_to(&union),
             roots,
-            predicates: predicates
-                .iter()
-                .map(|p| p.rebind_schema(union.schema()))
-                .collect(),
+            predicates: predicates.iter().map(|p| p.rebind_to(&union)).collect(),
             union,
         })
     }
@@ -805,8 +802,18 @@ impl DeviceGroupTable {
         let executor = &self.executor;
         let words = source.error_words();
         executor.enforce(ResourceEstimate {
-            device_bytes: words as u64 * 4,
-            retained_bytes: words as u64 * 4,
+            device_bytes: words as u64 * 4
+                + if rows == 0 {
+                    0
+                } else {
+                    source.values.bitmap_bytes()
+                },
+            retained_bytes: words as u64 * 4
+                + if rows == 0 {
+                    0
+                } else {
+                    source.values.bitmap_bytes()
+                },
             stages: 1,
             ..ResourceEstimate::default()
         })?;
@@ -826,6 +833,9 @@ impl DeviceGroupTable {
             .map(|slot| match slot.source() {
                 crate::abi::BufferSource::Column(_) => batch.value_handle(slot.name()),
                 crate::abi::BufferSource::ColumnValidity(_) => batch.validity_handle(slot.name()),
+                crate::abi::BufferSource::Bitmap(table) => executor.upload_owned_bytes(
+                    crate::input_bytes::words(&source.values.bitmap_tables()[table]),
+                ),
                 _ => unreachable!("read-only input"),
             })
             .collect();

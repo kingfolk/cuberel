@@ -91,9 +91,9 @@ impl FusedPlan {
             (None, Vec::new())
         } else {
             let (program, roots) = merge_programs(&args)?;
-            (Some(program.rebind_schema(union.schema())), roots)
+            (Some(program.rebind_to(&union)), roots)
         };
-        let predicate = predicate.map(|p| p.rebind_schema(union.schema()));
+        let predicate = predicate.map(|p| p.rebind_to(&union));
         let has_error = |p: &KernelProgram| {
             BindingLayout::new(p)
                 .buffers()
@@ -222,6 +222,7 @@ impl FusedPlan {
         account: &mut crate::budget::Account,
     ) -> Result<(), crate::BudgetError> {
         let (first, merges) = self.launches();
+        account.lookups(&self.union)?;
         account.errors(u64::from(self.predicate_error) + u64::from(self.argument_error))?;
         account.partials(
             self.reduction.stats.partial_state_bytes,
@@ -278,6 +279,9 @@ impl FusedPlan {
                 buffers.push(match slot.source() {
                     BufferSource::Column(_) => batch.value_handle(slot.name()),
                     BufferSource::ColumnValidity(_) => batch.validity_handle(slot.name()),
+                    BufferSource::Bitmap(table) => executor.upload_owned_bytes(
+                        crate::input_bytes::words(&self.union.bitmap_tables()[table]),
+                    ),
                     _ => unreachable!("read-only input"),
                 });
             }

@@ -391,6 +391,15 @@ impl Executor {
         if rows == 0 {
             return Ok(());
         }
+        let max = self.client.properties().memory.max_page_size;
+        for slot in layout.buffers() {
+            if matches!(slot.source(), BufferSource::Bitmap(_)) {
+                let required = layout.buffer_len(slot, u64::from(rows)) * 4;
+                if required > max {
+                    return Err(ExecutionError::InputBackingTooLarge { required, max });
+                }
+            }
+        }
         let hw = &self.client.properties().hardware;
         // Each buffer plus the packed scalar/metadata info buffer needs a binding.
         if layout.buffers().len() as u64 + 1 > u64::from(hw.max_bindings) {
@@ -476,6 +485,8 @@ impl Executor {
             let handle = match slot.source() {
                 BufferSource::Column(_) => batch.value_handle(slot.name()),
                 BufferSource::ColumnValidity(_) => batch.validity_handle(slot.name()),
+                BufferSource::Bitmap(table) => self
+                    .upload_owned_bytes(crate::input_bytes::words(&program.bitmap_tables()[table])),
                 BufferSource::Output => {
                     let handle = self.allocate(byte_len);
                     output = Some(handle.clone());

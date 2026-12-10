@@ -77,6 +77,10 @@ impl KernelDeclaration {
             .find(|(slot, _)| slot.source() == source)
             .map(|(_, value)| *value)
     }
+    pub(crate) fn bitmap(&self, table: usize) -> Value {
+        self.buffer(BufferSource::Bitmap(table))
+            .expect("bitmap binding")
+    }
     pub fn column_validity(&self, id: ColumnId) -> Option<Value> {
         self.buffer(BufferSource::ColumnValidity(id))
     }

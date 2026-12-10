@@ -56,6 +56,10 @@ pub enum Error {
         index: usize,
         value: u32,
     },
+    LookupTableTooLarge {
+        words: usize,
+        max: usize,
+    },
     EmptyExpression,
     InvalidRoot {
         root: ExprId,
@@ -134,6 +138,9 @@ impl fmt::Display for Error {
                 f,
                 "column {name:?} validity row {index}: expected 0 or 1, got {value}"
             ),
+            Self::LookupTableTooLarge { words, max } => {
+                write!(f, "lookup table has {words} words; limit is {max}")
+            }
             Self::EmptyExpression => f.write_str("expression has no nodes"),
             Self::InvalidRoot { root, node_count } => write!(
                 f,

@@ -288,9 +288,17 @@ async fn predicates(executor: Executor) {
 async fn placement(executor: Executor) {
     let string = &DataType::Utf8;
     let data = vec![batches(string, 3000, 1000, 5)];
+    // Dispersed matches now use a bitmap and must execute on the device.
+    check::<CubeGroupAggregateExec>(
+        &executor,
+        string,
+        data.clone(),
+        1,
+        true,
+        "SELECT k, count(*) FROM l WHERE name LIKE '%7' GROUP BY k ORDER BY k",
+    )
+    .await;
     for sql in [
-        // About 100 scattered names: more code ranges than accepted.
-        "SELECT k, count(*) FROM l WHERE name LIKE '%7' GROUP BY k",
         // Two string columns in one predicate.
         "SELECT k, count(*) FROM l WHERE flag = status GROUP BY k",
         // A computed string key.

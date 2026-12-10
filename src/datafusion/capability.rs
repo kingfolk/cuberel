@@ -305,7 +305,7 @@ impl Translator<'_> {
                 "string column without a snapshot dictionary",
             )
         })?;
-        let (ranges, null) = dictionary.evaluate(expr, index, field.name())?;
+        let (matches, null) = dictionary.evaluate(expr, index, field.name())?;
         let name = format!("c{index}");
         self.columns.insert(
             index,
@@ -313,23 +313,28 @@ impl Translator<'_> {
         );
         self.dictionaries.insert(index, dictionary.clone());
         let code = || col(name.clone());
-        let mut terms = Vec::with_capacity(ranges.len().max(1));
-        for &(start, end) in &ranges {
-            terms.push(if start == end {
-                code().eq_expr(self.code_literal(start))
-            } else if start == 0 && end as usize + 1 == dictionary.len() {
-                code().ge(self.code_literal(0))
-            } else {
-                code()
-                    .ge(self.code_literal(start))
-                    .and(code().le(self.code_literal(end)))
-            });
-        }
-        // No matching code: FALSE for every value, NULL for NULL.
-        let matches = terms
-            .into_iter()
-            .reduce(Expr::or)
-            .unwrap_or_else(|| code().lt(self.code_literal(0)));
+        let matches = match matches {
+            dictionary::CodeMatches::Bitmap(words) => code().in_bitmap(words),
+            dictionary::CodeMatches::Ranges(ranges) => {
+                let mut terms = Vec::with_capacity(ranges.len().max(1));
+                for &(start, end) in &ranges {
+                    terms.push(if start == end {
+                        code().eq_expr(self.code_literal(start))
+                    } else if start == 0 && end as usize + 1 == dictionary.len() {
+                        code().ge(self.code_literal(0))
+                    } else {
+                        code()
+                            .ge(self.code_literal(start))
+                            .and(code().le(self.code_literal(end)))
+                    });
+                }
+                // No matching code: FALSE for every value, NULL for NULL.
+                terms
+                    .into_iter()
+                    .reduce(Expr::or)
+                    .unwrap_or_else(|| code().lt(self.code_literal(0)))
+            }
+        };
         Ok(Some(match (field.is_nullable(), null) {
             (true, Some(true)) => code().is_null().or(matches),
             (true, Some(false)) => (!code().is_null()).and(matches),

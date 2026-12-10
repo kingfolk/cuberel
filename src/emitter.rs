@@ -332,6 +332,52 @@ pub(crate) fn emit_scalar(
                 ));
                 body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr))
             }
+            ScalarOp::BitmapContains(a, table) => {
+                let ty = ElemType::UInt(UIntKind::U32).to_type(body.ctx());
+                let raw = values[a.index()];
+                let nonnegative = body.register_with_result(&SGreaterThanOrEqualOp::new(
+                    body.ctx_mut(),
+                    raw,
+                    int_zero,
+                ));
+                let code = body.register_with_result(&CastOp::new(body.ctx_mut(), ty, raw));
+                let width = literal(body, ConstantValue::UInt(32), UIntKind::U32.into());
+                let word = body.register_with_result(&UDivOp::new(body.ctx_mut(), code, width));
+                let bit = body.register_with_result(&URemOp::new(body.ctx_mut(), code, width));
+                let len = literal(
+                    body,
+                    ConstantValue::UInt(program.bitmap_tables()[table].len() as u64),
+                    UIntKind::U32.into(),
+                );
+                let inside =
+                    body.register_with_result(&ULessThanOp::new(body.ctx_mut(), word, len));
+                let inside =
+                    body.register_with_result(&BoolAndOp::new(body.ctx_mut(), inside, nonnegative));
+                let zero = literal(body, ConstantValue::UInt(0), UIntKind::U32.into());
+                // The table always has at least one word. Even speculative loads
+                // stay within its actual extent for NULL, negative or large codes.
+                let safe =
+                    body.register_with_result(&SelectOp::new(body.ctx_mut(), inside, word, zero));
+                let safe = body.register_with_result(&CastOp::new(
+                    body.ctx_mut(),
+                    ElemType::Index.to_type(body.ctx()),
+                    safe,
+                ));
+                let ptr = body.register_with_result(&IndexOp::maybe_checked(
+                    body.ctx_mut(),
+                    declaration.bitmap(table),
+                    safe,
+                    true,
+                ));
+                let bits = body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr));
+                let shifted =
+                    body.register_with_result(&ShiftRightOp::new(body.ctx_mut(), bits, bit));
+                let one = literal(body, ConstantValue::UInt(1), UIntKind::U32.into());
+                let set =
+                    body.register_with_result(&BitwiseAndOp::new(body.ctx_mut(), shifted, one));
+                let set = body.register_with_result(&CastOp::new(body.ctx_mut(), bool_ty, set));
+                body.register_with_result(&BoolAndOp::new(body.ctx_mut(), inside, set))
+            }
             ScalarOp::Parameter(id) => declaration
                 .parameter(id)
                 .expect("prepared parameter in layout"),
@@ -597,6 +643,7 @@ pub(crate) fn emit_scalar(
             | ScalarOp::Cast(a, _)
             | ScalarOp::HighWord(a)
             | ScalarOp::LowWordBiased(a)
+            | ScalarOp::BitmapContains(a, _)
                 if node.is_nullable() =>
             {
                 validities[a.index()]

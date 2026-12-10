@@ -100,6 +100,8 @@ impl Default for ResourceBudget {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceEstimate {
     pub input_bytes: u64,
+    /// Immutable expression lookup payloads uploaded for this request.
+    pub lookup_bytes: u64,
     /// Expression value planes, including internal masks and aggregate arguments.
     pub value_bytes: u64,
     pub validity_bytes: u64,
@@ -177,6 +179,7 @@ impl Account {
         program: &KernelProgram,
         retain: bool,
     ) -> Result<(), BudgetError> {
+        self.lookups(program)?;
         let bytes = mul(self.rows, 4, "expression plane")?;
         let mut kept = 0;
         for slot in BindingLayout::new(program)
@@ -197,6 +200,16 @@ impl Account {
         }
         self.e.retained_bytes = add(self.e.retained_bytes, kept, "retained expression")?;
         self.stages(u64::from(self.rows != 0))
+    }
+    pub(crate) fn lookups(&mut self, program: &KernelProgram) -> Result<(), BudgetError> {
+        let bytes = if self.rows == 0 {
+            0
+        } else {
+            program.bitmap_bytes()
+        };
+        self.e.lookup_bytes = add(self.e.lookup_bytes, bytes, "lookup payloads")?;
+        self.e.retained_bytes = add(self.e.retained_bytes, bytes, "retained lookup payloads")?;
+        Ok(())
     }
     pub(crate) fn selection(&mut self, stats: SelectionStats) -> Result<(), BudgetError> {
         self.e.indices_bytes = add(
@@ -260,6 +273,7 @@ impl Account {
     pub(crate) fn finish(mut self) -> Result<ResourceEstimate, BudgetError> {
         self.e.device_bytes = self.e.input_bytes;
         for bytes in [
+            self.e.lookup_bytes,
             self.e.value_bytes,
             self.e.validity_bytes,
             self.e.error_bytes,

@@ -2,7 +2,7 @@
 
 TPC-H 里事实表上的字符串列（`l_returnflag`、`l_linestatus`、`l_shipmode` 等）基数都很低，维表上的字符串运算可以留在 CPU。所以设备上不处理字符串本身：每个字符串列先按快照编码成 I32 码，设备只看到码。
 
-适用范围：全局聚合（`CubeAggregateExec`）和分组聚合（`CubeGroupAggregateExec`）读的字符串列。过滤 / 投影片段（`CubeExec`）还不接受字符串列。
+适用范围：全局聚合（`CubeAggregateExec`）、分组聚合（`CubeGroupAggregateExec`）以及过滤 / 投影片段（`CubeExec`）的单列字符串谓词；字符串输出仍从原 Arrow 列按行号提取。行片段的字典采样与 code lineage 见 [G3](tpch-g3-string-filters.md)。
 
 ## 字典
 
@@ -18,7 +18,7 @@ TPC-H 里事实表上的字符串列（`l_returnflag`、`l_linestatus`、`l_ship
 数据源输出的每个批次，在拼接成请求之前就把读到的列投影出来，字符串列换成码（`GlobalPlan::input_batch`）：
 
 - 如果这个数组是某个快照数组或它的切片（每行缓冲在快照数组的范围内、按整元素对齐，值缓冲和有效性位图也是同一块、同一位置），直接切片取出缓存好的码，零拷贝。
-- 否则按值在字典里二分查找（指标 `dictionary_misses` 计数）。值不在字典里就报执行错误：快照变了，证明不再成立。CPU 不重跑。
+- 否则通过惰性构建的哈希索引按值查找（指标 `dictionary_misses` 计数）。值不在字典里就报执行错误：快照变了，证明不再成立。CPU 不重跑。
 
 先编码再拼接，是因为拼接会生成新数组，切片识别就失效了。
 
@@ -40,7 +40,7 @@ NULL 语义：
 
 限制：
 
-- 区间超过 16 个时留在 CPU（`dictionary_ranges`）。前缀 LIKE（`name LIKE 'n1%'`）在排好序的字典里是一个区间；`LIKE '%7'` 这样散落的匹配通常超过上限。
+- 至多 16 个区间时使用码比较；超过时改用每个码一位的只读位图，设备以码索引 word 后测试 bit。前缀 LIKE 通常只需一个区间；散落的后缀 / 中缀匹配不再因区间数被拒绝。NULL 输入的结果独立保留，非 NULL 字典值若产生 NULL 仍留在 CPU。见 [位图实现契约](lingodb-01-dictionary-bitmaps.md)。
 - 两个字符串列之间的比较（`flag = status`）、字符串结果的表达式（`flag || status` 作为分组键或输出）、字符串的 MIN / MAX 都留在 CPU。
 
 ## 分组键
@@ -60,7 +60,7 @@ GROUP BY l_returnflag, l_linestatus
 ## 没做的
 
 - 计划里的“码 → 新码”查找表（`SUBSTRING(c_phone, 1, 2)` 作为分组键，Q22）需要设备端 gather，还没有做；这类键留在 CPU。
-- `CubeExec`（过滤 / 投影片段）不读字符串列。
+- 原生逐行字符串比较、字符串输出计算不在设备上执行；低基数列仍优先读 I32 字典码。
 
 ```sh
 cargo test --release --locked --all-features --test datafusion_strings

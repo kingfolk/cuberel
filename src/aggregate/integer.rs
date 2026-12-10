@@ -125,6 +125,9 @@ pub(super) fn submit(
                 .map(|s| match s.source() {
                     BufferSource::Column(_) => batch.value_handle(s.name()),
                     BufferSource::ColumnValidity(_) => batch.validity_handle(s.name()),
+                    BufferSource::Bitmap(table) => executor.upload_owned_bytes(
+                        crate::input_bytes::words(&plan.union.bitmap_tables()[table]),
+                    ),
                     _ => unreachable!("immutable input"),
                 })
                 .collect::<Vec<_>>()
