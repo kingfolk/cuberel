@@ -75,8 +75,8 @@ fn fixture(case: &str, rows: usize) -> Fixture {
 
     let columns = match case {
         "wide" => {
-            let mut build = vec![Vec::with_capacity(rows); 4];
-            let mut probe = vec![Vec::with_capacity(rows); 4];
+            let mut build = (0..4).map(|_| Vec::with_capacity(rows)).collect::<Vec<_>>();
+            let mut probe = (0..4).map(|_| Vec::with_capacity(rows)).collect::<Vec<_>>();
             for i in 0..rows {
                 let build_key = i as i64;
                 let probe_key = if i % 8 == 0 {
