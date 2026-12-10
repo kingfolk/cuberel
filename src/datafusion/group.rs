@@ -657,7 +657,10 @@ impl CubeGroupAggregateExec {
             let columns = lookup
                 .build
                 .iter()
-                .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
+                .map(|(_, i, _, _)| {
+                    let array = runtime.build.batch.column(*i)?;
+                    super::join::payload_column(&array)
+                })
                 .collect::<Result<Vec<_>>>()?;
             *payload = Some(build.payload(columns).map_err(execution)?);
         }

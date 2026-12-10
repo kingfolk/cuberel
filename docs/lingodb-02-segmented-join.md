@@ -1,0 +1,11 @@
+# Segmented join payloads (LingoDB adoption 2/6)
+
+Device join builds retain their source RecordBatches instead of concatenating every payload column before building the table. Only source columns referenced by key expressions are concatenated. Key expressions are rebound to that compact schema and still evaluated over the entire collected build, preserving row coordinates and the existing whole-build evaluation boundary.
+
+Global U32 build row IDs retain their existing meaning, including duplicates and NULL-key exclusion. A small index stores the first segment of each 4096-row page, limiting each row lookup to that page's segments. A gather maps IDs once for all demanded output/filter columns, remaps segment IDs with integer indexing, and calls Arrow interleave only for referenced batches. It preserves repeated and out-of-order IDs, arbitrary Arrow payload types and NULL extension. Output view buffers are deduplicated/compacted using the existing policy after gathering, so unused source buffers are not attached to every output.
+
+Inner/outer/filtered joins, left semi/anti emission and partitioned builds use the same segmented payload. Fused lookup into GROUP BY can still demand individual contiguous numeric payload columns; it does not flatten unrelated columns. This change does not add segmented device keys or alter the device hash table ABI.
+
+Retained input batches carry the existing shared buffer ownership reservation, deduplicated by allocation identity. Source streams are exhausted and dropped before the build's stream is admitted, retaining prior stream-limit ordering. Gathered output slices/clones keep their own required backing alive after the join/device table is released. A downstream DataFusion SortExec may copy data into its own buffers; those copies are outside the adapter's output ownership contract.
+
+Validation covers nonuniform segment/page boundaries, empty and sliced batches, NULL/duplicate/reordered IDs, List and Utf8View payloads, key-expression remapping, all supported join families and fused lookup. End-to-end performance is screened against the previous stack layer with fixed TPC-H Q18 (large build/payload) and Q12 (narrower control); all CPU-oracle comparisons and unfavorable samples are retained. No general speedup is assumed.

@@ -371,10 +371,10 @@ impl SharedResources {
         }
         self.wrap(batch, &buffers)
     }
-    /// Admit `batch` as output with no prior workspace credit: reserve
+    /// Admit a retained `batch` with no prior workspace credit: reserve
     /// exactly the bytes of its buffers that are not already owned, so
     /// slices of one batch and views sharing data buffers count once.
-    fn own(&self, batch: RecordBatch) -> Result<RecordBatch> {
+    pub(crate) fn own(&self, batch: RecordBatch) -> Result<RecordBatch> {
         let buffers = batch_buffers(&batch);
         {
             let mut state = self.0.state.lock().unwrap();

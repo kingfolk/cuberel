@@ -64,6 +64,10 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
+#[path = "join/segmented.rs"]
+mod segmented;
+use segmented::SegmentedBatch;
+
 type Placement<T> = std::result::Result<T, Unsupported>;
 
 /// Probe rows gathered on the host into one device request.
@@ -204,7 +208,7 @@ pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) ->
 /// The collected build side and its device table, shared by the probe
 /// streams of one execution.
 pub(crate) struct Build {
-    pub(crate) batch: RecordBatch,
+    pub(crate) batch: SegmentedBatch,
     pub(crate) table: Mutex<DeviceJoinTable>,
     /// Left semi/anti joins without a filter: the build rows some probe row
     /// matched, marked on the device.
@@ -341,13 +345,20 @@ impl CubeHashJoinExec {
         let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
         let left = join.left().clone();
         let start = std::time::Instant::now();
-        let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
+        let mut input = left.execute(partition, context)?;
+        let mut batches = Vec::new();
+        while let Some(batch) = input.try_next().await? {
+            // Retained payloads carry their reservation into gathered outputs.
+            batches.push(engine.resources.own(batch)?);
+        }
+        drop(input);
         timed("join_build_collect_ns", start);
+        let mut lease = engine.resources.stream(1)?;
         let start = std::time::Instant::now();
-        let batch = compact_views(concat_batches(&left.schema(), &batches).map_err(execution)?)?;
-        drop(batches);
-        timed("join_build_prepare_ns", start);
+        let batch = SegmentedBatch::new(left.schema(), batches)?;
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
+        let (key_batch, exprs) = batch.key_input(&exprs)?;
+        timed("join_build_prepare_ns", start);
         let rows = batch.num_rows() as u64;
         let key_bytes: u64 = join
             .on()
@@ -358,7 +369,6 @@ impl CubeHashJoinExec {
             })
             .sum();
         let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
-        let mut lease = engine.resources.stream(1)?;
         lease.device(table_bytes)?;
         let marks = device_marks(join);
         if marks {
@@ -374,7 +384,7 @@ impl CubeHashJoinExec {
             join.right().output_partitioning().partition_count()
         };
         let (table, visited) = engine
-            .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
+            .run_observed(key_batch, 0, cancel, None, move |executor, batch, _| {
                 let (keys, valid) = evaluate_keys(&exprs, batch)?;
                 let table = executor
                     .join_table(&join_keys(&keys, &valid))
@@ -421,28 +431,63 @@ impl CubeHashJoinExec {
         .map_err(execution)
     }
 
+    fn select_build(
+        join: &HashJoinExec,
+        schema: &SchemaRef,
+        build: &SegmentedBatch,
+        keep: Vec<bool>,
+    ) -> Result<RecordBatch> {
+        if keep.len() != build.num_rows() {
+            return Err(execution("join build mark length differs"));
+        }
+        let indices: UInt32Array = keep
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &keep)| keep.then_some(i as u32))
+            .collect::<Vec<_>>()
+            .into();
+        let rows = build.rows(&indices)?;
+        let all: Vec<_> = (0..build.schema().fields().len()).collect();
+        let columns = join
+            .projection
+            .as_deref()
+            .unwrap_or(&all)
+            .iter()
+            .map(|&i| rows.column(i))
+            .collect::<Result<Vec<_>>>()?;
+        RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(indices.len())),
+        )
+        .map_err(execution)
+        .and_then(compact_views)
+    }
+
     /// Output rows `rows` long from build rows `build_rows` and probe rows
     /// `probe_rows` (`None`: that side is all NULL, for unmatched rows of an
     /// outer join), in the join's projected order.
     fn gather(
         join: &HashJoinExec,
         schema: &SchemaRef,
-        build: &RecordBatch,
+        build: &SegmentedBatch,
         probe: &SchemaRef,
         sides: (Option<&UInt32Array>, Option<(&RecordBatch, &UInt32Array)>),
         rows: usize,
     ) -> Result<RecordBatch> {
         let (build_rows, probe_rows) = sides;
-        let left_columns = build.num_columns();
+        let left = build.schema();
+        let left_columns = left.fields().len();
+        let build_rows = build_rows.map(|r| build.rows(r)).transpose()?;
         let all: Vec<usize> = (0..left_columns + probe.fields().len()).collect();
         let indices = join.projection.as_deref().unwrap_or(&all);
         let columns = indices
             .iter()
             .map(|&i| {
                 if i < left_columns {
-                    match build_rows {
-                        Some(r) => take(build.column(i), r, None).map_err(execution),
-                        None => Ok(new_null_array(build.column(i).data_type(), rows)),
+                    match &build_rows {
+                        Some(r) => r.column(i),
+                        None => Ok(new_null_array(left.field(i).data_type(), rows)),
                     }
                 } else {
                     let i = i - left_columns;
@@ -459,6 +504,7 @@ impl CubeHashJoinExec {
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(execution)
+        .and_then(compact_views)
     }
 }
 
@@ -481,7 +527,7 @@ fn emits_build_rows(join_type: JoinType) -> bool {
 /// filter's intermediate columns, in chunks.
 fn filter_pairs(
     filter: &JoinFilter,
-    build: &RecordBatch,
+    build: &SegmentedBatch,
     probe: &RecordBatch,
     matches: JoinMatches,
 ) -> Result<JoinMatches> {
@@ -491,11 +537,12 @@ fn filter_pairs(
         let end = (start + CHUNK).min(matches.probe.len());
         let b = UInt32Array::from(matches.build[start..end].to_vec());
         let p = UInt32Array::from(matches.probe[start..end].to_vec());
+        let build_rows = build.rows(&b)?;
         let columns = filter
             .column_indices()
             .iter()
             .map(|c| match c.side {
-                JoinSide::Left => take(build.column(c.index), &b, None).map_err(execution),
+                JoinSide::Left => build_rows.column(c.index),
                 JoinSide::Right => take(probe.column(c.index), &p, None).map_err(execution),
                 JoinSide::None => Err(execution("join filter over mark columns")),
             })
@@ -826,10 +873,10 @@ impl ProbeState {
             }
         };
         let batch = if join_type == JoinType::LeftSemi {
-            CubeHashJoinExec::select(join, &self.schema, &build.batch, visited)?
+            CubeHashJoinExec::select_build(join, &self.schema, &build.batch, visited)?
         } else if join_type == JoinType::LeftAnti {
             let keep = visited.into_iter().map(|v| !v).collect();
-            CubeHashJoinExec::select(join, &self.schema, &build.batch, keep)?
+            CubeHashJoinExec::select_build(join, &self.schema, &build.batch, keep)?
         } else {
             let unmatched: UInt32Array = (0..visited.len() as u32)
                 .filter(|&b| !visited[b as usize])
