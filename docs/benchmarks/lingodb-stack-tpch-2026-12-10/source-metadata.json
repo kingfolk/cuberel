@@ -1,0 +1,11 @@
+{
+  "parent": "2bd204e7dcf04cca03bcf4119d9389759dc36ae9",
+  "candidate": "b0a80d85fc32e72eb9cfb24fe7cab191b9dd526e",
+  "harness_files": {
+    "examples/bench_join_payload.rs": "15eb7c866bcab319bf7410ad6ecdbcb0243cac2821cc7ce8329e4848aba17658",
+    "examples/support/tpch.rs": "c80916166b8d148acefdd81021fa9487856d4b497dbe106e45ef3e387768789a",
+    "benchmarks/tpch/q01.sql": "e8ec15744858bdd969b21903363bdf69b4edd58d09ea23d0bcb39bcf26fdecee",
+    "benchmarks/tpch/q12.sql": "4e87880e3b9a4bb942e5c88196cb1147f407feefb6ee571fea5daba145160bf0",
+    "benchmarks/tpch/q18.sql": "a542924a49d98e47c5a5c8e09e58979c842494330539ba1f1a912d2dae5a9dec"
+  }
+}

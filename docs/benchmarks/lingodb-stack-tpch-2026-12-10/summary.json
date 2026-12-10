@@ -1,0 +1,71 @@
+{
+  "1": {
+    "parent": {
+      "first_median_ms": 752.357209,
+      "warm_median_ms": 55.281479000000004,
+      "warm_p95_ms": 58.546375,
+      "process_warm_medians_ms": [
+        54.3478955,
+        55.1810835,
+        56.319604
+      ]
+    },
+    "candidate": {
+      "first_median_ms": 813.928917,
+      "warm_median_ms": 55.042604,
+      "warm_p95_ms": 58.694958,
+      "process_warm_medians_ms": [
+        54.669520500000004,
+        54.6958745,
+        55.855896
+      ]
+    },
+    "latency_reduction_pct": 0.4321067459139516
+  },
+  "18": {
+    "parent": {
+      "first_median_ms": 643.560917,
+      "warm_median_ms": 365.4349585,
+      "warm_p95_ms": 418.646375,
+      "process_warm_medians_ms": [
+        357.98302049999995,
+        367.5178125,
+        395.2719585
+      ]
+    },
+    "candidate": {
+      "first_median_ms": 631.62425,
+      "warm_median_ms": 390.781833,
+      "warm_p95_ms": 439.069292,
+      "process_warm_medians_ms": [
+        402.77352099999996,
+        396.570229,
+        385.64516649999996
+      ]
+    },
+    "latency_reduction_pct": -6.936083675202087
+  },
+  "12": {
+    "parent": {
+      "first_median_ms": 494.517208,
+      "warm_median_ms": 82.65125,
+      "warm_p95_ms": 88.221125,
+      "process_warm_medians_ms": [
+        86.799229,
+        80.0699995,
+        82.65125
+      ]
+    },
+    "candidate": {
+      "first_median_ms": 519.119625,
+      "warm_median_ms": 89.251375,
+      "warm_p95_ms": 96.064375,
+      "process_warm_medians_ms": [
+        86.340104,
+        92.439146,
+        89.1757705
+      ]
+    },
+    "latency_reduction_pct": -7.985511410898183
+  }
+}

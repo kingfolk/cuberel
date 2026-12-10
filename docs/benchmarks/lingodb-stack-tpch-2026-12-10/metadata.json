@@ -1,0 +1,174 @@
+{
+  "parent": "2bd204e7dcf04cca03bcf4119d9389759dc36ae9",
+  "candidate": "b0a80d85fc32e72eb9cfb24fe7cab191b9dd526e",
+  "harness_files": {
+    "examples/bench_join_payload.rs": "15eb7c866bcab319bf7410ad6ecdbcb0243cac2821cc7ce8329e4848aba17658",
+    "examples/support/tpch.rs": "c80916166b8d148acefdd81021fa9487856d4b497dbe106e45ef3e387768789a",
+    "benchmarks/tpch/q01.sql": "e8ec15744858bdd969b21903363bdf69b4edd58d09ea23d0bcb39bcf26fdecee",
+    "benchmarks/tpch/q12.sql": "4e87880e3b9a4bb942e5c88196cb1147f407feefb6ee571fea5daba145160bf0",
+    "benchmarks/tpch/q18.sql": "a542924a49d98e47c5a5c8e09e58979c842494330539ba1f1a912d2dae5a9dec"
+  },
+  "scale": 1,
+  "queries": [
+    1,
+    18,
+    12
+  ],
+  "source_partitions": 1,
+  "source_batch_rows": 8192,
+  "warm": 10,
+  "profiling": "Off",
+  "order": [
+    "parent",
+    "candidate",
+    "candidate",
+    "parent",
+    "parent",
+    "candidate"
+  ],
+  "platform": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "binary_sha256": {
+    "parent": "9861304690f31b636ed66b2e273c761a4b8aca6cfa9bf37e75fa60c01f3930ff",
+    "candidate": "df83fb90aaeeb0288816d15f9354075496b9e37d2e39aac71846cafbf760b6ef"
+  },
+  "processes": [
+    {
+      "name": "parent-1",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/parent",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        5.62841796875,
+        2.79150390625,
+        2.0205078125
+      ],
+      "started_unix": 1796916636.023617,
+      "exit_code": 0,
+      "load_after": [
+        5.3515625,
+        2.830078125,
+        2.04296875
+      ],
+      "finished_unix": 1796916649.262652
+    },
+    {
+      "name": "candidate-1",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/candidate",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        5.3515625,
+        2.830078125,
+        2.04296875
+      ],
+      "started_unix": 1796916649.265028,
+      "exit_code": 0,
+      "load_after": [
+        6.03955078125,
+        3.10009765625,
+        2.15234375
+      ],
+      "finished_unix": 1796916662.4800441
+    },
+    {
+      "name": "candidate-2",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/candidate",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        6.03955078125,
+        3.10009765625,
+        2.15234375
+      ],
+      "started_unix": 1796916662.480868,
+      "exit_code": 0,
+      "load_after": [
+        5.26416015625,
+        3.0302734375,
+        2.138671875
+      ],
+      "finished_unix": 1796916673.723582
+    },
+    {
+      "name": "parent-2",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/parent",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        5.26416015625,
+        3.0302734375,
+        2.138671875
+      ],
+      "started_unix": 1796916673.7244852,
+      "exit_code": 0,
+      "load_after": [
+        4.52783203125,
+        2.9462890625,
+        2.119140625
+      ],
+      "finished_unix": 1796916684.834974
+    },
+    {
+      "name": "parent-3",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/parent",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        4.52783203125,
+        2.9462890625,
+        2.119140625
+      ],
+      "started_unix": 1796916684.835846,
+      "exit_code": 0,
+      "load_after": [
+        3.8193359375,
+        2.8662109375,
+        2.1044921875
+      ],
+      "finished_unix": 1796916695.895453
+    },
+    {
+      "name": "candidate-3",
+      "command": [
+        "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/candidate",
+        "metal",
+        "1",
+        "10",
+        "1,18,12"
+      ],
+      "load_before": [
+        3.8193359375,
+        2.8662109375,
+        2.1044921875
+      ],
+      "started_unix": 1796916695.896346,
+      "exit_code": 0,
+      "load_after": [
+        3.60009765625,
+        2.85302734375,
+        2.1083984375
+      ],
+      "finished_unix": 1796916707.375781
+    }
+  ]
+}

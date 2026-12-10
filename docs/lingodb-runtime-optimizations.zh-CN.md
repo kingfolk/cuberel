@@ -207,3 +207,5 @@ Cuberel 的 throughput 请求可为 2^18 行，U16 装不下。只有 future til
 | 6 | 受限局部预聚合与分片状态复用 | [#150](https://github.com/kingfolk/cuberel/pull/150) | [显式 policy 和设备 fragment merge；默认 SQL 策略保持原样](lingodb-06-group-state-reuse.md) |
 
 每层均有 native CPU/Metal 正确性检查及相关预算/生命周期验证。第1、2、5层保留固定样本及不利结果；第3、4、6层以接口、计数和语义验证限定结论，没有未经测量的端到端提速承诺。尤其第2层 Q12 控制组退化、第5层 I32 p95 上升均保留在各自证据中。第4层暂不包括通用字符串表达式/LIKE/排序或 SQL 自动放置；第6层暂不包括通用 group-state join 索引和自动 SQL 分片状态复用。
+
+2026-12-10补充：[六层最终版本的TPC-H Q1/Q18/Q12检查](benchmarks/lingodb-stack-tpch-2026-12-10/README.md)完成198个固定样本。Q1 warm基本持平；Q18、Q12 pooled warm中位数本轮分别慢约6.9%、8.0%。当前证据不支持宣称TPC-H整体提速，且不能从完整stack对照单独归因到某层。
