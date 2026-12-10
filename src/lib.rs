@@ -76,6 +76,10 @@ mod selected;
 mod selection;
 mod selection_kernel;
 mod upload;
+#[cfg(feature = "arrow")]
+mod utf8view;
+#[cfg(feature = "arrow")]
+pub use utf8view::DeviceUtf8ViewColumn;
 
 pub use aggregate::{
     Aggregate, AggregateReadbackMode, AggregateResult, AggregateStats, AggregateValue,
