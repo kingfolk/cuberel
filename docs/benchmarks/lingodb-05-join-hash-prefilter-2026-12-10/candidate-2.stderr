@@ -1,0 +1,1 @@
+backend=metal rows=262144 warm=10 cases=wide,i32

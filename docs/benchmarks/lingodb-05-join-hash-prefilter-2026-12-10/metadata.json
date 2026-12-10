@@ -1,0 +1,159 @@
+{
+  "parent": "85ee77c",
+  "candidate": "925c52701a0df0182b3c11c47669bf8e31fd4adc",
+  "rows": 262144,
+  "warm": 10,
+  "cases": [
+    "wide",
+    "i32"
+  ],
+  "profiling": "Off",
+  "order": [
+    "parent",
+    "candidate",
+    "candidate",
+    "parent",
+    "parent",
+    "candidate"
+  ],
+  "platform": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "harness_sha256": "2d43e5a3c927356a385a4bf77bbf37af32a7bec0a0499c497d1fe5b9774c00a5",
+  "binary_sha256": {
+    "parent": "5dc0e349a38818cd7fdb7cdadba390e504b39f005dc99e2cb1d13af58d6ad5a8",
+    "candidate": "aff13ba51fdc46ad788cc7ff60899f43381a1ca6598eb255d1ba812c5cb51f15"
+  },
+  "processes": [
+    {
+      "name": "parent-1",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/parent",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914440.439977,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914441.78075
+    },
+    {
+      "name": "candidate-1",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/candidate",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914441.783704,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914443.030717
+    },
+    {
+      "name": "candidate-2",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/candidate",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914443.033279,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914443.436665
+    },
+    {
+      "name": "parent-2",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/parent",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914443.439518,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914443.854101
+    },
+    {
+      "name": "parent-3",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/parent",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914443.855996,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914444.254406
+    },
+    {
+      "name": "candidate-3",
+      "command": [
+        "/private/tmp/cuberel-lingodb-05-evidence/candidate",
+        "metal",
+        "262144",
+        "10"
+      ],
+      "load_before": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "started_unix": 1796914444.257001,
+      "exit_code": 0,
+      "load_after": [
+        3.44140625,
+        3.07958984375,
+        2.39794921875
+      ],
+      "finished_unix": 1796914444.6216772
+    }
+  ]
+}
