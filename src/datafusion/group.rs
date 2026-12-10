@@ -633,11 +633,7 @@ impl CubeGroupAggregateExec {
         drop(_prepare);
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
-        let build = runtime
-            .build
-            .table
-            .lock()
-            .map_err(|_| execution("join table poisoned"))?;
+        let build = &runtime.build.table;
         let mut payload = runtime
             .payload
             .lock()
@@ -901,11 +897,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         let build = join
                             .build_future(task.clone(), cancellation.0.clone())
                             .await?;
-                        let unique = build
-                            .table
-                            .lock()
-                            .map_err(|_| execution("join table poisoned"))?
-                            .unique();
+                        let unique = build.table.unique();
                         if !unique && !lookup.build.is_empty() {
                             // The plan proved the build keys unique on the
                             // same snapshot; anything else is a bug.

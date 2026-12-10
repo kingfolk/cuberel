@@ -68,9 +68,22 @@ impl JoinKeyColumn<'_> {
 pub struct JoinKeys<'a> {
     pub columns: Vec<JoinKeyColumn<'a>>,
     pub valid: Option<&'a [u32]>,
+    /// Owners of the column values, by column (Arrow adapters): a column
+    /// whose owner covers exactly its values uploads it in place, without
+    /// a host copy.
+    #[cfg(feature = "arrow")]
+    pub(crate) owners: Vec<Option<bytes::Bytes>>,
 }
 
-impl JoinKeys<'_> {
+impl<'a> JoinKeys<'a> {
+    pub fn new(columns: Vec<JoinKeyColumn<'a>>, valid: Option<&'a [u32]>) -> Self {
+        Self {
+            columns,
+            valid,
+            #[cfg(feature = "arrow")]
+            owners: Vec::new(),
+        }
+    }
     fn rows(&self) -> Result<usize, ExecutionError> {
         let rows = self.columns.first().map_or(0, JoinKeyColumn::len);
         if self.columns.is_empty() {
@@ -172,7 +185,8 @@ impl Executor {
         let keys: Vec<Handle> = build
             .columns
             .iter()
-            .map(|c| self.upload_owned_bytes(input_bytes::copy(padded(c.bytes()))))
+            .enumerate()
+            .map(|(i, _)| self.upload_key(build, i))
             .collect();
         let valid = build
             .valid
@@ -240,6 +254,24 @@ impl Executor {
         })
     }
 
+    /// Upload key column `column` of `keys`: in place when its owner
+    /// covers exactly its values, else copied into owned storage.
+    fn upload_key(&self, keys: &JoinKeys<'_>, column: usize) -> Handle {
+        let bytes = keys.columns[column].bytes();
+        #[cfg(feature = "arrow")]
+        if let Some(Some(owner)) = keys.owners.get(column)
+            && !bytes.is_empty()
+            && owner.as_ptr() == bytes.as_ptr()
+            && owner.len() == bytes.len()
+        {
+            return self.upload_owned_bytes(cubecl_common::bytes::Bytes::from_shared(
+                owner.clone(),
+                cubecl_common::bytes::AllocationProperty::Native,
+            ));
+        }
+        self.upload_owned_bytes(input_bytes::copy(padded(bytes)))
+    }
+
     fn join_kernel(&self, stage: JoinStage, layout: &JoinKeyLayout, nullable: bool) -> JoinKernel {
         JoinKernel {
             stage,
@@ -297,10 +329,8 @@ impl DeviceJoinTable {
     /// Upload `probe`'s key planes and validity plane.
     fn upload_probe(&self, probe: &JoinKeys<'_>) -> (Vec<Handle>, Option<Handle>) {
         let e = &self.executor;
-        let keys = probe
-            .columns
-            .iter()
-            .map(|c| e.upload_owned_bytes(input_bytes::copy(padded(c.bytes()))))
+        let keys = (0..probe.columns.len())
+            .map(|i| e.upload_key(probe, i))
             .collect();
         let valid = probe
             .valid

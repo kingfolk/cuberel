@@ -138,10 +138,11 @@ pub(crate) fn check_join(plan: &Arc<dyn ExecutionPlan>) -> Placement<&HashJoinEx
     Ok(join)
 }
 
-/// Key values owned for one request.
+/// Key values for one request. Arrow buffers are shared, not copied; a
+/// Decimal key is narrowed into a new buffer.
 pub(crate) enum KeyData {
-    I32(Vec<i32>),
-    I64(Vec<i64>),
+    I32(ScalarBuffer<i32>),
+    I64(ScalarBuffer<i64>),
 }
 
 /// Evaluate `exprs` on `batch` into key columns and a combined validity.
@@ -167,9 +168,9 @@ pub(crate) fn evaluate_keys(
 
 fn key_data(array: &ArrayRef) -> Result<KeyData> {
     Ok(match array.data_type() {
-        DataType::Int32 => KeyData::I32(array.as_primitive::<Int32Type>().values().to_vec()),
-        DataType::Date32 => KeyData::I32(array.as_primitive::<Date32Type>().values().to_vec()),
-        DataType::Int64 => KeyData::I64(array.as_primitive::<Int64Type>().values().to_vec()),
+        DataType::Int32 => KeyData::I32(array.as_primitive::<Int32Type>().values().clone()),
+        DataType::Date32 => KeyData::I32(array.as_primitive::<Date32Type>().values().clone()),
+        DataType::Int64 => KeyData::I64(array.as_primitive::<Int64Type>().values().clone()),
         DataType::Decimal128(..) => {
             let a = array.as_primitive::<Decimal128Type>();
             let mut out = Vec::with_capacity(a.len());
@@ -182,30 +183,41 @@ fn key_data(array: &ArrayRef) -> Result<KeyData> {
                     0
                 });
             }
-            KeyData::I64(out)
+            KeyData::I64(out.into())
         }
         other => return Err(execution(format!("unsupported join key type {other}"))),
     })
 }
 
 pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) -> JoinKeys<'a> {
-    JoinKeys {
-        columns: keys
-            .iter()
-            .map(|k| match k {
-                KeyData::I32(v) => JoinKeyColumn::I32(v),
-                KeyData::I64(v) => JoinKeyColumn::I64(v),
-            })
-            .collect(),
-        valid: valid.as_deref(),
-    }
+    let columns = keys
+        .iter()
+        .map(|k| match k {
+            KeyData::I32(v) => JoinKeyColumn::I32(v),
+            KeyData::I64(v) => JoinKeyColumn::I64(v),
+        })
+        .collect();
+    let mut join = JoinKeys::new(columns, valid.as_deref());
+    join.owners = keys
+        .iter()
+        .map(|k| {
+            let buffer = match k {
+                KeyData::I32(v) => v.inner(),
+                KeyData::I64(v) => v.inner(),
+            };
+            Some(bytes::Bytes::from_owner(crate::arrow::ArrowOwner(
+                buffer.clone(),
+            )))
+        })
+        .collect();
+    join
 }
 
 /// The collected build side and its device table, shared by the probe
 /// streams of one execution.
 pub(crate) struct Build {
     pub(crate) batch: RecordBatch,
-    pub(crate) table: Mutex<DeviceJoinTable>,
+    pub(crate) table: DeviceJoinTable,
     /// Left semi/anti joins without a filter: the build rows some probe row
     /// matched, marked on the device.
     visited: Option<VisitedRows>,
@@ -391,7 +403,7 @@ impl CubeHashJoinExec {
         lease.finish(false);
         Ok(Arc::new(Build {
             batch,
-            table: Mutex::new(table),
+            table,
             visited,
             host_visited,
             unfinished: AtomicUsize::new(probe_streams),
@@ -650,10 +662,7 @@ impl ProbeState {
                         Some(self.observation.clone()),
                         move |_, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                            let table = worker
-                                .table
-                                .lock()
-                                .map_err(|_| execution("join table poisoned"))?;
+                            let table = &worker.table;
                             let visited = worker.visited.as_ref().expect("left join marks");
                             table
                                 .mark(&join_keys(&keys, &valid), visited)
@@ -674,10 +683,7 @@ impl ProbeState {
                         Some(self.observation.clone()),
                         move |_, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                            let table = worker
-                                .table
-                                .lock()
-                                .map_err(|_| execution("join table poisoned"))?;
+                            let table = &worker.table;
                             table
                                 .probe_first(&join_keys(&keys, &valid))
                                 .map_err(execution)
@@ -699,10 +705,7 @@ impl ProbeState {
                 Some(self.observation.clone()),
                 move |_, batch, _| {
                     let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                    let table = worker
-                        .table
-                        .lock()
-                        .map_err(|_| execution("join table poisoned"))?;
+                    let table = &worker.table;
                     table.probe(&join_keys(&keys, &valid)).map_err(execution)
                 },
             )
@@ -813,10 +816,7 @@ impl ProbeState {
                         self.cancellation.0.clone(),
                         None,
                         move |_, _, _| {
-                            let table = worker
-                                .table
-                                .lock()
-                                .map_err(|_| execution("join table poisoned"))?;
+                            let table = &worker.table;
                             table
                                 .read_visited(worker.visited.as_ref().expect("left join marks"))
                                 .map_err(execution)
@@ -1108,6 +1108,61 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn join_keys_share_the_key_arrays_buffers() {
+        use super::{JoinKeyColumn, join_keys, key_data};
+        use ::datafusion::arrow::array::{Decimal128Array, Int64Array};
+        // An offset slice shares too: the owner is the sliced values buffer.
+        let int: ArrayRef = Arc::new(Int32Array::from_iter_values(0..10).slice(3, 5));
+        let long: ArrayRef = Arc::new(Int64Array::from_iter_values(0..4));
+        let decimal: ArrayRef = Arc::new(
+            Decimal128Array::from_iter_values([7, 8])
+                .with_precision_and_scale(12, 2)
+                .unwrap(),
+        );
+        let keys: Vec<_> = [&int, &long, &decimal]
+            .into_iter()
+            .map(|a| key_data(a).unwrap())
+            .collect();
+        let valid = None;
+        let join = join_keys(&keys, &valid);
+        let source = |a: &ArrayRef| match a.data_type() {
+            DataType::Int32 => a
+                .as_primitive::<::datafusion::arrow::datatypes::Int32Type>()
+                .values()
+                .as_ptr()
+                .cast::<u8>(),
+            _ => a
+                .as_primitive::<::datafusion::arrow::datatypes::Int64Type>()
+                .values()
+                .as_ptr()
+                .cast::<u8>(),
+        };
+        for (i, column) in join.columns.iter().enumerate() {
+            let (ptr, len) = match column {
+                JoinKeyColumn::I32(v) => (v.as_ptr().cast::<u8>(), v.len() * 4),
+                JoinKeyColumn::I64(v) => (v.as_ptr().cast::<u8>(), v.len() * 8),
+            };
+            let owner = join.owners[i].as_ref().expect("an owner per column");
+            assert_eq!((owner.as_ptr(), owner.len()), (ptr, len), "column {i}");
+        }
+        // Int32 and Int64 keys are the arrays' own values, not copies.
+        let JoinKeyColumn::I32(v) = join.columns[0] else {
+            panic!()
+        };
+        assert_eq!(v.as_ptr().cast::<u8>(), source(&int));
+        assert_eq!(v, &[3, 4, 5, 6, 7]);
+        let JoinKeyColumn::I64(v) = join.columns[1] else {
+            panic!()
+        };
+        assert_eq!(v.as_ptr().cast::<u8>(), source(&long));
+        // Decimal keys are narrowed into a new buffer.
+        let JoinKeyColumn::I64(v) = join.columns[2] else {
+            panic!()
+        };
+        assert_eq!(v, &[7, 8]);
+    }
 
     #[test]
     fn compact_views_bounds_data_buffers_and_keeps_values() {

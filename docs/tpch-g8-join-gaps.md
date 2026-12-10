@@ -68,6 +68,8 @@ The largest changes: Q18 at 4 partitions 275 → 192 ms (now below DataFusion's 
 - **Selective unique probes** still read back a word per probe row. Q21's unique probes take 50 ms at 1 partition. The same compaction would help when few rows match, at the cost of one more round trip.
 - With 4 partitions, CPU joins are still faster than device joins overall (1300 ms vs 1470 ms with this change).
 
+The [fourth batch](tpch-g8-join-lock-keys.md) later removed two more costs: probes of one table no longer wait for each other, and probe keys are no longer copied before the upload.
+
 ## Tests
 
 - `tests/join.rs` (CPU and Metal) checks the pairs against a nested-loop oracle and asserts probe order. It covers duplicates, low cardinality, unique builds, NULL keys and two-column keys, which now exercise the compacted path.

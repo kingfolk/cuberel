@@ -57,7 +57,7 @@ impl AsRef<[u8]> for I64Owner {
 }
 
 /// Arrow buffers are immutable once shared; this exposes one as upload bytes.
-struct ArrowOwner(arrow_buffer::Buffer);
+pub(crate) struct ArrowOwner(pub(crate) arrow_buffer::Buffer);
 impl AsRef<[u8]> for ArrowOwner {
     fn as_ref(&self) -> &[u8] {
         self.0.as_slice()
