@@ -26,7 +26,10 @@ use super::{
     fragment::reject,
     resources::StreamLease,
 };
-use crate::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
+use crate::{
+    DeviceBatch, DeviceJoinTable, Executor, JoinKeyColumn, JoinKeys, JoinMatches, KernelProgram,
+    Parameters, VisitedRows, arrow::ArrowBatch, join::PairFilter,
+};
 use ::datafusion::arrow::array::ByteView;
 use ::datafusion::{
     arrow::{
@@ -37,7 +40,8 @@ use ::datafusion::{
         buffer::{Buffer, ScalarBuffer},
         compute::{concat_batches, filter_record_batch, take},
         datatypes::{
-            ByteViewType, DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, SchemaRef,
+            ByteViewType, DataType, Date32Type, Decimal128Type, Int32Type, Int64Type, Schema,
+            SchemaRef,
         },
     },
     common::{JoinSide, JoinType, NullEquality, Result, tree_node::TreeNodeRecursion},
@@ -218,9 +222,12 @@ pub(crate) fn join_keys<'a>(keys: &'a [KeyData], valid: &'a Option<Vec<u32>>) ->
 pub(crate) struct Build {
     pub(crate) batch: RecordBatch,
     pub(crate) table: DeviceJoinTable,
-    /// Left semi/anti joins without a filter: the build rows some probe row
-    /// matched, marked on the device.
+    /// Left semi/anti joins without a filter, or with a [`DeviceFilter`]:
+    /// the build rows some probe row matched (with a passing pair), marked
+    /// on the device.
     visited: Option<VisitedRows>,
+    /// The device filter and its build-side columns, uploaded once.
+    filter: Option<(Arc<DeviceFilter>, DeviceBatch)>,
     /// Left outer, full, and filtered left semi/anti joins: the build rows
     /// with a (filter-passing) match, marked on the host from the pairs.
     host_visited: Option<Mutex<Vec<bool>>>,
@@ -232,6 +239,87 @@ pub(crate) struct Build {
 }
 
 type SharedBuild = Arc<OnceCell<Arc<Build>>>;
+
+/// A left semi/anti join's filter, evaluated in the device mark kernel:
+/// the build-side columns it reads are uploaded once with the table, the
+/// probe-side ones with each probe request, and no pair leaves the device.
+pub(crate) struct DeviceFilter {
+    program: KernelProgram,
+    parameters: Parameters,
+    /// (program column name, column index in the build input).
+    build: Vec<(String, usize)>,
+    /// (program column name, column index in the probe input).
+    probe: Vec<(String, usize)>,
+}
+
+impl DeviceFilter {
+    /// `join`'s filter, when it is a left semi/anti join's and the filter
+    /// translates to a device program that reads both sides and raises no
+    /// row errors.
+    fn try_new(join: &HashJoinExec) -> Option<Self> {
+        let filter = join.filter()?;
+        if !matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti) {
+            return None;
+        }
+        let translated = super::capability::translate_named(
+            filter.expression(),
+            filter.schema(),
+            "join_filter",
+            &[],
+        )
+        .ok()?;
+        if translated.effect || !translated.dictionaries.is_empty() {
+            return None;
+        }
+        let (mut build, mut probe) = (Vec::new(), Vec::new());
+        for &i in &translated.input_columns {
+            // The translator names schema column `i` `c{i}`.
+            let column = &filter.column_indices()[i];
+            let entry = (format!("c{i}"), column.index);
+            match column.side {
+                JoinSide::Left => build.push(entry),
+                JoinSide::Right => probe.push(entry),
+                JoinSide::None => return None,
+            }
+        }
+        if build.is_empty() || probe.is_empty() {
+            return None;
+        }
+        Some(Self {
+            program: translated.program,
+            parameters: translated.parameters,
+            build,
+            probe,
+        })
+    }
+
+    /// Upload `columns` of `batch` under their program names.
+    fn upload(
+        &self,
+        executor: &Executor,
+        batch: &RecordBatch,
+        columns: &[(String, usize)],
+    ) -> Result<DeviceBatch> {
+        let fields: Vec<_> = columns
+            .iter()
+            .map(|(name, i)| Arc::new(batch.schema().field(*i).clone().with_name(name)))
+            .collect();
+        let input = RecordBatch::try_new_with_options(
+            Arc::new(Schema::new(fields)),
+            columns
+                .iter()
+                .map(|(_, i)| batch.column(*i).clone())
+                .collect(),
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)?;
+        let arrow =
+            ArrowBatch::try_new_partial(&self.program, &input, executor.input_validity_mode())
+                .map_err(execution)?;
+        let host = arrow.as_batch().map_err(execution)?;
+        executor.upload(&host).map_err(execution)
+    }
+}
 
 /// Equi-join on device-hashed keys; see the module documentation.
 #[derive(Debug)]
@@ -372,9 +460,14 @@ impl CubeHashJoinExec {
         let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
         let mut lease = engine.resources.stream(1)?;
         lease.device(table_bytes)?;
-        let marks = device_marks(join);
+        let filter = DeviceFilter::try_new(join).map(Arc::new);
+        let marks = device_marks(join, filter.is_some());
         if marks {
             lease.device(rows.max(1) * 4)?;
+        }
+        if let Some(filter) = &filter {
+            // Values (up to two words) and validity per column and row.
+            lease.device(rows.max(1) * 12 * filter.build.len() as u64)?;
         }
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
@@ -385,7 +478,7 @@ impl CubeHashJoinExec {
         } else {
             join.right().output_partitioning().partition_count()
         };
-        let (table, visited) = engine
+        let (table, visited, filter) = engine
             .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
                 let (keys, valid) = evaluate_keys(&exprs, batch)?;
                 let table = executor
@@ -396,7 +489,14 @@ impl CubeHashJoinExec {
                 } else {
                     None
                 };
-                Ok((table, visited))
+                let filter = match filter {
+                    Some(f) => {
+                        let columns = f.upload(executor, batch, &f.build)?;
+                        Some((f, columns))
+                    }
+                    None => None,
+                };
+                Ok((table, visited, filter))
             })
             .await?;
         timed("join_build_table_ns", start);
@@ -405,6 +505,7 @@ impl CubeHashJoinExec {
             batch,
             table,
             visited,
+            filter,
             host_visited,
             unfinished: AtomicUsize::new(probe_streams),
             _lease: Mutex::new(lease),
@@ -476,8 +577,11 @@ impl CubeHashJoinExec {
 
 /// Left semi/anti joins without a filter mark matched build rows on the
 /// device; every other join reads its pairs back.
-fn device_marks(join: &HashJoinExec) -> bool {
-    join.filter().is_none() && matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti)
+/// Left semi/anti joins that mark build rows on the device: without a
+/// filter, or with a [`DeviceFilter`].
+fn device_marks(join: &HashJoinExec, device_filter: bool) -> bool {
+    (join.filter().is_none() || device_filter)
+        && matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti)
 }
 
 /// Joins whose output includes build rows decided only after every probe
@@ -550,6 +654,9 @@ impl DisplayAs for CubeHashJoinExec {
                 ""
             },
             match join.join_type() {
+                _ if DeviceFilter::try_new(join).is_some() => {
+                    "filter=device_mark, output=device_visited_build_rows"
+                }
                 _ if join.filter().is_some() => "filter=host_pairs",
                 JoinType::LeftSemi | JoinType::LeftAnti => "output=device_visited_build_rows",
                 JoinType::RightSemi | JoinType::RightAnti => "output=device_first_match",
@@ -653,20 +760,35 @@ impl ProbeState {
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
         let filtered = join.filter().is_some();
         match join_type {
-            JoinType::LeftSemi | JoinType::LeftAnti if !filtered => {
+            JoinType::LeftSemi | JoinType::LeftAnti if !filtered || build.filter.is_some() => {
                 self.engine
                     .run_observed(
                         probe,
                         scratch,
                         self.cancellation.0.clone(),
                         Some(self.observation.clone()),
-                        move |_, batch, _| {
+                        move |executor, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
                             let table = &worker.table;
                             let visited = worker.visited.as_ref().expect("left join marks");
-                            table
-                                .mark(&join_keys(&keys, &valid), visited)
-                                .map_err(execution)
+                            let keys = join_keys(&keys, &valid);
+                            match &worker.filter {
+                                None => table.mark(&keys, visited),
+                                Some((filter, build)) => {
+                                    let probe = filter.upload(executor, batch, &filter.probe)?;
+                                    table.mark_filtered(
+                                        &keys,
+                                        visited,
+                                        &PairFilter {
+                                            program: &filter.program,
+                                            parameters: &filter.parameters,
+                                            build,
+                                            probe: &probe,
+                                        },
+                                    )
+                                }
+                            }
+                            .map_err(execution)
                         },
                     )
                     .await?;

@@ -14,19 +14,26 @@
 //! back that list rather than a word per probe row. Rows with one match are
 //! then done; one more pass expands only the rows with several (G8).
 use crate::{
-    Executor,
+    DeviceBatch, Executor, KernelProgram, Parameters,
+    abi::{BindingLayout, BufferSource, InputValidity},
     budget::ResourceEstimate,
     completion::synchronize,
     executor::ExecutionError,
     group_kernel::EMPTY,
     input_bytes,
-    join_kernel::{CONTROL_DUPLICATES, JOIN_CONTROL_WORDS, JoinKernel, JoinKeyLayout, JoinStage},
+    join_kernel::{
+        CONTROL_DUPLICATES, JOIN_CONTROL_WORDS, JoinKernel, JoinKeyLayout, JoinPairFilter,
+        JoinStage,
+    },
 };
 use cubecl::{
     prelude::{BufferIOAttr, Client},
     server::Handle,
 };
-use std::sync::atomic::Ordering;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, atomic::Ordering},
+};
 
 /// One key column of one side: I32 (also Date32 days) or I64 values.
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +115,16 @@ impl<'a> JoinKeys<'a> {
 
 fn invalid(reason: &'static str) -> ExecutionError {
     ExecutionError::InvalidJoin { reason }
+}
+
+/// A join filter for [`DeviceJoinTable::mark_filtered`]: `program` over
+/// columns of `build` (uploaded build-side columns, one row per build row)
+/// and `probe` (this request's probe-side columns), told apart by name.
+pub(crate) struct PairFilter<'a> {
+    pub(crate) program: &'a KernelProgram,
+    pub(crate) parameters: &'a Parameters,
+    pub(crate) build: &'a DeviceBatch,
+    pub(crate) probe: &'a DeviceBatch,
 }
 
 /// Matched (probe row, build row) pairs, ordered by probe row.
@@ -277,6 +294,7 @@ impl Executor {
             stage,
             layout: layout.clone(),
             nullable,
+            filter: None,
             client: self.client.clone(),
             settings: self.settings(),
             definitions: self.define_count.clone(),
@@ -593,6 +611,76 @@ impl DeviceJoinTable {
         buffers.push((visited.plane.clone(), BufferIOAttr::ReadWrite));
         e.join_kernel(JoinStage::Mark, &self.layout, probe.valid.is_some())
             .launch(&buffers, rows as u32, self.capacity);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        synchronize(&self.client, std::slice::from_ref(&visited.plane))
+    }
+
+    /// [`Self::mark`], marking a matching build row only when its pair
+    /// passes `filter`.
+    pub(crate) fn mark_filtered(
+        &self,
+        probe: &JoinKeys<'_>,
+        visited: &VisitedRows,
+        filter: &PairFilter<'_>,
+    ) -> Result<(), ExecutionError> {
+        let rows = self.check(probe)?;
+        if visited.rows != self.rows {
+            return Err(invalid("visited rows belong to another join table"));
+        }
+        if rows == 0 || self.rows == 0 {
+            return Ok(());
+        }
+        if filter.build.row_count() != self.rows || filter.probe.row_count() as usize != rows {
+            return Err(invalid("join filter columns do not match the join rows"));
+        }
+        let e = &self.executor;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 4,
+            device_bytes: rows as u64 * 12,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let side = |name: &str| {
+            if filter.build.input_validity(name).is_some() {
+                filter.build
+            } else {
+                filter.probe
+            }
+        };
+        let layout = BindingLayout::with_input_validities(filter.program, |name| {
+            side(name)
+                .input_validity(name)
+                .unwrap_or(InputValidity::Dense)
+        });
+        let scalars = layout.bind_scalars(layout.extent(rows as u64)?, filter.parameters)?;
+        let mut build_columns = BTreeSet::new();
+        let mut buffers = Vec::new();
+        for slot in layout.buffers() {
+            let batch = side(slot.name());
+            match slot.source() {
+                BufferSource::Column(id) => {
+                    if std::ptr::eq(batch, filter.build) {
+                        build_columns.insert(id.index());
+                    }
+                    buffers.push((batch.value_handle(slot.name()), BufferIOAttr::ReadOnly));
+                }
+                BufferSource::ColumnValidity(_) => {
+                    buffers.push((batch.validity_handle(slot.name()), BufferIOAttr::ReadOnly));
+                }
+                _ => {}
+            }
+        }
+        buffers.extend(self.probe_inputs(probe));
+        buffers.push((visited.plane.clone(), BufferIOAttr::ReadWrite));
+        let kernel = JoinKernel {
+            filter: Some(Arc::new(JoinPairFilter {
+                program: filter.program.clone(),
+                layout,
+                build: build_columns,
+            })),
+            ..e.join_kernel(JoinStage::Mark, &self.layout, probe.valid.is_some())
+        };
+        kernel.launch_with(&buffers, &scalars, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
         synchronize(&self.client, std::slice::from_ref(&visited.plane))
     }

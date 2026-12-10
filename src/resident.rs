@@ -413,6 +413,10 @@ impl DeviceBatch {
         }
         Ok(())
     }
+    /// How column `name` carries validity, if this batch has it.
+    pub(crate) fn input_validity(&self, name: &str) -> Option<crate::abi::InputValidity> {
+        self.columns.get(name).map(|c| c.validity_kind)
+    }
     pub(crate) fn value_handle(&self, name: &str) -> Handle {
         self.columns[name]
             .values
