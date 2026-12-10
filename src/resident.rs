@@ -563,7 +563,48 @@ fn parallel_encode(
         .collect()
 }
 
+/// A private request's immutable geometry. Handles of sibling planes retain the
+/// entire backing until the runtime's existing completion/drain boundary.
+/// This does not grant public output aliasing or cross-request reuse.
+#[derive(Debug)]
+pub(crate) struct ScratchLayout {
+    sizes: Vec<usize>,
+    alignment: Option<u64>,
+    pub(crate) bytes: u64,
+}
+
+impl ScratchLayout {
+    fn new(
+        sizes: &[usize],
+        alignment: Option<u64>,
+        max_page: u64,
+    ) -> Result<Self, crate::BudgetError> {
+        let plain = sizes.iter().try_fold(0u64, |n, &s| {
+            crate::budget::add(n, s as u64, "scratch planes")
+        })?;
+        let backing = alignment.and_then(|a| grouped_bytes(sizes.iter().map(|&s| s as u64), a));
+        let grouped = backing.filter(|&b| {
+            sizes.len() > 1 && b <= max_page.min(isize::MAX as u64).min(u64::from(u32::MAX))
+        });
+        Ok(Self {
+            sizes: sizes.to_vec(),
+            alignment: grouped.and(alignment),
+            bytes: grouped.unwrap_or(plain),
+        })
+    }
+    pub(crate) fn allocate(&self, executor: &Executor) -> Vec<Handle> {
+        executor.allocate_grouped(&self.sizes, self.alignment)
+    }
+}
+
 impl Executor {
+    /// Plan before admitting or allocating; native layouts are pinned by the
+    /// same geometry used for submission. Oversized requests keep separate planes.
+    pub(crate) fn scratch_layout(&self, sizes: &[usize]) -> Result<ScratchLayout, ExecutionError> {
+        let memory = &self.client.properties().memory;
+        let alignment = matches!(self.client.name(), "cpu" | "metal").then_some(memory.alignment);
+        Ok(ScratchLayout::new(sizes, alignment, memory.max_page_size)?)
+    }
     pub fn stats(&self) -> ExecutionStats {
         self.counters.snapshot()
     }
@@ -1207,5 +1248,78 @@ mod tally_tests {
         assert_eq!(outer.stats().kernel_launches, 3);
         assert_eq!(outer.stats().count_readbacks, 0);
         assert_eq!(counters.snapshot().kernel_launches, 8);
+    }
+}
+
+#[cfg(test)]
+mod scratch_geometry_tests {
+    use super::ScratchLayout;
+    fn siblings(device: cubecl::Device) {
+        let e = crate::Executor::new(device.client()).unwrap();
+        let plan = e.scratch_layout(&[4, 8, 12]).unwrap();
+        let before = e.stats();
+        let handles = plan.allocate(&e);
+        assert_eq!(e.stats().allocation_calls - before.allocation_calls, 1);
+        assert_eq!(
+            e.stats().allocation_bytes - before.allocation_bytes,
+            plan.bytes
+        );
+        let id = handles[0].memory.clone().binding().id().value;
+        assert!(
+            handles
+                .iter()
+                .all(|h| h.memory.clone().binding().id().value == id && h.size() == plan.bytes)
+        );
+        crate::group_kernel::GroupInitKernel::new(
+            vec![vec![7], vec![11], vec![19]],
+            e.client.clone(),
+            e.settings(),
+            e.define_count.clone(),
+        )
+        .launch(&[
+            (handles[0].clone(), 1),
+            (handles[1].clone(), 2),
+            (handles[2].clone(), 3),
+        ]);
+        let last = handles[2].clone();
+        drop(handles);
+        let bytes = e.counters.read(&e.client, last, 12).unwrap();
+        assert_eq!(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_ne_bytes(*w))
+                .collect::<Vec<_>>(),
+            [19, 19, 19]
+        );
+    }
+    #[cfg(feature = "cpu")]
+    #[test]
+    fn cpu_last_sibling_keeps_backing_through_completion() {
+        siblings(cubecl::Device::cpu().unwrap());
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[test]
+    fn metal_last_sibling_keeps_backing_through_completion() {
+        siblings(cubecl::Device::metal(Default::default()).unwrap());
+    }
+    #[test]
+    fn padding_and_fallback_are_planned_without_allocating() {
+        let p = ScratchLayout::new(&[4, 17, 0], Some(16), 64).unwrap();
+        assert_eq!(p.bytes, 48);
+        assert_eq!(p.alignment, Some(16));
+        // Crossing the page bound falls back; standalone planes retain their
+        // full element address range, not the grouped U32 byte-index bound.
+        let p = ScratchLayout::new(&[4, 17], Some(16), 47).unwrap();
+        assert_eq!(p.bytes, 21);
+        assert_eq!(p.alignment, None);
+        let p = ScratchLayout::new(&[u32::MAX as usize + 1, 4], Some(16), u64::MAX).unwrap();
+        assert_eq!(p.bytes, u64::from(u32::MAX) + 5);
+        assert_eq!(p.alignment, None);
+        assert_eq!(ScratchLayout::new(&[4, 17], Some(3), 64).unwrap().bytes, 21);
+        assert_eq!(ScratchLayout::new(&[4], Some(16), 64).unwrap().bytes, 4);
+        assert_eq!(ScratchLayout::new(&[], Some(16), 64).unwrap().bytes, 0);
+        assert!(ScratchLayout::new(&[usize::MAX, 1], None, u64::MAX).is_err());
     }
 }

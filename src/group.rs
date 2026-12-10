@@ -339,8 +339,9 @@ fn group_layout(
 
 /// Plane bytes of a table for `max_groups` groups of these aggregates (the
 /// key planes, every slot's state words and the control words), without
-/// allocating it: the exact size [`Executor::group_table`] and
-/// [`DeviceGroupTable::grow`] charge.
+/// allocating it. Test-only logical shape comparison, excluding backing padding;
+/// production admission uses the executor's scratch layout.
+#[cfg(test)]
 pub(crate) fn group_table_bytes(
     keys: &[KernelProgram],
     aggregates: &[(&str, Aggregate)],
@@ -351,7 +352,16 @@ pub(crate) fn group_table_bytes(
     Ok(table_words(&layout, capacity) * 4)
 }
 
+fn table_planes(layout: &GroupLayout, capacity: u64) -> [usize; 3] {
+    [
+        CONTROL_WORDS * 4,
+        (capacity * u64::from(layout.keys.slot_words()) * 4) as usize,
+        ((capacity + 2) * u64::from(layout.stride) * 4) as usize,
+    ]
+}
+
 /// Words of every plane of a table with `capacity` slots.
+#[cfg(test)]
 fn table_words(layout: &GroupLayout, capacity: u64) -> u64 {
     capacity * u64::from(layout.keys.slot_words())
         + (capacity + 2) * u64::from(layout.stride)
@@ -359,6 +369,17 @@ fn table_words(layout: &GroupLayout, capacity: u64) -> u64 {
 }
 
 impl Executor {
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn group_allocation_bytes(
+        &self,
+        keys: &[KernelProgram],
+        aggregates: &[(&str, Aggregate)],
+        max_groups: u32,
+    ) -> Result<u64, ExecutionError> {
+        let (_, layout, _) = group_layout(keys, aggregates)?;
+        let capacity = (u64::from(max_groups.max(1)) * 2).next_power_of_two();
+        Ok(self.scratch_layout(&table_planes(&layout, capacity))?.bytes)
+    }
     /// Create an empty device group table for `key` (an I32 expression, NULL
     /// forming its own group) and named COUNT(*)/COUNT/SUM(I32)/MIN(I32)/MAX(I32)
     /// aggregates. At most `max_groups` distinct keys may be accumulated; more
@@ -442,7 +463,9 @@ impl Executor {
         let capacity = (u64::from(max_groups) * 2).next_power_of_two() as u32;
         let state_words = u64::from(capacity + 2) * u64::from(layout.stride);
         let key_words = u64::from(capacity) * u64::from(layout.keys.slot_words());
-        let table_bytes = table_words(layout, u64::from(capacity)) * 4;
+        let table_bytes = self
+            .scratch_layout(&table_planes(layout, u64::from(capacity)))?
+            .bytes;
         let blocks = state_words
             .max(key_words)
             .div_ceil(u64::from(self.cube_size()));
@@ -470,9 +493,11 @@ impl Executor {
     fn group_planes(&self, layout: &GroupLayout, capacity: u32) -> (Handle, Handle, Handle) {
         let state_words = (capacity + 2) * layout.stride;
         let key_words = capacity * layout.keys.slot_words();
-        let control = self.allocate(CONTROL_WORDS * 4);
-        let keys = self.allocate(key_words as usize * 4);
-        let states = self.allocate(state_words as usize * 4);
+        let planes = self
+            .scratch_layout(&table_planes(layout, u64::from(capacity)))
+            .expect("validated group scratch")
+            .allocate(self);
+        let [control, keys, states]: [Handle; 3] = planes.try_into().expect("three group planes");
         GroupInitKernel::new(
             vec![vec![0], vec![EMPTY], layout.init()],
             self.client.clone(),
@@ -564,6 +589,17 @@ impl DeviceGroupTable {
         let executor = self.executor.clone();
         let (capacity, table_bytes) = executor.group_table_size(&self.layout, max_groups)?;
         if capacity > self.capacity {
+            // Rehash retains both complete backings until completion.
+            let peak =
+                crate::budget::add(self.stats.table_bytes, table_bytes, "group grow backings")?;
+            executor.enforce(ResourceEstimate {
+                device_bytes: peak,
+                partial_bytes: peak,
+                retained_bytes: peak,
+                output_rows: u64::from(max_groups),
+                stages: 2,
+                ..ResourceEstimate::default()
+            })?;
             let (control, keys, states) = executor.group_planes(&self.layout, capacity);
             GroupRehashKernel {
                 layout: self.layout.clone(),

@@ -368,7 +368,17 @@ impl CubeHashJoinExec {
                 u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
             })
             .sum();
-        let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
+        let scratch = engine
+            .executor
+            .scratch_layout(&[
+                ((rows * 2).next_power_of_two().max(2) * 4) as usize,
+                (rows.max(1) * 4) as usize,
+                crate::join_kernel::JOIN_CONTROL_WORDS * 4,
+            ])
+            .map_err(execution)?;
+        // Conservative validity and empty-key padding; all are admitted before upload.
+        let table_bytes =
+            scratch.bytes + key_bytes.max(join.on().len() as u64 * 8) + 4 * rows.max(1);
         lease.device(table_bytes)?;
         let marks = device_marks(join);
         if marks {

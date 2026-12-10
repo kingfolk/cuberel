@@ -160,8 +160,18 @@ impl Executor {
             return Err(invalid("join build side too large"));
         }
         let capacity = capacity as u32;
-        let key_bytes: u64 = build.columns.iter().map(|c| c.bytes().len() as u64).sum();
-        let table_bytes = u64::from(capacity) * 4 + u64::from(rows.max(1)) * 4 + key_bytes;
+        let key_bytes: u64 = build
+            .columns
+            .iter()
+            .map(|c| padded(c.bytes()).len() as u64)
+            .sum();
+        let scratch = self.scratch_layout(&[
+            capacity as usize * 4,
+            rows.max(1) as usize * 4,
+            JOIN_CONTROL_WORDS * 4,
+        ])?;
+        let table_bytes =
+            scratch.bytes + key_bytes + build.valid.map_or(0, |v| nonempty(v).len() as u64 * 4);
         self.enforce(ResourceEstimate {
             partial_bytes: table_bytes,
             device_bytes: table_bytes,
@@ -177,10 +187,12 @@ impl Executor {
         let valid = build
             .valid
             .map(|v| self.upload_owned_bytes(input_bytes::words(nonempty(v))));
-        let slots = self.allocate(capacity as usize * 4);
-        // Written by the build kernel for every valid row; never read for
-        // the others.
-        let next = self.allocate(rows.max(1) as usize * 4);
+        let [slots, next, control]: [Handle; 3] = scratch
+            .allocate(self)
+            .try_into()
+            .expect("three join planes");
+        // `next` is written by the build kernel for every valid row; never
+        // read for the others.
         crate::group_kernel::GroupInitKernel::new(
             vec![vec![EMPTY]],
             self.client.clone(),
@@ -188,7 +200,6 @@ impl Executor {
             self.define_count.clone(),
         )
         .launch(&[(slots.clone(), capacity)]);
-        let control = self.allocate(JOIN_CONTROL_WORDS * 4);
         crate::group_kernel::GroupInitKernel::new(
             vec![vec![0]],
             self.client.clone(),
@@ -479,12 +490,8 @@ impl DeviceJoinTable {
         }
         let mut buffers = self.probe_inputs(probe);
         buffers.push((first.clone(), BufferIOAttr::WriteOnly));
-        e.join_kernel(
-            JoinStage::Probe,
-            &self.layout,
-            probe.valid.is_some(),
-        )
-        .launch(&buffers, rows as u32, self.capacity);
+        e.join_kernel(JoinStage::Probe, &self.layout, probe.valid.is_some())
+            .launch(&buffers, rows as u32, self.capacity);
         let mut buffers = vec![(first, BufferIOAttr::ReadOnly)];
         for (values, valid) in &payload.columns {
             buffers.push((values.clone(), BufferIOAttr::ReadOnly));
@@ -633,8 +640,12 @@ impl DeviceJoinTable {
                 offsets.push(expanded);
                 at.push(matches.build.len());
                 counts.push(count as usize);
-                matches.probe.extend(std::iter::repeat_n(row, count as usize));
-                matches.build.extend(std::iter::repeat_n(EMPTY, count as usize));
+                matches
+                    .probe
+                    .extend(std::iter::repeat_n(row, count as usize));
+                matches
+                    .build
+                    .extend(std::iter::repeat_n(EMPTY, count as usize));
                 expanded += count;
             }
         }
@@ -652,14 +663,23 @@ impl DeviceJoinTable {
         let mut buffers = self.bind(keys);
         let pairs = e.allocate(expanded as usize * 4);
         buffers.extend([
-            (e.upload_owned_bytes(input_bytes::words(&listed)), BufferIOAttr::ReadOnly),
-            (e.upload_owned_bytes(input_bytes::words(&offsets)), BufferIOAttr::ReadOnly),
+            (
+                e.upload_owned_bytes(input_bytes::words(&listed)),
+                BufferIOAttr::ReadOnly,
+            ),
+            (
+                e.upload_owned_bytes(input_bytes::words(&offsets)),
+                BufferIOAttr::ReadOnly,
+            ),
             (pairs.clone(), BufferIOAttr::WriteOnly),
         ]);
         e.join_kernel(JoinStage::ExpandRows, &self.layout, false)
             .launch(&buffers, listed.len() as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let pairs = words(&e.counters.read(&self.client, pairs, expanded as usize * 4)?);
+        let pairs = words(
+            &e.counters
+                .read(&self.client, pairs, expanded as usize * 4)?,
+        );
         for ((&offset, &at), &count) in offsets.iter().zip(&at).zip(&counts) {
             let offset = offset as usize;
             matches.build[at..at + count].copy_from_slice(&pairs[offset..offset + count]);

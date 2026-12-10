@@ -55,13 +55,14 @@ const MIN_PIECE: u64 = 1 << 14;
 
 /// Exact device bytes of a table for `max_groups` groups of the plan's
 /// aggregates (the layout the table itself will use).
-fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
+fn table_bytes(executor: &crate::Executor, plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
     let aggregates: Vec<_> = plan
         .specs
         .iter()
         .map(|(name, spec)| (name.as_str(), spec.clone()))
         .collect();
-    crate::group::group_table_bytes(&plan.keys, &aggregates, max_groups)
+    executor
+        .group_allocation_bytes(&plan.keys, &aggregates, max_groups)
         .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
@@ -88,10 +89,15 @@ pub struct GroupAggregateInspection {
 /// Device bytes the table needs at its peak when it may grow to `max_groups`
 /// from `initial`: growth goes through power-of-two limits, and the last
 /// rehash holds the cap's table and one of at most half its capacity.
-fn peak_bytes(plan: &GlobalPlan, max_groups: u32, initial: u32) -> Placement<u64> {
-    let last = table_bytes(plan, max_groups)?;
+fn peak_bytes(
+    executor: &crate::Executor,
+    plan: &GlobalPlan,
+    max_groups: u32,
+    initial: u32,
+) -> Placement<u64> {
+    let last = table_bytes(executor, plan, max_groups)?;
     Ok(if max_groups > initial {
-        last + table_bytes(plan, max_groups.div_ceil(2).max(initial))?
+        last + table_bytes(executor, plan, max_groups.div_ceil(2).max(initial))?
     } else {
         last
     })
@@ -101,6 +107,7 @@ fn peak_bytes(plan: &GlobalPlan, max_groups: u32, initial: u32) -> Placement<u64
 /// whose conservative peak size fits half the shared device limit and the
 /// executor budget's device bytes and output rows, with its initial groups.
 fn capacity(
+    executor: &crate::Executor,
     plan: &GlobalPlan,
     (device_limit, output_rows): (u64, u64),
 ) -> Placement<(u32, u32, u64)> {
@@ -110,7 +117,7 @@ fn capacity(
         .min(output_rows) as u32;
     while groups >= MIN_GROUPS.min(plan.claim_bound().max(1) as u32) {
         let initial = groups.min(INITIAL_GROUPS);
-        let bytes = peak_bytes(plan, groups, initial)?;
+        let bytes = peak_bytes(executor, plan, groups, initial)?;
         if bytes <= device_limit {
             return Ok((groups, initial, bytes));
         }
@@ -419,7 +426,8 @@ impl CubeGroupAggregateExec {
     }
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let plan = GlobalPlan::compile_with(root, true, Some(engine.dictionaries.as_ref()))?;
-        let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
+        let (max_groups, initial_groups, table_bytes) =
+            capacity(&engine.executor, &plan, Self::limits(&engine))?;
         let schema = plan.nodes[0].schema();
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(schema),
@@ -535,8 +543,8 @@ impl CubeGroupAggregateExec {
                 // The smallest power-of-two limit that fits: a dense table
                 // probes and caches better than one sized for the cap.
                 let target = after(held, len).next_power_of_two().min(cap) as u32;
-                let peak = table_bytes(plan, target)
-                    .and_then(|t| Ok(t + table_bytes(plan, current)?))
+                let peak = table_bytes(executor, plan, target)
+                    .and_then(|t| Ok(t + table_bytes(executor, plan, current)?))
                     .map_err(execution)?;
                 if state.hold.reserve(peak).is_ok() {
                     let table = state.table.as_mut().expect("table");
@@ -948,7 +956,10 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 };
                 let input_schema = input.schema();
                 let mut hold = super::resources::DeviceHold::new(&engine.resources);
-                hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
+                hold.reserve(
+                    table_bytes(&engine.executor, &exec.plan, exec.initial_groups)
+                        .map_err(execution)?,
+                )?;
                 let state = Arc::new(Mutex::new(State {
                     table: None,
                     spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
