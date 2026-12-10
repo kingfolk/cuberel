@@ -5,7 +5,7 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
@@ -64,6 +64,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
     let metrics = args.iter().any(|a| a == "--metrics");
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
+    let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
@@ -71,7 +72,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
                 .into(),
         ),
     };
@@ -102,7 +103,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )
     .with_min_device_rows(0)
     .with_group_aggregate_placement(Placement::Device)
-    .with_join_placement(Placement::Device)
+    .with_join_placement(if cpu_joins {
+        Placement::Cpu
+    } else {
+        Placement::Device
+    })
     .with_partitioned_joins(partitioned_joins)
     .with_row_fragment_placement(if cpu_rows {
         Placement::Cpu

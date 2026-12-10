@@ -294,6 +294,51 @@ fn walk(
     );
 }
 
+/// Walk `side` row `row`'s matches (all of them, or only the first when
+/// `unique`): returns locals holding its first matching build row (or
+/// EMPTY) and its match count. An invalid row has no matches.
+#[allow(clippy::too_many_arguments)]
+fn matches_of(
+    s: &Scope,
+    layout: &JoinKeyLayout,
+    build: &KeyPlanes,
+    slots: Value,
+    next: Value,
+    side: &KeyPlanes,
+    row: Value,
+    capacity: Value,
+    unique: bool,
+) -> (Value, Value) {
+    let empty = uint(s, EMPTY);
+    let first_var = local(s, empty);
+    let zero = uint(s, 0);
+    let count_var = local(s, zero);
+    let zero = uint(s, 0);
+    let stop = unique.then(|| local(s, zero));
+    let valid = row_valid(s, side, row);
+    guarded(s, valid, |s| {
+        walk(
+            s, layout, build, slots, next, side, row, capacity, stop,
+            |s, q| {
+                let current = get(s, first_var);
+                let empty = uint(s, EMPTY);
+                let none = eq(s, current, empty);
+                let next = s.register_with_result(&SelectOp::new(s.ctx_mut(), none, q, current));
+                set(s, first_var, next);
+                let n = get(s, count_var);
+                let one = uint(s, 1);
+                let n = add(s, n, one);
+                set(s, count_var, n);
+                if let Some(stop) = stop {
+                    let one = uint(s, 1);
+                    set(s, stop, one);
+                }
+            },
+        );
+    });
+    (first_var, count_var)
+}
+
 /// Which kernel of the join to build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum JoinStage {
@@ -305,15 +350,23 @@ pub(crate) enum JoinStage {
     /// ABI: build key planes, [build valid], slots, next, control (atomic).
     /// Scalars: rows, capacity.
     Duplicates,
-    /// Lane per probe row: its first matching build row (or EMPTY) and, unless
-    /// `unique`, its number of matches.
+    /// Lane per probe row of a table with unique keys: its matching build
+    /// row, or EMPTY.
     /// ABI: build key planes, slots, next, probe key planes, [probe valid],
-    /// first, [count]. Scalars: rows, capacity.
-    Probe { unique: bool },
-    /// Lane per probe row: write its matching build rows from `offsets[row]`.
+    /// first. Scalars: rows, capacity.
+    Probe,
+    /// Lane per probe row: a row with matches takes the next entry of `list`
+    /// (atomic `cursor[0]`) and writes (row, first match, match count) there,
+    /// three words; unmatched rows write nothing.
     /// ABI: build key planes, slots, next, probe key planes, [probe valid],
-    /// offsets, pairs. Scalars: rows, capacity.
-    Expand,
+    /// cursor (atomic), list. Scalars: rows, capacity.
+    Compact,
+    /// Lane per listed probe row: write the build rows matching probe row
+    /// `rows[lane]` from `offsets[lane]`. Listed rows have matches, so the
+    /// probe validity plane is not bound.
+    /// ABI: build key planes, slots, next, probe key planes, rows, offsets,
+    /// pairs. Scalars: listed rows, capacity.
+    ExpandRows,
     /// Lane per probe row: set `visited[build row] = 1` for every matching
     /// build row (plain stores; every writer stores the same value).
     /// ABI: build key planes, slots, next, probe key planes, [probe valid],
@@ -398,8 +451,9 @@ impl CubeKernel for JoinKernel {
         let name = match self.stage {
             JoinStage::Build => "cuberel_join_build",
             JoinStage::Duplicates => "cuberel_join_duplicates",
-            JoinStage::Probe { .. } => "cuberel_join_probe",
-            JoinStage::Expand => "cuberel_join_expand",
+            JoinStage::Probe => "cuberel_join_probe",
+            JoinStage::Compact => "cuberel_join_compact",
+            JoinStage::ExpandRows => "cuberel_join_expand_rows",
             JoinStage::Mark => "cuberel_join_mark",
             JoinStage::Gather => "cuberel_join_gather",
         };
@@ -472,13 +526,12 @@ impl CubeKernel for JoinKernel {
                 });
                 finish(s, "join duplicates")
             }
-            JoinStage::Probe { unique } => {
+            JoinStage::Probe => {
                 let build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
                 let probe = planes(&mut builder, self.nullable);
                 let first = builder.buffer(ty);
-                let count = (!unique).then(|| builder.buffer(ty));
                 let (rows, capacity) = scalars(&mut builder);
                 let s = &builder.scope;
                 let (rows, capacity) = read_scalars(s, rows, capacity);
@@ -486,94 +539,92 @@ impl CubeKernel for JoinKernel {
                 let inside = lt(s, i, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let empty = uint(s, EMPTY);
-                    let first_var = local(s, empty);
-                    let zero = uint(s, 0);
-                    let count_var = local(s, zero);
-                    let zero = uint(s, 0);
-                    let stop = unique.then(|| local(s, zero));
-                    let valid = row_valid(s, &probe, i);
-                    guarded(s, valid, |s| {
-                        walk(
-                            s,
-                            &layout,
-                            &build,
-                            slots,
-                            next,
-                            &probe,
-                            i,
-                            capacity,
-                            stop,
-                            |s, q| {
-                                let current = get(s, first_var);
-                                let empty = uint(s, EMPTY);
-                                let none = eq(s, current, empty);
-                                let next = s.register_with_result(&SelectOp::new(
-                                    s.ctx_mut(),
-                                    none,
-                                    q,
-                                    current,
-                                ));
-                                set(s, first_var, next);
-                                let n = get(s, count_var);
-                                let one = uint(s, 1);
-                                let n = add(s, n, one);
-                                set(s, count_var, n);
-                                if let Some(stop) = stop {
-                                    let one = uint(s, 1);
-                                    set(s, stop, one);
-                                }
-                            },
-                        );
-                    });
+                    let (first_var, _) = matches_of(
+                        s, &layout, &build, slots, next, &probe, i, capacity, true,
+                    );
                     let f = get(s, first_var);
                     store(s, first, i, f);
-                    if let Some(count) = count {
-                        let n = get(s, count_var);
-                        store(s, count, i, n);
-                    }
                 });
                 finish(s, "join probe")
             }
-            JoinStage::Expand => {
+            JoinStage::Compact => {
                 let build = planes(&mut builder, false);
                 let slots = builder.buffer(ty);
                 let next = builder.buffer(ty);
                 let probe = planes(&mut builder, self.nullable);
+                let cursor = builder.buffer(atomic);
+                let list = builder.buffer(ty);
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let (rows, capacity) = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let inside = lt(s, i, rows);
+                let layout = self.layout.clone();
+                branch(s, inside, |s| {
+                    let (first_var, count_var) = matches_of(
+                        s, &layout, &build, slots, next, &probe, i, capacity, false,
+                    );
+                    let n = get(s, count_var);
+                    let zero = uint(s, 0);
+                    let any = ne(s, n, zero);
+                    branch(s, any, |s| {
+                        let zero = uint(s, 0);
+                        let p = ptr(s, cursor, zero);
+                        let one = uint(s, 1);
+                        let entry = s.register_with_result(&AtomicIAddOp::new(s.ctx_mut(), p, one));
+                        let three = uint(s, 3);
+                        let base = mul(s, entry, three);
+                        store(s, list, base, i);
+                        let one = uint(s, 1);
+                        let at = add(s, base, one);
+                        let f = get(s, first_var);
+                        store(s, list, at, f);
+                        let two = uint(s, 2);
+                        let at = add(s, base, two);
+                        let n = get(s, count_var);
+                        store(s, list, at, n);
+                    });
+                });
+                finish(s, "join compact")
+            }
+            JoinStage::ExpandRows => {
+                let build = planes(&mut builder, false);
+                let slots = builder.buffer(ty);
+                let next = builder.buffer(ty);
+                let probe = planes(&mut builder, false);
+                let listed = builder.buffer(ty);
                 let offsets = builder.buffer(ty);
                 let pairs = builder.buffer(ty);
                 let (rows, capacity) = scalars(&mut builder);
                 let s = &builder.scope;
                 let (rows, capacity) = read_scalars(s, rows, capacity);
-                let i = builtin(s, Builtin::AbsolutePos);
-                let inside = lt(s, i, rows);
+                let lane = builtin(s, Builtin::AbsolutePos);
+                let inside = lt(s, lane, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let valid = row_valid(s, &probe, i);
-                    guarded(s, valid, |s| {
-                        let start = load(s, offsets, i);
-                        let at = local(s, start);
-                        walk(
-                            s,
-                            &layout,
-                            &build,
-                            slots,
-                            next,
-                            &probe,
-                            i,
-                            capacity,
-                            None,
-                            |s, q| {
-                                let o = get(s, at);
-                                store(s, pairs, o, q);
-                                let one = uint(s, 1);
-                                let o = add(s, o, one);
-                                set(s, at, o);
-                            },
-                        );
-                    });
+                    let i = load(s, listed, lane);
+                    let start = load(s, offsets, lane);
+                    let at = local(s, start);
+                    walk(
+                        s,
+                        &layout,
+                        &build,
+                        slots,
+                        next,
+                        &probe,
+                        i,
+                        capacity,
+                        None,
+                        |s, q| {
+                            let o = get(s, at);
+                            store(s, pairs, o, q);
+                            let one = uint(s, 1);
+                            let o = add(s, o, one);
+                            set(s, at, o);
+                        },
+                    );
                 });
-                finish(s, "join expand")
+                finish(s, "join expand rows")
             }
             JoinStage::Mark => {
                 let build = planes(&mut builder, false);
