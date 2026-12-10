@@ -1,0 +1,128 @@
+{
+  "dispersed": {
+    "parent": {
+      "processes": [
+        {
+          "first_ms": 78.166667,
+          "warm_p50_ms": 10.2960415,
+          "warm_p95_ms": 10.8026295,
+          "device_nodes": [
+            0
+          ]
+        },
+        {
+          "first_ms": 59.449791,
+          "warm_p50_ms": 9.464125,
+          "warm_p95_ms": 9.666421199999998,
+          "device_nodes": [
+            0
+          ]
+        },
+        {
+          "first_ms": 59.688541,
+          "warm_p50_ms": 9.485,
+          "warm_p95_ms": 9.5375462,
+          "device_nodes": [
+            0
+          ]
+        }
+      ],
+      "median_first_ms": 59.688541,
+      "median_warm_p50_ms": 9.485
+    },
+    "candidate": {
+      "processes": [
+        {
+          "first_ms": 186.662875,
+          "warm_p50_ms": 7.1940625,
+          "warm_p95_ms": 8.974231249999999,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 155.485417,
+          "warm_p50_ms": 4.2894585,
+          "warm_p95_ms": 6.07034215,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 218.522917,
+          "warm_p50_ms": 3.2251875,
+          "warm_p95_ms": 3.69713955,
+          "device_nodes": [
+            1
+          ]
+        }
+      ],
+      "median_first_ms": 186.662875,
+      "median_warm_p50_ms": 4.2894585
+    },
+    "candidate_parent_warm_ratio": 0.4522360042171851
+  },
+  "range": {
+    "parent": {
+      "processes": [
+        {
+          "first_ms": 241.571959,
+          "warm_p50_ms": 8.353333500000002,
+          "warm_p95_ms": 10.022075,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 196.2435,
+          "warm_p50_ms": 4.526292,
+          "warm_p95_ms": 7.413054349999999,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 165.174041,
+          "warm_p50_ms": 3.121542,
+          "warm_p95_ms": 3.7580786500000003,
+          "device_nodes": [
+            1
+          ]
+        }
+      ],
+      "median_first_ms": 196.2435,
+      "median_warm_p50_ms": 4.526292
+    },
+    "candidate": {
+      "processes": [
+        {
+          "first_ms": 75.996917,
+          "warm_p50_ms": 4.6231875,
+          "warm_p95_ms": 7.05121645,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 59.342125,
+          "warm_p50_ms": 3.630458,
+          "warm_p95_ms": 3.9167265999999996,
+          "device_nodes": [
+            1
+          ]
+        },
+        {
+          "first_ms": 48.145166,
+          "warm_p50_ms": 3.1229165,
+          "warm_p95_ms": 3.4415003,
+          "device_nodes": [
+            1
+          ]
+        }
+      ],
+      "median_first_ms": 59.342125,
+      "median_warm_p50_ms": 3.630458
+    },
+    "candidate_parent_warm_ratio": 0.802082145827092
+  }
+}

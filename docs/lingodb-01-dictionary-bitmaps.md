@@ -23,3 +23,5 @@ Volatility, dictionary identity, snapshot immutability, NULL behavior and output
 Focused regression files are `tests/bitmap_lookup.rs` and `tests/datafusion_bitmap_predicates.rs`. They cover bit boundaries, negative/large/NULL codes, empty tables, same-shaped changed bindings, Required fused filtering/aggregation, budget rejection before allocation, sliced snapshot arrays, SQL three-valued predicates, same-session predicate replacement and fused/unfused grouping. Both CPU and native Metal are required when their features are enabled.
 
 The implementation stack follows the [source study](lingodb-runtime-optimizations.zh-CN.md). Performance results and exact validation commands are recorded with the PR after execution.
+
+Completed validation and the fixed 132-sample screen are recorded in the [evidence report](benchmarks/lingodb-01-dictionary-bitmaps-2026-12-09/README.md).

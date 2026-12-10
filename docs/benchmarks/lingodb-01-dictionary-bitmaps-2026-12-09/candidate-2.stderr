@@ -1,0 +1,11 @@
+backend=metal rows=1048576 warm=10 batch=8192
+case=dispersed first physical plan:
+ProjectionExec: expr=[count(Int64(1))@0 as n, sum(t.x)@1 as total]
+  CubeAggregateExec: global=true, aggregates=2, filters=1, input_upper_bound=1048576, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id=root.0, device=metal, per_batch_estimate=runtime, shared_limits=SharedLimits { max_device_bytes: 268435456, max_host_bytes: 536870912, max_requests: 72, max_streams: 64, max_device_requests: 4 }, batch_policy=None, aggregate_readback=Batched, input_upload=Batched, input_validity=Compact, aggregate_reduction=MultiRow, aggregate_completion=Windowed, aggregate_window_requests=16, aggregate_request_rows=131072, profiling=Off, stage_graph_capture_limit=0, host_timeline=false
+    DataSourceExec: partitions=1, partition_sizes=[128]
+
+case=range first physical plan:
+ProjectionExec: expr=[count(Int64(1))@0 as n, sum(t.x)@1 as total]
+  CubeAggregateExec: global=true, aggregates=2, filters=1, input_upper_bound=1048576, merge=host_scalar, partitions=1, semantic_profile=df55-i32-v1, fragment_id=root.0, device=metal, per_batch_estimate=runtime, shared_limits=SharedLimits { max_device_bytes: 268435456, max_host_bytes: 536870912, max_requests: 72, max_streams: 64, max_device_requests: 4 }, batch_policy=None, aggregate_readback=Batched, input_upload=Batched, input_validity=Compact, aggregate_reduction=MultiRow, aggregate_completion=Windowed, aggregate_window_requests=16, aggregate_request_rows=131072, profiling=Off, stage_graph_capture_limit=0, host_timeline=false
+    DataSourceExec: partitions=1, partition_sizes=[128]
+
