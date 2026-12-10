@@ -94,8 +94,8 @@ pub use expr::{
     param, prepare, prepare_with_limits,
 };
 pub use group::{
-    DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUP_KEYS,
-    MAX_GROUPS,
+    DeviceGroupTable, GroupPreaggregation, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS,
+    MAX_GROUP_KEYS, MAX_GROUPS,
 };
 pub use input::{Batch, ColumnData, Parameters, ScalarValue};
 pub use join::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};

@@ -84,6 +84,22 @@ fn local_plan(
     (plan.shared_bytes(stride, key_words) <= LOCAL_BUDGET.min(shared_limit as u64)).then_some(plan)
 }
 
+/// Per-table local compression policy. Collisions spill directly to the global
+/// table; this changes work distribution, never grouping/NULL semantics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupPreaggregation {
+    /// Existing backend/cardinality/shared-memory heuristic.
+    #[default]
+    Adaptive,
+    Disabled,
+    /// Explicit bounded local table, including higher cardinalities that may
+    /// spill. Shared memory and row-tile arithmetic are checked before use.
+    Bounded {
+        slots: u32,
+        tiles: u32,
+    },
+}
+
 /// Completed groups, one row per distinct key, in unspecified order (as SQL
 /// GROUP BY). Use [`sorted`](Self::sorted) for a deterministic order.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,10 +165,12 @@ pub struct GroupTableStats {
     /// Batches whose key, arguments and predicates were evaluated inside the
     /// accumulate kernel (one launch, no per-row planes).
     pub fused_batches: u64,
+    /// Completed fragment tables folded into this table without host materialization.
+    pub merged_tables: u64,
 }
 
 /// How one aggregate decodes from its slot words.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decode {
     /// COUNT(*) and COUNT(x) read one count word (0 is the row count).
     Count {
@@ -172,6 +190,7 @@ enum Decode {
     },
 }
 
+#[derive(PartialEq, Eq)]
 struct Entry {
     name: String,
     decode: Decode,
@@ -207,6 +226,7 @@ pub struct DeviceGroupTable {
     capacity: u32,
     max_groups: u32,
     local: Option<LocalPlan>,
+    preaggregation: GroupPreaggregation,
     control: Handle,
     keys: Handle,
     states: Handle,
@@ -433,6 +453,7 @@ impl Executor {
             capacity,
             max_groups,
             local,
+            preaggregation: GroupPreaggregation::Adaptive,
             control,
             keys: key_plane,
             states,
@@ -539,12 +560,7 @@ impl DeviceGroupTable {
     pub fn adapt_local_plan(&mut self) {
         let seen = (u64::from(self.claimed) + 2).min(u64::from(MAX_GROUPS)) as u32;
         let hw = &self.client.properties().hardware;
-        self.local = local_plan(
-            &self.client,
-            seen.min(self.max_groups),
-            (self.layout.stride, self.layout.keys.slot_words()),
-            hw.max_shared_memory_size,
-        );
+        self.local = self.choose_local_plan(seen.min(self.max_groups), hw.max_shared_memory_size);
         self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
     }
 
@@ -633,13 +649,135 @@ impl DeviceGroupTable {
         self.max_groups = max_groups;
         self.stats.max_groups = max_groups;
         let hw = &self.client.properties().hardware;
-        self.local = local_plan(
-            &self.client,
-            max_groups,
-            (self.layout.stride, self.layout.keys.slot_words()),
-            hw.max_shared_memory_size,
-        );
+        self.local = self.choose_local_plan(max_groups, hw.max_shared_memory_size);
         self.stats.local_slots = self.local.map_or(0, |plan| plan.slots);
+        Ok(())
+    }
+
+    fn choose_local_plan(&self, groups: u32, shared: usize) -> Option<LocalPlan> {
+        match self.preaggregation {
+            GroupPreaggregation::Adaptive => local_plan(
+                &self.client,
+                groups,
+                (self.layout.stride, self.layout.keys.slot_words()),
+                shared,
+            ),
+            GroupPreaggregation::Disabled => None,
+            GroupPreaggregation::Bounded { slots, tiles } => Some(LocalPlan { slots, tiles }),
+        }
+    }
+    pub fn preaggregation(&self) -> GroupPreaggregation {
+        self.preaggregation
+    }
+
+    /// Set a checked local compression policy. A bounded table may spill any
+    /// collision to the exact global table; it need not hold every group.
+    /// The choice survives grow/adaptation/reset. No allocation or launch occurs.
+    pub fn set_preaggregation(
+        &mut self,
+        policy: GroupPreaggregation,
+    ) -> Result<(), ExecutionError> {
+        if self.poisoned {
+            return Err(POISONED);
+        }
+        if let GroupPreaggregation::Bounded { slots, tiles } = policy {
+            if !slots.is_power_of_two()
+                || tiles == 0
+                || u64::from(tiles) * u64::from(self.executor.cube_size()) > u64::from(u32::MAX)
+            {
+                return Err(ExecutionError::InvalidAggregation {
+                    reason: "invalid bounded preaggregation geometry",
+                });
+            }
+            let plan = LocalPlan { slots, tiles };
+            if plan.shared_bytes(self.layout.stride, self.layout.keys.slot_words())
+                > self.client.properties().hardware.max_shared_memory_size as u64
+            {
+                return Err(ExecutionError::InvalidAggregation {
+                    reason: "bounded preaggregation exceeds shared memory",
+                });
+            }
+        }
+        self.preaggregation = policy;
+        self.adapt_local_plan();
+        Ok(())
+    }
+
+    /// Fold a completed partition-local fragment directly into this table's
+    /// hash slots/states. No state materialization, upload or new table is needed.
+    /// Source and destination complete before the merge; the destination also
+    /// completes before returning, so the unchanged source may reset immediately.
+    /// Source capacity must fit this table; callers can grow the destination first.
+    pub fn merge_from(&mut self, source: &mut Self) -> Result<(), ExecutionError> {
+        if self.poisoned || source.poisoned {
+            return Err(POISONED);
+        }
+        if self.client.service_id() != source.client.service_id() {
+            return Err(ExecutionError::ForeignDeviceBatch);
+        }
+        let same_programs = |a: &[KernelProgram], b: &[KernelProgram]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same_program(b))
+        };
+        if self.layout != source.layout
+            || self.entries != source.entries
+            || !same_programs(&self.keys_programs, &source.keys_programs)
+            || !same_programs(&self.arguments, &source.arguments)
+        {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "group fragments have different programs or state layouts",
+            });
+        }
+        if source.capacity > self.capacity {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "grow destination before merging a larger fragment",
+            });
+        }
+        let rows = self
+            .stats
+            .input_rows
+            .checked_add(source.stats.input_rows)
+            .filter(|&n| n <= MAX_GROUP_INPUT_ROWS)
+            .ok_or(ExecutionError::InvalidAggregation {
+                reason: "merged group input rows exceed exact count/SUM bound",
+            })?;
+        let bytes = crate::budget::add(
+            self.stats.table_bytes,
+            source.stats.table_bytes,
+            "group fragment backings",
+        )?;
+        self.executor.enforce(ResourceEstimate {
+            input_bytes: bytes,
+            device_bytes: bytes,
+            retained_bytes: bytes,
+            output_rows: u64::from(self.max_groups),
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        self.complete()?;
+        source.complete()?;
+        GroupRehashKernel {
+            layout: self.layout.clone(),
+            client: self.client.clone(),
+            settings: self.executor.settings(),
+            definitions: self.executor.define_count.clone(),
+        }
+        .launch(
+            source.capacity,
+            self.capacity,
+            [
+                source.keys.clone(),
+                source.states.clone(),
+                self.control.clone(),
+                self.keys.clone(),
+                self.states.clone(),
+            ],
+        );
+        self.counters.launches.fetch_add(1, Ordering::Relaxed);
+        self.retained
+            .extend([source.keys.clone(), source.states.clone()]);
+        self.stats.input_rows = rows;
+        self.complete()?;
+        self.stats.merged_tables += 1;
         Ok(())
     }
 
