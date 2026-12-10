@@ -1,5 +1,5 @@
 //! Partition-scoped observations. Executor deltas are not driver compile counts.
-use crate::{ExecutionStats, Executor, ResourceEstimate, StageGraph};
+use crate::{Executor, ResourceEstimate, StageGraph};
 use ::datafusion::{
     common::Result,
     physical_plan::{
@@ -102,6 +102,17 @@ impl Observation {
             "dictionary_misses",
             "join_pairs",
             "join_lookups",
+            // Join phases in nanoseconds (G8): building collects the build
+            // side, concatenates it (prepare) and builds the device table;
+            // each probe batch is read (input), matched on the device and
+            // gathered into output batches. `collect` and `input` include
+            // the time of the children producing those rows.
+            "join_build_collect_ns",
+            "join_build_prepare_ns",
+            "join_build_table_ns",
+            "join_probe_input_ns",
+            "join_probe_device_ns",
+            "join_output_ns",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()
@@ -215,9 +226,7 @@ impl Observation {
             observer: self.clone(),
             executor: executor.clone(),
             profile: crate::profiling::Scope::new(self.profiling_mode),
-            stats: executor.stats(),
-            read_buffers: executor.readback_buffers(),
-            upload_buffers: executor.upload_buffers(),
+            tally: crate::resident::Tally::new(),
             defines: executor.define_count(),
             start: Instant::now(),
         }
@@ -238,9 +247,11 @@ pub(crate) struct WorkerObservation {
     observer: Arc<Observation>,
     executor: Executor,
     profile: crate::profiling::Scope,
-    stats: ExecutionStats,
-    read_buffers: u64,
-    upload_buffers: u64,
+    /// This worker's own transfers and launches, exact while other requests
+    /// run concurrently on the device.
+    tally: crate::resident::Tally,
+    /// Executor-wide: kernels defined by concurrently running requests
+    /// count here too.
     defines: usize,
     start: Instant,
 }
@@ -251,56 +262,23 @@ impl Drop for WorkerObservation {
                 self.observer.add(name, value);
             }
         }
-        let now = self.executor.stats();
-        let old = self.stats;
-        for (name, new, old) in [
-            ("observed_upload_calls", now.upload_calls, old.upload_calls),
-            ("observed_upload_bytes", now.upload_bytes, old.upload_bytes),
-            (
-                "observed_readback_calls",
-                now.readback_calls,
-                old.readback_calls,
-            ),
-            (
-                "observed_readback_bytes",
-                now.readback_bytes,
-                old.readback_bytes,
-            ),
-            (
-                "observed_launches",
-                now.kernel_launches,
-                old.kernel_launches,
-            ),
-            (
-                "observed_count_reads",
-                now.count_readbacks,
-                old.count_readbacks,
-            ),
-            (
-                "observed_alloc_calls",
-                now.allocation_calls,
-                old.allocation_calls,
-            ),
-            (
-                "observed_alloc_bytes",
-                now.allocation_bytes,
-                old.allocation_bytes,
-            ),
+        let now = self.tally.stats();
+        for (name, value) in [
+            ("observed_upload_calls", now.upload_calls),
+            ("observed_upload_bytes", now.upload_bytes),
+            ("observed_readback_calls", now.readback_calls),
+            ("observed_readback_bytes", now.readback_bytes),
+            ("observed_launches", now.kernel_launches),
+            ("observed_count_reads", now.count_readbacks),
+            ("observed_alloc_calls", now.allocation_calls),
+            ("observed_alloc_bytes", now.allocation_bytes),
         ] {
-            self.observer.add(name, new.saturating_sub(old));
+            self.observer.add(name, value);
         }
-        self.observer.add(
-            "observed_upload_buffers",
-            self.executor
-                .upload_buffers()
-                .saturating_sub(self.upload_buffers),
-        );
-        self.observer.add(
-            "observed_readback_buffers",
-            self.executor
-                .readback_buffers()
-                .saturating_sub(self.read_buffers),
-        );
+        self.observer
+            .add("observed_upload_buffers", self.tally.upload_buffers());
+        self.observer
+            .add("observed_readback_buffers", self.tally.readback_buffers());
         self.observer.add(
             "define_calls",
             self.executor.define_count().saturating_sub(self.defines) as u64,

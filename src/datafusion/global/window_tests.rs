@@ -97,13 +97,14 @@ fn child_then_error(
     let polls = Arc::new(AtomicUsize::new(0));
     let observed_polls = polls.clone();
     let gate = engine.gate.clone();
+    let permits = engine.resources.limits().max_device_requests as usize;
     let resources = resources.clone();
     let schema = batch.schema();
     let stream = futures::stream::poll_fn(move |_cx| {
         let poll = observed_polls.fetch_add(1, Ordering::SeqCst);
         let active_requests = resources.snapshot().active_requests;
         assert!(
-            gate.try_acquire().is_ok(),
+            gate.available_permits() == permits,
             "child polled while device gate held"
         );
         assert!(
@@ -163,7 +164,10 @@ async fn child_error_cases(executor: crate::Executor) {
     assert_eq!(snapshot.active_streams, 0);
     assert_eq!(snapshot.host_bytes, 0);
     assert_eq!(snapshot.device_bytes, 0);
-    assert!(engine.gate.clone().try_acquire().is_ok());
+    assert_eq!(
+        engine.gate.available_permits() as u64,
+        engine.resources.limits().max_device_requests
+    );
 
     // A checked SQL overflow in the already-staged batch must win over the
     // later child error, while the failed request's leases still drain.
@@ -202,7 +206,10 @@ async fn child_error_cases(executor: crate::Executor) {
     assert_eq!(snapshot.active_streams, 0);
     assert_eq!(snapshot.host_bytes, 0);
     assert_eq!(snapshot.device_bytes, 0);
-    assert!(engine.gate.clone().try_acquire().is_ok());
+    assert_eq!(
+        engine.gate.available_permits() as u64,
+        engine.resources.limits().max_device_requests
+    );
 }
 
 #[cfg(feature = "cpu")]
@@ -234,6 +241,7 @@ fn recorded_child(
     let held = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = held.clone();
     let gate = engine.gate.clone();
+    let permits = engine.resources.limits().max_device_requests as usize;
     let resources = resources.clone();
     let schema = batches
         .iter()
@@ -243,7 +251,7 @@ fn recorded_child(
     let mut batches = batches.into_iter();
     let stream = futures::stream::poll_fn(move |_cx| {
         assert!(
-            gate.try_acquire().is_ok(),
+            gate.available_permits() == permits,
             "child polled while device gate held"
         );
         observed
@@ -311,7 +319,10 @@ async fn run_extended(
     assert_eq!(snapshot.active_streams, 0);
     assert_eq!(snapshot.host_bytes, 0);
     assert_eq!(snapshot.device_bytes, 0);
-    assert!(engine.gate.clone().try_acquire().is_ok());
+    assert_eq!(
+        engine.gate.available_permits() as u64,
+        engine.resources.limits().max_device_requests
+    );
     let held = held.lock().unwrap().clone();
     (result, states, held, snapshot)
 }

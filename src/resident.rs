@@ -36,18 +36,117 @@ pub struct ExecutionStats {
     pub allocation_bytes: u64,
 }
 
-#[derive(Default)]
+/// One cumulative execution counter. Every increment also goes to the
+/// [`Tally`] installed on the calling thread, if any, so a SQL worker sees
+/// only its own work while other requests run concurrently on the device.
+pub(crate) struct Counter {
+    value: AtomicU64,
+    slot: usize,
+}
+impl Counter {
+    const fn new(slot: usize) -> Self {
+        Self {
+            value: AtomicU64::new(0),
+            slot,
+        }
+    }
+    pub(crate) fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+        TALLY.with(|tally| {
+            if let Some(tally) = &*tally.borrow() {
+                let cell = &tally[self.slot];
+                cell.set(cell.get().saturating_add(value));
+            }
+        });
+        self.value.fetch_add(value, order)
+    }
+    pub(crate) fn load(&self, order: Ordering) -> u64 {
+        self.value.load(order)
+    }
+}
+const UPLOADS: usize = 0;
+const UPLOAD_BYTES: usize = 1;
+const UPLOAD_BUFFERS: usize = 2;
+const READS: usize = 3;
+const READ_BUFFERS: usize = 4;
+const READ_BYTES: usize = 5;
+const LAUNCHES: usize = 6;
+const COUNT_READS: usize = 7;
+const ALLOCATIONS: usize = 8;
+const ALLOCATION_BYTES: usize = 9;
+const SLOTS: usize = 10;
+type Slots = [std::cell::Cell<u64>; SLOTS];
+std::thread_local! {
+    static TALLY: std::cell::RefCell<Option<std::rc::Rc<Slots>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Counts the execution counters' increments made on this thread while it
+/// lives, for one blocking SQL worker; restores any previous tally on drop.
+pub(crate) struct Tally {
+    slots: std::rc::Rc<Slots>,
+    previous: Option<std::rc::Rc<Slots>>,
+}
+impl Tally {
+    pub(crate) fn new() -> Self {
+        let slots = std::rc::Rc::new(std::array::from_fn(|_| std::cell::Cell::new(0)));
+        let previous = TALLY.with(|tally| tally.replace(Some(slots.clone())));
+        Self { slots, previous }
+    }
+    fn get(&self, slot: usize) -> u64 {
+        self.slots[slot].get()
+    }
+    /// This thread's increments so far, as [`ExecutionStats`].
+    pub(crate) fn stats(&self) -> ExecutionStats {
+        ExecutionStats {
+            upload_calls: self.get(UPLOADS),
+            upload_bytes: self.get(UPLOAD_BYTES),
+            readback_calls: self.get(READS),
+            readback_bytes: self.get(READ_BYTES),
+            kernel_launches: self.get(LAUNCHES),
+            count_readbacks: self.get(COUNT_READS),
+            allocation_calls: self.get(ALLOCATIONS),
+            allocation_bytes: self.get(ALLOCATION_BYTES),
+        }
+    }
+    pub(crate) fn upload_buffers(&self) -> u64 {
+        self.get(UPLOAD_BUFFERS)
+    }
+    pub(crate) fn readback_buffers(&self) -> u64 {
+        self.get(READ_BUFFERS)
+    }
+}
+impl Drop for Tally {
+    fn drop(&mut self) {
+        TALLY.with(|tally| tally.replace(self.previous.take()));
+    }
+}
+
 pub(crate) struct ExecutionCounters {
-    uploads: AtomicU64,
-    upload_bytes: AtomicU64,
-    upload_buffers: AtomicU64,
-    reads: AtomicU64,
-    read_buffers: AtomicU64,
-    read_bytes: AtomicU64,
-    pub(crate) launches: AtomicU64,
-    pub(crate) count_reads: AtomicU64,
-    allocations: AtomicU64,
-    allocation_bytes: AtomicU64,
+    uploads: Counter,
+    upload_bytes: Counter,
+    upload_buffers: Counter,
+    reads: Counter,
+    read_buffers: Counter,
+    read_bytes: Counter,
+    pub(crate) launches: Counter,
+    pub(crate) count_reads: Counter,
+    allocations: Counter,
+    allocation_bytes: Counter,
+}
+impl Default for ExecutionCounters {
+    fn default() -> Self {
+        Self {
+            uploads: Counter::new(UPLOADS),
+            upload_bytes: Counter::new(UPLOAD_BYTES),
+            upload_buffers: Counter::new(UPLOAD_BUFFERS),
+            reads: Counter::new(READS),
+            read_buffers: Counter::new(READ_BUFFERS),
+            read_bytes: Counter::new(READ_BYTES),
+            launches: Counter::new(LAUNCHES),
+            count_reads: Counter::new(COUNT_READS),
+            allocations: Counter::new(ALLOCATIONS),
+            allocation_bytes: Counter::new(ALLOCATION_BYTES),
+        }
+    }
 }
 impl ExecutionCounters {
     pub(crate) fn read(
@@ -1079,3 +1178,34 @@ mod batched_upload_tests;
 ))]
 #[path = "compact_input_tests.rs"]
 mod compact_input_tests;
+
+#[cfg(test)]
+mod tally_tests {
+    use super::{ExecutionCounters, Tally};
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn tally_counts_only_its_own_thread() {
+        let counters = Arc::new(ExecutionCounters::default());
+        let outer = Tally::new();
+        counters.launches.fetch_add(2, Ordering::Relaxed);
+        let other = counters.clone();
+        std::thread::spawn(move || {
+            let _theirs = Tally::new();
+            other.launches.fetch_add(5, Ordering::Relaxed);
+        })
+        .join()
+        .unwrap();
+        {
+            let inner = Tally::new();
+            counters.count_reads.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(inner.stats().count_readbacks, 1);
+            assert_eq!(inner.stats().kernel_launches, 0);
+        }
+        // The inner tally restored the outer one on drop.
+        counters.launches.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(outer.stats().kernel_launches, 3);
+        assert_eq!(outer.stats().count_readbacks, 0);
+        assert_eq!(counters.snapshot().kernel_launches, 8);
+    }
+}

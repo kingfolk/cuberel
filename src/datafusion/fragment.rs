@@ -612,10 +612,10 @@ impl Fragment {
             "cuberel::DevicePipeline::materialize_arrow"
         );
         let complete_timer = observation.complete_export.timer();
-        let materialized = result
-            .materialize_arrow()
-            .map_err(super::exec::execution)?
-            .projections;
+        let (materialized, indices) = result
+            .materialize_arrow_selected()
+            .map_err(super::exec::execution)?;
+        let materialized = materialized.projections;
         let result = if self.passthrough.iter().all(Option::is_none) {
             let materialized =
                 materialized.ok_or_else(|| super::exec::execution("missing projection"))?;
@@ -624,10 +624,7 @@ impl Fragment {
                     .map_err(super::exec::execution)?;
             lease.output(result)?
         } else {
-            let indices = result
-                .selection_indices()
-                .map_err(super::exec::execution)?
-                .ok_or_else(|| super::exec::execution("missing selection"))?;
+            let indices = indices.ok_or_else(|| super::exec::execution("missing selection"))?;
             let indices = arrow_array::UInt32Array::from(indices);
             let mut device = materialized
                 .map(|b| b.columns().to_vec())

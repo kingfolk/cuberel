@@ -1983,7 +1983,7 @@ mod tests {
         while !plan.is::<AggregateExec>() {
             plan = plan.children()[0].clone();
         }
-        let engine = Arc::new(super::Engine::new(executor.clone()));
+        let engine = Arc::new(super::Engine::serial(executor.clone()));
         let plan: Arc<dyn ExecutionPlan> =
             Arc::new(super::CubeAggregateExec::try_new(plan, engine.clone()).unwrap());
         let held = engine.gate.clone().acquire_owned().await.unwrap();

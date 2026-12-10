@@ -195,6 +195,11 @@ impl DeviceSelection {
     /// CubeCL allocation/transport APIs may panic, as in the existing executor.
     pub fn materialize(&self) -> Result<Vec<u32>, ExecutionError> {
         let count = self.selected_count()?;
+        self.read_indices(count)
+    }
+    /// The first `count` selected row IDs, for a selection already completed
+    /// and counted (one count read per request, G8).
+    pub(crate) fn read_indices(&self, count: u32) -> Result<Vec<u32>, ExecutionError> {
         if count == 0 {
             return Ok(Vec::new());
         }

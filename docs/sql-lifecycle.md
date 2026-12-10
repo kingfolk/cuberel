@@ -5,8 +5,12 @@ clones, queries and partitions. Its defaults are 256 MiB logical device bytes,
 512 MiB logical host bytes, 72 in-flight/waiting requests (four full
 aggregate windows, each with a base window kept for another stream) and 64
 polled streams.
-The device gate is FIFO and permits one blocking request at a time. To share the
-same limits across independently registered adapters, pass a cloned controller:
+The device gate is FIFO and admits `max_device_requests` (default 4) blocking
+requests at a time. Each running request takes one of as many lanes, a device
+stream of its own, so requests of different partitions or queries overlap on the
+device while the group uses a bounded set of streams and their memory pools (see
+[Concurrent device requests](#concurrent-device-requests)). To share the same
+limits across independently registered adapters, pass a cloned controller:
 
 ```rust,ignore
 use cuberel::datafusion::{AdapterOptions, SharedLimits, SharedResources};
@@ -15,6 +19,7 @@ let resources = SharedResources::new(SharedLimits {
     max_host_bytes: 256 * 1024 * 1024,
     max_requests: 8,
     max_streams: 32,
+    max_device_requests: 2,
 });
 let options = AdapterOptions::with_resources(executor.clone(), resources.clone());
 // Register options.clone() in each participating session.
@@ -66,6 +71,30 @@ covers its output batch until the last attached buffer owner disappears.
 Upstream source caches, CPU operators/exchanges, allocator bookkeeping, backend
 staging/caches, driver metadata and physical memory peaks are not included. The
 group bounds adapter-owned retained buffers/workspaces, not whole-process RSS.
+
+## Concurrent device requests
+
+`SharedLimits::max_device_requests` (default 4, at least 1) is the number of
+gate permits. A request reaches the gate only after its admission and its child
+poll, from the future its own stream is polling, and its blocking worker holds
+the permit only while running device work: a worker never waits on another
+stream, so permits cannot deadlock. There is still no prefetch: a request read
+ahead and parked at the FIFO gate while its consumer stalls could take a permit
+that a request the consumer waits on needs.
+
+The worker takes a lane, one of `max_device_requests` fixed CubeCL stream ids,
+and runs its device work there, returning the lane before the permit. Without
+lanes each blocking thread would get its own stream and memory pool, and
+consecutive requests would move between streams. Device bytes are admitted
+before the gate, so the byte limits bound all running requests together;
+CubeCL keeps up to one memory pool per lane. Buffers that later requests share
+(join build tables, cached inputs) are completed before they are shared.
+`max_device_requests: 1` restores one request at a time.
+
+TPC-H SF 1 on Metal (G8): with 4 partitions, 4 lanes cut the 22-query sum
+from 1660 to 1525 ms (3 runs, medians); with 1 partition the sum is unchanged.
+A gate of 4 without lanes regressed Q6, a single windowed aggregate (37 to
+80 ms in some runs), from requests moving between per-thread streams.
 
 ## Cancellation and errors
 

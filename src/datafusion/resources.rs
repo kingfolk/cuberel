@@ -22,6 +22,9 @@ pub struct SharedLimits {
     pub max_host_bytes: u64,
     pub max_requests: u64,
     pub max_streams: u64,
+    /// Device requests that run at once (at least 1), each on its own device
+    /// stream; see [`SharedResources`].
+    pub max_device_requests: u64,
 }
 impl Default for SharedLimits {
     /// 72 request slots: for each of four concurrent streams, one largest
@@ -38,9 +41,12 @@ impl Default for SharedLimits {
                     + super::completion_mode::DEFAULT_WINDOW_REQUESTS))
                 as u64,
             max_streams: 64,
+            max_device_requests: DEFAULT_DEVICE_REQUESTS,
         }
     }
 }
+/// Default [`SharedLimits::max_device_requests`].
+const DEFAULT_DEVICE_REQUESTS: u64 = 4;
 /// Concurrent streams the default request slots let grow to a full window.
 const DEFAULT_FULL_WINDOWS: usize = 4;
 
@@ -113,11 +119,15 @@ pub struct ResourceSnapshot {
 struct State {
     snapshot: ResourceSnapshot,
     scratch: u64,
+    /// Retained output buffers by base address: (bytes, owners).
     buffers: BTreeMap<usize, (u64, u64)>,
+    /// The sum of `buffers`' bytes, kept so [`Self::host`] does not walk
+    /// every live buffer (O(n²) over a join's output batches, G8).
+    held: u64,
 }
 impl State {
     fn host(&self) -> u64 {
-        self.scratch + self.buffers.values().map(|(bytes, _)| *bytes).sum::<u64>()
+        self.scratch + self.held
     }
     fn update(&mut self) {
         self.snapshot.host_bytes = self.host();
@@ -142,6 +152,7 @@ impl State {
     fn retain(&mut self, buffers: &BTreeMap<usize, u64>) {
         for (id, bytes) in buffers {
             let entry = self.buffers.entry(*id).or_default();
+            self.held += bytes.saturating_sub(entry.0);
             entry.0 = entry.0.max(*bytes);
             entry.1 += 1;
         }
@@ -151,6 +162,7 @@ impl State {
             let entry = self.buffers.get_mut(id).expect("live reservation");
             entry.1 -= 1;
             if entry.1 == 0 {
+                self.held -= entry.0;
                 self.buffers.remove(id);
             }
         }
@@ -159,7 +171,53 @@ impl State {
 struct Inner {
     limits: SharedLimits,
     state: Mutex<State>,
+    /// FIFO admission of device requests: `max_device_requests` permits.
     gate: Arc<Semaphore>,
+    /// One device stream per permit.
+    lanes: Arc<Lanes>,
+}
+/// Stream ids of the lanes; far from CubeCL's per-thread ids, which count
+/// from 0.
+const LANE_BASE: u64 = 1 << 40;
+/// The device streams a resource group's requests run on, one per gate
+/// permit (G8). A request holding a permit takes a free lane and runs its
+/// device work there, so the group uses `max_device_requests` streams
+/// whichever blocking threads run it: their memory pools stay warm, and work
+/// of consecutive requests stays on one stream instead of crossing streams
+/// with every change of thread.
+pub(crate) struct Lanes(Mutex<Vec<u64>>);
+impl Lanes {
+    /// A free lane. Call only while holding a gate permit: there are as
+    /// many lanes as permits.
+    pub(crate) fn take(self: &Arc<Self>) -> Lane {
+        let id = self
+            .0
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("a free lane for every gate permit");
+        Lane {
+            lanes: self.clone(),
+            id,
+        }
+    }
+}
+/// A lane taken for one request; returned to its group when dropped, which
+/// must happen before the request's gate permit is released.
+pub(crate) struct Lane {
+    lanes: Arc<Lanes>,
+    id: u64,
+}
+impl Lane {
+    /// Run `f` with this lane's stream as the current device stream.
+    pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+        cubecl_environment::stream::StreamId { value: self.id }.executes(f)
+    }
+}
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.lanes.0.lock().unwrap().push(self.id);
+    }
 }
 /// Clone this controller to share bytes/admission across separately registered
 /// adapters. Options clones always share it. Independently created groups do not.
@@ -183,7 +241,13 @@ impl SharedResources {
         Self(Arc::new(Inner {
             limits,
             state: Mutex::new(State::default()),
-            gate: Arc::new(Semaphore::new(1)),
+            gate: Arc::new(Semaphore::new(limits.max_device_requests.max(1) as usize)),
+            lanes: Arc::new(Lanes(Mutex::new(
+                (0..limits.max_device_requests.max(1))
+                    .rev()
+                    .map(|k| LANE_BASE + k)
+                    .collect(),
+            ))),
         }))
     }
     pub fn limits(&self) -> SharedLimits {
@@ -194,6 +258,9 @@ impl SharedResources {
     }
     pub(crate) fn gate(&self) -> Arc<Semaphore> {
         self.0.gate.clone()
+    }
+    pub(crate) fn lanes(&self) -> Arc<Lanes> {
+        self.0.lanes.clone()
     }
     pub(crate) fn poison(&self) {
         self.0.state.lock().unwrap().snapshot.poisoned = true;
@@ -622,12 +689,17 @@ fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
         .cloned()
         .map(|d| wrap_data(d, lease))
         .collect::<Result<Vec<_>>>()?;
-    data.into_builder()
+    let builder = data
+        .into_builder()
         .buffers(buffers)
         .nulls(nulls)
-        .child_data(children)
-        .build()
-        .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+        .child_data(children);
+    // SAFETY: `data` was valid ArrayData and the rebuilt one differs only in
+    // the owner of each buffer: the same bytes at the same addresses, lengths
+    // and offsets. Validating again (`build`) re-checks every offset and
+    // every UTF-8 view, which made owning a join's gathered output cost
+    // ~100 µs per 8192-row batch (G8).
+    Ok(unsafe { builder.build_unchecked() })
 }
 
 #[cfg(test)]
@@ -735,6 +807,7 @@ mod tests {
             max_host_bytes: 8192,
             max_requests: 2,
             max_streams: 1,
+            ..SharedLimits::default()
         });
         let b = batch();
         let mut first = resources.request(&b, 0).unwrap();

@@ -7,6 +7,12 @@
 //! row order; for a repeated build key, the pairs of one probe row follow the
 //! table's probe order. Rows with a NULL key column never match, as for SQL
 //! `=`. The caller gathers payload columns from the pair indices.
+//!
+//! With unique build keys a probe is one pass: each probe row's match (or
+//! none) is read back. With repeated keys the device lists only the probe
+//! rows that match, as (row, first match, match count), and the host reads
+//! back that list rather than a word per probe row. Rows with one match are
+//! then done; one more pass expands only the rows with several (G8).
 use crate::{
     Executor,
     budget::ResourceEstimate,
@@ -128,7 +134,8 @@ pub struct VisitedRows {
     rows: u32,
 }
 
-/// Build-side keys resident on the device, hashed into a row-id table.
+/// Build-side keys resident on the device, hashed into a key-chained table:
+/// one slot per distinct key, its build rows chained through `next`.
 pub struct DeviceJoinTable {
     executor: Executor,
     client: Client,
@@ -137,6 +144,8 @@ pub struct DeviceJoinTable {
     capacity: u32,
     keys: Vec<Handle>,
     slots: Handle,
+    /// Per build row: the next build row with the same key, or `EMPTY`.
+    next: Handle,
     duplicate_rows: u32,
 }
 
@@ -152,7 +161,7 @@ impl Executor {
         }
         let capacity = capacity as u32;
         let key_bytes: u64 = build.columns.iter().map(|c| c.bytes().len() as u64).sum();
-        let table_bytes = u64::from(capacity) * 4 + key_bytes;
+        let table_bytes = u64::from(capacity) * 4 + u64::from(rows.max(1)) * 4 + key_bytes;
         self.enforce(ResourceEstimate {
             partial_bytes: table_bytes,
             device_bytes: table_bytes,
@@ -169,6 +178,9 @@ impl Executor {
             .valid
             .map(|v| self.upload_owned_bytes(input_bytes::words(nonempty(v))));
         let slots = self.allocate(capacity as usize * 4);
+        // Written by the build kernel for every valid row; never read for
+        // the others.
+        let next = self.allocate(rows.max(1) as usize * 4);
         crate::group_kernel::GroupInitKernel::new(
             vec![vec![EMPTY]],
             self.client.clone(),
@@ -194,10 +206,12 @@ impl Executor {
                 .collect();
             let mut buffers = side.clone();
             buffers.push((slots.clone(), BufferIOAttr::ReadWrite));
+            buffers.push((next.clone(), BufferIOAttr::ReadWrite));
             self.join_kernel(JoinStage::Build, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
             let mut buffers = side;
             buffers.push((slots.clone(), BufferIOAttr::ReadOnly));
+            buffers.push((next.clone(), BufferIOAttr::ReadOnly));
             buffers.push((control.clone(), BufferIOAttr::ReadWrite));
             self.join_kernel(JoinStage::Duplicates, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
@@ -221,6 +235,7 @@ impl Executor {
             capacity,
             keys,
             slots,
+            next,
             duplicate_rows,
         })
     }
@@ -273,22 +288,33 @@ impl DeviceJoinTable {
     }
 
     /// Upload `probe`'s keys; the buffers in kernel order (build keys,
-    /// slots, probe keys, probe valid).
+    /// slots, next, probe keys, probe valid).
     fn probe_inputs(&self, probe: &JoinKeys<'_>) -> Vec<(Handle, BufferIOAttr)> {
+        let (keys, valid) = self.upload_probe(probe);
+        self.bind(keys.into_iter().chain(valid))
+    }
+
+    /// Upload `probe`'s key planes and validity plane.
+    fn upload_probe(&self, probe: &JoinKeys<'_>) -> (Vec<Handle>, Option<Handle>) {
         let e = &self.executor;
-        let probe_keys = probe
+        let keys = probe
             .columns
             .iter()
-            .map(|c| e.upload_owned_bytes(input_bytes::copy(padded(c.bytes()))));
-        let probe_valid = probe
+            .map(|c| e.upload_owned_bytes(input_bytes::copy(padded(c.bytes()))))
+            .collect();
+        let valid = probe
             .valid
             .map(|v| e.upload_owned_bytes(input_bytes::words(nonempty(v))));
+        (keys, valid)
+    }
+
+    /// The table's planes followed by `probe`'s, read-only, in kernel ABI order.
+    fn bind(&self, probe: impl IntoIterator<Item = Handle>) -> Vec<(Handle, BufferIOAttr)> {
         self.keys
             .iter()
             .cloned()
-            .chain(std::iter::once(self.slots.clone()))
-            .chain(probe_keys)
-            .chain(probe_valid)
+            .chain([self.slots.clone(), self.next.clone()])
+            .chain(probe)
             .map(|h| (h, BufferIOAttr::ReadOnly))
             .collect()
     }
@@ -300,18 +326,11 @@ impl DeviceJoinTable {
         if rows == 0 {
             return Ok(Vec::new());
         }
-        let (first, _) = self.probe_pass(probe, rows, true)?;
-        Ok(first)
+        self.probe_pass(probe, rows)
     }
 
-    /// Run the probe kernel; returns each row's first match and, unless
-    /// `unique`, its match count.
-    fn probe_pass(
-        &self,
-        probe: &JoinKeys<'_>,
-        rows: usize,
-        unique: bool,
-    ) -> Result<(Vec<u32>, Option<Vec<u32>>), ExecutionError> {
+    /// Run the probe kernel; returns each row's first match.
+    fn probe_pass(&self, probe: &JoinKeys<'_>, rows: usize) -> Result<Vec<u32>, ExecutionError> {
         let e = &self.executor;
         e.enforce(ResourceEstimate {
             partial_bytes: rows as u64 * 8,
@@ -323,31 +342,60 @@ impl DeviceJoinTable {
         let mut buffers = self.probe_inputs(probe);
         let first = e.allocate(rows * 4);
         buffers.push((first.clone(), BufferIOAttr::WriteOnly));
-        let count = (!unique).then(|| e.allocate(rows * 4));
-        if let Some(count) = &count {
-            buffers.push((count.clone(), BufferIOAttr::WriteOnly));
-        }
-        e.join_kernel(
-            JoinStage::Probe { unique },
-            &self.layout,
-            probe.valid.is_some(),
-        )
-        .launch(&buffers, rows as u32, self.capacity);
+        e.join_kernel(JoinStage::Probe, &self.layout, probe.valid.is_some())
+            .launch(&buffers, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let mut planes = vec![(first, rows * 4)];
-        planes.extend(count.map(|c| (c, rows * 4)));
-        let planes = e.counters.read_planes(&self.client, planes)?;
-        let words = |bytes: &[u8]| -> Vec<u32> {
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|w| u32::from_ne_bytes(*w))
-                .collect()
-        };
-        let first = words(&planes[0]);
-        let count = planes.get(1).map(|p| words(p));
-        Ok((first, count))
+        let first = e.counters.read(&self.client, first, rows * 4)?;
+        Ok(words(&first))
+    }
+
+    /// Each probe row with a match, as (row, first match, match count), in
+    /// probe row order. The device lists only the matching rows, so the
+    /// readback and the host work scale with them rather than with the
+    /// probe: one read for the list length, one for the list.
+    fn compact(
+        &self,
+        probe: &[(Handle, BufferIOAttr)],
+        nullable: bool,
+        rows: usize,
+    ) -> Result<Vec<[u32; 3]>, ExecutionError> {
+        let e = &self.executor;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 12,
+            device_bytes: rows as u64 * 12 + 4,
+            output_rows: rows as u64,
+            stages: 1,
+            ..ResourceEstimate::default()
+        })?;
+        let mut buffers = probe.to_vec();
+        let cursor = e.upload_owned_bytes(input_bytes::words(&[0]));
+        buffers.push((cursor.clone(), BufferIOAttr::ReadWrite));
+        let list = e.allocate(rows * 12);
+        buffers.push((list.clone(), BufferIOAttr::WriteOnly));
+        e.join_kernel(JoinStage::Compact, &self.layout, nullable)
+            .launch(&buffers, rows as u32, self.capacity);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        let listed = e.counters.read_words(&self.client, vec![cursor])?[0] as usize;
+        if listed > rows {
+            return Err(invalid("join match list longer than the probe"));
+        }
+        if listed == 0 {
+            return Ok(Vec::new());
+        }
+        let unused = list.size_in_used() - listed as u64 * 12;
+        let bytes = e
+            .counters
+            .read(&self.client, list.offset_end(unused), listed * 12)?;
+        let entries: Vec<[u32; 3]> = bytes
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|w| {
+                let word = |k: usize| u32::from_ne_bytes(w[k * 4..k * 4 + 4].try_into().unwrap());
+                [word(0), word(1), word(2)]
+            })
+            .collect();
+        Ok(probe_ordered(entries, rows))
     }
 
     /// Upload build-side payload columns (one row per build row) once, for
@@ -432,7 +480,7 @@ impl DeviceJoinTable {
         let mut buffers = self.probe_inputs(probe);
         buffers.push((first.clone(), BufferIOAttr::WriteOnly));
         e.join_kernel(
-            JoinStage::Probe { unique: true },
+            JoinStage::Probe,
             &self.layout,
             probe.valid.is_some(),
         )
@@ -544,7 +592,7 @@ impl DeviceJoinTable {
             return Ok(JoinMatches::default());
         }
         if self.unique() {
-            let (first, _) = self.probe_pass(probe, rows, true)?;
+            let first = self.probe_pass(probe, rows)?;
             let mut matches = JoinMatches::default();
             for (i, &b) in first.iter().enumerate() {
                 if b != EMPTY {
@@ -554,53 +602,117 @@ impl DeviceJoinTable {
             }
             return Ok(matches);
         }
-        let (_, count) = self.probe_pass(probe, rows, false)?;
-        let count = count.expect("match counts");
-        let mut offsets = Vec::with_capacity(rows);
-        let mut total: u64 = 0;
-        for &n in &count {
-            offsets.push(total as u32);
-            total += u64::from(n);
-        }
+        // Upload the probe keys once for both passes; the expand pass binds
+        // no validity plane (its rows all have matches).
+        let (keys, valid) = self.upload_probe(probe);
+        let entries = self.compact(
+            &self.bind(keys.iter().cloned().chain(valid)),
+            probe.valid.is_some(),
+            rows,
+        )?;
+        let total: u64 = entries.iter().map(|entry| u64::from(entry[2])).sum();
         if total >= u64::from(EMPTY) {
             return Err(invalid("join output exceeds the U32 row limit"));
         }
         let total = total as usize;
         let mut matches = JoinMatches {
             probe: Vec::with_capacity(total),
-            build: Vec::new(),
+            build: Vec::with_capacity(total),
         };
-        for (i, &n) in count.iter().enumerate() {
-            matches
-                .probe
-                .extend(std::iter::repeat_n(i as u32, n as usize));
+        // Rows with one match are complete; the others get their pairs from
+        // the expand pass, at `offsets` in its output and `at` in ours.
+        let (mut listed, mut offsets, mut at, mut counts) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut expanded: u32 = 0;
+        for &[row, first, count] in &entries {
+            if count == 1 {
+                matches.probe.push(row);
+                matches.build.push(first);
+            } else {
+                listed.push(row);
+                offsets.push(expanded);
+                at.push(matches.build.len());
+                counts.push(count as usize);
+                matches.probe.extend(std::iter::repeat_n(row, count as usize));
+                matches.build.extend(std::iter::repeat_n(EMPTY, count as usize));
+                expanded += count;
+            }
         }
-        if total == 0 {
+        if listed.is_empty() {
             return Ok(matches);
         }
         let e = &self.executor;
         e.enforce(ResourceEstimate {
-            partial_bytes: total as u64 * 4,
-            device_bytes: rows as u64 * 12 + total as u64 * 4,
-            output_rows: total as u64,
+            partial_bytes: u64::from(expanded) * 4,
+            device_bytes: listed.len() as u64 * 8 + u64::from(expanded) * 4,
+            output_rows: u64::from(expanded),
             stages: 1,
             ..ResourceEstimate::default()
         })?;
-        let mut buffers = self.probe_inputs(probe);
-        let offsets = e.upload_owned_bytes(input_bytes::words(&offsets));
-        buffers.push((offsets, BufferIOAttr::ReadOnly));
-        let pairs = e.allocate(total * 4);
-        buffers.push((pairs.clone(), BufferIOAttr::WriteOnly));
-        e.join_kernel(JoinStage::Expand, &self.layout, probe.valid.is_some())
-            .launch(&buffers, rows as u32, self.capacity);
+        let mut buffers = self.bind(keys);
+        let pairs = e.allocate(expanded as usize * 4);
+        buffers.extend([
+            (e.upload_owned_bytes(input_bytes::words(&listed)), BufferIOAttr::ReadOnly),
+            (e.upload_owned_bytes(input_bytes::words(&offsets)), BufferIOAttr::ReadOnly),
+            (pairs.clone(), BufferIOAttr::WriteOnly),
+        ]);
+        e.join_kernel(JoinStage::ExpandRows, &self.layout, false)
+            .launch(&buffers, listed.len() as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let bytes = e.counters.read(&self.client, pairs, total * 4)?;
-        matches.build = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|w| u32::from_ne_bytes(*w))
-            .collect();
+        let pairs = words(&e.counters.read(&self.client, pairs, expanded as usize * 4)?);
+        for ((&offset, &at), &count) in offsets.iter().zip(&at).zip(&counts) {
+            let offset = offset as usize;
+            matches.build[at..at + count].copy_from_slice(&pairs[offset..offset + count]);
+        }
         Ok(matches)
+    }
+}
+
+/// `entries` in probe row order. Each probe row appears at most once and is
+/// below `rows`, so a dense list is ordered by placing every entry at its row
+/// in one pass over `rows`; a sparse one is sorted.
+fn probe_ordered(mut entries: Vec<[u32; 3]>, rows: usize) -> Vec<[u32; 3]> {
+    if entries.len() * 16 < rows {
+        entries.sort_unstable_by_key(|entry| entry[0]);
+        return entries;
+    }
+    let mut at = vec![u32::MAX; rows];
+    for (k, entry) in entries.iter().enumerate() {
+        at[entry[0] as usize] = k as u32;
+    }
+    at.into_iter()
+        .filter(|&k| k != u32::MAX)
+        .map(|k| entries[k as usize])
+        .collect()
+}
+
+/// Native-endian U32 words of `bytes`.
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_ne_bytes(*w))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_ordered;
+
+    #[test]
+    fn probe_ordered_sorts_sparse_and_dense_lists() {
+        // Device append order is arbitrary; the result follows probe rows.
+        let shuffled = |rows: &[u32]| -> Vec<[u32; 3]> {
+            rows.iter().map(|&r| [r, r + 100, r % 3 + 1]).collect()
+        };
+        let rows = [7, 2, 9, 0, 5];
+        let mut expected = shuffled(&rows);
+        expected.sort_unstable_by_key(|e| e[0]);
+        // Sparse: 5 entries over 1000 rows are sorted.
+        assert_eq!(probe_ordered(shuffled(&rows), 1000), expected);
+        // Dense: 5 entries over 10 rows are placed by row.
+        assert_eq!(probe_ordered(shuffled(&rows), 10), expected);
+        assert!(probe_ordered(Vec::new(), 10).is_empty());
     }
 }

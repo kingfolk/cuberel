@@ -98,7 +98,11 @@ impl AdapterOptions {
     ///   ([`Self::with_min_device_rows`]); other runtimes place every size;
     /// - GROUP BY regions whose proven groups bound exceeds
     ///   [`THROUGHPUT_MAX_DEVICE_GROUPS`] kept on CPU
-    ///   ([`Self::with_max_device_groups`]).
+    ///   ([`Self::with_max_device_groups`]);
+    /// - `Partitioned` hash joins kept on CPU ([`Self::with_partitioned_joins`]):
+    ///   DataFusion runs them on every partition in parallel, and on TPC-H
+    ///   SF 1 with 4 partitions the device joins were slower (Q18 221 ms on
+    ///   CPU vs 272 ms, Q12 40 vs 60 ms; `docs/tpch-g7-partitioned-joins.md`).
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -128,6 +132,7 @@ impl AdapterOptions {
             .with_row_fragment_placement(Placement::Cpu)
             .with_min_device_rows(min_rows)
             .with_max_device_groups(THROUGHPUT_MAX_DEVICE_GROUPS)
+            .with_partitioned_joins(false)
     }
 
     /// Share one admission gate and logical byte limits with other adapters.
@@ -252,11 +257,12 @@ impl AdapterOptions {
         }
         self
     }
-    /// Place inner equi-joins (`HashJoinExec`, CollectLeft, no join filter,
+    /// Place equi-joins (`HashJoinExec` in CollectLeft or Partitioned mode,
     /// Int32/Date32/Int64/Decimal(<=18) keys) on the device as one
-    /// [`CubeHashJoinExec`], or keep them on CPU (default). The build side's
-    /// keys are hashed into a device table once per execution; probe keys
-    /// are matched on the device and the output gathered on the host.
+    /// [`CubeHashJoinExec`], or keep them on CPU (default). Each build side's
+    /// keys are hashed into a device table once per execution (one per build
+    /// partition in Partitioned mode); probe keys are matched on the device
+    /// and the output gathered on the host.
     /// Rebuild queries to apply it.
     pub fn with_join_placement(mut self, placement: Placement) -> Self {
         if let Some(engine) = &mut self.engine {
@@ -300,6 +306,17 @@ impl AdapterOptions {
     pub fn with_max_device_groups(mut self, groups: u64) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).max_device_groups = groups;
+        }
+        self
+    }
+    /// Place `HashJoinExec(Partitioned)` joins on the device (default) when
+    /// joins are placed ([`Self::with_join_placement`]): probe partition `i`
+    /// joins a device table built from build partition `i` alone. `false`
+    /// keeps them on CPU; `CollectLeft` joins are placed either way. Rebuild
+    /// queries to apply it.
+    pub fn with_partitioned_joins(mut self, place: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).partitioned_joins = place;
         }
         self
     }
@@ -431,15 +448,18 @@ mod preset_tests {
             engine.max_device_groups,
             super::THROUGHPUT_MAX_DEVICE_GROUPS
         );
+        assert!(!engine.partitioned_joins);
         // Later builder calls still override one setting.
         let options = options
             .with_row_fragment_placement(Placement::Device)
             .with_min_device_rows(7)
-            .with_max_device_groups(0);
+            .with_max_device_groups(0)
+            .with_partitioned_joins(true);
         let engine = options.engine.unwrap();
         assert_eq!(engine.row_fragments, Placement::Device);
         assert_eq!(engine.min_device_rows, 7);
         assert_eq!(engine.max_device_groups, 0);
+        assert!(engine.partitioned_joins);
     }
     #[cfg(feature = "cpu")]
     #[test]

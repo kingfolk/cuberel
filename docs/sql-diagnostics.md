@@ -130,10 +130,11 @@ Selection count reads are distinct from aggregate state count-word readbacks.
 may sum partition maxima; that is not an instantaneous group memory peak. Only
 SharedResources snapshots report the group's deduplicated live/peak reservations.
 
-Transfer/launch deltas are isolated across adapters sharing the controller gate.
-Concurrent direct Executor calls or separate groups sharing its counters can
-contaminate observations; these are explicit executor observations, not driver
-telemetry. Use a dedicated executor/controller when attribution matters.
+Transfer/launch counts are tallied per blocking worker thread, so they stay
+isolated while requests of other partitions, queries or adapters run on the
+device concurrently. `define_calls` remains an executor-wide delta: kernels a
+concurrent request defines can count in another request's observation. These are
+explicit executor observations, not driver telemetry.
 Metrics follow the physical plan execution lifetime; reset/rebuild plan states
 before a new independent execution, especially with exchanges.
 Registrations are cached per plan partition, so repeated/unpolled execute calls

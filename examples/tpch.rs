@@ -5,13 +5,15 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
 //! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`. `--plans`
 //! prints each adapted plan and every candidate left on CPU with its reason;
-//! `--cpu-row-fragments` keeps filter / projection fragments on CPU.
+//! `--cpu-row-fragments` keeps filter / projection fragments on CPU;
+//! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
+//! preset keeps them on CPU).
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -61,6 +63,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let plans = args.iter().any(|a| a == "--plans");
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
     let metrics = args.iter().any(|a| a == "--metrics");
+    let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
+    let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
@@ -68,7 +72,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] (env TPCH_DEVICE_MIB sets the shared device limit)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
                 .into(),
         ),
     };
@@ -90,13 +94,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Ok(mib) = env::var("TPCH_DEVICE_MIB") {
         limits.max_device_bytes = mib.parse::<u64>()? << 20;
     }
+    if let Ok(requests) = env::var("TPCH_DEVICE_REQUESTS") {
+        limits.max_device_requests = requests.parse()?;
+    }
     let options = AdapterOptions::throughput_with_resources(
         executor,
         cuberel::datafusion::SharedResources::new(limits),
     )
     .with_min_device_rows(0)
     .with_group_aggregate_placement(Placement::Device)
-    .with_join_placement(Placement::Device)
+    .with_join_placement(if cpu_joins {
+        Placement::Cpu
+    } else {
+        Placement::Device
+    })
+    .with_partitioned_joins(partitioned_joins)
     .with_row_fragment_placement(if cpu_rows {
         Placement::Cpu
     } else {

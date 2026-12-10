@@ -61,7 +61,12 @@ pub(crate) struct Engine {
     /// Keep a GROUP BY on CPU when its proven groups bound exceeds this;
     /// 0 places every size.
     pub(crate) max_device_groups: u64,
+    /// Place `HashJoinExec(Partitioned)` joins (G7); `CollectLeft` joins are
+    /// placed either way.
+    pub(crate) partitioned_joins: bool,
     pub(crate) gate: Arc<Semaphore>,
+    /// One device stream per gate permit; see [`super::resources::Lanes`].
+    pub(crate) lanes: Arc<super::resources::Lanes>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
     pub(crate) input_cache: Option<super::InputCache>,
@@ -75,9 +80,17 @@ impl Engine {
     pub(crate) fn too_many_groups(&self, groups: u64) -> bool {
         self.max_device_groups != 0 && groups > self.max_device_groups
     }
+    /// One device request at a time: a test holding the gate's only permit
+    /// parks every other request at the gate.
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
-    pub(crate) fn new(executor: Executor) -> Self {
-        Self::with_resources(executor, SharedResources::default())
+    pub(crate) fn serial(executor: Executor) -> Self {
+        Self::with_resources(
+            executor,
+            SharedResources::new(super::SharedLimits {
+                max_device_requests: 1,
+                ..Default::default()
+            }),
+        )
     }
     pub(crate) fn with_resources(executor: Executor, resources: SharedResources) -> Self {
         Self {
@@ -95,7 +108,9 @@ impl Engine {
             group_fusion: true,
             min_device_rows: 0,
             max_device_groups: 0,
+            partitioned_joins: true,
             gate: resources.gate(),
+            lanes: resources.lanes(),
             resources,
             input_cache: None,
             dictionaries: Default::default(),
@@ -177,7 +192,9 @@ impl Engine {
                 .map(|c| c.thread_span("阻塞执行工作线程", crate::trace_source!()));
             let _trace_entered = worker_trace.as_ref().map(|s| s.context().enter());
             let _permit = permit;
-            let outcome = (|| {
+            // Dropped before the permit: the lane is free again first.
+            let lane = engine.lanes.take();
+            let outcome = lane.run(|| {
                 engine.resources.ensure_healthy()?;
                 if canceled.load(Ordering::Acquire) {
                     return Err(execution("cancelled before submission"));
@@ -205,7 +222,7 @@ impl Engine {
                     lease.complete();
                 }
                 result
-            })();
+            });
             if let Some(o) = &worker_observation {
                 o.add(
                     if outcome.is_ok() {
@@ -223,7 +240,7 @@ impl Engine {
         .map_err(failure)?
     }
     /// Requests are admitted before they are retained while polling the child.
-    /// The worker owns every lease and the single shared permit through drain,
+    /// The worker owns every lease and one device permit through drain,
     /// including when its awaiting stream is dropped.
     pub(crate) async fn run_window<T, F>(
         self: &Arc<Self>,
@@ -262,7 +279,9 @@ impl Engine {
                 .map(|c| c.thread_span("有界聚合窗口工作线程", crate::trace_source!()));
             let _entered = worker.as_ref().map(|s| s.context().enter());
             let _permit = permit;
-            let outcome = (|| {
+            // Dropped before the permit: the lane is free again first.
+            let lane = engine.lanes.take();
+            let outcome = lane.run(|| {
                 engine.resources.ensure_healthy()?;
                 if canceled.load(Ordering::Acquire) {
                     return Err(execution("cancelled before window submission"));
@@ -288,7 +307,7 @@ impl Engine {
                     }
                 }
                 result
-            })();
+            });
             observation.add(
                 if outcome.is_ok() {
                     "requests_completed"
@@ -632,15 +651,16 @@ fn rewrite_at(
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
         let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
-        let exec = Arc::new(exec);
-        return if Arc::ptr_eq(&input, &original_input) {
-            Ok(exec)
+        let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
+        let exec = if Arc::ptr_eq(&input, &original_input) {
+            exec
         } else {
             exec.replace_children(
                 vec![input],
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )
+            )?
         };
+        return keep_hash_partitioning(&plan, exec);
     }
     if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
@@ -707,6 +727,27 @@ fn rewrite_at(
         })?
         .data)
 }
+/// `replacement` with `original`'s hash partitioning. A device GROUP BY
+/// emits one partition; a parent of the `FinalPartitioned` aggregate it
+/// replaces (a Partitioned join, say) may require the original hash
+/// partitioning, so the groups are hash-repartitioned again (G7).
+fn keep_hash_partitioning(
+    original: &Arc<dyn ExecutionPlan>,
+    replacement: Arc<dyn ExecutionPlan>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    use ::datafusion::physical_plan::{
+        ExecutionPlanProperties, Partitioning, repartition::RepartitionExec,
+    };
+    let wanted = original.output_partitioning();
+    if !matches!(wanted, Partitioning::Hash(..)) || replacement.output_partitioning() == wanted {
+        return Ok(replacement);
+    }
+    Ok(Arc::new(RepartitionExec::try_new(
+        replacement,
+        wanted.clone(),
+    )?))
+}
+
 pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(exec) = plan.downcast_ref::<CubeExec>() {
         return exec.region.rebuild(restore_cpu(exec.input.clone())?);
@@ -781,6 +822,7 @@ mod tests {
         use super::super::resources::{SharedLimits, SharedResources};
         let resources = SharedResources::new(SharedLimits {
             max_requests: 1,
+            max_device_requests: 1,
             ..SharedLimits::default()
         });
         let trace = crate::trace::QueryTrace::new(512);
@@ -915,6 +957,80 @@ mod tests {
         assert_eq!(completed["dropped"], 0);
         assert_eq!(completed["containment_violations"], 0);
     }
+    /// `max_device_requests` requests run at once, each on its own lane
+    /// stream, and the lanes come back for later requests.
+    async fn concurrent_requests(executor: Executor) {
+        use super::super::resources::{SharedLimits, SharedResources};
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        const N: usize = 3;
+        let resources = SharedResources::new(SharedLimits {
+            max_device_requests: N as u64,
+            ..SharedLimits::default()
+        });
+        let engine = Arc::new(Engine::with_resources(executor, resources.clone()));
+        let streams = Arc::new(Mutex::new(Vec::new()));
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let run = |together: bool| {
+            let engine = engine.clone();
+            let streams = streams.clone();
+            let arrived = arrived.clone();
+            async move {
+                let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
+                engine
+                    .run(batch, 0, Arc::new(AtomicBool::new(false)), move |_, _, _| {
+                        let stream = cubecl_environment::stream::StreamId::current().value;
+                        streams.lock().unwrap().push(stream);
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        // Every request is inside its worker at once, or none
+                        // of them gets past this.
+                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                        while together && arrived.load(Ordering::SeqCst) < N {
+                            if std::time::Instant::now() > deadline {
+                                return Err(super::execution("requests did not overlap"));
+                            }
+                            std::thread::yield_now();
+                        }
+                        Ok(stream)
+                    })
+                    .await
+            }
+        };
+        let overlapping = futures::future::try_join_all((0..N).map(|_| run(true)))
+            .await
+            .unwrap();
+        let mut lanes = overlapping.clone();
+        lanes.sort_unstable();
+        lanes.dedup();
+        assert_eq!(lanes.len(), N, "one lane per running request: {overlapping:?}");
+        assert!(lanes.iter().all(|&lane| lane >= 1 << 40));
+        assert_eq!(engine.gate.available_permits(), N);
+        let later = run(false).await.unwrap();
+        assert!(lanes.contains(&later), "lanes are reused: {later} {lanes:?}");
+        assert_eq!(resources.snapshot().active_requests, 0);
+    }
+    #[cfg(feature = "cpu")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cpu_concurrent_requests_run_on_their_own_lanes() {
+        concurrent_requests(
+            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        )
+        .await;
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metal_concurrent_requests_run_on_their_own_lanes() {
+        concurrent_requests(
+            Executor::with_cube_size(
+                cubecl::Device::metal(Default::default()).unwrap().client(),
+                64,
+            )
+            .unwrap(),
+        )
+        .await;
+    }
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_detached_worker_keeps_reservations_until_drain() {
@@ -956,7 +1072,7 @@ mod tests {
         }
     }
     async fn cancellation_mode(executor: Executor) {
-        let engine = Arc::new(Engine::new(executor.clone()));
+        let engine = Arc::new(Engine::serial(executor.clone()));
         // Keep this admission/worker test independent of DataFusion's optional
         // repartition producers; exchange cancellation is tested separately.
         let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
@@ -1073,7 +1189,7 @@ mod tests {
                 projection::ProjectionExec, repartition::RepartitionExec,
             },
         };
-        let engine = Arc::new(Engine::new(executor.clone()));
+        let engine = Arc::new(Engine::serial(executor.clone()));
         let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
         let batch = RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)])),
@@ -1202,6 +1318,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let resources = SharedResources::new(SharedLimits {
             max_requests: 2,
+            max_device_requests: 1,
             ..SharedLimits::default()
         });
         let trace = crate::trace::QueryTrace::new(512);
