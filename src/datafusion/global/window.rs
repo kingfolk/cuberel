@@ -45,7 +45,7 @@ impl GlobalPlan {
         batch: &RecordBatch,
         lease: &mut RequestLease,
         observation: &Observation,
-        cache: Option<&mut WindowCache<'_>>,
+        cache: Option<&mut WindowCache>,
     ) -> Result<StagedPipeline> {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();

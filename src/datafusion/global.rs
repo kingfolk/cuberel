@@ -719,10 +719,11 @@ pub(crate) struct GlobalPlan {
     pub(crate) kinds: Vec<Kind>,
     pub(crate) columns: Vec<usize>,
     pub(crate) input_schema: SchemaRef,
-    /// `input_schema` with decimal columns as Int64: the schema of the
-    /// requests [`Self::concat_input`] builds. [`Self::input_batch`]
+    /// `input_schema` with decimal columns as Int64, and GROUP BY columns
+    /// proven within I32 as Int32: the schema of the requests
+    /// [`Self::concat_input`] builds. [`Self::input_batch`]
     /// recognizes them by this `Arc`.
-    device_schema: SchemaRef,
+    pub(crate) device_schema: SchemaRef,
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,

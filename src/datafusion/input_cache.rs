@@ -1,10 +1,16 @@
-//! Opt-in, bounded cross-query cache of uploaded global-aggregate inputs.
+//! Opt-in, bounded cross-query cache of uploaded aggregate inputs.
 //!
-//! A global aggregate over an immutable memory source (the only source it is
-//! placed on) receives the same Arrow arrays on every query. Without a cache,
-//! each query encodes and uploads them again. With one, a windowed aggregate
-//! request whose input columns are exactly the arrays of an earlier successful
-//! upload launches on that resident [`DeviceBatch`] instead.
+//! An aggregate over an immutable memory source receives the same Arrow
+//! arrays on every query. Without a cache, each query encodes and uploads
+//! them again. With one, a windowed global aggregate request, or a device
+//! GROUP BY request, whose input columns are exactly the arrays of an earlier
+//! successful upload launches on that resident [`DeviceBatch`] instead.
+//!
+//! A GROUP BY request is keyed by the parts it is gathered from: per part,
+//! the projected source arrays (and the snapshot dictionary's cached code
+//! arrays for string columns), each at its slice, and the device type it is
+//! uploaded as. The narrowing and concatenation the upload performs are
+//! functions of those bytes and types.
 //!
 //! # Why a hit is the same input
 //!
@@ -106,6 +112,37 @@ struct ColumnKey {
     len: usize,
     /// Null buffer address and byte length, then bit offset and bit length.
     nulls: Option<(usize, usize, usize, usize)>,
+    /// The type the column is uploaded as (it may narrow `data_type`).
+    device: arrow_schema::DataType,
+}
+
+impl ColumnKey {
+    /// `None` for an array that is not a single-buffer primitive array.
+    fn new(name: &str, array: &ArrayRef, device: &arrow_schema::DataType) -> Option<Self> {
+        let data = array.to_data();
+        let [values] = data.buffers() else {
+            return None;
+        };
+        if !data.child_data().is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: name.to_owned(),
+            data_type: data.data_type().clone(),
+            values: (values.as_ptr() as usize, values.len()),
+            offset: data.offset(),
+            len: data.len(),
+            nulls: data.nulls().map(|n| {
+                (
+                    n.buffer().as_ptr() as usize,
+                    n.buffer().len(),
+                    n.offset(),
+                    n.len(),
+                )
+            }),
+            device: device.clone(),
+        })
+    }
 }
 
 /// A key and the arrays that keep it valid.
@@ -164,30 +201,43 @@ impl InputCache {
         let mut arrays = Vec::new();
         for name in names {
             let array = input.column_by_name(name)?;
-            let data = array.to_data();
-            let [values] = data.buffers() else {
-                return None;
-            };
-            if !data.child_data().is_empty() {
-                return None;
-            }
-            columns.push(ColumnKey {
-                name: name.to_owned(),
-                data_type: data.data_type().clone(),
-                values: (values.as_ptr() as usize, values.len()),
-                offset: data.offset(),
-                len: data.len(),
-                nulls: data.nulls().map(|n| {
-                    (
-                        n.buffer().as_ptr() as usize,
-                        n.buffer().len(),
-                        n.offset(),
-                        n.len(),
-                    )
-                }),
-            });
+            columns.push(ColumnKey::new(name, array, array.data_type())?);
             arrays.push(array.clone());
         }
+        Self::pinned(executor, input.num_rows(), columns, arrays)
+    }
+
+    /// Key a GROUP BY request gathered from `parts` (in order; each with the
+    /// columns of `device`, by position) as `executor` would upload their
+    /// concatenation with `device`'s types. `None` (never cached) for a
+    /// request without columns or with a column that is not a single-buffer
+    /// primitive array.
+    pub(crate) fn pin_parts(
+        executor: &Executor,
+        parts: &[RecordBatch],
+        device: &arrow_schema::Schema,
+    ) -> Option<Pinned> {
+        let mut columns = Vec::new();
+        let mut arrays = Vec::new();
+        for part in parts {
+            if part.num_columns() != device.fields().len() {
+                return None;
+            }
+            for (field, array) in device.fields().iter().zip(part.columns()) {
+                columns.push(ColumnKey::new(field.name(), array, field.data_type())?);
+                arrays.push(array.clone());
+            }
+        }
+        let rows = parts.iter().map(RecordBatch::num_rows).sum();
+        Self::pinned(executor, rows, columns, arrays)
+    }
+
+    fn pinned(
+        executor: &Executor,
+        rows: usize,
+        columns: Vec<ColumnKey>,
+        arrays: Vec<ArrayRef>,
+    ) -> Option<Pinned> {
         if columns.is_empty() {
             return None;
         }
@@ -196,7 +246,7 @@ impl InputCache {
                 service: executor.client.service_id(),
                 validity: executor.input_validity_mode(),
                 upload: executor.input_upload_mode(),
-                rows: input.num_rows(),
+                rows,
                 columns,
             },
             arrays,
@@ -280,23 +330,24 @@ impl fmt::Debug for InputCache {
     }
 }
 
-/// Cache use of one window: inserts happen only through [`Self::commit`];
-/// dropping it uncommitted (an error or a panic) invalidates every key used.
-pub(crate) struct WindowCache<'a> {
-    cache: &'a InputCache,
+/// Cache use of one window (or one GROUP BY stream): inserts happen only
+/// through [`Self::commit`]; dropping it uncommitted (an error, a panic or a
+/// canceled stream) invalidates every key used.
+pub(crate) struct WindowCache {
+    cache: InputCache,
     used: Vec<Key>,
     pending: Vec<(Pinned, DeviceBatch)>,
 }
-impl<'a> WindowCache<'a> {
-    pub(crate) fn new(cache: &'a InputCache) -> Self {
+impl WindowCache {
+    pub(crate) fn new(cache: &InputCache) -> Self {
         Self {
-            cache,
+            cache: cache.clone(),
             used: Vec::new(),
             pending: Vec::new(),
         }
     }
     pub(crate) fn cache(&self) -> &InputCache {
-        self.cache
+        &self.cache
     }
     pub(crate) fn hit(&mut self, key: Key) {
         self.used.push(key);
@@ -312,7 +363,7 @@ impl<'a> WindowCache<'a> {
         }
     }
 }
-impl Drop for WindowCache<'_> {
+impl Drop for WindowCache {
     fn drop(&mut self) {
         if !self.used.is_empty() {
             self.cache.invalidate(&self.used);
