@@ -48,7 +48,7 @@ DuckDB 原生/gpudb 用 DuckDB 自带的 JSON profiler（`profiles/*.json`、`*.
 
 - **DuckDB 2.0 比 1.5.5 快一倍的来源在 GROUP BY。** 2.0 把 `avg` 拆成共享的 `sum_no_overflow / count`，聚合 CPU 时间 147 → 45 ms。这正是 gpudb 在 2.0 下拒绝 `avg(DECIMAL)` 的原因。
 - **DuckDB profiler 看不到 GPU 内部。** gpudb 路径上约 9.3 ms 记在拉取表函数结果的 `HASH_JOIN` 上，`GPU_GROUPBY_EXACT_MULTI` 自身只有 0.46 µs；kernel 时间只能看 `gpu_last_stats()`。
-- **cuberel 的大头是等设备完成（约 42 ms，占 stream_wall 约 74%）。** 上传提交约 4 ms、读回约 2.3 ms、规划约 0.3 ms。`--profiling-device` 在 group 路径没有产生设备窗口（`profile_device_windows=0`），所以纯 GPU 时间未知；完成同步等待包含排队和设备执行，是 GPU 时间的上界代理而不是测量值。
+- **cuberel 的大头是等设备完成（约 42 ms，占 stream_wall 约 74%）。** 上传提交约 4 ms、读回约 2.3 ms、规划约 0.3 ms。`--profiling-device` 在 group 路径没有产生设备窗口（`profile_device_windows=0`），所以纯 GPU 时间未知；完成同步等待包含排队和设备执行，是 GPU 时间的上界代理而不是测量值。（§6 之后 group 路径每个非空请求有一个设备窗口，Q1 GPU 时间为 18.46 ms。）
 - 与 gpudb 的 9 ms kernel 比，cuberel 每次查询多做了：读主机数据并上传 264 MB、在设备上求过滤和 3 个 decimal 表达式、哈希聚合 22 个状态列（`aggregates=22`）、24 个请求依次提交与同步。计划显示 `groups_upper_bound=12` 却 `initial_groups=262144`、`table_bytes=67109376`；4 个热点组在大表上的原子争用可能是 kernel 慢的原因之一。**这是待验证的假设，本次没有单独归因。**
 
 ## 3. 两种计时口径的差别
@@ -89,3 +89,51 @@ target/release/examples/tpch metal 1 1 1 --metrics --profiling-host
 ```
 
 版本、二进制哈希、命令与系统负载见 [metadata.json](metadata.json)，汇总见 [summary.json](summary.json)。
+
+## 6. GPU 时间归因与优化（同日追加）
+
+### 6.1 消融：GPU 时间花在哪
+
+`examples/tpch --profiling-device`，`TPCH_SQL_FILE` 替换 SQL（[`ablation/sql`](ablation/sql)），SF1，每个变体一个进程一次 warm（[`ablation`](ablation)）：
+
+| 变体 | GPU 窗口 ms | 上传 MB |
+|---|---:|---:|
+| v1 只 `count(*)` | 1.83 | 72 |
+| v2 4 个普通 decimal SUM | 14.80 | 264 |
+| v3 Q1 的 SUM（13 个设备聚合） | 15.07 | 264 |
+| v4 完整 Q1（22 个设备聚合） | 18.46 | 264 |
+| v5 Q1 去掉 WHERE | 18.18 | 240 |
+| v6 Q1 聚合按 `l_shipdate` 分组（2436 组） | 44.78 | 264 |
+| v7 只 `count(*)`，但过滤读全部 4 个 decimal | 8.18 | 264 |
+
+- 表达式和过滤几乎不花 GPU 时间；读 44 B/行约 6 ms，其余主要是聚合 atomic：每个 decimal SUM 拆成高/低两个 I64 SUM，每个又是两次 atomic；AVG 不和同参数的 SUM 共享。
+- 请求大小 2^18→2^22 行，GPU 窗口不变（18.4–18.9 ms）。
+- 完成同步约 41 ms 中 GPU 只占约 18 ms，其余是延迟到 server 线程执行的上传 memcpy 和往返。
+
+### 6.2 四项优化
+
+1. 同一参数的 SUM/AVG（以及重复的 MIN/MAX）共享状态字（`group_layout`）。Q1 设备聚合 22→16。
+2. 偏移 SUM：值域证明宽度 < 2^31 时，对非负 I32 `x - lo` 做一个 SUM，结果为 `s + n·lo`，代替高/低两组求和（`Total::Offset`，GROUP BY 与全局聚合共用）。
+3. kernel 在高位字增量为 0 时跳过那次 atomic（kernel 标识 `sum-i64-carry-words-v3`）。
+4. GROUP BY 输入中值域证明落在 I32 的 Int64/decimal 列按 I32 上传（逐值检查，越界报 `ValueRange`），kernel 内 `Cast` 加宽。Q1 上传 264→168 MB。
+
+| | 改前 | 1–3 | 1–4 |
+|---|---:|---:|---:|
+| GPU 窗口 ms | 18.46 | 12.61 | **10.38** |
+| 上传 MB | 264 | 264 | 168 |
+| 设备实际分配 MB | 331 | 306 | 210 |
+
+（[`optimization/device`](optimization/device)，`o1` = 1–3，`o2` = 1–4，各一个进程一次 warm。）`table_bytes` 是容量上限加一次扩容的峰值估计：每组更小后同一预算可容纳的上限翻倍（262144→524288 组），所以该估计变大，初始表大小不变。
+
+### 6.3 筛选
+
+问题：这批优化是否降低 Q1 SF1 端到端 warm。parent = b3b171c，candidate = 本批；`bench_join_payload metal 1 10 1`，Off，各 3 个新进程，first + 10 warm，顺序 P C C P P C（6 进程 / 66 样本，[`optimization/screen`](optimization/screen)），每个样本与 DataFusion CPU oracle 一致。
+
+| | first ms | warm 中位数 ms | warm p95 ms | warm 范围 ms | 各进程中位数 ms |
+|---|---|---:|---:|---:|---|
+| parent | 807 / 861 / 759 | 56.5 | 58.6 | 54.5–60.2 | 55.5 / 57.3 / 56.9 |
+| candidate | 833 / 796 / 760 | **42.5** | 45.7 | 40.7–49.0 | 44.5 / 41.1 / 42.5 |
+
+- warm −25%，两组范围不重叠；first 不变（kernel 编译为主）。
+- 22 条 TPC-H SF1 Metal 与 DataFusion 一致（[`optimization/tpch22-metal-sf1.md`](optimization/tpch22-metal-sf1.md)，单次，只作正确性回归）。
+- GPU 时间已与 gpudb `kernel_ms`（9.0）同量级；剩余差距在主机端：每次查询收集、收窄、编码并上传 168 MB，gpudb 只在首次做。
