@@ -271,6 +271,7 @@ fn group_layout(
         stride: 1,
         keys: KeyLayout {
             nullable: keys.iter().map(KernelProgram::output_nullable).collect(),
+            claim_delay: 0,
         },
         arguments: Vec::new(),
     };
@@ -628,6 +629,12 @@ impl DeviceGroupTable {
     /// planes the accumulate kernel reads. Results and errors are the same.
     pub fn set_fusion(&mut self, enabled: bool) {
         self.fusion = enabled;
+    }
+
+    /// Test hook: see `KeyLayout::claim_delay`.
+    #[cfg(test)]
+    pub(crate) fn set_claim_delay(&mut self, iterations: u32) {
+        self.layout.keys.claim_delay = iterations;
     }
 
     /// Accumulate every logical row of a resident batch. Nothing is read back.
