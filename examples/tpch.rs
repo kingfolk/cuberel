@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL)"
                 .into(),
         ),
     };
@@ -95,6 +95,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .collect::<Result<_, _>>()?,
         None => (1..=22).collect(),
     };
+    let custom = env::var("TPCH_SQL_FILE")
+        .ok()
+        .map(std::fs::read_to_string)
+        .transpose()?;
     let executor = Executor::new(device.client())?;
     // The throughput execution modes (gathered requests, MultiRow, Compact,
     // Batched, windowed completion), with every placement on the device and
@@ -146,7 +150,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
     let mut failures = 0;
     for n in queries {
-        let sql = tpch::QUERIES[n - 1];
+        // TPCH_SQL_FILE replaces every selected query's SQL (one ad hoc
+        // statement on the same data and options, still checked against
+        // DataFusion); the row is labeled with the query number given.
+        let sql = custom.as_deref().unwrap_or(tpch::QUERIES[n - 1]);
         // One untimed run each first: kernel compilation and first-touch
         // costs are not what this report measures.
         let cpu_ctx = context(&tables, partitions, None)?;

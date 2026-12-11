@@ -575,6 +575,10 @@ impl CubeGroupAggregateExec {
         .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
         drop(_prepare);
+        // Profiling Device only: one GPU window per nonempty piece, from upload
+        // through its checked completion.
+        let device_window =
+            crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
         let fused = table.stats().fused_batches;
@@ -590,6 +594,10 @@ impl CubeGroupAggregateExec {
         // count, and releases the piece's planes before its lease ends.
         table.complete().map_err(execution)?;
         table.adapt_local_plan();
+        drop(_complete);
+        if let Some(window) = device_window {
+            window.finish();
+        }
         Ok(())
     }
 
