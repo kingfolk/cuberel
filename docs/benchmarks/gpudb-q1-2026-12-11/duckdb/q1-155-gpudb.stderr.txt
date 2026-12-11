@@ -1,0 +1,10 @@
+[gpudb] registered gpu_inner_join + gpu_join_rows_resident
+[gpudb] registered gpu_groupby_{sum,sum_f64,count,exact}_resident[_having|_topk] + gpu_topk_resident[_f64]
+[gpudb] registered gpu_sum / gpu_min / gpu_max streaming aggregates + resident-column functions (gpu_upload, gpu_*_resident) (backend=Metal)
+compiled=cpu,metal runtime=metal exact=true join=true global=true narrow=true device_memory=11453251584 device_allocated=819200 store=true rebuilds=0/0 device='Apple M1' avgf=53
+threads 8
+ROW ('A', 'F', Decimal('37734107.00'), Decimal('56586554400.73'), Decimal('53758257134.8700'), Decimal('55909065222.827692'), 25.522005853257337, 38273.129734621674, 0.049985295838397614, 1478493)
+ROW ('N', 'F', Decimal('991417.00'), Decimal('1487504710.38'), Decimal('1413082168.0541'), Decimal('1469649223.194375'), 25.516471920522985, 38284.4677608483, 0.0500934266742163, 38854)
+ROW ('N', 'O', Decimal('74476040.00'), Decimal('111701729697.74'), Decimal('106118230307.6056'), Decimal('110367043872.497010'), 25.50222676958499, 38249.11798890827, 0.04999658605370408, 2920374)
+ROW ('R', 'F', Decimal('37719753.00'), Decimal('56568041380.90'), Decimal('53741292684.6040'), Decimal('55889619119.831932'), 25.50579361269077, 38250.85462609966, 0.05000940583012706, 1478870)
+memory {"budget": 4294967296, "evictions": 0, "evictions_wasted": 0, "refusals": 0, "refusals_held": 0, "sets": {"gpudb:v1:sf1-155:main:lineitem:20631:l_returnflag+l_linestatus,l_quantity,x_3c200264786daa,l_extendedprice,x_dc939186e53219,x_655b97cb17ebaf,l_discount": {"state": "ready", "est_bytes": 461408939, "bytes": 246049847, "error": "", "value": 0.8311628043698822, "uses": 11, "density": 3.627127903091411}}, "bytes": 126025547, "device_allocated": 332791808}

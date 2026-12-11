@@ -5,7 +5,7 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
@@ -13,14 +13,15 @@
 //! prints each adapted plan and every candidate left on CPU with its reason;
 //! `--cpu-row-fragments` keeps filter / projection fragments on CPU;
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
-//! preset keeps them on CPU).
+//! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
+//! the adapter's fine-grained profile counters, which `--metrics` prints.
 #[path = "support/tpch.rs"]
 mod tpch;
 
 use cubecl::Device;
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, Placement, register},
+    datafusion::{AdapterOptions, Placement, ProfilingMode, register},
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
@@ -65,6 +66,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let metrics = args.iter().any(|a| a == "--metrics");
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
     let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
+    let profiling = match (
+        args.iter().any(|a| a == "--profiling-host"),
+        args.iter().any(|a| a == "--profiling-device"),
+    ) {
+        (false, false) => ProfilingMode::Off,
+        (true, false) => ProfilingMode::Host,
+        (false, true) => ProfilingMode::Device,
+        (true, true) => return Err("choose one of --profiling-host and --profiling-device".into()),
+    };
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
@@ -72,7 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
                 .into(),
         ),
     };
@@ -113,7 +123,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Placement::Cpu
     } else {
         Placement::Device
-    });
+    })
+    .with_profiling_mode(profiling);
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);

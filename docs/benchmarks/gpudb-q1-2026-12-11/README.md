@@ -1,0 +1,91 @@
+# TPC-H Q1：cuberel 与 DuckDB gpudb 扩展对照（2026-12-11）
+
+## 结论
+
+同一台 M1、同一条 SF1 Q1（[`q01.sql`](../../../benchmarks/tpch/q01.sql) 原文）：
+
+| 配置 | first ms | warm 中位数 ms（10 个） | warm 范围 ms |
+|---|---:|---:|---:|
+| DuckDB 2.0.1 原生，8 线程 | 26.3 | **17.6** | 17.0–17.9 |
+| DuckDB 2.0.1 原生，1 线程 | 85.0 | 74.2 | 74.0–74.8 |
+| DuckDB 2.0.1 + gpudb 0.7.5（未改写，走原生） | 65.9 | 17.7 | 17.6–18.4 |
+| DuckDB 1.5.5 原生，8 线程 | 49.6 | 36.8 | 35.8–45.4 |
+| **DuckDB 1.5.5 + gpudb 0.7.5（Metal）** | 671.9（含上传） | **10.2** | 9.8–46.5 |
+| **cuberel Metal**（`bench_join_payload`，1 分区） | 844.5 | **57.6** | 56.4–58.9 |
+
+- warm 中位数 cuberel 比 gpudb 慢约 5.7×，比 DuckDB 2.0.1 原生 8 线程慢约 3.3×；gpudb 比 DuckDB 2.0.1 原生快约 1.7×，比同版本 1.5.5 原生快约 3.6×。
+- 这不是 kernel 对 kernel 的比较。gpudb warm 计时的数据已常驻 GPU、表达式和 WHERE 已在上传时算好；cuberel 每次查询从主机 Arrow 读入、上传 264 MB、在设备上算过滤/表达式/哈希聚合。见 §3。
+- gpudb 的结果与 DuckDB 1.5.5 原生逐行相同；cuberel 每个样本与 DataFusion CPU oracle 一致。各一个进程，没有跨进程重复，数字只用于量级对照，不是性能验收。
+- pip 默认解析到 DuckDB 2.0.1，此时 gpudb **不改写 Q1**：`avg over DECIMAL: DuckDB 2.0 finalises it per statement ... the rewrite does not reproduce that choice`。必须固定 `duckdb==1.5.5` 才走 GPU。
+
+## 1. gpudb 如何加速
+
+来源：[扩展页](https://duckdb.org/community_extensions/extensions/gpudb)、[源码仓库](https://github.com/singhpratech/duckdbgpumetaldbram) README，以及 wheel 内 Python 包源码（`gpudb/connection.py`、`_exprs.py`、`_thresholds.py`）。
+
+1. **SQL 改写，而非替换物理算子。** `gpudb.connect()` 包装 DuckDB 连接，用 `json_serialize_sql` 得到 AST，能表达的形状改写成表函数调用；其余语句原样执行。只 `LOAD gpudb` 不会透明加速，只能手动调用 `gpu_*` 函数。本次 Q1 被改写为一个 `gpu_groupby_exact_multi(...)`，再 `LEFT JOIN gpu_resident_dictionary(...)` 还原字符串键，外加 `gpu_assert_rows` 行数守卫。
+2. **常驻集（resident set）。** 第一次看到某个形状时上传相关列（`residency='eager'` 同步上传，默认在空闲时分段后台上传）。列按值域压成最窄整数宽度，键字典编码，按键排序一次，之后 GROUP BY 是分段归约。预算默认统一内存的 1/4（本机 4 GiB）；Q1 常驻物理字节约 126 MB。
+3. **计算 lane。** 单表、确定性的行内表达式由 DuckDB 在**上传时**求值，作为虚拟列常驻：`l_extendedprice*(1-l_discount)` 等是 payload lane；WHERE 里非“列 op 常量”的谓词变成 BOOLEAN lane。Q1 的 `l_shipdate <= date '1998-12-01' - interval '90' day` 被整体物化，改写后只剩 `'i0 = 1'`：
+   - 把 90 改成 100，首次 162 ms（重新上传 lane），之后约 11 ms；
+   - 写成字面量 `date '1998-09-02'` 时变成真正的设备比较 `'i0 <= 10471'`，换日期首次 22 ms，warm 约 11 ms。
+4. **一个 kernel。** `gpu_last_stats()`：`op=groupby_exact_multi rows_in=6001215 groups=4 payloads=5 passes=5 wall_ms=9.24 kernel_ms=9.00 transfer_ms=0.000`。DECIMAL 求和在设备上用 128 位精确累加。
+5. **“不比原生慢”。** 形状阈值表（[`_thresholds.py`](https://github.com/singhpratech/duckdbgpumetaldbram) 在 M4 Max 上扫出）挡掉会输的形状；同一模板在若干次改写执行后用侧游标测一次原生时间，输了就退回。本次 warm 中约 45 ms 的单个样本出现在每个模板的第 3 次执行，与这一测量时机一致（推断，未单独打点）。
+
+## 2. 三边 profiling 对照
+
+DuckDB 原生/gpudb 用 DuckDB 自带的 JSON profiler（`profiles/*.json`、`*.explain.txt`），在 6 次预热之后采一次；cuberel 用 `examples/tpch --metrics` 的 Off/Host/Device 三个新进程（`cuberel/q1-tpch-*.stderr.txt`），一次 warm。
+
+| 指标 | DuckDB 2.0.1 原生 | DuckDB 1.5.5 原生 | 1.5.5 + gpudb | cuberel Metal |
+|---|---:|---:|---:|---:|
+| 查询延迟 ms | 18.0（`query.total_time`） | 37.5（`latency`） | 10.8（`latency`） | 56–58（`stream_wall`） |
+| CPU 时间 ms（各线程之和） | 117.9 | 266.9 | 9.4 | — |
+| 扫描 | `SEQ_SCAN` 50.7 ms CPU | 91.4 ms CPU | 0 行（常驻） | 733 批 → 24 个请求，上传 264.1 MB |
+| 表达式/投影 | 3 个 PROJECTION 合计 22.5 ms CPU | 28.4 ms CPU | 上传时已算 | 设备内（与聚合同一 kernel 路径） |
+| 分组聚合 | `PERFECT_HASH_GROUP_BY` 44.7 ms CPU | 147.0 ms CPU | GPU kernel 9.0 ms（`gpu_last_stats`） | 27 次 launch；等待设备完成 `profile_completion_sync_ns` 41.7–42.5 ms |
+| 规划 | planner 0.40 ms，optimizer ≈0.3 ms | planner 0.22 ms，optimizer 0.22 ms | 同左 | `prepare` 0.26 ms |
+| 其他 | — | — | 行数守卫被折叠 | `upload_submit` 3.7–3.9 ms，读回 API 2.3–2.5 ms，worker 48.6–51.5 ms |
+
+读法：
+
+- **DuckDB 2.0 比 1.5.5 快一倍的来源在 GROUP BY。** 2.0 把 `avg` 拆成共享的 `sum_no_overflow / count`，聚合 CPU 时间 147 → 45 ms。这正是 gpudb 在 2.0 下拒绝 `avg(DECIMAL)` 的原因。
+- **DuckDB profiler 看不到 GPU 内部。** gpudb 路径上约 9.3 ms 记在拉取表函数结果的 `HASH_JOIN` 上，`GPU_GROUPBY_EXACT_MULTI` 自身只有 0.46 µs；kernel 时间只能看 `gpu_last_stats()`。
+- **cuberel 的大头是等设备完成（约 42 ms，占 stream_wall 约 74%）。** 上传提交约 4 ms、读回约 2.3 ms、规划约 0.3 ms。`--profiling-device` 在 group 路径没有产生设备窗口（`profile_device_windows=0`），所以纯 GPU 时间未知；完成同步等待包含排队和设备执行，是 GPU 时间的上界代理而不是测量值。
+- 与 gpudb 的 9 ms kernel 比，cuberel 每次查询多做了：读主机数据并上传 264 MB、在设备上求过滤和 3 个 decimal 表达式、哈希聚合 22 个状态列（`aggregates=22`）、24 个请求依次提交与同步。计划显示 `groups_upper_bound=12` 却 `initial_groups=262144`、`table_bytes=67109376`；4 个热点组在大表上的原子争用可能是 kernel 慢的原因之一。**这是待验证的假设，本次没有单独归因。**
+
+## 3. 两种计时口径的差别
+
+| | gpudb warm | cuberel warm |
+|---|---|---|
+| 数据位置 | GPU 常驻（首次上传约 0.6 s，摊销；README 称约 100–150 次重复聚合后回本） | 主机 MemTable，每次查询上传 |
+| 表达式/谓词 | 上传时 DuckDB 求值并缓存为 lane | 每次在设备上求值 |
+| 分组 | 字典编码 + 预排序，分段归约 | 设备哈希表 |
+| 计时包含 | 改写、DuckDB 规划、kernel、结果拼装 | DataFusion 规划、读批、上传、kernel、同步、读回、Arrow 输出 |
+| 换参数 | 谓词常量在 lane 内时需重新上传 | 无额外成本 |
+
+要做 kernel 级的公平对照，需要 cuberel 也有常驻输入，或者把 gpudb 的上传计入每次查询；这次两者都没有做。
+
+## 4. Profiling 工具对比
+
+| 能力 | DuckDB | gpudb | cuberel |
+|---|---|---|---|
+| 开关 | `SET enable_profiling='json'\|'query_tree'\|'query_tree_optimizer'\|'html'\|'graphviz'`（2.0 还接受 `yaml`）；`SET profiling_output=...`（须在 `enable_profiling` 之后设）；`PRAGMA disable_profiling` | `gpu_last_stats()`、`last_rewrite()`、`memory()`、`gpu_build_info()` | `AdapterOptions::with_profiling_mode(Off\|Host\|Device)`；DataFusion `EXPLAIN ANALYZE` / `DisplayableExecutionPlan::with_metrics`（`examples/tpch --metrics`） |
+| 详细度 | 1.5.5：`profiling_mode='detailed'` + `custom_profiling_settings`；2.0：`duckdb_profiling_settings()` 与 `tracked_metrics` glob（如 `['query.*','optimizer.*']`），`profiling_renderer_settings` | 每次一条统计 | Off=粗粒度计数器；Host=上传/编码/提交/同步/读回等主机区间；Device=加设备窗口（会同步，group 路径本次无窗口） |
+| 算子级 | 每个物理算子的时间（各线程 CPU 时间之和）、基数、扫描行数、行组裁剪、中间结果字节 | 无（DuckDB 把 GPU 时间记到上游算子） | 每个 `Cube*Exec` 的请求/上传/launch/读回计数与时间 |
+| 查询级 | 延迟、总 CPU 时间、阻塞线程时间、峰值缓冲内存、I/O | kernel/传输/墙钟时间、行数、组数、pass 数 | stream_wall、worker、queue_wait、资源峰值 |
+| 规划 | 每条优化器规则耗时、binder、物理规划 | 改写原因（`reason`/`detail`） | `prepare`；放置/拒绝原因（`--plans`、诊断 API） |
+| 可视化 | `python -m duckdb.query_graph --profile_input x.json --out x.html`（1.5.5 可用；2.0.1 读自己的新 JSON 格式时报错 `could not convert string to float: 'N/A'`） | 无 | [查询火焰图](../../query-flamechart.md)（时间线）、[执行图](../../execution-visualization.md)（StageGraph） |
+| GPU 时间 | 不适用 | 有 `kernel_ms` | 无逐 kernel 设备时间；Device 模式只在部分路径给窗口 |
+
+值得借鉴的两点：DuckDB 一条 SQL 设置就能拿到带基数和优化器规则耗时的整棵算子树；gpudb 每次执行都报 `kernel_ms` 与 `transfer_ms`。cuberel 目前在 group 路径上拿不到设备执行时间，无法把约 42 ms 的完成等待拆成 GPU 计算与排队。
+
+## 5. 复现
+
+```sh
+python3 -m venv venv155 && venv155/bin/pip install "duckdb==1.5.5" duckdb-gpudb==0.7.5
+venv155/bin/python -I scripts/bench_duckdb.py sf1-155.duckdb gen 1
+venv155/bin/python -I scripts/bench_duckdb.py sf1-155.duckdb gpudb benchmarks/tpch/q01.sql 10
+venv155/bin/python -I scripts/profile_duckdb.py sf1-155.duckdb gpudb benchmarks/tpch/q01.sql profiles/q1-155-gpudb detailed
+cargo build --release --locked --all-features --example tpch
+target/release/examples/tpch metal 1 1 1 --metrics --profiling-host
+```
+
+版本、二进制哈希、命令与系统负载见 [metadata.json](metadata.json)，汇总见 [summary.json](summary.json)。

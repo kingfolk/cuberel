@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-11",
+  "question": "同一条 TPC-H SF1 Q1，cuberel(Metal) 与 DuckDB + gpudb(Metal) 的耗时差多少，各自时间花在哪",
+  "machine": {
+    "cpu": "Apple M1 (4P+4E)",
+    "gpu": "Apple M1 8-core, Metal 3",
+    "memory_bytes": 17179869184,
+    "os": "macOS 15.5 (24F74)"
+  },
+  "query": "benchmarks/tpch/q01.sql（原文，cuberel 与 DuckDB 共用）",
+  "data": {
+    "duckdb": "DuckDB tpch 扩展 CALL dbgen(sf=1)，lineitem 6001215 行，BIGINT 键 / DECIMAL(15,2) / DATE / VARCHAR；2.0.1 与 1.5.5 各生成一份库文件（存储格式不通用）",
+    "cuberel": "tpchgen-arrow 4.0.0 SF1，lineitem 6001215 行，Int64 键 / Decimal128(15,2) / Date32 / Utf8View，MemTable 1 分区、8192 行源批次"
+  },
+  "software": {
+    "python": "3.14.6",
+    "duckdb_default": "2.0.1（pip install duckdb-gpudb 自动解析）",
+    "duckdb_pinned": "1.5.5",
+    "duckdb_gpudb": "0.7.5（wheel 内置 gpudb.osx_arm64.duckdb_extension）",
+    "gpudb_build_info": "compiled=cpu,metal runtime=metal exact=true join=true global=true narrow=true device='Apple M1'",
+    "cuberel_timing_binary": {
+      "path": "/private/tmp/cuberel-lingodb-stack-tpch-2026-12-10/candidate",
+      "source": "b0a80d85fc32e72eb9cfb24fe7cab191b9dd526e（与 66f3909 的 src/examples 无差异）",
+      "sha256_prefix": "df83fb90aaeeb028"
+    },
+    "cuberel_profile_binary": {
+      "example": "examples/tpch.rs（本分支增加 --profiling-host/--profiling-device）",
+      "base": "66f3909",
+      "sha256_prefix": "737055e2c2de0b9d"
+    }
+  },
+  "protocol": "每个配置一个新进程，first + 10 warm，顺序执行，不与构建或其他设备任务并行；计时为客户端 execute+fetchall（DuckDB）或 SQL 规划+collect（cuberel，含上传/同步/读回）。cuberel 每个样本与 DataFusion CPU oracle 校验；gpudb 结果与原生 DuckDB 1.5.5 逐行相同。",
+  "commands": [
+    "python -I scripts/bench_duckdb.py sf1.duckdb gen 1",
+    "python -I scripts/bench_duckdb.py sf1.duckdb native|native1|gpudb benchmarks/tpch/q01.sql 10   # DuckDB 2.0.1",
+    "python -I scripts/bench_duckdb.py sf1-155.duckdb native|gpudb benchmarks/tpch/q01.sql 10       # DuckDB 1.5.5",
+    "candidate metal 1 10 1   # bench_join_payload: throughput preset, min_device_rows=0, group/join=Device, row fragments=CPU",
+    "target/release/examples/tpch metal 1 1 1 --metrics [--profiling-host|--profiling-device]",
+    "python -I scripts/profile_duckdb.py <db> native|gpudb benchmarks/tpch/q01.sql profiles/<name> [detailed]"
+  ],
+  "load_average": {
+    "before_timing": "1.95 1.58 1.52",
+    "after_timing": "1.77 1.57 1.52",
+    "before_cuberel_profiling": "6.33 3.13 2.10（刚结束 cargo build）"
+  }
+}

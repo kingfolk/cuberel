@@ -1,0 +1,319 @@
+{
+    "all_optimizers": 0.00021654300000000006,
+    "physical_planner_column_binding": 0.000010542,
+    "cumulative_optimizer_timing": 0.00021441800000000002,
+    "physical_planner": 0.000025751,
+    "physical_planner_create_plan": 0.000011167,
+    "physical_planner_resolve_types": 9.17e-7,
+    "planner": 0.0002205,
+    "planner_binding": 0.000214917,
+    "optimizer_expression_rewriter": 0.000046417,
+    "optimizer_filter_pullup": 5.83e-7,
+    "optimizer_filter_pushdown": 0.000014959,
+    "optimizer_empty_result_pullup": 1.67e-7,
+    "optimizer_cte_filter_pusher": 5e-7,
+    "optimizer_regex_range": 2.5e-7,
+    "optimizer_in_clause": 6.67e-7,
+    "optimizer_join_order": 0.000022458,
+    "optimizer_deliminator": 2.5e-7,
+    "optimizer_unnest_rewriter": 3.33e-7,
+    "optimizer_unused_columns": 0.000012,
+    "optimizer_statistics_propagation": 0.000057458,
+    "optimizer_common_subexpressions": 0.000017833,
+    "optimizer_common_aggregate": 0.000002875,
+    "optimizer_column_lifetime": 0.000013501,
+    "optimizer_build_side_probe_side": 0.000003042,
+    "optimizer_limit_pushdown": 3.34e-7,
+    "optimizer_top_n": 2.92e-7,
+    "total_memory_allocated": 524288,
+    "optimizer_compressed_materialization": 0.0,
+    "total_bytes_written": 0,
+    "total_bytes_read": 0,
+    "system_peak_temp_dir_size": 0,
+    "system_peak_buffer_memory": 116277248,
+    "rows_returned": 4,
+    "result_set_size": 512,
+    "optimizer_join_elimination": 0.000004,
+    "optimizer_late_materialization": 4.17e-7,
+    "optimizer_common_subplan": 0.000002583,
+    "optimizer_top_n_window_elimination": 0.000001708,
+    "latency": 0.037471208,
+    "optimizer_window_self_join": 4.16e-7,
+    "optimizer_sum_rewriter": 0.000003084,
+    "cumulative_cardinality": 23666384,
+    "blocked_thread_time": 0.0,
+    "write_to_wal_latency": 0.0,
+    "cpu_time": 0.266855446,
+    "waiting_to_attach_latency": 0.0,
+    "optimizer_extension": 0.0,
+    "query_name": "select\n    l_returnflag,\n    l_linestatus,\n    sum(l_quantity) as sum_qty,\n    sum(l_extendedprice) as sum_base_price,\n    sum(l_extendedprice * (1 - l_discount)) as sum_disc_price,\n    sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)) as sum_charge,\n    avg(l_quantity) as avg_qty,\n    avg(l_extendedprice) as avg_price,\n    avg(l_discount) as avg_disc,\n    count(*) as count_order\nfrom\n    lineitem\nwhere\n    l_shipdate <= date '1998-12-01' - interval '90' day\ngroup by\n    l_returnflag,\n    l_linestatus\norder by\n    l_returnflag,\n    l_linestatus",
+    "wal_replay_entry_count": 0,
+    "optimizer_materialized_cte": 0.0,
+    "extra_info": {},
+    "optimizer_join_filter_pushdown": 0.000001083,
+    "commit_local_storage_latency": 0.0,
+    "optimizer_row_group_pruner": 1.66e-7,
+    "cumulative_rows_scanned": 6001215,
+    "optimizer_cte_inlining": 2.5e-7,
+    "optimizer_duplicate_groups": 0.00000525,
+    "attach_load_storage_latency": 0.0,
+    "attach_replay_wal_latency": 0.0,
+    "optimizer_reorder_filter": 0.000001292,
+    "checkpoint_latency": 0.0,
+    "optimizer_sampling_pushdown": 2.5e-7,
+    "children": [
+        {
+            "system_peak_temp_dir_size": 0,
+            "result_set_size": 512,
+            "operator_type": "PROJECTION",
+            "operator_timing": 4.17e-7,
+            "operator_rows_scanned": 0,
+            "extra_info": {
+                "Projections": [
+                    "__internal_decompress_string(#0)",
+                    "__internal_decompress_string(#1)",
+                    "#2",
+                    "#3",
+                    "#4",
+                    "#5",
+                    "#6",
+                    "#7",
+                    "#8",
+                    "#9"
+                ],
+                "Estimated Cardinality": "5"
+            },
+            "system_peak_buffer_memory": 0,
+            "cumulative_rows_scanned": 6001215,
+            "cpu_time": 0.266850821,
+            "operator_name": "PROJECTION",
+            "cumulative_cardinality": 23666384,
+            "operator_cardinality": 4,
+            "children": [
+                {
+                    "cumulative_cardinality": 23666380,
+                    "operator_cardinality": 4,
+                    "cumulative_rows_scanned": 6001215,
+                    "operator_name": "ORDER_BY",
+                    "cpu_time": 0.26685040400000004,
+                    "operator_rows_scanned": 0,
+                    "system_peak_buffer_memory": 0,
+                    "extra_info": {
+                        "Order By": [
+                            "\"sf1-155\".main.lineitem.l_returnflag ASC",
+                            "\"sf1-155\".main.lineitem.l_linestatus ASC"
+                        ]
+                    },
+                    "operator_timing": 0.000029625000000000002,
+                    "system_peak_temp_dir_size": 0,
+                    "result_set_size": 392,
+                    "operator_type": "ORDER_BY",
+                    "children": [
+                        {
+                            "system_peak_temp_dir_size": 0,
+                            "result_set_size": 392,
+                            "operator_type": "PROJECTION",
+                            "operator_timing": 4.59e-7,
+                            "operator_rows_scanned": 0,
+                            "extra_info": {
+                                "Projections": [
+                                    "__internal_compress_string_utinyint(#0)",
+                                    "__internal_compress_string_utinyint(#1)",
+                                    "#2",
+                                    "#3",
+                                    "#4",
+                                    "#5",
+                                    "#6",
+                                    "#7",
+                                    "#8",
+                                    "#9"
+                                ],
+                                "Estimated Cardinality": "5"
+                            },
+                            "system_peak_buffer_memory": 0,
+                            "cumulative_rows_scanned": 6001215,
+                            "cpu_time": 0.26682077900000006,
+                            "operator_name": "PROJECTION",
+                            "cumulative_cardinality": 23666376,
+                            "operator_cardinality": 4,
+                            "children": [
+                                {
+                                    "cumulative_cardinality": 23666372,
+                                    "operator_cardinality": 4,
+                                    "cumulative_rows_scanned": 6001215,
+                                    "operator_name": "PROJECTION",
+                                    "cpu_time": 0.26682032000000006,
+                                    "operator_rows_scanned": 0,
+                                    "system_peak_buffer_memory": 0,
+                                    "extra_info": {
+                                        "Projections": [
+                                            "__internal_decompress_string(#0)",
+                                            "__internal_decompress_string(#1)",
+                                            "#2",
+                                            "#3",
+                                            "#4",
+                                            "#5",
+                                            "#6",
+                                            "#7",
+                                            "#8",
+                                            "#9"
+                                        ],
+                                        "Estimated Cardinality": "5"
+                                    },
+                                    "operator_timing": 9.16e-7,
+                                    "system_peak_temp_dir_size": 0,
+                                    "result_set_size": 512,
+                                    "operator_type": "PROJECTION",
+                                    "children": [
+                                        {
+                                            "system_peak_temp_dir_size": 0,
+                                            "result_set_size": 392,
+                                            "operator_type": "PERFECT_HASH_GROUP_BY",
+                                            "operator_timing": 0.14700046000000003,
+                                            "operator_rows_scanned": 0,
+                                            "extra_info": {
+                                                "Groups": [
+                                                    "#0",
+                                                    "#1"
+                                                ],
+                                                "Aggregates": [
+                                                    "sum_no_overflow(#2)",
+                                                    "sum_no_overflow(#3)",
+                                                    "sum_no_overflow(#4)",
+                                                    "sum_no_overflow(#5)",
+                                                    "avg(#6)",
+                                                    "avg(#7)",
+                                                    "avg(#8)",
+                                                    "count_star()"
+                                                ]
+                                            },
+                                            "system_peak_buffer_memory": 0,
+                                            "cumulative_rows_scanned": 6001215,
+                                            "cpu_time": 0.26681940400000004,
+                                            "operator_name": "PERFECT_HASH_GROUP_BY",
+                                            "cumulative_cardinality": 23666368,
+                                            "operator_cardinality": 4,
+                                            "children": [
+                                                {
+                                                    "cumulative_cardinality": 23666364,
+                                                    "operator_cardinality": 5916591,
+                                                    "cumulative_rows_scanned": 6001215,
+                                                    "operator_name": "PROJECTION",
+                                                    "cpu_time": 0.11981894400000004,
+                                                    "operator_rows_scanned": 0,
+                                                    "system_peak_buffer_memory": 0,
+                                                    "extra_info": {
+                                                        "Projections": [
+                                                            "l_returnflag",
+                                                            "l_linestatus",
+                                                            "l_quantity",
+                                                            "l_extendedprice",
+                                                            "#4",
+                                                            "(#4 * (1.00 + l_tax))",
+                                                            "l_quantity",
+                                                            "l_extendedprice",
+                                                            "l_discount"
+                                                        ],
+                                                        "Estimated Cardinality": "1200243"
+                                                    },
+                                                    "operator_timing": 0.012714655999999993,
+                                                    "system_peak_temp_dir_size": 0,
+                                                    "result_set_size": 343162278,
+                                                    "operator_type": "PROJECTION",
+                                                    "children": [
+                                                        {
+                                                            "system_peak_temp_dir_size": 0,
+                                                            "result_set_size": 248496822,
+                                                            "operator_type": "PROJECTION",
+                                                            "operator_timing": 0.0033485780000000022,
+                                                            "operator_rows_scanned": 0,
+                                                            "extra_info": {
+                                                                "Projections": [
+                                                                    "__internal_compress_string_utinyint(#0)",
+                                                                    "__internal_compress_string_utinyint(#1)",
+                                                                    "#2",
+                                                                    "#3",
+                                                                    "#4",
+                                                                    "#5",
+                                                                    "#6"
+                                                                ],
+                                                                "Estimated Cardinality": "1200243"
+                                                            },
+                                                            "system_peak_buffer_memory": 0,
+                                                            "cumulative_rows_scanned": 6001215,
+                                                            "cpu_time": 0.10710428800000005,
+                                                            "operator_name": "PROJECTION",
+                                                            "cumulative_cardinality": 17749773,
+                                                            "operator_cardinality": 5916591,
+                                                            "children": [
+                                                                {
+                                                                    "cumulative_cardinality": 11833182,
+                                                                    "operator_cardinality": 5916591,
+                                                                    "cumulative_rows_scanned": 6001215,
+                                                                    "operator_name": "PROJECTION",
+                                                                    "cpu_time": 0.10375571000000004,
+                                                                    "operator_rows_scanned": 0,
+                                                                    "system_peak_buffer_memory": 0,
+                                                                    "extra_info": {
+                                                                        "Projections": [
+                                                                            "l_returnflag",
+                                                                            "l_linestatus",
+                                                                            "l_quantity",
+                                                                            "l_extendedprice",
+                                                                            "(l_extendedprice * (1.00 - l_discount))",
+                                                                            "l_tax",
+                                                                            "l_discount"
+                                                                        ],
+                                                                        "Estimated Cardinality": "1200243"
+                                                                    },
+                                                                    "operator_timing": 0.012327603999999983,
+                                                                    "system_peak_temp_dir_size": 0,
+                                                                    "result_set_size": 425994552,
+                                                                    "operator_type": "PROJECTION",
+                                                                    "children": [
+                                                                        {
+                                                                            "system_peak_temp_dir_size": 0,
+                                                                            "result_set_size": 378661824,
+                                                                            "operator_type": "TABLE_SCAN",
+                                                                            "operator_timing": 0.09142810600000006,
+                                                                            "operator_rows_scanned": 6001215,
+                                                                            "extra_info": {
+                                                                                "Table": "\"sf1-155\".main.lineitem",
+                                                                                "Type": "Sequential Scan",
+                                                                                "Projections": [
+                                                                                    "l_returnflag",
+                                                                                    "l_linestatus",
+                                                                                    "l_quantity",
+                                                                                    "l_extendedprice",
+                                                                                    "l_discount",
+                                                                                    "l_tax"
+                                                                                ],
+                                                                                "Filters": "(CAST(l_shipdate AS TIMESTAMP) <= '1998-09-02 00:00:00'::TIMESTAMP)",
+                                                                                "Estimated Cardinality": "1200243"
+                                                                            },
+                                                                            "system_peak_buffer_memory": 0,
+                                                                            "cumulative_rows_scanned": 6001215,
+                                                                            "cpu_time": 0.09142810600000006,
+                                                                            "operator_name": "SEQ_SCAN",
+                                                                            "cumulative_cardinality": 5916591,
+                                                                            "operator_cardinality": 5916591,
+                                                                            "children": []
+                                                                        }
+                                                                    ]
+                                                                }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}
