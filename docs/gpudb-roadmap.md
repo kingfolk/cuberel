@@ -132,7 +132,7 @@ Q1 warm 9.0 ms（gpudb 10.2 ms）：GPU 窗口约 4.3 ms，规划约 2 ms（大�
 |---|---|
 | 3 常驻段合并 | **不做**：#2 之后主机 gather 已不在热点里，24 次 launch 的提交开销低于噪声 |
 | 4 kernel 身份缓存 | **不做**：#2 之后采样里只剩约 4 个样本（≈0.2 ms/次） |
-| 6 设备时间戳 profiling | **完成**，见下 |
+| 6 设备时间戳 profiling | **完成**：#165 + kingfolk/cubecl#9，见下 |
 | 7 计划缓存 | **收益有限**：cuberel 自己的改写约 0.5 ms；其余规划时间在 DataFusion 内部，跨 session 缓存要绕过 DataFusion 的 SessionContext |
 | 8 研究项 | 窄宽度存储：Q1 GPU 4.3 ms 对 168 MB 的读取下限约 2.8 ms，压到 u8/u16 能降低下限，但要改 kernel 的加载类型（CubeCL IR）。派生列缓存、首次后台上传、统一内存免拷贝：都会改变语义或首次延迟，需要先写设计说明 |
 
