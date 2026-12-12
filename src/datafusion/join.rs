@@ -73,6 +73,9 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
+#[path = "join/chain.rs"]
+mod chain;
+
 type Placement<T> = std::result::Result<T, Unsupported>;
 
 /// Probe rows gathered on the host into one device request.
@@ -474,24 +477,6 @@ impl CubeHashJoinExec {
         };
         timed("join_build_prepare_ns", start);
         let rows = batch.num_rows() as u64;
-        let key_bytes: u64 = join
-            .on()
-            .iter()
-            .map(|(l, _)| {
-                let ty = l.data_type(&left.schema()).expect("checked key type");
-                u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
-            })
-            .sum();
-        let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
-        let mut lease = engine.resources.stream(1)?;
-        lease.device(table_bytes)?;
-        if marks {
-            lease.device(rows.max(1) * 4)?;
-        }
-        if let Some(filter) = &filter {
-            // Values (up to two words) and validity per column and row.
-            lease.device(rows.max(1) * 12 * filter.build.len() as u64)?;
-        }
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
         // A partitioned build is probed by its own partition's stream only.
@@ -501,29 +486,17 @@ impl CubeHashJoinExec {
         } else {
             join.right().output_partitioning().partition_count()
         };
-        let (table, visited, filter) = engine
-            .run_observed(batch.clone(), 0, cancel, None, move |executor, batch, _| {
-                let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                let table = executor
-                    .join_table(&join_keys(&keys, &valid))
-                    .map_err(execution)?;
-                let visited = if marks {
-                    Some(table.visited().map_err(execution)?)
-                } else {
-                    None
-                };
-                let filter = match filter {
-                    Some(f) => {
-                        let columns = f.upload(executor, batch, &filter_build)?;
-                        Some((f, columns))
-                    }
-                    None => None,
-                };
-                Ok((table, visited, filter))
-            })
-            .await?;
+        let (table, visited, filter, lease) = device_table(
+            &engine,
+            join,
+            batch.clone(),
+            exprs,
+            filter.map(|f| (f, filter_build)),
+            marks,
+            cancel,
+        )
+        .await?;
         timed("join_build_table_ns", start);
-        lease.finish(false);
         Ok(Arc::new(Build {
             batch,
             segments,
@@ -605,6 +578,73 @@ type NamedColumns = Vec<(String, usize)>;
 /// A batch of the columns some expressions read, with those expressions and
 /// a device filter's columns rebound to it.
 type Narrowed = (RecordBatch, Vec<Arc<dyn PhysicalExpr>>, NamedColumns);
+
+/// A join's device table over its build keys, with the build marks of a
+/// device-marking join and the uploaded build columns of its device filter
+/// (rebound to `batch`), and the lease holding their device bytes.
+type DeviceTable = (
+    DeviceJoinTable,
+    Option<VisitedRows>,
+    Option<(Arc<DeviceFilter>, DeviceBatch)>,
+    StreamLease,
+);
+
+/// Build `join`'s device table from `batch`, which holds (at least) the
+/// columns `exprs` (the build keys) and the device filter's build columns
+/// `filter.1` read.
+async fn device_table(
+    engine: &Arc<Engine>,
+    join: &HashJoinExec,
+    batch: RecordBatch,
+    exprs: Vec<Arc<dyn PhysicalExpr>>,
+    filter: Option<(Arc<DeviceFilter>, NamedColumns)>,
+    marks: bool,
+    cancel: Arc<AtomicBool>,
+) -> Result<DeviceTable> {
+    let left = join.left().schema();
+    let rows = batch.num_rows() as u64;
+    let key_bytes: u64 = join
+        .on()
+        .iter()
+        .map(|(l, _)| {
+            let ty = l.data_type(&left).expect("checked key type");
+            u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
+        })
+        .sum();
+    let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
+    let mut lease = engine.resources.stream(1)?;
+    lease.device(table_bytes)?;
+    if marks {
+        lease.device(rows.max(1) * 4)?;
+    }
+    if let Some((_, columns)) = &filter {
+        // Values (up to two words) and validity per column and row.
+        lease.device(rows.max(1) * 12 * columns.len() as u64)?;
+    }
+    let (table, visited, filter) = engine
+        .run_observed(batch, 0, cancel, None, move |executor, batch, _| {
+            let (keys, valid) = evaluate_keys(&exprs, batch)?;
+            let table = executor
+                .join_table(&join_keys(&keys, &valid))
+                .map_err(execution)?;
+            let visited = if marks {
+                Some(table.visited().map_err(execution)?)
+            } else {
+                None
+            };
+            let filter = match filter {
+                Some((f, columns)) => {
+                    let uploaded = f.upload(executor, batch, &columns)?;
+                    Some((f, uploaded))
+                }
+                None => None,
+            };
+            Ok((table, visited, filter))
+        })
+        .await?;
+    lease.finish(false);
+    Ok((table, visited, filter, lease))
+}
 
 /// The build columns a device-marking join reads before its end: the
 /// columns of the key expressions and of the device filter's build side,
@@ -1278,6 +1318,9 @@ impl ExecutionPlan for CubeHashJoinExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        if partition == 0 && chain::is_top(self) {
+            return chain::execute(self, context);
+        }
         let join = self.hash_join();
         let input = join.right().execute(partition, context.clone())?;
         let observation = super::observation::Observation::cached(

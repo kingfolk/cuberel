@@ -64,6 +64,9 @@ pub(crate) struct Engine {
     /// Place `HashJoinExec(Partitioned)` joins (G7); `CollectLeft` joins are
     /// placed either way.
     pub(crate) partitioned_joins: bool,
+    /// Evaluate chains of device joins as row IDs, materializing columns
+    /// only for the rows the top emits (`docs/tpch-g9-join-chains.md`).
+    pub(crate) join_chains: bool,
     pub(crate) gate: Arc<Semaphore>,
     /// One device stream per gate permit; see [`super::resources::Lanes`].
     pub(crate) lanes: Arc<super::resources::Lanes>,
@@ -109,6 +112,7 @@ impl Engine {
             min_device_rows: 0,
             max_device_groups: 0,
             partitioned_joins: true,
+            join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
             resources,

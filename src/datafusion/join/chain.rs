@@ -1,0 +1,649 @@
+//! Late materialization across chains of device joins (LingoDB's deferred
+//! gathers, `docs/tpch-g9-join-chains.md`).
+//!
+//! A [`CubeHashJoinExec`] whose input is another one normally receives that
+//! join's output fully materialized: every projected column of every pair
+//! is gathered on the host with `take`, then this join concatenates its build
+//! side again and evaluates its keys. When most of those rows are dropped
+//! higher up (Q18's 6M-row inner join below a semi join keeping 399 rows),
+//! that work is wasted.
+//!
+//! The topmost join of a chain instead evaluates the chain itself, bottom
+//! up, as relations of row IDs ([`Rel`]): the leaves (inputs that are not
+//! chained joins) are collected as they are; an inner join keeps its
+//! (build row, probe row) pairs, a semi or anti join the rows it keeps.
+//! Each join materializes only the columns its keys (and device filter)
+//! read, through the IDs; the top materializes its output columns for its
+//! output rows alone. Probing and marking are the same device operations as
+//! in the streaming path.
+use super::super::{
+    dictionary,
+    exec::{CancelOnDrop, Engine, execution},
+    observation::Observation,
+};
+use super::{
+    CubeHashJoinExec, DeviceFilter, MAX_VIEW_BUFFERS, Narrowed, REQUEST_ROWS, compact_views,
+    device_marks, device_table, evaluate_keys, join_keys,
+};
+use crate::join::PairFilter;
+use ::datafusion::{
+    arrow::{
+        array::{ArrayRef, AsArray, UInt32Array, new_empty_array},
+        compute::{concat, interleave, take},
+    },
+    common::{
+        DataFusionError, JoinType, Result,
+        tree_node::{Transformed, TreeNode},
+    },
+    execution::TaskContext,
+    physical_expr::{PhysicalExpr, expressions::Column},
+    physical_plan::{
+        ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
+        joins::{HashJoinExec, PartitionMode},
+        stream::RecordBatchStreamAdapter,
+    },
+};
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_schema::{DataType, Schema, SchemaRef};
+use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+
+/// A join the chain evaluates as row IDs: one partition on each side and as
+/// output, and a join type whose device operation yields the rows without
+/// reading payload columns: inner without a filter, right semi/anti without
+/// a filter, left semi/anti marked on the device.
+pub(super) fn chainable(exec: &CubeHashJoinExec) -> bool {
+    let join = exec.hash_join();
+    let single = |p: &Arc<dyn ExecutionPlan>| p.output_partitioning().partition_count() == 1;
+    if !single(join.left()) || !single(join.right()) {
+        return false;
+    }
+    if !matches!(
+        join.partition_mode(),
+        PartitionMode::CollectLeft | PartitionMode::Partitioned
+    ) {
+        return false;
+    }
+    match join.join_type() {
+        JoinType::Inner | JoinType::RightSemi | JoinType::RightAnti => join.filter().is_none(),
+        JoinType::LeftSemi | JoinType::LeftAnti => {
+            device_marks(join, DeviceFilter::try_new(join).is_some())
+        }
+        _ => false,
+    }
+}
+
+fn chained(plan: &Arc<dyn ExecutionPlan>) -> Option<&CubeHashJoinExec> {
+    plan.downcast_ref::<CubeHashJoinExec>()
+        .filter(|exec| chainable(exec))
+}
+
+/// Whether `exec` evaluates a chain: it is chainable and so is an input.
+pub(super) fn is_top(exec: &CubeHashJoinExec) -> bool {
+    exec.engine.join_chains
+        && chainable(exec)
+        && exec
+            .hash_join()
+            .children()
+            .into_iter()
+            .any(|c| chained(c).is_some())
+}
+
+/// The rows of one chain input, collected as they came.
+struct Source {
+    schema: SchemaRef,
+    batches: Vec<RecordBatch>,
+    /// Row index after each batch.
+    ends: Vec<usize>,
+    rows: usize,
+    /// Columns concatenated once for large gathers.
+    whole: Mutex<HashMap<usize, ArrayRef>>,
+}
+
+impl Source {
+    fn new(schema: SchemaRef, batches: Vec<RecordBatch>) -> Result<Self> {
+        let batches: Vec<_> = batches.into_iter().filter(|b| b.num_rows() > 0).collect();
+        let mut ends = Vec::with_capacity(batches.len());
+        let mut rows = 0usize;
+        for batch in &batches {
+            rows += batch.num_rows();
+            ends.push(rows);
+        }
+        if rows > u32::MAX as usize {
+            return Err(execution("join chain input exceeds the U32 row limit"));
+        }
+        Ok(Self {
+            schema,
+            batches,
+            ends,
+            rows,
+            whole: Mutex::new(HashMap::new()),
+        })
+    }
+    fn whole(&self, c: usize) -> Result<ArrayRef> {
+        if let Some(a) = self.whole.lock().unwrap().get(&c) {
+            return Ok(a.clone());
+        }
+        let array = match self.batches.as_slice() {
+            [] => new_empty_array(self.schema.field(c).data_type()),
+            [batch] => batch.column(c).clone(),
+            batches => concat(
+                &batches
+                    .iter()
+                    .map(|b| b.column(c).as_ref())
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(execution)?,
+        };
+        let array = compact_column(&self.schema, c, array)?;
+        self.whole.lock().unwrap().insert(c, array.clone());
+        Ok(array)
+    }
+    /// Column `c` at rows `ids`: a few rows are picked out of their batches,
+    /// many are taken from the concatenated column.
+    ///
+    /// Picked strings and binaries keep the data buffers of every batch they
+    /// come from. When those are more than [`compact_views`] keeps, it would
+    /// copy the strings again for every output batch, so they are taken from
+    /// the concatenated column instead, which is compacted once. Probe-side
+    /// IDs ascend and touch a batch or two; build-side IDs touch any batch.
+    fn column(&self, c: usize, ids: Option<&[u32]>) -> Result<ArrayRef> {
+        let Some(ids) = ids else {
+            return self.whole(c);
+        };
+        let taken = |source: ArrayRef| {
+            take(source.as_ref(), &UInt32Array::from(ids.to_vec()), None).map_err(execution)
+        };
+        if ids.len().saturating_mul(8) >= self.rows || self.batches.len() == 1 {
+            return taken(self.whole(c)?);
+        }
+        let mut used = vec![usize::MAX; self.batches.len()];
+        let mut arrays = Vec::new();
+        let locations = ids
+            .iter()
+            .map(|&id| {
+                let id = id as usize;
+                let batch = self.ends.partition_point(|&end| end <= id);
+                let start = if batch == 0 { 0 } else { self.ends[batch - 1] };
+                if used[batch] == usize::MAX {
+                    used[batch] = arrays.len();
+                    arrays.push(self.batches[batch].column(c).as_ref());
+                }
+                (used[batch], id - start)
+            })
+            .collect::<Vec<_>>();
+        if arrays.is_empty() {
+            return Ok(new_empty_array(self.schema.field(c).data_type()));
+        }
+        let buffers: usize = arrays
+            .iter()
+            .map(|a| match a.data_type() {
+                DataType::Utf8View => a.as_string_view().data_buffers().len(),
+                DataType::BinaryView => a.as_binary_view().data_buffers().len(),
+                _ => 0,
+            })
+            .sum();
+        if buffers > MAX_VIEW_BUFFERS {
+            return taken(self.whole(c)?);
+        }
+        let picked = interleave(&arrays, &locations).map_err(execution)?;
+        compact_column(&self.schema, c, picked)
+    }
+}
+
+/// `array` (column `c` of `schema`) with its view buffers bounded.
+fn compact_column(schema: &SchemaRef, c: usize, array: ArrayRef) -> Result<ArrayRef> {
+    let rows = array.len();
+    let batch = RecordBatch::try_new_with_options(
+        Arc::new(Schema::new(vec![schema.field(c).clone()])),
+        vec![array],
+        &RecordBatchOptions::new().with_row_count(Some(rows)),
+    )
+    .map_err(execution)?;
+    Ok(compact_views(batch)?.column(0).clone())
+}
+
+/// Rows of a chain stage as row IDs into its inputs.
+enum Rel {
+    Leaf(Source),
+    /// An inner join's pairs, then its projection of left ++ right columns.
+    Pairs {
+        left: Arc<Rel>,
+        right: Arc<Rel>,
+        build: Vec<u32>,
+        probe: Vec<u32>,
+        columns: Vec<usize>,
+    },
+    /// A semi or anti join's kept rows of one input, then its projection.
+    Select {
+        input: Arc<Rel>,
+        rows: Vec<u32>,
+        columns: Vec<usize>,
+    },
+}
+
+/// `ids[i]` for each `i` in `at` (`at = None`: every ID).
+fn compose(ids: &[u32], at: Option<&[u32]>) -> Vec<u32> {
+    match at {
+        None => ids.to_vec(),
+        Some(at) => at.iter().map(|&i| ids[i as usize]).collect(),
+    }
+}
+
+impl Rel {
+    fn rows(&self) -> usize {
+        match self {
+            Self::Leaf(source) => source.rows,
+            Self::Pairs { probe, .. } => probe.len(),
+            Self::Select { rows, .. } => rows.len(),
+        }
+    }
+    fn width(&self) -> usize {
+        match self {
+            Self::Leaf(source) => source.schema.fields().len(),
+            Self::Pairs { columns, .. } | Self::Select { columns, .. } => columns.len(),
+        }
+    }
+    /// Column `c` at rows `at` (all rows when `None`).
+    fn column(&self, c: usize, at: Option<&[u32]>) -> Result<ArrayRef> {
+        match self {
+            Self::Leaf(source) => source.column(c, at),
+            Self::Pairs {
+                left,
+                right,
+                build,
+                probe,
+                columns,
+            } => {
+                let k = columns[c];
+                let width = left.width();
+                if k < width {
+                    left.column(k, Some(&compose(build, at)))
+                } else {
+                    right.column(k - width, Some(&compose(probe, at)))
+                }
+            }
+            Self::Select {
+                input,
+                rows,
+                columns,
+            } => input.column(columns[c], Some(&compose(rows, at))),
+        }
+    }
+    /// Every row of `columns` (of `schema`) in one batch, with `exprs` and
+    /// `named` (program name, column) rebound to it.
+    fn narrow(
+        &self,
+        schema: &SchemaRef,
+        exprs: &[Arc<dyn PhysicalExpr>],
+        named: &[(String, usize)],
+    ) -> Result<Narrowed> {
+        let columns: BTreeSet<usize> = exprs
+            .iter()
+            .flat_map(dictionary::columns)
+            .chain(named.iter().map(|(_, i)| *i))
+            .collect();
+        let positions: BTreeMap<usize, usize> = columns
+            .iter()
+            .enumerate()
+            .map(|(new, &old)| (old, new))
+            .collect();
+        let fields = columns
+            .iter()
+            .map(|&i| schema.fields()[i].clone())
+            .collect::<Vec<_>>();
+        let values = columns
+            .iter()
+            .map(|&i| self.column(i, None))
+            .collect::<Result<Vec<_>>>()?;
+        let batch = RecordBatch::try_new_with_options(
+            Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
+            values,
+            &RecordBatchOptions::new().with_row_count(Some(self.rows())),
+        )
+        .map_err(execution)?;
+        let exprs = exprs
+            .iter()
+            .map(|expr| {
+                expr.clone()
+                    .transform_up(|node| {
+                        let Some(column) = node.downcast_ref::<Column>() else {
+                            return Ok(Transformed::no(node));
+                        };
+                        Ok(Transformed::yes(Arc::new(Column::new(
+                            column.name(),
+                            positions[&column.index()],
+                        ))
+                            as Arc<dyn PhysicalExpr>))
+                    })
+                    .map(|t| t.data)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let named = named
+            .iter()
+            .map(|(name, i)| (name.clone(), positions[i]))
+            .collect();
+        Ok((batch, exprs, named))
+    }
+}
+
+/// Probe requests of one chain stage in flight at once (the default number
+/// of device request slots; the engine's gate is the actual bound).
+const CONCURRENT_REQUESTS: usize = 4;
+
+/// What a chain stage's device operation found for its probe rows.
+enum Found {
+    Pairs(Vec<u32>, Vec<u32>),
+    Kept(Vec<u32>),
+    Marked,
+}
+
+/// Evaluate `plan`: a chained join as row IDs, anything else collected.
+fn evaluate(
+    plan: Arc<dyn ExecutionPlan>,
+    context: Arc<TaskContext>,
+    cancel: Arc<AtomicBool>,
+) -> BoxFuture<'static, Result<Arc<Rel>>> {
+    async move {
+        let Some(exec) = chained(&plan) else {
+            let batches: Vec<RecordBatch> = plan.execute(0, context)?.try_collect().await?;
+            return Ok(Arc::new(Rel::Leaf(Source::new(plan.schema(), batches)?)));
+        };
+        let observation = observation(exec);
+        stage(
+            exec.source.clone(),
+            exec.engine.clone(),
+            observation,
+            context,
+            cancel,
+        )
+        .await
+    }
+    .boxed()
+}
+
+/// One chained join: evaluate both inputs, build the device table from the
+/// left side's key columns, run the right side's key columns through it.
+async fn stage(
+    source: Arc<dyn ExecutionPlan>,
+    engine: Arc<Engine>,
+    observation: Arc<Observation>,
+    context: Arc<TaskContext>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Arc<Rel>> {
+    let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
+    let start = std::time::Instant::now();
+    let (left, right) = futures::try_join!(
+        evaluate(join.left().clone(), context.clone(), cancel.clone()),
+        evaluate(join.right().clone(), context, cancel.clone()),
+    )?;
+    observation.add("join_build_collect_ns", start.elapsed().as_nanos() as u64);
+    observation.input(right.rows());
+    let join_type = *join.join_type();
+    let filter = match join_type {
+        JoinType::LeftSemi | JoinType::LeftAnti => DeviceFilter::try_new(join).map(Arc::new),
+        _ => None,
+    };
+    let marks = matches!(join_type, JoinType::LeftSemi | JoinType::LeftAnti);
+    let start = std::time::Instant::now();
+    let build_exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
+    let (build_batch, build_exprs, filter_build) = left.narrow(
+        &join.left().schema(),
+        &build_exprs,
+        filter.as_ref().map_or(&[][..], |f| &f.build[..]),
+    )?;
+    let probe_exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
+    let (probe_batch, probe_exprs, filter_probe) = right.narrow(
+        &join.right().schema(),
+        &probe_exprs,
+        filter.as_ref().map_or(&[][..], |f| &f.probe[..]),
+    )?;
+    observation.add("join_build_prepare_ns", start.elapsed().as_nanos() as u64);
+    let start = std::time::Instant::now();
+    let (table, visited, filter, _lease) = device_table(
+        &engine,
+        join,
+        build_batch,
+        build_exprs,
+        filter.map(|f| (f, filter_build)),
+        marks,
+        cancel.clone(),
+    )
+    .await?;
+    observation.add("join_build_table_ns", start.elapsed().as_nanos() as u64);
+    let start = std::time::Instant::now();
+    let table = Arc::new((table, visited, filter));
+    let filter_probe = Arc::new(filter_probe);
+    let probe_rows = probe_batch.num_rows();
+    let mut found = match join_type {
+        JoinType::Inner => Found::Pairs(Vec::new(), Vec::new()),
+        JoinType::RightSemi | JoinType::RightAnti => Found::Kept(Vec::new()),
+        _ => Found::Marked,
+    };
+    // Requests run concurrently, as the streaming path's do on their lanes;
+    // the engine's gate bounds how many are on the device at once.
+    let requests = (0..probe_rows).step_by(REQUEST_ROWS).map(|offset| {
+        let rows = REQUEST_ROWS.min(probe_rows - offset);
+        let request = probe_batch.slice(offset, rows);
+        let scratch = super::super::resources::workspace(rows, probe_exprs.len(), 2);
+        let exprs = probe_exprs.clone();
+        let worker = table.clone();
+        let filter_probe = filter_probe.clone();
+        let engine = engine.clone();
+        let cancel = cancel.clone();
+        let observation = observation.clone();
+        async move {
+            let scratch = scratch?;
+            let result = engine
+                .run_observed(
+                    request,
+                    scratch,
+                    cancel.clone(),
+                    Some(observation.clone()),
+                    move |executor, batch, _| {
+                        let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                        let keys = join_keys(&keys, &valid);
+                        let (table, visited, filter) = &*worker;
+                        match join_type {
+                            JoinType::Inner => {
+                                let m = table.probe(&keys).map_err(execution)?;
+                                Ok(Found::Pairs(m.build, m.probe))
+                            }
+                            JoinType::RightSemi | JoinType::RightAnti => {
+                                let first = table.probe_first(&keys).map_err(execution)?;
+                                let anti = join_type == JoinType::RightAnti;
+                                Ok(Found::Kept(
+                                    (0..first.len() as u32)
+                                        .filter(|&i| (first[i as usize] != u32::MAX) != anti)
+                                        .collect(),
+                                ))
+                            }
+                            _ => {
+                                let visited = visited.as_ref().expect("left join marks");
+                                match filter {
+                                    None => table.mark(&keys, visited),
+                                    Some((filter, build)) => {
+                                        let probe =
+                                            filter.upload(executor, batch, &filter_probe)?;
+                                        table.mark_filtered(
+                                            &keys,
+                                            visited,
+                                            &PairFilter {
+                                                program: &filter.program,
+                                                parameters: &filter.parameters,
+                                                build,
+                                                probe: &probe,
+                                            },
+                                        )
+                                    }
+                                }
+                                .map_err(execution)?;
+                                Ok(Found::Marked)
+                            }
+                        }
+                    },
+                )
+                .await?;
+            Ok::<_, DataFusionError>((offset, result))
+        }
+    });
+    let results: Vec<(usize, Found)> = futures::stream::iter(requests)
+        .buffered(CONCURRENT_REQUESTS)
+        .try_collect()
+        .await?;
+    for (offset, result) in results {
+        let base = offset as u32;
+        match (&mut found, result) {
+            (Found::Pairs(build, probe), Found::Pairs(b, p)) => {
+                build.extend(b);
+                probe.extend(p.into_iter().map(|p| p + base));
+            }
+            (Found::Kept(kept), Found::Kept(k)) => kept.extend(k.into_iter().map(|k| k + base)),
+            (Found::Marked, Found::Marked) => {}
+            _ => return Err(execution("join chain request result differs")),
+        }
+    }
+    let rel = match found {
+        Found::Pairs(build, probe) => {
+            observation.add("join_pairs", probe.len() as u64);
+            let all = left.width() + right.width();
+            Rel::Pairs {
+                columns: join
+                    .projection
+                    .as_deref()
+                    .map_or_else(|| (0..all).collect(), <[usize]>::to_vec),
+                left,
+                right,
+                build,
+                probe,
+            }
+        }
+        Found::Kept(rows) => {
+            observation.add("join_pairs", rows.len() as u64);
+            Rel::Select {
+                columns: join
+                    .projection
+                    .as_deref()
+                    .map_or_else(|| (0..right.width()).collect(), <[usize]>::to_vec),
+                input: right,
+                rows,
+            }
+        }
+        Found::Marked => {
+            let worker = table.clone();
+            let marked = engine
+                .run_observed(
+                    RecordBatch::new_empty(join.left().schema()),
+                    0,
+                    cancel,
+                    None,
+                    move |_, _, _| {
+                        let (table, visited, _) = &*worker;
+                        table
+                            .read_visited(visited.as_ref().expect("left join marks"))
+                            .map_err(execution)
+                    },
+                )
+                .await?;
+            let anti = join_type == JoinType::LeftAnti;
+            let rows: Vec<u32> = (0..marked.len() as u32)
+                .filter(|&i| marked[i as usize] != anti)
+                .collect();
+            observation.add("join_pairs", rows.len() as u64);
+            Rel::Select {
+                columns: join
+                    .projection
+                    .as_deref()
+                    .map_or_else(|| (0..left.width()).collect(), <[usize]>::to_vec),
+                input: left,
+                rows,
+            }
+        }
+    };
+    observation.add("join_probe_device_ns", start.elapsed().as_nanos() as u64);
+    Ok(Arc::new(rel))
+}
+
+/// The metrics of `exec`'s (only) partition.
+fn observation(exec: &CubeHashJoinExec) -> Arc<Observation> {
+    Observation::cached(
+        &exec.observations,
+        &exec.metrics,
+        0,
+        exec.engine.profiling_mode,
+        exec.engine.stage_graph_limit,
+        &exec.id,
+    )
+}
+
+/// The top of a chain: evaluate it, then gather its output columns for its
+/// output rows, in batches of at most `batch_size` rows.
+pub(super) fn execute(
+    exec: &CubeHashJoinExec,
+    context: Arc<TaskContext>,
+) -> Result<SendableRecordBatchStream> {
+    let source = exec.source.clone();
+    let engine = exec.engine.clone();
+    let schema = exec.schema();
+    let batch_size = context.session_config().batch_size().max(1);
+    let observation = observation(exec);
+    let joins = chain_size(exec.hash_join()) as u64;
+    let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+    let mut lease = engine.resources.stream(1)?;
+    let out_schema = schema.clone();
+    let output = observation.clone();
+    let stream = futures::stream::once(async move {
+        let result = async {
+            let rel = stage(
+                source,
+                engine,
+                output.clone(),
+                context,
+                cancellation.0.clone(),
+            )
+            .await?;
+            let start = std::time::Instant::now();
+            let rows = rel.rows();
+            let mut out = Vec::new();
+            for begin in (0..rows).step_by(batch_size) {
+                let end = (begin + batch_size).min(rows);
+                let at: Vec<u32> = (begin as u32..end as u32).collect();
+                let columns = (0..out_schema.fields().len())
+                    .map(|c| rel.column(c, Some(&at)))
+                    .collect::<Result<Vec<_>>>()?;
+                let batch = compact_views(
+                    RecordBatch::try_new_with_options(
+                        out_schema.clone(),
+                        columns,
+                        &RecordBatchOptions::new().with_row_count(Some(end - begin)),
+                    )
+                    .map_err(execution)?,
+                )?;
+                out.push(lease.own(batch)?);
+            }
+            output.add("join_chain_joins", joins);
+            output.add("join_output_ns", start.elapsed().as_nanos() as u64);
+            Ok::<_, DataFusionError>(out)
+        }
+        .await;
+        lease.finish(result.is_err());
+        drop(cancellation);
+        result
+    })
+    .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
+    .try_flatten();
+    Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(schema, stream))))
+}
+
+/// Joins evaluated by the chain rooted at `join`.
+fn chain_size(join: &HashJoinExec) -> usize {
+    1 + join
+        .children()
+        .into_iter()
+        .filter_map(|c| chained(c))
+        .map(|exec| chain_size(exec.hash_join()))
+        .sum::<usize>()
+}
