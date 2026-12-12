@@ -36,6 +36,10 @@ const SQL: &str = "SELECT s, count(*) AS n, sum(d) AS sd, avg(d) AS ad, sum(w) A
 /// groups held, is split into pieces.
 const SPLIT: &str = "SELECT g, count(*) AS n, sum(w) AS sw, sum(d) AS sd FROM t \
                      GROUP BY g ORDER BY g";
+/// Two small-domain keys share one word whose groups (8 x 1001) fit the
+/// table: resident requests are left uncompleted until materialization.
+const PACKED: &str = "SELECT s, q, count(*) AS n, sum(w) AS sw, sum(g) AS sg FROM t \
+                      GROUP BY s, q ORDER BY s, q";
 /// No string column.
 const NUMERIC: &str = "SELECT q, count(*) AS n, sum(d) AS sd, sum(w) AS sw FROM t \
                        GROUP BY q ORDER BY q";
@@ -115,6 +119,15 @@ async fn query_sql(
     batches: &[RecordBatch],
     sql: &str,
 ) -> datafusion::common::Result<String> {
+    Ok(query_plan(options, batches, sql).await?.0)
+}
+
+/// The rows and the executed plan, for its metrics.
+async fn query_plan(
+    options: Option<AdapterOptions>,
+    batches: &[RecordBatch],
+    sql: &str,
+) -> datafusion::common::Result<(String, Arc<dyn ExecutionPlan>)> {
     let config = SessionConfig::new()
         .with_target_partitions(1)
         .with_batch_size(BATCH_ROWS);
@@ -130,9 +143,60 @@ async fn query_sql(
     )
     .unwrap();
     let plan = ctx.sql(sql).await?.create_physical_plan().await?;
-    assert_eq!(count(&plan), usize::from(device));
-    let out = collect(plan, ctx.task_ctx()).await?;
-    Ok(pretty_format_batches(&out).unwrap().to_string())
+    assert_eq!(
+        count(&plan),
+        usize::from(device),
+        "{}",
+        datafusion::physical_plan::displayable(plan.as_ref()).indent(true)
+    );
+    let out = collect(plan.clone(), ctx.task_ctx()).await?;
+    Ok((pretty_format_batches(&out).unwrap().to_string(), plan))
+}
+
+fn metric(plan: &Arc<dyn ExecutionPlan>, name: &str) -> usize {
+    plan.metrics()
+        .map(|metrics| {
+            metrics
+                .iter()
+                .filter(|metric| metric.value().name() == name)
+                .map(|metric| metric.value().as_usize())
+                .sum()
+        })
+        .unwrap_or(0)
+        + plan
+            .children()
+            .into_iter()
+            .map(|child| metric(child, name))
+            .sum::<usize>()
+}
+
+/// Packed keys whose groups fit the table: warm (resident) requests are
+/// completed once, at materialization, with the same answers. (Row errors of
+/// uncompleted batches keep batch order: `DeviceGroupTable` tests.)
+async fn deferred(executor: Executor) {
+    let data = table(0);
+    let expected = query_sql(None, &data, PACKED).await.unwrap();
+    let cache = InputCache::new(256 << 20);
+    let shared = options(&executor, &cache);
+    let (cold, plan) = query_plan(Some(shared.clone()), &data, PACKED)
+        .await
+        .unwrap();
+    assert_eq!(cold, expected);
+    let text = datafusion::physical_plan::displayable(plan.as_ref())
+        .indent(true)
+        .to_string();
+    assert!(text.contains("packed_keys=2,"), "{text}");
+    assert_eq!(metric(&plan, "group_deferred_completions"), 0);
+    for _ in 0..2 {
+        let (warm, plan) = query_plan(Some(shared.clone()), &data, PACKED)
+            .await
+            .unwrap();
+        assert_eq!(warm, expected);
+        assert_eq!(metric(&plan, "input_cache_hits"), 2);
+        assert_eq!(metric(&plan, "group_deferred_completions"), 2);
+    }
+    let stats = cache.stats();
+    assert_eq!((stats.misses, stats.hits), (2, 4), "{stats:?}");
 }
 
 async fn cases(executor: Executor) {
@@ -307,6 +371,19 @@ async fn cases(executor: Executor) {
         (0, 0, 4),
         "{stats:?}"
     );
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cpu_deferred_completion() {
+    deferred(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn metal_deferred_completion() {
+    deferred(Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap())
+        .await;
 }
 
 #[cfg(feature = "cpu")]

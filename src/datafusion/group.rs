@@ -54,6 +54,9 @@ const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
 /// room than this (or than the rows left) remains under the cap, the table
 /// spills to the host instead of being filled in ever smaller pieces.
 const MIN_PIECE: u64 = 1 << 14;
+/// Resident batches a table may hold uncompleted (see
+/// [`CubeGroupAggregateExec::accumulate_resident`]).
+const MAX_DEFERRED: usize = 64;
 
 /// Exact device bytes of a table for `max_groups` groups of the plan's
 /// aggregates (the layout the table itself will use).
@@ -546,13 +549,21 @@ impl CubeGroupAggregateExec {
             let remaining = (total - start) as u64;
             let table = state.table.as_mut().expect("table");
             let input_overflow = table.stats().input_rows + remaining > MAX_GROUP_INPUT_ROWS;
-            // Groups now are at most the claimed slots plus the fixed ones
-            // (cached at each completion) and at most the rows since the last
-            // reset.
-            let mut held = table
-                .groups_upper_bound()
-                .map_err(execution)?
-                .min(table.stats().input_rows);
+            // When every claim the plan can make fits both the cap and the
+            // table, no piece spills or grows, so the groups held need not be
+            // read (and pending resident batches stay uncompleted).
+            let fits = bound <= cap && bound <= u64::from(table.stats().max_groups);
+            // Otherwise groups now are at most the claimed slots plus the
+            // fixed ones (cached at each completion) and at most the rows
+            // since the last reset.
+            let mut held = if fits {
+                bound
+            } else {
+                table
+                    .groups_upper_bound()
+                    .map_err(execution)?
+                    .min(table.stats().input_rows)
+            };
             if after(held, remaining.min(MIN_PIECE)) > cap || input_overflow {
                 state.spill(&plan.kinds)?;
                 observation.add("group_spills", 1);
@@ -592,7 +603,16 @@ impl CubeGroupAggregateExec {
                     Self::accumulate_joined(plan, table, executor, &piece, runtime, observation)?
                 }
                 (None, Source::Resident { batch: device, .. }) if whole => {
-                    Self::accumulate_resident(plan, table, executor, device, total, observation)?
+                    let defer = fits && !input_overflow;
+                    Self::accumulate_resident(
+                        plan,
+                        table,
+                        executor,
+                        device,
+                        total,
+                        defer,
+                        observation,
+                    )?
                 }
                 (None, Source::Resident { parts, .. }) => {
                     if gathered.is_none() {
@@ -652,18 +672,35 @@ impl CubeGroupAggregateExec {
 
     /// [`Self::accumulate`] of a whole request whose input is already
     /// resident (an input cache hit): nothing is gathered or uploaded.
+    ///
+    /// With `defer` (no claim can exceed the table or the cap), a fused
+    /// submission is left uncompleted: it allocates no planes under the
+    /// lease, and the table retains its input until the next completion (a
+    /// later request's, or materialization's), which checks its errors in
+    /// row order. At most [`MAX_DEFERRED`] batches wait.
+    #[allow(clippy::too_many_arguments)]
     fn accumulate_resident(
         plan: &GlobalPlan,
         table: &mut DeviceGroupTable,
         executor: &Executor,
         resident: &DeviceBatch,
         rows: usize,
+        defer: bool,
         observation: &super::observation::Observation,
     ) -> Result<()> {
         let device_window = crate::profiling::DeviceWindow::begin(&executor.client, rows != 0);
         let submit = observation.upload_submit.timer();
+        let fused = table.stats().fused_batches;
         Self::submit(plan, table, resident, observation)?;
         drop(submit);
+        if defer
+            && device_window.is_none()
+            && table.stats().fused_batches > fused
+            && table.pending_batches() < MAX_DEFERRED
+        {
+            observation.add("group_deferred_completions", 1);
+            return Ok(());
+        }
         Self::complete(table, observation)?;
         if let Some(window) = device_window {
             window.finish();
@@ -787,6 +824,16 @@ impl CubeGroupAggregateExec {
 
     /// Materialize the table and merge any spills into one host map.
     fn finish(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
+        let mut rows = Self::finish_words(plan, state)?;
+        if let Some(words) = &plan.packed_keys {
+            let packed = rows.keys.first().map(Vec::as_slice).unwrap_or(&[]);
+            rows.keys = super::global::unpack_keys(words, packed).map_err(execution)?;
+        }
+        Ok(rows)
+    }
+
+    /// [`Self::finish`] in device key words.
+    fn finish_words(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
         let mut state = state
             .lock()
             .map_err(|_| execution("group state poisoned"))?;
@@ -855,8 +902,12 @@ impl DisplayAs for CubeGroupAggregateExec {
     fn fmt_as(&self, _kind: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CubeGroupAggregateExec: keys={}, string_keys={}, aggregates={}, filters={}, input_upper_bound={}, groups_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
-            self.plan.keys.len(),
+            "CubeGroupAggregateExec: keys={}, string_keys={}, aggregates={}, filters={}, input_upper_bound={}, groups_upper_bound={}, max_groups={}, initial_groups={}, table_bytes={}, local_preaggregation={}, fusion={}, packed_keys={}, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id={}, device={}, join_lookup={}",
+            self.plan
+                .key_outputs
+                .iter()
+                .map(KeyOutput::words)
+                .sum::<usize>(),
             self.plan
                 .key_outputs
                 .iter()
@@ -879,6 +930,7 @@ impl DisplayAs for CubeGroupAggregateExec {
             } else {
                 "off"
             },
+            self.plan.packed_keys.as_ref().map_or(0, Vec::len),
             self.id,
             self.engine.executor.client.name(),
             if self.lookup.is_some() {

@@ -98,6 +98,7 @@ impl Observation {
             "group_grows",
             "group_grows_denied",
             "group_fused_batches",
+            "group_deferred_completions",
             "output_groups",
             "dictionary_misses",
             "join_pairs",

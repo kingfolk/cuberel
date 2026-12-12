@@ -503,6 +503,11 @@ impl DeviceGroupTable {
         self.stats
     }
 
+    /// Accumulated batches not yet completed.
+    pub fn pending_batches(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Complete, then bound the groups the table holds: claimed hash slots
     /// plus the two fixed slots. Completion reads the control words once; with
     /// no batch pending since the last completion nothing is read.
