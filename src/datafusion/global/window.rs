@@ -147,7 +147,11 @@ impl GlobalPlan {
         // Inserts only once every request completed; any error or panic
         // invalidates every entry this window used.
         let executor = &engine.executor;
-        let mut cache = engine.input_cache.as_ref().map(WindowCache::new);
+        let mut cache = engine
+            .input_cache
+            .as_ref()
+            .filter(|_| self.snapshot_input)
+            .map(WindowCache::new);
         let mut pending = Vec::with_capacity(requests.len());
         let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;

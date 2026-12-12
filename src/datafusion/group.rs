@@ -1119,7 +1119,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 let mut cache = engine
                     .input_cache
                     .as_ref()
-                    .filter(|_| runtime.is_none())
+                    .filter(|_| runtime.is_none() && exec.plan.snapshot_input)
                     .map(WindowCache::new);
                 // The key of the request in flight, when its upload is to be
                 // retained.

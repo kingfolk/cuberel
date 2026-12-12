@@ -101,6 +101,16 @@ the whole stream succeeds; an error or cancellation removes every entry the
 stream used. `examples/tpch` attaches a cache of
 `TPCH_INPUT_CACHE_MIB` MiB ([evidence](benchmarks/gpudb-q1-2026-12-11/README.md#7-group-by-常驻输入)).
 
+Both paths use the cache only when the aggregate's input streams an immutable
+memory snapshot's own arrays: a memory source under coalesces, round-robin
+repartitions and plain-column projections (2026-12-12). Any other input (a
+join's, a hash repartition's, a device fragment's) is new arrays on every
+query, so its entries could never hit, yet each kept its arrays alive: those
+of a device operator's output stayed charged to the shared host bytes. Before
+this, TPC-H SF1 run twice per query with a 1024 MiB cache held 925 entries and
+Q21 failed with `shared host_bytes needs ~560M`. Such inputs are gathered into
+larger requests as without a cache.
+
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. The minimum device rows is a fixed row threshold, not a cost model;
 no measured cost model is installed. Placement policy and M2 aggregate FusionMode differ:

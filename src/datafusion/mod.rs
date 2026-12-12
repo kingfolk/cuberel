@@ -193,7 +193,8 @@ impl AdapterOptions {
     /// request per source batch. Each request pays a fixed upload, launch and
     /// completion cost, which DataFusion's 8192-row batches would otherwise
     /// pay per batch. Gathered requests are new arrays, so an input cache
-    /// ([`Self::with_input_cache`]) turns gathering off. Rebuild queries to
+    /// ([`Self::with_input_cache`]) turns gathering off for the aggregates it
+    /// serves (those over a memory snapshot). Rebuild queries to
     /// apply it.
     pub fn with_aggregate_request_rows(mut self, rows: usize) -> Self {
         if let Some(engine) = &mut self.engine {
@@ -342,6 +343,10 @@ impl AdapterOptions {
     /// so those hit only between queries through the same adapter (clones of
     /// these options). Share one cache between adapters (and the sessions
     /// built from them) to keep it across queries.
+    ///
+    /// Only aggregates whose input streams an immutable memory snapshot's own
+    /// arrays (through coalesces, round-robin repartitions and plain-column
+    /// projections) use it: any other input is new arrays on every query.
     ///
     /// The cache holds up to its capacity of device memory outside the shared
     /// limits, which still admit each request with its full estimate, and

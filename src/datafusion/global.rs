@@ -33,7 +33,7 @@ use ::datafusion::{
     },
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
-        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::Boundedness,
@@ -162,6 +162,34 @@ pub(crate) enum Kind {
     Min,
     Max,
     Sum,
+}
+
+/// Whether `plan` streams the arrays of an immutable memory snapshot
+/// themselves (sliced, never copied): a memory source, under coalesces,
+/// round-robin repartitions and plain-column projections, which pass batches
+/// or columns through unchanged. Any other operator (a filter, join, hash
+/// repartition or device fragment) builds fresh arrays per query, so an
+/// input cache keyed by their buffers could never hit, while each entry would
+/// keep those buffers, and the shared host bytes charged for them, alive.
+pub(crate) fn snapshot_input(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    let mut plan = plan.clone();
+    for _ in 0..64 {
+        if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
+            return source.data_source().is::<MemorySourceConfig>();
+        }
+        let passes = plan.is::<CoalescePartitionsExec>()
+            || plan.downcast_ref::<RepartitionExec>().is_some_and(|r| {
+                matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)) && !r.preserve_order()
+            })
+            || plan.downcast_ref::<ProjectionExec>().is_some_and(|p| {
+                p.expr().iter().all(|e| e.expr.is::<Column>())
+            });
+        if !passes {
+            return false;
+        }
+        plan = plan.children()[0].clone();
+    }
+    false
 }
 
 /// A proof from an immutable memory-source snapshot, not estimated statistics.
@@ -819,6 +847,10 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
 pub(crate) struct GlobalPlan {
     pub(crate) nodes: Vec<Arc<dyn ExecutionPlan>>,
     pub(crate) input: Arc<dyn ExecutionPlan>,
+    /// Whether `input` streams the arrays of an immutable memory snapshot
+    /// (see [`snapshot_input`]): only then can a later query present the same
+    /// arrays, so only then may its uploads enter the input cache.
+    pub(crate) snapshot_input: bool,
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
     pub(crate) inspection: GlobalAggregateInspection,
@@ -1583,6 +1615,7 @@ impl GlobalPlan {
         ));
         Ok(Self {
             nodes,
+            snapshot_input: snapshot_input(&input),
             input,
             schema: root.schema(),
             properties: root.properties().clone(),
@@ -2094,7 +2127,9 @@ impl ExecutionPlan for CubeAggregateExec {
             Some(policy) => engine.aggregate_request_rows.min(policy.max_request_rows()),
             None => engine.aggregate_request_rows,
         };
-        if request_rows > 1 && engine.input_cache.is_none() {
+        // Gathering would copy the snapshot arrays a cached request is keyed by;
+        // an input the cache does not serve is gathered as without one.
+        if request_rows > 1 && (engine.input_cache.is_none() || !plan.snapshot_input) {
             input = gather(input, plan.clone(), request_rows, observation.clone());
         }
         let stream_observation = observation.clone();

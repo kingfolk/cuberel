@@ -6,6 +6,12 @@
 //! GROUP BY request, whose input columns are exactly the arrays of an earlier
 //! successful upload launches on that resident [`DeviceBatch`] instead.
 //!
+//! Only an aggregate whose input streams an immutable memory snapshot's own
+//! arrays uses the cache (`GlobalPlan::snapshot_input`). Any other input
+//! (a filter's, a join's) is new arrays on every query: its entries could
+//! never hit, yet would keep those arrays, and the shared host bytes charged
+//! for a device operator's output, alive.
+//!
 //! A GROUP BY request is keyed by the parts it is gathered from: per part,
 //! the projected source arrays (and the snapshot dictionary's cached code
 //! arrays for string columns), each at its slice, and the device type it is
