@@ -16,8 +16,9 @@
 //! - `sql_device_p1` / `sql_device_p4`: the same SQL with the Cuberel adapter
 //!   (throughput preset), which places it as one `CubeGroupAggregateExec`.
 //!
-//! Every sample's result is checked against the host hash result. Reported
-//! values are the median and min/max over `warm` samples after one warm-up.
+//! Every sample's result is checked against the host hash result, outside the
+//! timed region (for the SQL variants, after `collect`). Reported values are
+//! the median and min/max over `warm` samples after one warm-up.
 //!
 //! `GB_FUSION=0` evaluates the key and arguments as separate expression
 //! kernels instead of inside the hash kernel (E3), for both the executor API
@@ -150,11 +151,14 @@ fn arrow_batches(data: &Data, batch: usize) -> Vec<RecordBatch> {
         .collect()
 }
 
-async fn datafusion_groups(
+/// Plan and run the SQL; the timed part of a SQL variant. Converting the
+/// output to [`Groups`] for the check ([`sql_groups`]) is not timed, as the
+/// device variants' [`device_groups`] is not.
+async fn datafusion_batches(
     batches: &[RecordBatch],
     partitions: usize,
     adapter: Option<&Executor>,
-) -> Result<Groups, Box<dyn Error>> {
+) -> Result<Vec<RecordBatch>, Box<dyn Error>> {
     let config = SessionConfig::new().with_target_partitions(partitions);
     let ctx = match adapter {
         Some(executor) => SessionContext::new_with_state(
@@ -198,6 +202,10 @@ async fn datafusion_groups(
             .indent(true)
         );
     }
+    Ok(out)
+}
+
+fn sql_groups(out: Vec<RecordBatch>) -> Groups {
     let mut groups = Groups::new();
     for b in out {
         let k = b.column(0).as_any().downcast_ref::<Int32Array>().unwrap();
@@ -227,7 +235,7 @@ async fn datafusion_groups(
             );
         }
     }
-    Ok(groups)
+    groups
 }
 
 fn summarize(samples: &mut [f64]) -> (f64, f64, f64) {
@@ -375,24 +383,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
             assert_eq!(out, expected, "host_hash");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 1, None).await?;
+            let out = datafusion_batches(&arrow, 1, None).await?;
             let p1_ms = t.elapsed().as_secs_f64() * 1e3;
-            assert_eq!(out, expected, "datafusion_p1");
+            assert_eq!(sql_groups(out), expected, "datafusion_p1");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 4, None).await?;
+            let out = datafusion_batches(&arrow, 4, None).await?;
             let p4_ms = t.elapsed().as_secs_f64() * 1e3;
-            assert_eq!(out, expected, "datafusion_p4");
+            assert_eq!(sql_groups(out), expected, "datafusion_p4");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 1, Some(&executor)).await?;
+            let out = datafusion_batches(&arrow, 1, Some(&executor)).await?;
             let s1_ms = t.elapsed().as_secs_f64() * 1e3;
-            assert_eq!(out, expected, "sql_device_p1");
+            assert_eq!(sql_groups(out), expected, "sql_device_p1");
 
             let t = Instant::now();
-            let out = datafusion_groups(&arrow, 4, Some(&executor)).await?;
+            let out = datafusion_batches(&arrow, 4, Some(&executor)).await?;
             let s4_ms = t.elapsed().as_secs_f64() * 1e3;
-            assert_eq!(out, expected, "sql_device_p4");
+            assert_eq!(sql_groups(out), expected, "sql_device_p4");
 
             if sample != 0 {
                 host.push(host_ms);
