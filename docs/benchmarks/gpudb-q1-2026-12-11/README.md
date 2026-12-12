@@ -198,3 +198,5 @@ gpudb 的 warm 计时建立在常驻集合上：首次查询（约 0.67 s）收�
 | DuckDB 1.5.5 + gpudb | 10.2 |
 
 另外，TPC-H 22 条查询在 SF1 Metal 上每条连跑两次（`TPCH_INPUT_CACHE_MIB=1024`）：除 Q18 外全部与 DataFusion 一致。Q18 报 `shared host_bytes` 超过 512 MiB；parent 在同样的序列上也一样失败，单独运行时两边都通过。所以这是缓存在前面的查询里累积后超出 host 预算，不是本批引入的。
+
+后续工作路线和现状归因见 [gpudb-roadmap.md](../../gpudb-roadmap.md)。
