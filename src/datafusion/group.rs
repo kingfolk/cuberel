@@ -9,9 +9,10 @@ use super::{
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
     global::{GlobalPlan, KeyOutput, Kind, merge_one},
+    input_cache::{InputCache, Pinned, WindowCache},
 };
 use crate::{
-    AggregateValue, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
+    AggregateValue, DeviceBatch, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
     group::MAX_GROUP_INPUT_ROWS,
 };
 use ::datafusion::{
@@ -27,9 +28,10 @@ use ::datafusion::{
     },
 };
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_schema::Schema as ArrowSchema;
 use futures::TryStreamExt;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
@@ -150,6 +152,41 @@ struct State {
     /// The table's device bytes: its initial size, raised before each grow
     /// to the grow's peak (old and new tables).
     hold: super::resources::DeviceHold,
+    /// The upload of the last request asked to be retained (an input cache
+    /// miss), when it was accumulated whole.
+    uploaded: Option<DeviceBatch>,
+}
+
+/// How one request's rows reach the device.
+enum Source {
+    /// Upload the request batch; `retain` keeps the upload for the input
+    /// cache.
+    Host { retain: bool },
+    /// A resident upload of the request (an input cache hit). The request
+    /// batch then has no columns; `parts` gather the rows again should the
+    /// request have to be split into pieces.
+    Resident {
+        batch: DeviceBatch,
+        parts: Vec<RecordBatch>,
+    },
+}
+
+/// The first `len` rows of `parts`, slicing (not copying) the batch that
+/// straddles the boundary and leaving its rest at the front.
+fn take_rows(parts: &mut VecDeque<RecordBatch>, mut len: usize) -> Vec<RecordBatch> {
+    let mut out = Vec::new();
+    while len > 0 {
+        let front = parts.pop_front().expect("rows to take");
+        if front.num_rows() <= len {
+            len -= front.num_rows();
+            out.push(front);
+        } else {
+            out.push(front.slice(0, len));
+            parts.push_front(front.slice(len, front.num_rows() - len));
+            len = 0;
+        }
+    }
+    out
 }
 impl State {
     /// Fold a materialized table into the host map.
@@ -454,10 +491,13 @@ impl CubeGroupAggregateExec {
         state: &Mutex<State>,
         executor: &Executor,
         batch: &RecordBatch,
+        source: &Source,
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
         runtime: Option<&JoinRuntime>,
     ) -> Result<()> {
+        // A resident request gathered again because it is split into pieces.
+        let mut gathered: Option<RecordBatch> = None;
         let mut state = state
             .lock()
             .map_err(|_| execution("group state poisoned"))?;
@@ -544,13 +584,33 @@ impl CubeGroupAggregateExec {
                     len = fit(cap, held, remaining);
                 }
             }
+            let whole = start == 0 && len as usize == total;
             let table = state.table.as_mut().expect("table");
-            let piece = batch.slice(start, len as usize);
-            match runtime {
-                Some(runtime) => {
+            match (runtime, source) {
+                (Some(runtime), _) => {
+                    let piece = batch.slice(start, len as usize);
                     Self::accumulate_joined(plan, table, executor, &piece, runtime, observation)?
                 }
-                None => Self::accumulate(plan, table, executor, &piece, observation)?,
+                (None, Source::Resident { batch: device, .. }) if whole => {
+                    Self::accumulate_resident(plan, table, executor, device, total, observation)?
+                }
+                (None, Source::Resident { parts, .. }) => {
+                    if gathered.is_none() {
+                        gathered = Some(plan.concat_input(parts)?);
+                    }
+                    let piece = gathered
+                        .as_ref()
+                        .expect("gathered")
+                        .slice(start, len as usize);
+                    Self::accumulate(plan, table, executor, &piece, observation)?;
+                }
+                (None, Source::Host { retain }) => {
+                    let piece = batch.slice(start, len as usize);
+                    let uploaded = Self::accumulate(plan, table, executor, &piece, observation)?;
+                    if *retain && whole {
+                        state.uploaded = Some(uploaded);
+                    }
+                }
             }
             start += len as usize;
         }
@@ -558,14 +618,14 @@ impl CubeGroupAggregateExec {
     }
 
     /// Upload one piece (an input batch, see [`GlobalPlan::input_batch`]),
-    /// apply the filters, accumulate and complete it.
+    /// apply the filters, accumulate and complete it. Returns the upload.
     fn accumulate(
         plan: &GlobalPlan,
         table: &mut DeviceGroupTable,
         executor: &Executor,
         batch: &RecordBatch,
         observation: &super::observation::Observation,
-    ) -> Result<()> {
+    ) -> Result<DeviceBatch> {
         let _prepare = observation.prepare.timer();
         let arrow = ArrowBatch::try_new_with_mode(
             &plan.input_program,
@@ -575,19 +635,66 @@ impl CubeGroupAggregateExec {
         .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
         drop(_prepare);
-        let _submit = observation.upload_submit.timer();
+        // Profiling Device only: one GPU window per nonempty piece, from upload
+        // through its checked completion.
+        let device_window =
+            crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
+        let submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
+        Self::submit(plan, table, &resident, observation)?;
+        drop(submit);
+        Self::complete(table, observation)?;
+        if let Some(window) = device_window {
+            window.finish();
+        }
+        Ok(resident)
+    }
+
+    /// [`Self::accumulate`] of a whole request whose input is already
+    /// resident (an input cache hit): nothing is gathered or uploaded.
+    fn accumulate_resident(
+        plan: &GlobalPlan,
+        table: &mut DeviceGroupTable,
+        executor: &Executor,
+        resident: &DeviceBatch,
+        rows: usize,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
+        let device_window = crate::profiling::DeviceWindow::begin(&executor.client, rows != 0);
+        let submit = observation.upload_submit.timer();
+        Self::submit(plan, table, resident, observation)?;
+        drop(submit);
+        Self::complete(table, observation)?;
+        if let Some(window) = device_window {
+            window.finish();
+        }
+        Ok(())
+    }
+
+    /// Apply the filters and accumulate one uploaded piece.
+    fn submit(
+        plan: &GlobalPlan,
+        table: &mut DeviceGroupTable,
+        resident: &DeviceBatch,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
         let fused = table.stats().fused_batches;
         // Fused (default): filters, key and arguments run in the hash kernel;
         // otherwise as a selection chain and expression kernels.
         table
-            .accumulate_filtered(&resident, &plan.filter_programs, &plan.parameters)
+            .accumulate_filtered(resident, &plan.filter_programs, &plan.parameters)
             .map_err(execution)?;
         observation.add("group_fused_batches", table.stats().fused_batches - fused);
-        drop(_submit);
+        Ok(())
+    }
+
+    /// Per-piece completion keeps checked-error order, caches the claim
+    /// count, and releases the piece's planes before its lease ends.
+    fn complete(
+        table: &mut DeviceGroupTable,
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
         let _complete = observation.complete_export.timer();
-        // Per-piece completion keeps checked-error order, caches the claim
-        // count, and releases the piece's planes before its lease ends.
         table.complete().map_err(execution)?;
         table.adapt_local_plan();
         Ok(())
@@ -932,6 +1039,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
                     spills: 0,
                     hold,
+                    uploaded: None,
                 }));
                 // Slices keep every request within the table's cap, and leave
                 // the initial table room for `REQUEST_SLACK` groups already
@@ -952,6 +1060,25 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 // from the input while it runs, and submitted only after it
                 // completes, so requests (and checked errors) keep row order.
                 let mut inflight = InFlight(None);
+                // Opt-in input cache (not for fused lookups, whose probe rows
+                // are joined on the device): entries are inserted only when
+                // the whole stream succeeds; any failure or cancellation
+                // invalidates every key the stream used.
+                let mut cache = engine
+                    .input_cache
+                    .as_ref()
+                    .filter(|_| runtime.is_none())
+                    .map(WindowCache::new);
+                // The key of the request in flight, when its upload is to be
+                // retained.
+                let mut inflight_pin: Option<Pinned> = None;
+                let settle = |pin: &mut Option<Pinned>, cache: &mut Option<WindowCache>| {
+                    let Some(pin) = pin.take() else { return };
+                    let uploaded = state.lock().ok().and_then(|mut s| s.uploaded.take());
+                    if let (Some(cache), Some(uploaded)) = (cache.as_mut(), uploaded) {
+                        cache.miss(pin, uploaded);
+                    }
+                };
                 loop {
                     // Host-side gathering; an error here surfaces only after
                     // the request in flight, whose rows came first.
@@ -981,21 +1108,11 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         if pending_rows < slice && next.is_some() {
                             return Ok((next.is_some(), None));
                         }
-                        let batch = match (pending.len(), &runtime) {
-                            (1, _) => pending.pop().expect("one batch"),
-                            (_, Some(_)) => ::datafusion::arrow::compute::concat_batches(
-                                &input_schema,
-                                &pending,
-                            )
-                            .map_err(execution)?,
-                            (_, None) => exec.plan.concat_input(&pending)?,
-                        };
-                        pending.clear();
                         pending_rows = 0;
-                        Ok((next.is_some(), Some(batch)))
+                        Ok((next.is_some(), Some(std::mem::take(&mut pending))))
                     }
                     .await;
-                    let (more, batch) = match gathered {
+                    let (more, parts) = match gathered {
                         Ok(gathered) => gathered,
                         Err(e) => {
                             inflight.wait().await?;
@@ -1005,21 +1122,84 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     if inflight.0.as_ref().is_some_and(|task| task.is_finished()) {
                         // Fail fast: stop gathering after a failed request.
                         inflight.wait().await?;
+                        settle(&mut inflight_pin, &mut cache);
                     }
-                    let Some(batch) = batch else { continue };
-                    let mut start = 0;
-                    while start < batch.num_rows() {
-                        let len = slice.min(batch.num_rows() - start);
+                    let Some(parts) = parts else { continue };
+                    let mut total: usize = parts.iter().map(RecordBatch::num_rows).sum();
+                    let mut parts = VecDeque::from(parts);
+                    while total > 0 {
+                        let len = slice.min(total);
                         if len < slice && more {
-                            // A partial slice waits for more input rather
-                            // than becoming its own small request.
-                            pending.push(batch.slice(start, len));
+                            // A partial request waits for more input rather
+                            // than becoming its own small request; its parts
+                            // stay the encoded (still keyable) input slices.
+                            pending.extend(parts.drain(..));
                             pending_rows = len;
                             break;
                         }
-                        let part = batch.slice(start, len);
-                        start += len;
+                        let request = take_rows(&mut parts, len);
+                        total -= len;
+                        // Gather the request (host-side; an error surfaces
+                        // only after the request in flight): from the input
+                        // cache, or by concatenating its parts.
+                        let built = (|| -> Result<(RecordBatch, Source, Option<Pinned>)> {
+                            if runtime.is_some() {
+                                let batch = match &request[..] {
+                                    [one] => one.clone(),
+                                    _ => ::datafusion::arrow::compute::concat_batches(
+                                        &input_schema,
+                                        &request,
+                                    )
+                                    .map_err(execution)?,
+                                };
+                                return Ok((batch, Source::Host { retain: false }, None));
+                            }
+                            let pin = cache.as_ref().and_then(|_| {
+                                InputCache::pin_parts(
+                                    &engine.executor,
+                                    &request,
+                                    &exec.plan.device_schema,
+                                )
+                            });
+                            let hit = match (&cache, &pin) {
+                                (Some(cache), Some(pin)) => cache.cache().get(&pin.key),
+                                _ => None,
+                            };
+                            if let (Some(device), Some(pin)) = (hit, &pin) {
+                                stream_observation.add("input_cache_hits", 1);
+                                cache.as_mut().expect("cache").hit(pin.key.clone());
+                                let rows = RecordBatch::try_new_with_options(
+                                    Arc::new(ArrowSchema::empty()),
+                                    vec![],
+                                    &RecordBatchOptions::new().with_row_count(Some(len)),
+                                )
+                                .map_err(execution)?;
+                                let source = Source::Resident {
+                                    batch: device,
+                                    parts: request,
+                                };
+                                return Ok((rows, source, None));
+                            }
+                            if pin.is_some() {
+                                stream_observation.add("input_cache_misses", 1);
+                            }
+                            let batch = match &request[..] {
+                                [one] => one.clone(),
+                                _ => exec.plan.concat_input(&request)?,
+                            };
+                            let retain = pin.is_some();
+                            Ok((batch, Source::Host { retain }, pin))
+                        })();
+                        let (part, source, pin) = match built {
+                            Ok(built) => built,
+                            Err(e) => {
+                                inflight.wait().await?;
+                                return Err(e);
+                            }
+                        };
                         inflight.wait().await?;
+                        settle(&mut inflight_pin, &mut cache);
+                        inflight_pin = pin;
                         let scratch = super::resources::aggregate_workspace(
                             len,
                             exec.plan.columns.len(),
@@ -1050,6 +1230,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                             &worker_state,
                                             executor,
                                             batch,
+                                            &source,
                                             lease,
                                             &worker_observation,
                                             worker_runtime.as_deref(),
@@ -1064,6 +1245,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     }
                 }
                 inflight.wait().await?;
+                settle(&mut inflight_pin, &mut cache);
                 let worker = exec.clone();
                 let worker_state = state.clone();
                 let empty = RecordBatch::new_empty(exec.plan.input_schema.clone());
@@ -1076,6 +1258,9 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         move |_, _, _| Self::finish(&worker.plan, &worker_state),
                     )
                     .await?;
+                if let Some(cache) = cache.take() {
+                    cache.commit();
+                }
                 stream_observation.add("group_spills", rows.spills);
                 stream_observation.add(
                     "dictionary_misses",

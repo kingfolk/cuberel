@@ -527,7 +527,7 @@ impl KernelMetadata for GroupAccumulateKernel {
         KernelId::new::<Self>()
             .with_info((
                 5u32,
-                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1;wide-tag-v2",
+                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v3;local-v1;wide-tag-v2",
                 self.layout.clone(),
                 source,
                 self.local,
@@ -1041,9 +1041,16 @@ impl GroupAccumulateKernel {
                 let extension =
                     s.register_with_result(&SelectOp::new(s.ctx_mut(), negative, ones, z));
                 let high = add(s, extension, carry);
-                let high_index = uint(s, low + 1);
-                let high_index = add(s, base, high_index);
-                atomic_add(s, states, high_index, high);
+                // A nonnegative value without a carry leaves the high word
+                // as it is: skip that atomic, the common case for offset
+                // sums and on hot low-cardinality slots.
+                let zero = uint(s, 0);
+                let changes = ne(s, high, zero);
+                branch(s, changes, |s| {
+                    let high_index = uint(s, low + 1);
+                    let high_index = add(s, base, high_index);
+                    atomic_add(s, states, high_index, high);
+                });
             }
             GroupOp::MinI32 { word } | GroupOp::MaxI32 { word } => {
                 let flip = uint(s, SIGN);
@@ -1128,8 +1135,12 @@ impl GroupAccumulateKernel {
                         let carry =
                             s.register_with_result(&CastOp::new(s.ctx_mut(), u32_ty, carry));
                         let high = add(s, hi, carry);
-                        let index = at(s, low + 1);
-                        atomic_add(s, states, index, high);
+                        let zero = uint(s, 0);
+                        let changes = ne(s, high, zero);
+                        branch(s, changes, |s| {
+                            let index = at(s, low + 1);
+                            atomic_add(s, states, index, high);
+                        });
                     }
                     GroupOp::MinI32 { word: w } | GroupOp::MaxI32 { word: w } => {
                         // Already order-flipped; an untouched local word is

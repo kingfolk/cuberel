@@ -40,9 +40,28 @@ struct ArrowColumn<'a> {
     bitmap: Option<crate::validity::BitmapView<'a>>,
     /// Refcounted owner of exactly `values`, allowing upload without a host copy.
     owner: bytes::Bytes,
-    /// Decimal128 payloads narrowed to I64; `values` is then a placeholder and
-    /// the view is rebuilt from `owner`.
-    narrowed: bool,
+    /// Payloads narrowed into `owner` (Decimal128 to I64, or a proven Int64 /
+    /// Decimal128 column to I32); `values` is then a placeholder and the view
+    /// is rebuilt from `owner`.
+    narrowed: Narrowed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Narrowed {
+    No,
+    I64,
+    I32,
+}
+
+/// Native-endian I32 payloads owned as upload bytes.
+struct I32Owner(Vec<i32>);
+impl AsRef<[u8]> for I32Owner {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: I32 has no padding; the byte view covers exactly the values.
+        unsafe {
+            std::slice::from_raw_parts(self.0.as_ptr().cast::<u8>(), size_of_val(&self.0[..]))
+        }
+    }
 }
 
 /// Native-endian I64 payloads owned as upload bytes.
@@ -80,12 +99,23 @@ impl<'a> ArrowBatch<'a> {
         program: &KernelProgram,
         input: &'a RecordBatch,
     ) -> Result<Self, ArrowAdapterError> {
-        Self::try_new_with_mode(program, input, crate::InputValidityMode::Dense)
+        Self::select(program, input, crate::InputValidityMode::Dense, false)
     }
+    /// Internal binding: an I32 program column may also be bound to an
+    /// Int64 or Decimal128 array, narrowed with a checked conversion (the
+    /// SQL planner declares a column I32 only where its range is proven).
     pub(crate) fn try_new_with_mode(
         program: &KernelProgram,
         input: &'a RecordBatch,
         mode: crate::InputValidityMode,
+    ) -> Result<Self, ArrowAdapterError> {
+        Self::select(program, input, mode, true)
+    }
+    fn select(
+        program: &KernelProgram,
+        input: &'a RecordBatch,
+        mode: crate::InputValidityMode,
+        narrow: bool,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         layout.extent(input.num_rows() as u64)?;
@@ -102,7 +132,7 @@ impl<'a> ArrowBatch<'a> {
                 columns.push((slot.name(), array.as_ref()));
             }
         }
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false, narrow)
     }
 
     /// Like [`Self::try_new_with_mode`], but binds only the program columns
@@ -119,7 +149,7 @@ impl<'a> ArrowBatch<'a> {
             .zip(input.columns())
             .map(|(f, a)| (f.name().as_str(), a.as_ref()))
             .collect();
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode, true)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, true, true)
     }
 
     /// Bind named Float32/Int32 arrays directly. All supplied arrays must match the
@@ -135,6 +165,7 @@ impl<'a> ArrowBatch<'a> {
             columns,
             crate::InputValidityMode::Dense,
             false,
+            false,
         )
     }
     fn from_columns_mode(
@@ -143,6 +174,7 @@ impl<'a> ArrowBatch<'a> {
         columns: &[(&str, &'a dyn Array)],
         mode: crate::InputValidityMode,
         partial: bool,
+        narrow: bool,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         // Enforce the existing byte/row ABI limits before expanding any bitmap.
@@ -169,7 +201,8 @@ impl<'a> ArrowBatch<'a> {
                 };
                 let actual = numeric_type(slot.name(), array.data_type())?;
                 let expected = program.schema().columns()[id.index()].data_type();
-                if actual != expected {
+                let narrow32 = narrow && actual == DataType::I64 && expected == DataType::I32;
+                if actual != expected && !narrow32 {
                     return Err(ArrowAdapterError::TypeMismatch {
                         name: slot.name().into(),
                         expected,
@@ -177,12 +210,23 @@ impl<'a> ArrowBatch<'a> {
                     });
                 }
                 let any = array.as_any();
-                let mut narrowed = false;
+                let mut narrowed = Narrowed::No;
                 // A ScalarBuffer's inner Buffer is already sliced to `values`.
                 let shared = |buffer: &arrow_buffer::Buffer| {
                     bytes::Bytes::from_owner(ArrowOwner(buffer.clone()))
                 };
-                let (values, owner) = if let Some(a) = any.downcast_ref::<Float32Array>() {
+                let (values, owner) = if narrow32 {
+                    let mut out = Vec::new();
+                    narrow_i32(array, &mut out).map_err(|index| ArrowAdapterError::ValueRange {
+                        name: slot.name().into(),
+                        index,
+                    })?;
+                    narrowed = Narrowed::I32;
+                    (
+                        ColumnData::I32(&[]),
+                        bytes::Bytes::from_owner(I32Owner(out)),
+                    )
+                } else if let Some(a) = any.downcast_ref::<Float32Array>() {
                     (
                         ColumnData::F32(a.values().as_ref()),
                         shared(a.values().inner()),
@@ -213,7 +257,7 @@ impl<'a> ArrowBatch<'a> {
                             index,
                         }
                     })?;
-                    narrowed = true;
+                    narrowed = Narrowed::I64;
                     (
                         ColumnData::I64(&[]),
                         bytes::Bytes::from_owner(I64Owner(narrow)),
@@ -276,16 +320,22 @@ impl<'a> ArrowBatch<'a> {
     pub fn as_batch(&self) -> Result<Batch<'_>, Error> {
         let mut batch = Batch::new(self.row_count);
         for column in &self.columns {
-            let values = if column.narrowed {
+            let values = match column.narrowed {
                 // SAFETY: the owner is an I64Owner: aligned, initialized I64s.
-                ColumnData::I64(unsafe {
+                Narrowed::I64 => ColumnData::I64(unsafe {
                     std::slice::from_raw_parts(
                         column.owner.as_ptr().cast::<i64>(),
                         column.owner.len() / 8,
                     )
-                })
-            } else {
-                column.values
+                }),
+                // SAFETY: the owner is an I32Owner: aligned, initialized I32s.
+                Narrowed::I32 => ColumnData::I32(unsafe {
+                    std::slice::from_raw_parts(
+                        column.owner.as_ptr().cast::<i32>(),
+                        column.owner.len() / 4,
+                    )
+                }),
+                Narrowed::No => column.values,
             };
             let data = match (values, &column.validity) {
                 (ColumnData::F32(values), Some(validity)) => {
@@ -352,6 +402,57 @@ pub(crate) fn narrow_decimal(
         }
     }
     Ok(())
+}
+
+/// Append an Int64 or Decimal128 (or Int32) array's values narrowed to I32
+/// to `out`, NULL payloads canonicalized to zero. `Err(i)`: the first valid
+/// value outside I32, at index `i`; `out` is then unspecified.
+pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), usize> {
+    let start = out.len();
+    let any = array.as_any();
+    // One branch-free pass narrows; only a value that does not round-trip
+    // sends us looking for whether it is a valid row.
+    let outside = if let Some(a) = any.downcast_ref::<Int64Array>() {
+        push_narrow(a.values().iter().map(|&v| i128::from(v)), out)
+    } else if let Some(a) = any.downcast_ref::<Decimal128Array>() {
+        push_narrow(a.values().iter().copied(), out)
+    } else if let Some(a) = any.downcast_ref::<Int32Array>() {
+        out.extend_from_slice(a.values());
+        false
+    } else {
+        return Err(0);
+    };
+    let valid = |i: usize| array.nulls().is_none_or(|n| n.is_valid(i));
+    if outside {
+        let value = |i: usize| match (
+            any.downcast_ref::<Int64Array>(),
+            any.downcast_ref::<Decimal128Array>(),
+        ) {
+            (Some(a), _) => i128::from(a.value(i)),
+            (_, Some(a)) => a.value(i),
+            _ => 0,
+        };
+        if let Some(i) = (0..array.len()).find(|&i| valid(i) && i32::try_from(value(i)).is_err()) {
+            return Err(i);
+        }
+    }
+    if let Some(nulls) = array.nulls().filter(|n| n.null_count() != 0) {
+        for (out, valid) in out[start..].iter_mut().zip(nulls.iter()) {
+            *out &= -i32::from(valid);
+        }
+    }
+    Ok(())
+}
+
+/// Push the low 32 bits of each value; true when some value is outside I32.
+fn push_narrow(values: impl Iterator<Item = i128>, out: &mut Vec<i32>) -> bool {
+    let mut outside = false;
+    out.extend(values.map(|v| {
+        let low = v as i32;
+        outside |= i128::from(low) != v;
+        low
+    }));
+    outside
 }
 
 fn expand_validity(nulls: &NullBuffer) -> Vec<u32> {

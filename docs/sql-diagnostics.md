@@ -87,6 +87,20 @@ occupancy; partition metrics show `input_cache_hits` and
 hits launch as soon as they are staged and queued work is committed every 4
 launches ([evidence](benchmarks/sql-hit-commit.md)).
 
+Device GROUP BY (2026-12-11) consults the same cache, except for fused
+lookups. A request is keyed by the slices of the projected input batches it is
+gathered from (the source arrays, and the snapshot dictionary's cached code
+arrays for string columns) and the type each column is uploaded as; a hit
+skips concatenation, decimal narrowing, adaptation and upload. String codes
+belong to the adapter's dictionary cache, so string columns hit only between
+queries through one adapter (clones of its `AdapterOptions`); other columns
+hit across fresh adapters too. Only requests accumulated whole are retained (a
+request split into pieces uploads each piece); a resident request that must
+be split is gathered again from its slices. Entries are inserted only when
+the whole stream succeeds; an error or cancellation removes every entry the
+stream used. `examples/tpch` attaches a cache of
+`TPCH_INPUT_CACHE_MIB` MiB ([evidence](benchmarks/gpudb-q1-2026-12-11/README.md#7-group-by-常驻输入)).
+
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. The minimum device rows is a fixed row threshold, not a cost model;
 no measured cost model is installed. Placement policy and M2 aggregate FusionMode differ:

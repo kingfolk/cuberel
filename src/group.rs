@@ -315,7 +315,15 @@ fn group_layout(
         } else {
             0
         };
-        let word = layout.stride;
+        // The same state of the same argument is kept once: SQL's
+        // `sum(x)` and `avg(x)` (or a repeated `max(x)`) share its words.
+        let shared = argument.ops.iter().find_map(|&op| match (aggregate, op) {
+            (Aggregate::Sum(_), GroupOp::SumI64 { low }) => Some(low),
+            (Aggregate::Min(_), GroupOp::MinI32 { word })
+            | (Aggregate::Max(_), GroupOp::MaxI32 { word }) => Some(word),
+            _ => None,
+        });
+        let word = shared.unwrap_or(layout.stride);
         let (op, decode) = match aggregate {
             Aggregate::Count(_) => (None, Decode::Count { count }),
             Aggregate::Sum(_) => (
@@ -326,7 +334,7 @@ fn group_layout(
             Aggregate::Max(_) => (Some(GroupOp::MaxI32 { word }), Decode::Max { count, word }),
             Aggregate::CountStar => unreachable!("argument aggregate"),
         };
-        if let Some(op) = op {
+        if let Some(op) = op.filter(|_| shared.is_none()) {
             layout.stride += op.words();
             argument.ops.push(op);
         }

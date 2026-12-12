@@ -23,7 +23,8 @@ const ROWS: i64 = 3000;
 
 /// `w`: Int64 keys with a narrow (`n`) and a wide (`v`, up to the I64
 /// extremes) range, Date32, decimal and string keys, all with NULLs; `x` is
-/// a join key into `dim`.
+/// a join key into `dim`. `b` is a decimal within (-1e9, 1e9): its exact
+/// sums run on offsets near 2^31, so they carry into the high word.
 fn fact() -> (Arc<Schema>, Vec<RecordBatch>) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("n", DataType::Int64, true),
@@ -33,6 +34,7 @@ fn fact() -> (Arc<Schema>, Vec<RecordBatch>) {
         Field::new("s", DataType::Utf8View, true),
         Field::new("x", DataType::Int32, false),
         Field::new("q", DataType::Int32, true),
+        Field::new("b", DataType::Decimal128(18, 2), true),
     ]));
     let column = |i: i64| -> Vec<ArrayRef> {
         let rows = i * 500..(i + 1) * 500;
@@ -67,8 +69,17 @@ fn fact() -> (Arc<Schema>, Vec<RecordBatch>) {
                 rows.clone().map(|r| (r % 53) as i32),
             )),
             Arc::new(Int32Array::from_iter(
-                rows.map(|r| (r % 7 != 0).then_some((r % 1000) as i32 - 500)),
+                rows.clone()
+                    .map(|r| (r % 7 != 0).then_some((r % 1000) as i32 - 500)),
             )),
+            Arc::new(
+                Decimal128Array::from_iter(rows.map(|r| {
+                    let near = 999_999_999 - i128::from(r % 97);
+                    (r % 19 != 0).then_some(if r % 3 == 0 { -near } else { near })
+                }))
+                .with_precision_and_scale(18, 2)
+                .unwrap(),
+            ),
         ]
     };
     let batches = (0..ROWS / 500)
@@ -199,6 +210,24 @@ async fn typed_keys(executor: Executor) {
         1,
     )
     .await;
+}
+
+/// Exact sums of proven-narrow arguments: shared SUM/AVG state, offset sums
+/// that carry, decimal inputs uploaded as I32 and widened on the device,
+/// next to a wide I64 sum, with NULL arguments throughout.
+async fn exact_sums(executor: Executor) {
+    for sql in [
+        "SELECT s, sum(p) AS a, avg(p) AS b, sum(b) AS c, avg(b) AS d, count(b) AS e, \
+         min(b) AS f, max(b) AS g, sum(b) AS h FROM w GROUP BY s ORDER BY s",
+        "SELECT d, sum(p * q) AS a, avg(p * q) AS b, sum(n) AS c, avg(n) AS d2, sum(v) AS e, \
+         sum(p * (100 - q)) AS f FROM w WHERE p > 0 GROUP BY d ORDER BY d",
+        // One group: every carry lands in the same slot.
+        "SELECT x % 1 AS k, sum(b) AS a, avg(b) AS b2, sum(p) AS c FROM w GROUP BY x % 1 ORDER BY k",
+        // A narrowed column as key, filter and argument at once.
+        "SELECT p, sum(b) AS a, max(p) AS m FROM w WHERE p < 1000 GROUP BY p ORDER BY p",
+    ] {
+        check(&executor, sql, 1).await;
+    }
 }
 
 async fn spilled_keys(executor: Executor) {
@@ -338,4 +367,10 @@ macro_rules! backends {
         }
     };
 }
-backends!(typed_keys, spilled_keys, cardinality, joined_strings);
+backends!(
+    typed_keys,
+    exact_sums,
+    spilled_keys,
+    cardinality,
+    joined_strings
+);
