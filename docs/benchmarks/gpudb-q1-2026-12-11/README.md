@@ -1,5 +1,7 @@
 # TPC-H Q1：cuberel 与 DuckDB gpudb 扩展对照（2026-12-11）
 
+> 测量基线：本文所有 cuberel 数字（包括 §6、§7 的筛选）都是在 lingodb 栈（`feat/lingodb-06-group-state-reuse`）上用 `examples/bench_join_payload` 测得的。该栈后来没有合并就关闭了，本批提交已 rebase 到 main（69ce9b7），`bench_join_payload` 不在 main 上。main 上的等价入口是 `examples/tpch metal 1 1 1,...`，它的计时口径不同，数字不能直接对照。
+
 ## 结论
 
 同一台 M1、同一条 SF1 Q1（[`q01.sql`](../../../benchmarks/tpch/q01.sql) 原文）：
