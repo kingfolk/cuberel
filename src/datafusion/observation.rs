@@ -115,6 +115,9 @@ impl Observation {
             "join_output_ns",
             // Joins a chain top evaluated as row IDs, itself included.
             "join_chain_joins",
+            // Chain joins that built or probed the rows of a smaller relation
+            // their key columns come from, rather than their input's rows.
+            "join_chain_origins",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()
