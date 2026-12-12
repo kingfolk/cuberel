@@ -35,8 +35,9 @@
 //!   arithmetic wraps, so the Cuberel SQL adapter keeps this shape on the
 //!   CPU; the device rows use the executor API.)
 //!
-//! Every sample's result is checked against the host result. Reported values
-//! are the median and min/max over `warm` samples after one warm-up.
+//! Every sample's result is checked against the host result, outside the
+//! timed region (for SQL, after `collect`). Reported values are the median
+//! and min/max over `warm` samples after one warm-up.
 //! `GB_FUSION=0` evaluates the key and arguments as separate expression
 //! kernels instead of inside the hash kernel (E3).
 use cubecl::Device;
@@ -200,11 +201,13 @@ fn arrow_batches(data: &Data, batch: usize) -> Vec<RecordBatch> {
         .collect()
 }
 
-async fn datafusion_groups(
+/// Plan and run the SQL (the timed part), returning its output and planning
+/// time. Converting the output for the check ([`sql_groups`]) is not timed.
+async fn datafusion_batches(
     batches: &[RecordBatch],
     partitions: usize,
     chains: &[Chain],
-) -> Result<(Groups, f64), Box<dyn Error>> {
+) -> Result<(Vec<RecordBatch>, f64), Box<dyn Error>> {
     let config = SessionConfig::new()
         .with_target_partitions(partitions)
         .set_str("datafusion.sql_parser.recursion_limit", "4096");
@@ -233,6 +236,10 @@ async fn datafusion_groups(
     let plan = frame.create_physical_plan().await?;
     let plan_ms = started.elapsed().as_secs_f64() * 1e3;
     let out = collect(plan, task).await?;
+    Ok((out, plan_ms))
+}
+
+fn sql_groups(out: Vec<RecordBatch>) -> Groups {
     let mut groups = Groups::new();
     for b in out {
         let keys = b.column(0).as_any().downcast_ref::<Int32Array>().unwrap();
@@ -248,7 +255,7 @@ async fn datafusion_groups(
             groups.insert((key.is_none(), key), row);
         }
     }
-    Ok((groups, plan_ms))
+    groups
 }
 
 fn summarize(samples: &mut [f64]) -> (f64, f64, f64) {
@@ -398,9 +405,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 assert_eq!(got, expected, "host_hash {k}");
 
                 let t = Instant::now();
-                let (got, plan_ms) = datafusion_groups(&arrow, 4, &chains).await?;
+                let (out, plan_ms) = datafusion_batches(&arrow, 4, &chains).await?;
                 let p4_ms = t.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(got, expected, "datafusion_p4 {k}");
+                assert_eq!(sql_groups(out), expected, "datafusion_p4 {k}");
 
                 if sample > 0 {
                     e2e.push(e2e_ms);
