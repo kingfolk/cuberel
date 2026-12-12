@@ -67,7 +67,7 @@
 | # | PR | 结果 |
 |---|---|---|
 | 1 | #160 | 只缓存内存快照输入。TPC-H SF1 每条两次、1024 MiB 缓存：44/44 通过（之前 Q21 两次失败），条目 925 → 805，命中数不变 |
-| 2 | #161 | 快照输入的 GROUP BY 按快照行区间切请求，命中时不读主机输入（[证据](benchmarks/gpudb-q1-2026-12-11/snapshot-requests)）。Q1 warm 中位数 12.4 → **10.5 ms**（gpudb 10.2 ms），input_batches 733 → 24 |
+| 2 | #162 | 快照输入的 GROUP BY 按快照行区间切请求，命中时不读主机输入（[证据](benchmarks/gpudb-q1-2026-12-11/snapshot-requests)）。Q1 warm 中位数 12.4 → **10.5 ms**（gpudb 10.2 ms），input_batches 733 → 24 |
 
 ### #2 筛选
 
