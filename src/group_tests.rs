@@ -945,6 +945,28 @@ fn multi_key_grow(device: Device, plan: Plan) {
     }
 }
 
+/// A wide-key claimant that stalls between its claim and publishing its
+/// words (as a preempted CPU thread does) makes rows of the same key wait,
+/// not report the table full.
+fn stalled_claims(device: Device, plan: Plan) {
+    let e = Executor::new(device.client()).unwrap();
+    let schema = wide_schema();
+    let parameters = Parameters::new().with("limit", 0).unwrap();
+    let names = ["a", "b", "c"];
+    let rows = wide_rows(&mut Rng(0x57a1), 4097, 6);
+    let used = [0, 1];
+    let keys: Vec<_> = used
+        .iter()
+        .map(|&i| prepare(&col(names[i]), &schema).unwrap())
+        .collect();
+    let mut table = wide_group(&e, plan, &keys, 2000);
+    table.set_claim_delay(200_000);
+    let columns = WideColumns::new(&rows);
+    let batch = e.upload(&columns.batch()).unwrap();
+    table.accumulate(&batch, &parameters).unwrap();
+    assert_wide(table.materialize().unwrap(), &wide_oracle(&rows, &used));
+}
+
 macro_rules! backends {
     ($($name:ident),* $(,)?) => {
         mod cpu {
@@ -995,7 +1017,8 @@ backends!(
     large_program,
     separately_prepared,
     multi_keys,
-    multi_key_grow
+    multi_key_grow,
+    stalled_claims
 );
 
 /// The local path, including spills to the global table, on the CPU backend.

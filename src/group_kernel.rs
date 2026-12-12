@@ -125,6 +125,10 @@ impl GroupArgument {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct KeyLayout {
     pub(crate) nullable: Vec<bool>,
+    /// Test hook, 0 outside tests: iterations a wide-key claimant spends
+    /// between claiming a slot and publishing its words, standing in for a
+    /// CPU thread preempted there. Part of the kernel identity.
+    pub(crate) claim_delay: u32,
 }
 impl KeyLayout {
     pub(crate) fn columns(&self) -> usize {
@@ -523,7 +527,7 @@ impl KernelMetadata for GroupAccumulateKernel {
         KernelId::new::<Self>()
             .with_info((
                 5u32,
-                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1;wide-tag-v1",
+                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v2;local-v1;wide-tag-v2",
                 self.layout.clone(),
                 source,
                 self.local,
@@ -752,8 +756,13 @@ fn wide_key_words(s: &Scope, keys: &KeyLayout, row: &[(Value, Option<Value>)]) -
 }
 
 /// Wide-key probe (see the module docs): leaves the claimed or matching
-/// slot in `slot_var`, or `EMPTY` when `limit` iterations found none. Every
-/// iteration counts toward `limit`, including a retry of a busy slot. A claim
+/// slot in `slot_var`, or `EMPTY` when `limit` slots found none. Only moving
+/// to another slot counts toward `limit`: a slot claimed with our hash but
+/// not yet published (busy) is re-read until its claimant publishes. The
+/// claimant writes its words and publishes right after its claim, with no
+/// wait or exit in between, so the wait ends; on the CPU backend, where each
+/// unit is an OS thread, it can still last as long as the claimant is
+/// preempted, far longer than any bound in probes. A claim
 /// bumps `claims[CONTROL_GROUPS]` when given. `keys` holds `1 + words.len()`
 /// words per slot.
 #[allow(clippy::too_many_arguments)]
@@ -764,6 +773,7 @@ fn find_slot_wide(
     words: &[Value],
     capacity: Value,
     limit: Value,
+    delay: u32,
     slot_var: Value,
 ) {
     let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
@@ -829,6 +839,31 @@ fn find_slot_wide(
                 claim.register(&StoreOp::new(claim.ctx_mut(), seen_var, old));
                 let won = eq(claim, old, empty);
                 branch(claim, won, |won| {
+                    if delay != 0 {
+                        // Test hook (see `KeyLayout::claim_delay`): hold the
+                        // slot busy for `delay` re-reads.
+                        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(won.ctx());
+                        let i_var = won.create_local_mut(u32_ty, None);
+                        let zero = uint(won, 0);
+                        won.register(&StoreOp::new(won.ctx_mut(), i_var, zero));
+                        while_loop(
+                            won,
+                            |head| {
+                                let i =
+                                    head.register_with_result(&LoadOp::new(head.ctx_mut(), i_var));
+                                let n = uint(head, delay);
+                                head.register_with_result(&ULessThanOp::new(head.ctx_mut(), i, n))
+                            },
+                            |step| {
+                                atomic_load(step, keys, base);
+                                let i =
+                                    step.register_with_result(&LoadOp::new(step.ctx_mut(), i_var));
+                                let one = uint(step, 1);
+                                let i = add(step, i, one);
+                                step.register(&StoreOp::new(step.ctx_mut(), i_var, i));
+                            },
+                        );
+                    }
                     for (i, &word) in words.iter().enumerate() {
                         let offset = uint(won, i as u32 + 1);
                         let index = add(won, base, offset);
@@ -890,8 +925,11 @@ fn find_slot_wide(
             let next = step.register_with_result(&BitwiseAndOp::new(step.ctx_mut(), next, mask));
             let next = step.register_with_result(&SelectOp::new(step.ctx_mut(), stay, pos, next));
             step.register(&StoreOp::new(step.ctx_mut(), pos_var, next));
+            // A busy re-read does not count toward `limit`.
+            let zero = uint(step, 0);
+            let probed = step.register_with_result(&SelectOp::new(step.ctx_mut(), wait, zero, one));
             let n = step.register_with_result(&LoadOp::new(step.ctx_mut(), n_var));
-            let n = add(step, n, one);
+            let n = add(step, n, probed);
             step.register(&StoreOp::new(step.ctx_mut(), n_var, n));
         },
     );
@@ -912,7 +950,16 @@ fn find_key_slot(
 ) {
     if keys_layout.wide() {
         let words = wide_key_words(s, keys_layout, row);
-        find_slot_wide(s, keys, claims, &words, capacity, limit, slot_var);
+        find_slot_wide(
+            s,
+            keys,
+            claims,
+            &words,
+            capacity,
+            limit,
+            keys_layout.claim_delay,
+            slot_var,
+        );
     } else {
         let (key, valid) = row[0];
         find_slot(s, keys, claims, key, valid, capacity, limit, slot_var);
@@ -929,7 +976,16 @@ fn find_stored_wide(
     capacity: Value,
     slot_var: Value,
 ) {
-    find_slot_wide(s, keys, Some(claims), words, capacity, capacity, slot_var);
+    find_slot_wide(
+        s,
+        keys,
+        Some(claims),
+        words,
+        capacity,
+        capacity,
+        0,
+        slot_var,
+    );
 }
 
 /// The global table's buffers and capacity.
@@ -1786,7 +1842,7 @@ impl KernelMetadata for GroupRehashKernel {
         KernelId::new::<Self>()
             .with_info((
                 1u32,
-                "open-addressing-linear-probe-fmix32;load-then-cas;merge-slot;wide-tag-v1",
+                "open-addressing-linear-probe-fmix32;load-then-cas;merge-slot;wide-tag-v2",
                 self.layout.clone(),
                 self.settings.clone(),
                 self.client.name().to_string(),
