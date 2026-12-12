@@ -663,18 +663,19 @@ impl CubeGroupAggregateExec {
         .map_err(execution)?;
         let host = arrow.as_batch().map_err(execution)?;
         drop(_prepare);
-        // Profiling Device only: one GPU window per nonempty piece, from upload
-        // through its checked completion.
+        // Profiling Device only: one GPU window per nonempty piece, over the
+        // work its upload and submission commit. Closing it waits for nothing;
+        // the stream reads it when it ends.
         let device_window =
             crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
         let submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
         Self::submit(plan, table, &resident, observation)?;
         drop(submit);
-        Self::complete(table, observation)?;
         if let Some(window) = device_window {
             window.finish();
         }
+        Self::complete(table, observation)?;
         Ok(resident)
     }
 
@@ -701,8 +702,10 @@ impl CubeGroupAggregateExec {
         let fused = table.stats().fused_batches;
         Self::submit(plan, table, resident, observation)?;
         drop(submit);
+        if let Some(window) = device_window {
+            window.finish();
+        }
         if defer
-            && device_window.is_none()
             && table.stats().fused_batches > fused
             && table.pending_batches() < MAX_DEFERRED
         {
@@ -710,9 +713,6 @@ impl CubeGroupAggregateExec {
             return Ok(());
         }
         Self::complete(table, observation)?;
-        if let Some(window) = device_window {
-            window.finish();
-        }
         Ok(())
     }
 

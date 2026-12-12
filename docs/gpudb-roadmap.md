@@ -132,6 +132,21 @@ Q1 warm 9.0 ms（gpudb 10.2 ms）：GPU 窗口约 4.3 ms，规划约 2 ms（大�
 |---|---|
 | 3 常驻段合并 | **不做**：#2 之后主机 gather 已不在热点里，24 次 launch 的提交开销低于噪声 |
 | 4 kernel 身份缓存 | **不做**：#2 之后采样里只剩约 4 个样本（≈0.2 ms/次） |
-| 6 设备时间戳 profiling | **需要改 CubeCL**：fork 的 Metal profile 窗口已经用 command buffer 的 GPU 时间戳，但 `profile_end` 会提交并等待 GPU 完成，所以 Device 模式会把执行串行化（Q1 adapter 19.8 vs 12.7 ms）。要做到不等待，需要给 CubeCL 加“延迟解析”的窗口（在完成回调里记录时间，下一次同步时读取）。这是 kingfolk/cubecl `main-rel` 上的后端同步改动 |
+| 6 设备时间戳 profiling | **完成**，见下 |
 | 7 计划缓存 | **收益有限**：cuberel 自己的改写约 0.5 ms；其余规划时间在 DataFusion 内部，跨 session 缓存要绕过 DataFusion 的 SessionContext |
 | 8 研究项 | 窄宽度存储：Q1 GPU 4.3 ms 对 168 MB 的读取下限约 2.8 ms，压到 u8/u16 能降低下限，但要改 kernel 的加载类型（CubeCL IR）。派生列缓存、首次后台上传、统一内存免拷贝：都会改变语义或首次延迟，需要先写设计说明 |
+
+### #6 不等待的设备窗口
+
+- **原因**：fork 的 Metal profile 窗口已经读 command buffer 的 GPU 时间戳，但开窗口前排空流、关窗口时等 GPU 完成；cuberel 的 GROUP BY 在 Device 模式下还关掉了推迟完成。Device 模式因此串行化了执行，Q1 要 16.2 ms（Off 10.55 → 9.0 ms），它的 wall 和 Off 不可比。
+- **CubeCL**（kingfolk/cubecl `feat/metal-deferred-profile`）：开、关窗口都只提交当前批次；窗口的 command buffer 在 duration 被 resolve 时才等待并读取；有 command buffer 失败时 resolve 为“无测量”。两个新测试分别在“关窗口等待”和“开窗口排空”两种变异下失败。
+- **cuberel**：`DeviceWindow::finish` 只记下 duration；worker 结束时把它们交给算子的 `Observation`，输出流正常结束时读取，失败或取消时丢弃并计入 `profile_device_failed`。GROUP BY 的窗口在提交后关闭，推迟完成照常进行。
+- **结果**（Device 模式筛选，同 #5 的规模，parent = #164）：
+
+| | 第 1 个 ms | warm 中位数 ms | warm 范围 ms | 各进程中位数 ms |
+|---|---|---:|---:|---|
+| parent | 15.7 / 16.9 / 15.7 | 16.2 | 15.0–17.1 | 16.35 / 16.15 / 16.2 |
+| candidate | 9.5 / 9.4 / 9.5 | **9.0** | 8.9–9.2 | 9.0 / 9.0 / 9.0 |
+
+  Device 模式与 Off（9.0 ms）相同。窗口合计 4.39 ms / 24 个、0 失败（parent 4.28 ms / 24 个）：口径不变，GPU 时间现在可以和 Off 的 wall 一起读。Off 路径的代码不变（只有 Device 调用 profile 接口），单进程对照 Off 9.2 / 9.2 / 8.9 / 8.8 / 8.8 / 9.1 vs 9.4 / 9.2 / 8.7 / 9.1 / 8.9 / 9.3 ms。（[证据](benchmarks/gpudb-q1-2026-12-11/deferred-device-profile)）
+- **没做**：逐 kernel 时间戳（Metal counter sample buffer）。窗口仍是“最晚结束 − 最早开始”，不能拆 kernel；这需要在 CubeCL 的 compute encoder 上加 sample buffer，留作后续。

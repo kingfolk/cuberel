@@ -203,7 +203,8 @@ impl AdapterOptions {
         self
     }
     /// Enable fine-grained SQL worker diagnostics. Host adds no synchronization;
-    /// Device adds coarse backend windows and boundary synchronization. Existing
+    /// Device adds coarse backend windows, which commit queued work but read
+    /// their GPU time only when the operator's stream ends. Existing
     /// rewritten plans retain their engine; rebuild queries to change this mode.
     pub fn with_profiling_mode(mut self, mode: ProfilingMode) -> Self {
         self.profiling_mode = mode;
