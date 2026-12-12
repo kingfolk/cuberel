@@ -32,13 +32,15 @@ The throughput preset keeps a GROUP BY on CPU when its proven groups bound excee
 
 ### The device hash table is not the bottleneck
 
-`bench_group_by` at 1M groups (6M rows), load about 6:
+`bench_group_by` at 1M groups (6M rows). These are the numbers from kingfolk/cuberel#163: 3 fresh processes per variant, load 1.8–5.4, measured on the main library with the benchmark's timing fixed (see the correction below):
 
 | Variant | p50 (ms) |
 |---|---|
-| executor API, uploads included (`device_e2e`) | 82 |
-| SQL adapter, one partition (`sql_device_p1`) | 465 |
-| DataFusion, one partition | 831 |
+| executor API, uploads included (`device_e2e`) | ~95 |
+| SQL adapter, one partition (`sql_device_p1`) | ~161 |
+| DataFusion, one partition | ~398 |
+
+**Correction.** The first version of this note reported 82 / 465 / 831 ms, which put the SQL adapter at about 5× the executor API. `bench_group_by` converted the SQL results to a `BTreeMap` inside the timed region, and did the same conversion for `device_e2e` only after its timer stopped. At 1M groups that conversion costs 310–610 ms, and it inflated only the `sql_device_*` and `datafusion_*` variants. #163 fixes the benchmark. It also builds the output columns in one pass, which brings `sql_device_p1` to about 149 ms.
 
 Q18's inner GROUP BY on its own (`SELECT l_orderkey, sum(l_quantity) FROM lineitem GROUP BY l_orderkey HAVING ... ORDER BY l_orderkey`, 1.5M groups) runs in 78–80 ms on the device and 108–129 ms on CPU (load 13).
 
@@ -63,5 +65,5 @@ With the policy off (`with_max_device_groups(0)`), warm medians in ms:
 **Not pursued as proposed.** Directions that address the measured costs:
 
 - Encode a gathered string key once per distinct view instead of once per row. Q10's 115K rows hold about 38K customers, and identical views mean identical strings. The estimated saving is about 19 ms on the device path, which still leaves Q10 slower than CPU.
-- Profile the SQL adapter's overhead over the executor API at 1M groups (465 ms vs 82 ms). That gap is larger than the kernel time.
+- Shorten the SQL adapter's remaining gap over the executor API at 1M groups (about 1.6×, after #163). #163's breakdown puts it in short accumulation pieces near the table cap, plus about 20 ms of Arrow output.
 - Make placement aware of overlap. A GROUP BY that would run beside device work (Q18) can be cheaper on CPU even where the device is faster in isolation.
