@@ -37,6 +37,7 @@ use cubecl::{
     },
 };
 
+use crate::ColumnId;
 use crate::kernel_key::WithSettings;
 use crate::{
     Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
@@ -302,6 +303,17 @@ pub(crate) fn emit_scalar(
     body: &Scope,
     index: Value,
 ) -> ScalarEmission {
+    emit_scalar_at(program, declaration, body, &|_| index)
+}
+
+/// [`emit_scalar`] with each column (values and validity) read at its own
+/// row: `index_of(column)`, an `Index`-typed value.
+pub(crate) fn emit_scalar_at(
+    program: &KernelProgram,
+    declaration: &KernelDeclaration,
+    body: &Scope,
+    index_of: &dyn Fn(ColumnId) -> Value,
+) -> ScalarEmission {
     let scope = body;
     let f32_ty = ElemType::Float(FloatKind::F32).to_type(scope.ctx());
     let one = FloatAttr::from_f64(scope.ctx(), f32_ty, 1.0);
@@ -327,7 +339,7 @@ pub(crate) fn emit_scalar(
                 let ptr = body.register_with_result(&IndexOp::maybe_checked(
                     body.ctx_mut(),
                     buffer,
-                    index,
+                    index_of(id),
                     true,
                 ));
                 body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr))
@@ -495,7 +507,7 @@ pub(crate) fn emit_scalar(
                         let ptr = body.register_with_result(&IndexOp::maybe_checked(
                             body.ctx_mut(),
                             buffer,
-                            index,
+                            index_of(id),
                             true,
                         ));
                         let raw = body.register_with_result(&LoadOp::new(body.ctx_mut(), ptr));
@@ -503,8 +515,11 @@ pub(crate) fn emit_scalar(
                     }
                     InputValidity::Bitmap => {
                         let u32_ty = ElemType::UInt(UIntKind::U32).to_type(body.ctx());
-                        let row =
-                            body.register_with_result(&CastOp::new(body.ctx_mut(), u32_ty, index));
+                        let row = body.register_with_result(&CastOp::new(
+                            body.ctx_mut(),
+                            u32_ty,
+                            index_of(id),
+                        ));
                         let width = literal(body, ConstantValue::UInt(32), UIntKind::U32.into());
                         let word =
                             body.register_with_result(&UDivOp::new(body.ctx_mut(), row, width));

@@ -477,6 +477,16 @@ async fn outer_filters(executor: Executor) {
             "SELECT f_val FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 <> f_k2)",
             "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > d_k2 * 400)",
             "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val < d_k2 * 5)",
+            // G8: filters evaluated in the device mark kernel: nullable
+            // Int64, Date32 and Decimal columns, OR, and a literal that
+            // cannot be pushed to one side.
+            "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND (f_dec < d_dec OR f_date > d_date))",
+            "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND (f_dec < d_dec OR f_val > 900))",
+            "SELECT a.f_val FROM fact a WHERE EXISTS (SELECT 1 FROM fact b WHERE b.f_date = a.f_date AND b.f_key <> a.f_key)",
+            "SELECT a.f_val FROM fact a WHERE NOT EXISTS (SELECT 1 FROM fact b WHERE b.f_date = a.f_date AND b.f_dec >= a.f_dec)",
+            // A string filter stays on the host.
+            "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_s <> d_name)",
+            "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_s <> d_name)",
             // A self join with duplicate keys and an inequality filter (Q21).
             "SELECT a.f_val FROM fact a WHERE a.f_val < 30 AND EXISTS (SELECT 1 FROM fact b WHERE b.f_date = a.f_date AND b.f_k2 <> a.f_k2 AND b.f_val < 30) AND NOT EXISTS (SELECT 1 FROM fact c WHERE c.f_date = a.f_date AND c.f_k2 <> a.f_k2 AND c.f_val > 995)",
             // Outer join and filtered join below device aggregates.
@@ -496,8 +506,14 @@ async fn outer_filters(executor: Executor) {
                     .split(',')
                     .next()
                     .unwrap();
-                let filtered = line.contains("filter=host_pairs");
-                seen.insert(format!("{ty}{}", if filtered { "+filter" } else { "" }));
+                let filter = if line.contains("filter=host_pairs") {
+                    "+filter"
+                } else if line.contains("filter=device_mark") {
+                    "+device_filter"
+                } else {
+                    ""
+                };
+                seen.insert(format!("{ty}{filter}"));
             }
             assert!(!expected.is_empty(), "{sql}");
             assert_eq!(actual, expected, "{sql}\n{shown}");
@@ -511,6 +527,8 @@ async fn outer_filters(executor: Executor) {
         "Inner+filter",
         "LeftSemi+filter",
         "LeftAnti+filter",
+        "LeftSemi+device_filter",
+        "LeftAnti+device_filter",
         "RightSemi+filter",
         "RightAnti+filter",
     ] {
