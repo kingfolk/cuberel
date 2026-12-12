@@ -29,7 +29,7 @@ datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_
 # (non-blocking commit, range-aware host writes, concurrent dispatch), #6
 # (Client::queue_compile) and #7 (Metal host copies in place); it is not an
 # upstream release.
-cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["std"] }
+cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "ef4e73337941dc3213ed4a07cfe991aa7f1371f8", default-features = false, features = ["std"] }
 
 # Pin the public adapter types and bitmap semantics to one Arrow release.
 arrow-array = { version = "=59.2.0", default-features = false, optional = true }
@@ -37,11 +37,11 @@ arrow-buffer = { version = "=59.2.0", default-features = false, optional = true 
 arrow-schema = { version = "=59.2.0", default-features = false, optional = true }
 # Same pinned CubeCL revision; only enables shared (refcounted) upload Bytes so
 # immutable Arrow value buffers can be uploaded without an extra host copy.
-cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["shared-bytes"], optional = true }
+cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "ef4e73337941dc3213ed4a07cfe991aa7f1371f8", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
 # Same pinned CubeCL revision; names the device stream (`StreamId`) each
 # concurrent SQL device request runs on. `cubecl` does not re-export it.
-cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "d08c133e9f6e06ef3e9f1ddc8866939b8785a0c0", default-features = false, features = ["std"], optional = true }
+cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "ef4e73337941dc3213ed4a07cfe991aa7f1371f8", default-features = false, features = ["std"], optional = true }
 # EXTRACT and SUBSTRING (TPC-H Q7-Q9, Q22) are planned only with these function sets.
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "unicode_expressions"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
