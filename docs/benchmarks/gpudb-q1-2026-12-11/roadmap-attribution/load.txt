@@ -1,0 +1,4 @@
+14:54  up 92 days,  6:10, 6 users, load averages: 13.16 17.99 13.37
+off 14:54  up 92 days,  6:10, 6 users, load averages: 12.27 17.72 13.31
+host 14:55  up 92 days,  6:10, 6 users, load averages: 11.44 17.46 13.24
+device 14:55  up 92 days,  6:10, 6 users, load averages: 10.69 17.20 13.17
