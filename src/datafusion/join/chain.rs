@@ -22,8 +22,8 @@ use super::super::{
     observation::Observation,
 };
 use super::{
-    CubeHashJoinExec, DeviceFilter, MAX_VIEW_BUFFERS, Narrowed, REQUEST_ROWS, compact_views,
-    device_marks, device_table, evaluate_keys, join_keys,
+    CubeHashJoinExec, DeviceFilter, MAX_VIEW_BUFFERS, NamedColumns, Narrowed, REQUEST_ROWS,
+    compact_views, device_marks, device_table, evaluate_keys, join_keys,
 };
 use crate::join::PairFilter;
 use ::datafusion::{
@@ -281,53 +281,179 @@ impl Rel {
         exprs: &[Arc<dyn PhysicalExpr>],
         named: &[(String, usize)],
     ) -> Result<Narrowed> {
-        let columns: BTreeSet<usize> = exprs
-            .iter()
-            .flat_map(dictionary::columns)
-            .chain(named.iter().map(|(_, i)| *i))
-            .collect();
-        let positions: BTreeMap<usize, usize> = columns
-            .iter()
-            .enumerate()
-            .map(|(new, &old)| (old, new))
-            .collect();
-        let fields = columns
-            .iter()
-            .map(|&i| schema.fields()[i].clone())
-            .collect::<Vec<_>>();
-        let values = columns
-            .iter()
-            .map(|&i| self.column(i, None))
-            .collect::<Result<Vec<_>>>()?;
-        let batch = RecordBatch::try_new_with_options(
-            Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
-            values,
-            &RecordBatchOptions::new().with_row_count(Some(self.rows())),
-        )
-        .map_err(execution)?;
-        let exprs = exprs
-            .iter()
-            .map(|expr| {
-                expr.clone()
-                    .transform_up(|node| {
-                        let Some(column) = node.downcast_ref::<Column>() else {
-                            return Ok(Transformed::no(node));
-                        };
-                        Ok(Transformed::yes(Arc::new(Column::new(
-                            column.name(),
-                            positions[&column.index()],
-                        ))
-                            as Arc<dyn PhysicalExpr>))
-                    })
-                    .map(|t| t.data)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let named = named
-            .iter()
-            .map(|(name, i)| (name.clone(), positions[i]))
-            .collect();
-        Ok((batch, exprs, named))
+        narrow_with(self.rows(), |i| self.column(i, None), schema, exprs, named)
     }
+    /// The row of `self` and the columns `columns` read, reduced to the
+    /// relation below with the fewest rows that still holds all of them:
+    /// `(relation, its column for each of columns, self row -> its row)`.
+    /// `None` when that is `self` itself. Joins on Q18's 6M lineitem pairs
+    /// keyed by an orders column then work on the 1.5M orders rows.
+    fn origin(self: &Arc<Self>, columns: &BTreeSet<usize>) -> Option<Origin> {
+        // Walk down while every column comes from one input.
+        let mut path: Vec<(Arc<Rel>, BTreeMap<usize, usize>)> =
+            vec![(self.clone(), columns.iter().map(|&c| (c, c)).collect())];
+        loop {
+            let (rel, map) = path.last().expect("path");
+            let next = match &**rel {
+                Self::Leaf(_) => None,
+                Self::Pairs {
+                    left,
+                    right,
+                    columns,
+                    ..
+                } => {
+                    let width = left.width();
+                    let inner: Vec<usize> = map.values().map(|&c| columns[c]).collect();
+                    if inner.iter().all(|&k| k < width) {
+                        Some((left.clone(), 0))
+                    } else if inner.iter().all(|&k| k >= width) {
+                        Some((right.clone(), width))
+                    } else {
+                        None
+                    }
+                    .map(|(below, base)| {
+                        let map = map.iter().map(|(&o, &c)| (o, columns[c] - base)).collect();
+                        (below, map)
+                    })
+                }
+                Self::Select { input, columns, .. } => Some((
+                    input.clone(),
+                    map.iter().map(|(&o, &c)| (o, columns[c])).collect(),
+                )),
+            };
+            match next {
+                Some(level) => path.push(level),
+                None => break,
+            }
+        }
+        // The fewest rows; the deepest of equals (a leaf reads its columns
+        // without gathering them).
+        let depth = (0..path.len()).rev().min_by_key(|&d| path[d].0.rows())?;
+        // Equal rows pay off only where the columns need no gather.
+        let below = &path[depth].0;
+        if depth == 0 || below.rows() == self.rows() && !matches!(**below, Self::Leaf(_)) {
+            return None;
+        }
+        let mut ids: Option<Vec<u32>> = None;
+        for (rel, map) in &path[..depth] {
+            let step: &[u32] = match &**rel {
+                Self::Pairs {
+                    left,
+                    build,
+                    probe,
+                    columns,
+                    ..
+                } => {
+                    let c = *map.values().next().expect("a column");
+                    if columns[c] < left.width() {
+                        build
+                    } else {
+                        probe
+                    }
+                }
+                Self::Select { rows, .. } => rows,
+                Self::Leaf(_) => unreachable!("a leaf has nothing below"),
+            };
+            ids = Some(match ids {
+                None => step.to_vec(),
+                Some(ids) => ids.iter().map(|&i| step[i as usize]).collect(),
+            });
+        }
+        let (rel, map) = path.swap_remove(depth);
+        Some(Origin {
+            rel,
+            map,
+            ids: ids.expect("a level below"),
+        })
+    }
+}
+
+/// See [`Rel::origin`].
+struct Origin {
+    rel: Arc<Rel>,
+    /// Column of the original relation -> column of `rel`.
+    map: BTreeMap<usize, usize>,
+    /// Row of the original relation -> row of `rel`.
+    ids: Vec<u32>,
+}
+
+impl Origin {
+    fn narrow(
+        &self,
+        schema: &SchemaRef,
+        exprs: &[Arc<dyn PhysicalExpr>],
+        named: &[(String, usize)],
+    ) -> Result<Narrowed> {
+        narrow_with(
+            self.rel.rows(),
+            |i| self.rel.column(self.map[&i], None),
+            schema,
+            exprs,
+            named,
+        )
+    }
+}
+
+/// The columns `exprs` and `named` (program name, column) read.
+fn read_columns(exprs: &[Arc<dyn PhysicalExpr>], named: &[(String, usize)]) -> BTreeSet<usize> {
+    exprs
+        .iter()
+        .flat_map(dictionary::columns)
+        .chain(named.iter().map(|(_, i)| *i))
+        .collect()
+}
+
+/// `rows` rows of the columns `exprs` and `named` read (of `schema`, each
+/// from `column`) in one batch, with `exprs` and `named` rebound to it.
+fn narrow_with(
+    rows: usize,
+    column: impl Fn(usize) -> Result<ArrayRef>,
+    schema: &SchemaRef,
+    exprs: &[Arc<dyn PhysicalExpr>],
+    named: &[(String, usize)],
+) -> Result<Narrowed> {
+    let columns = read_columns(exprs, named);
+    let positions: BTreeMap<usize, usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(new, &old)| (old, new))
+        .collect();
+    let fields = columns
+        .iter()
+        .map(|&i| schema.fields()[i].clone())
+        .collect::<Vec<_>>();
+    let values = columns
+        .iter()
+        .map(|&i| column(i))
+        .collect::<Result<Vec<_>>>()?;
+    let batch = RecordBatch::try_new_with_options(
+        Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
+        values,
+        &RecordBatchOptions::new().with_row_count(Some(rows)),
+    )
+    .map_err(execution)?;
+    let exprs = exprs
+        .iter()
+        .map(|expr| {
+            expr.clone()
+                .transform_up(|node| {
+                    let Some(column) = node.downcast_ref::<Column>() else {
+                        return Ok(Transformed::no(node));
+                    };
+                    Ok(Transformed::yes(Arc::new(Column::new(
+                        column.name(),
+                        positions[&column.index()],
+                    ))
+                        as Arc<dyn PhysicalExpr>))
+                })
+                .map(|t| t.data)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let named = named
+        .iter()
+        .map(|(name, i)| (name.clone(), positions[i]))
+        .collect();
+    Ok((batch, exprs, named))
 }
 
 /// Probe requests of one chain stage in flight at once (the default number
@@ -339,6 +465,8 @@ enum Found {
     Pairs(Vec<u32>, Vec<u32>),
     Kept(Vec<u32>),
     Marked,
+    /// Each probe row's first match (`u32::MAX` for none).
+    First(Vec<u32>),
 }
 
 /// Evaluate `plan`: a chained join as row IDs, anything else collected.
@@ -390,17 +518,21 @@ async fn stage(
     let marks = matches!(join_type, JoinType::LeftSemi | JoinType::LeftAnti);
     let start = std::time::Instant::now();
     let build_exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
-    let (build_batch, build_exprs, filter_build) = left.narrow(
-        &join.left().schema(),
-        &build_exprs,
-        filter.as_ref().map_or(&[][..], |f| &f.build[..]),
-    )?;
+    let build_named = filter.as_ref().map_or(&[][..], |f| &f.build[..]);
+    // A marking join reads its build rows through their marks alone, so it
+    // can mark the rows of the relation its build columns come from.
+    let build_origin = marks
+        .then(|| left.origin(&read_columns(&build_exprs, build_named)))
+        .flatten();
+    let (build_batch, build_exprs, filter_build) = match &build_origin {
+        Some(origin) => origin.narrow(&join.left().schema(), &build_exprs, build_named)?,
+        None => left.narrow(&join.left().schema(), &build_exprs, build_named)?,
+    };
     let probe_exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
-    let (probe_batch, probe_exprs, filter_probe) = right.narrow(
-        &join.right().schema(),
-        &probe_exprs,
-        filter.as_ref().map_or(&[][..], |f| &f.probe[..]),
-    )?;
+    let probe_named: NamedColumns = filter.as_ref().map_or_else(Vec::new, |f| f.probe.clone());
+    let probe_origin = (!marks)
+        .then(|| right.origin(&read_columns(&probe_exprs, &probe_named)))
+        .flatten();
     observation.add("join_build_prepare_ns", start.elapsed().as_nanos() as u64);
     let start = std::time::Instant::now();
     let (table, visited, filter, _lease) = device_table(
@@ -415,10 +547,26 @@ async fn stage(
     .await?;
     observation.add("join_build_table_ns", start.elapsed().as_nanos() as u64);
     let start = std::time::Instant::now();
+    // A probe whose key columns come from a smaller relation probes that
+    // relation's rows for their first match instead, when a first match is
+    // all this join reads: semi and anti joins, and inner joins on unique
+    // build keys. Its rows then take their row's match through the IDs.
+    let probe_origin = probe_origin.filter(|_| join_type != JoinType::Inner || table.unique());
+    let (probe_batch, probe_exprs, filter_probe) = match &probe_origin {
+        Some(origin) => origin.narrow(&join.right().schema(), &probe_exprs, &probe_named)?,
+        None => right.narrow(&join.right().schema(), &probe_exprs, &probe_named)?,
+    };
+    let first_only = probe_origin.is_some();
+    if build_origin.is_some() || first_only {
+        observation.add("join_chain_origins", 1);
+    }
+    observation.add("join_build_prepare_ns", start.elapsed().as_nanos() as u64);
+    let start = std::time::Instant::now();
     let table = Arc::new((table, visited, filter));
     let filter_probe = Arc::new(filter_probe);
     let probe_rows = probe_batch.num_rows();
     let mut found = match join_type {
+        _ if first_only => Found::First(Vec::new()),
         JoinType::Inner => Found::Pairs(Vec::new(), Vec::new()),
         JoinType::RightSemi | JoinType::RightAnti => Found::Kept(Vec::new()),
         _ => Found::Marked,
@@ -448,6 +596,9 @@ async fn stage(
                         let keys = join_keys(&keys, &valid);
                         let (table, visited, filter) = &*worker;
                         match join_type {
+                            _ if first_only => {
+                                Ok(Found::First(table.probe_first(&keys).map_err(execution)?))
+                            }
                             JoinType::Inner => {
                                 let m = table.probe(&keys).map_err(execution)?;
                                 Ok(Found::Pairs(m.build, m.probe))
@@ -503,10 +654,34 @@ async fn stage(
             }
             (Found::Kept(kept), Found::Kept(k)) => kept.extend(k.into_iter().map(|k| k + base)),
             (Found::Marked, Found::Marked) => {}
+            (Found::First(first), Found::First(f)) => first.extend(f),
             _ => return Err(execution("join chain request result differs")),
         }
     }
+    if let (Found::First(first), Some(origin)) = (&found, &probe_origin) {
+        let matched = |i: usize| first[origin.ids[i] as usize] != u32::MAX;
+        let rows = 0..origin.ids.len();
+        found = match join_type {
+            JoinType::Inner => {
+                let probe: Vec<u32> = rows.filter(|&i| matched(i)).map(|i| i as u32).collect();
+                let build = probe
+                    .iter()
+                    .map(|&i| first[origin.ids[i as usize] as usize])
+                    .collect();
+                Found::Pairs(build, probe)
+            }
+            _ => {
+                let anti = join_type == JoinType::RightAnti;
+                Found::Kept(
+                    rows.filter(|&i| matched(i) != anti)
+                        .map(|i| i as u32)
+                        .collect(),
+                )
+            }
+        };
+    }
     let rel = match found {
+        Found::First(_) => unreachable!("first matches become pairs or kept rows"),
         Found::Pairs(build, probe) => {
             observation.add("join_pairs", probe.len() as u64);
             let all = left.width() + right.width();
@@ -549,9 +724,14 @@ async fn stage(
                 )
                 .await?;
             let anti = join_type == JoinType::LeftAnti;
-            let rows: Vec<u32> = (0..marked.len() as u32)
-                .filter(|&i| marked[i as usize] != anti)
-                .collect();
+            let rows: Vec<u32> = match &build_origin {
+                Some(origin) => (0..origin.ids.len() as u32)
+                    .filter(|&i| marked[origin.ids[i as usize] as usize] != anti)
+                    .collect(),
+                None => (0..marked.len() as u32)
+                    .filter(|&i| marked[i as usize] != anti)
+                    .collect(),
+            };
             observation.add("join_pairs", rows.len() as u64);
             Rel::Select {
                 columns: join

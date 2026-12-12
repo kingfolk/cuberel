@@ -547,44 +547,66 @@ async fn chains(executor: Executor) {
     let cpu = context_config(config(), None, true, true, true);
     let chained = context_config(config(), Some(executor.clone()), true, true, true);
     let streamed = context_config(config(), Some(executor), true, true, false);
-    for (sql, nonempty) in [
+    for (sql, nonempty, origins) in [
         // Inner over inner, duplicate keys in the upper build.
         (
             "SELECT a.d_name, b.d_name, f_val FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date WHERE f_val < 20",
             true,
+            false,
         ),
         // Three inner joins, two-column key, payloads of every type.
         (
             "SELECT a.d_name, b.d_dec, c.d_name, f_s, f_dec FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_k2 = b.d_k2 AND f_date = b.d_date JOIN dim c ON b.d_key = c.d_key WHERE f_val < 5",
             true,
+            false,
         ),
         // A semi join keeping few rows of an inner join (Q18's shape).
         (
             "SELECT d_name, f_val, f_s FROM fact JOIN dimb ON f_key = d_key WHERE f_key IN (SELECT f_key FROM fact GROUP BY f_key HAVING sum(f_val) > 1500)",
             true,
+            false,
         ),
         // Anti and filtered semi joins over an inner join.
         (
             "SELECT d_name, f_s FROM fact JOIN dim ON f_key = d_key WHERE NOT EXISTS (SELECT 1 FROM dimb b WHERE b.d_date = fact.f_date AND b.d_k2 = 2)",
             true,
+            false,
         ),
         (
             "SELECT d_name, f_val FROM fact JOIN dim ON f_key = d_key WHERE EXISTS (SELECT 1 FROM dimb b WHERE b.d_key = fact.f_key AND b.d_k2 * 400 < fact.f_val)",
             true,
+            false,
         ),
         // No output columns; no output rows.
         (
             "SELECT count(*) FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date",
             true,
+            false,
         ),
         (
             "SELECT a.d_name, f_s FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date WHERE f_val > 5000",
             false,
+            false,
+        ),
+        // An inner join probing with keys of the lower join's dim side
+        // (fewer rows than its pairs) against unique build keys.
+        (
+            "SELECT c.d_name, t.f_val FROM dim c JOIN (SELECT a.d_key, f_val FROM fact JOIN dim a ON f_key = a.d_key) t ON c.d_key = t.d_key WHERE c.d_k2 = 1",
+            true,
+            true,
+        ),
+        // A semi join keyed by the dim side of a fanned-out inner join marks
+        // the dim rows (Q18's semi join on orders over lineitem pairs).
+        (
+            "SELECT d_name, f_val FROM dim JOIN fact ON d_key = f_key WHERE d_key IN (SELECT f_key FROM fact GROUP BY f_key HAVING sum(f_val) > 1500)",
+            true,
+            true,
         ),
         // A chain below a device GROUP BY.
         (
             "SELECT b.d_k2, count(*), sum(f_val) FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date GROUP BY b.d_k2",
             true,
+            false,
         ),
     ] {
         let (_, expected) = run(&cpu, sql).await;
@@ -596,6 +618,11 @@ async fn chains(executor: Executor) {
         assert!(find::<CubeHashJoinExec>(&plan) >= 2, "{sql}\n{shown}");
         assert_eq!(actual, expected, "{sql}\n{shown}");
         assert!(metric(&plan, "join_chain_joins") >= 2, "{sql}\n{shown}");
+        assert_eq!(
+            metric(&plan, "join_chain_origins") > 0,
+            origins,
+            "{sql}\n{shown}"
+        );
     }
 }
 
