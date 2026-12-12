@@ -150,7 +150,7 @@ impl GlobalPlan {
         let mut cache = engine
             .input_cache
             .as_ref()
-            .filter(|_| self.snapshot_input)
+            .filter(|_| self.snapshot.is_some())
             .map(WindowCache::new);
         let mut pending = Vec::with_capacity(requests.len());
         let mut staged = Vec::with_capacity(requests.len());
