@@ -28,10 +28,7 @@ impl Side {
         if two {
             columns.push(JoinKeyColumn::I32(&self.b));
         }
-        JoinKeys {
-            columns,
-            valid: nullable.then_some(&self.valid[..]),
-        }
+        JoinKeys::new(columns, nullable.then_some(&self.valid[..]))
     }
     fn key(&self, row: usize, two: bool, nullable: bool) -> Option<(i64, i32)> {
         if nullable && self.valid[row] == 0 {

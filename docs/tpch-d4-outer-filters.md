@@ -27,6 +27,8 @@
 
 计划显示里，带 filter 的 join 标为 `filter=host_pairs`，outer join 标为 `gather=host_take`。
 
+**G8 第五批更新**：LeftSemi / LeftAnti 的 filter 如果能翻译成设备程序，就在 Mark kernel 里逐对求值，不再读回匹配对，计划显示为 `filter=device_mark`。见 [G8 设备 join filter](tpch-g8-join-filters.md)。Q21 的两个 join 走这条路；Q17、Q20 的 filter 超出设备类型，仍按上面的步骤在主机上求值。
+
 D2 融合只接受不带 filter 的 Inner、RightSemi、RightAnti。带 filter 和 outer 的 join 在聚合下面照常输出行，由聚合上传。
 
 ## 2. 测试

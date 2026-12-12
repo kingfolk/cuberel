@@ -18,7 +18,10 @@
 //! the key words. A row whose key has a NULL column is invalid: it is never
 //! inserted and never matches (SQL `=` semantics).
 use crate::{
+    KernelProgram,
+    abi::{BindingLayout, ScalarArgument},
     cubecl_abi::LauncherGuard,
+    emitter::{ExpressionKernel, emit_scalar_at},
     group_kernel::EMPTY,
     ir_support::{branch, builtin, load, ptr, store, uint, while_loop},
     kernel_key::WithSettings,
@@ -31,7 +34,7 @@ use cubecl::{
             bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
             branch::ReturnOp,
             cmp::{IEqualOp, INotEqualOp, ULessThanOp},
-            general::{BoolAndOp, ReadScalarOp, SelectOp},
+            general::{BoolAndOp, CastOp, ReadScalarOp, SelectOp},
             math::{IAddOp, IMulOp, ISubOp},
             memory::{LoadOp, StoreOp},
         },
@@ -44,9 +47,12 @@ use cubecl::{
     },
     server::Handle,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// Control word: build rows whose key equals another build row's key.
@@ -368,9 +374,12 @@ pub(crate) enum JoinStage {
     /// pairs. Scalars: listed rows, capacity.
     ExpandRows,
     /// Lane per probe row: set `visited[build row] = 1` for every matching
-    /// build row (plain stores; every writer stores the same value).
-    /// ABI: build key planes, slots, next, probe key planes, [probe valid],
-    /// visited. Scalars: rows, capacity.
+    /// build row (plain stores; every writer stores the same value). With a
+    /// [`JoinPairFilter`], only for the matching build rows whose pair
+    /// passes it.
+    /// ABI: [the filter layout's read-only inputs], build key planes, slots,
+    /// next, probe key planes, [probe valid], visited. Scalars: [the filter
+    /// layout's scalars], rows, capacity.
     Mark,
     /// Lane per probe row: copy the matched build row's payload words and
     /// validity (`layout` holds the payload widths), or zeros when unmatched,
@@ -382,12 +391,26 @@ pub(crate) enum JoinStage {
     Gather,
 }
 
+/// A join filter evaluated per (probe row, build row) pair: `program` reads
+/// the columns in `build` at the build row and its other columns at the
+/// probe row. A pair passes when the result is TRUE (not FALSE or NULL).
+/// The program raises no row errors.
+pub(crate) struct JoinPairFilter {
+    pub(crate) program: KernelProgram,
+    /// Input ABI of `program` (read-only inputs and scalars only).
+    pub(crate) layout: BindingLayout,
+    /// Indices (in `program`'s schema) of the build columns.
+    pub(crate) build: BTreeSet<usize>,
+}
+
 pub(crate) struct JoinKernel {
     pub(crate) stage: JoinStage,
     pub(crate) layout: JoinKeyLayout,
     /// The lanes' side has a validity plane (build for Build/Duplicates,
     /// probe otherwise).
     pub(crate) nullable: bool,
+    /// Mark only: the pairs to mark.
+    pub(crate) filter: Option<Arc<JoinPairFilter>>,
     pub(crate) client: Client,
     pub(crate) settings: KernelSettings,
     pub(crate) definitions: Arc<AtomicUsize>,
@@ -396,6 +419,17 @@ pub(crate) struct JoinKernel {
 impl JoinKernel {
     /// Registers `buffers` in ABI order and launches one lane per row.
     pub(crate) fn launch(self, buffers: &[(Handle, BufferIOAttr)], rows: u32, capacity: u32) {
+        self.launch_with(buffers, &[], rows, capacity);
+    }
+
+    /// [`Self::launch`] with the filter layout's bound scalars first.
+    pub(crate) fn launch_with(
+        self,
+        buffers: &[(Handle, BufferIOAttr)],
+        filter_scalars: &[ScalarArgument],
+        rows: u32,
+        capacity: u32,
+    ) {
         let client = self.client.clone();
         let settings = self.settings.clone();
         let mut guard = LauncherGuard(Some(KernelLauncher::new(settings.clone())));
@@ -414,6 +448,14 @@ impl JoinKernel {
                 1,
             );
         }
+        for scalar in filter_scalars {
+            match *scalar {
+                ScalarArgument::U32(v) => launcher.register_scalar(v),
+                ScalarArgument::F32(v) => launcher.register_scalar(v),
+                ScalarArgument::I32(v) => launcher.register_scalar(v),
+                ScalarArgument::I64(v) => launcher.register_scalar(v),
+            }
+        }
         launcher.register_scalar(rows);
         launcher.register_scalar(capacity);
         let blocks = rows.div_ceil(settings.cube_dim.x).max(1);
@@ -427,6 +469,19 @@ impl JoinKernel {
 
 impl KernelMetadata for JoinKernel {
     fn id(&self) -> KernelId {
+        let filter = self.filter.as_ref().map(|f| {
+            (
+                ExpressionKernel::new(
+                    f.program.clone(),
+                    self.client.clone(),
+                    self.settings.clone(),
+                    self.definitions.clone(),
+                )
+                .identity(),
+                f.layout.clone(),
+                f.build.iter().copied().collect::<Vec<_>>(),
+            )
+        });
         KernelId::new::<Self>()
             .with_info((
                 1u32,
@@ -434,6 +489,7 @@ impl KernelMetadata for JoinKernel {
                 self.stage,
                 self.layout.clone(),
                 self.nullable,
+                filter,
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
@@ -448,6 +504,10 @@ impl KernelMetadata for JoinKernel {
 impl CubeKernel for JoinKernel {
     fn define(&self) -> KernelDefinition {
         self.definitions.fetch_add(1, Ordering::Relaxed);
+        if let Some(filter) = &self.filter {
+            assert!(matches!(self.stage, JoinStage::Mark), "filters mark only");
+            return self.define_filtered_mark(filter);
+        }
         let name = match self.stage {
             JoinStage::Build => "cuberel_join_build",
             JoinStage::Duplicates => "cuberel_join_duplicates",
@@ -801,6 +861,84 @@ impl JoinKernel {
                 set(step, n_var, n);
             },
         );
+    }
+}
+
+impl JoinKernel {
+    /// [`JoinStage::Mark`] with a pair filter: the filter layout's inputs
+    /// are declared first, then the mark ABI.
+    fn define_filtered_mark(&self, filter: &JoinPairFilter) -> KernelDefinition {
+        let mut declaration = filter
+            .layout
+            .declare_inputs(
+                &self.client,
+                self.settings
+                    .clone()
+                    .kernel_name(self.id().entrypoint_name("cuberel_join_mark_filtered")),
+            )
+            .expect("trusted join filter layout");
+        let columns = self.layout.columns();
+        let (build, slots, next, probe, visited, (rows, capacity)) = {
+            let builder = declaration.builder_mut();
+            let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
+            let build = KeyPlanes {
+                planes: (0..columns).map(|_| builder.buffer(ty)).collect(),
+                valid: None,
+            };
+            let slots = builder.buffer(ty);
+            let next = builder.buffer(ty);
+            let probe = KeyPlanes {
+                planes: (0..columns).map(|_| builder.buffer(ty)).collect(),
+                valid: self.nullable.then(|| builder.buffer(ty)),
+            };
+            let visited = builder.buffer(ty);
+            (build, slots, next, probe, visited, scalars(builder))
+        };
+        let s = declaration.scope();
+        // No contraction, reassociation, or assumptions about finite inputs.
+        s.state_mut().modes.fp_math_mode = Default::default();
+        let (rows, capacity) = read_scalars(s, rows, capacity);
+        let i = builtin(s, Builtin::AbsolutePos);
+        let inside = lt(s, i, rows);
+        let layout = self.layout.clone();
+        let root = filter.program.root().index();
+        branch(s, inside, |s| {
+            let valid = row_valid(s, &probe, i);
+            guarded(s, valid, |s| {
+                walk(
+                    s,
+                    &layout,
+                    &build,
+                    slots,
+                    next,
+                    &probe,
+                    i,
+                    capacity,
+                    None,
+                    |s, q| {
+                        let index_ty = ElemType::Index.to_type(s.ctx());
+                        let at_probe =
+                            s.register_with_result(&CastOp::new(s.ctx_mut(), index_ty, i));
+                        let at_build =
+                            s.register_with_result(&CastOp::new(s.ctx_mut(), index_ty, q));
+                        let emitted = emit_scalar_at(&filter.program, &declaration, s, &|id| {
+                            if filter.build.contains(&id.index()) {
+                                at_build
+                            } else {
+                                at_probe
+                            }
+                        });
+                        let pass = and(s, emitted.values[root], emitted.validities[root]);
+                        branch(s, pass, |s| {
+                            let one = uint(s, 1);
+                            store(s, visited, q, one);
+                        });
+                    },
+                );
+            });
+        });
+        finish(s, "join filtered mark");
+        declaration.build()
     }
 }
 
