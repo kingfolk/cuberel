@@ -7,16 +7,17 @@
 //! successful upload launches on that resident [`DeviceBatch`] instead.
 //!
 //! Only an aggregate whose input streams an immutable memory snapshot's own
-//! arrays uses the cache (`GlobalPlan::snapshot_input`). Any other input
-//! (a filter's, a join's) is new arrays on every query: its entries could
-//! never hit, yet would keep those arrays, and the shared host bytes charged
-//! for a device operator's output, alive.
+//! arrays uses the cache (`GlobalPlan::snapshot`). Any other input (a
+//! filter's, a join's) is new arrays on every query: its entries could never
+//! hit, yet would keep those arrays, and the shared host bytes charged for a
+//! device operator's output, alive.
 //!
-//! A GROUP BY request is keyed by the parts it is gathered from: per part,
-//! the projected source arrays (and the snapshot dictionary's cached code
-//! arrays for string columns), each at its slice, and the device type it is
-//! uploaded as. The narrowing and concatenation the upload performs are
-//! functions of those bytes and types.
+//! A device GROUP BY over a snapshot cuts its requests as row ranges of the
+//! snapshot itself and keys each by that range and a [`StreamKey`]: the
+//! snapshot's input arrays (by address), the dictionaries its string columns
+//! are encoded with, and the device types. A hit reads nothing of the host
+//! input; a miss gathers the range from the snapshot. The rest of this
+//! section is about the buffer keys of windowed global requests.
 //!
 //! # Why a hit is the same input
 //!
@@ -45,11 +46,16 @@
 //! - An entry is inserted only after its whole window completed successfully.
 //!   Any window error or panic removes every entry that window used or was
 //!   about to insert, before later requests can see it.
+use super::{
+    dictionary::Dictionary,
+    global::{GlobalPlan, Snapshot},
+};
 use crate::{DeviceBatch, Executor};
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use std::{
     collections::HashMap,
     fmt,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
 };
 
@@ -104,7 +110,93 @@ pub(crate) struct Key {
     validity: crate::InputValidityMode,
     upload: crate::InputUploadMode,
     rows: usize,
-    columns: Vec<ColumnKey>,
+    columns: Columns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Columns {
+    /// Per uploaded column, its buffers (a windowed global request).
+    Buffers(Vec<ColumnKey>),
+    /// Rows `start..start + rows` of one snapshot stream (a GROUP BY request).
+    Range {
+        stream: Arc<StreamKey>,
+        start: usize,
+    },
+}
+
+/// What a device GROUP BY request over a memory snapshot is uploaded from,
+/// apart from its row range: per device column its name, the type it is
+/// uploaded as and the dictionary (by address) whose codes it carries; per
+/// source batch, the address of each input array.
+///
+/// An array's address is that of the `Arc` it is shared by. The key keeps
+/// the snapshot (so every one of those arrays) and the dictionaries alive, so
+/// no other array or dictionary can take those addresses while the key
+/// lives, and arrays are immutable. Equal keys therefore denote the same
+/// arrays encoded by the same dictionaries: the request
+/// [`GlobalPlan::snapshot_request`] builds for a range is the same.
+pub(crate) struct StreamKey {
+    hash: u64,
+    columns: Vec<(String, arrow_schema::DataType, usize)>,
+    arrays: Vec<usize>,
+    _snapshot: Arc<Snapshot>,
+    _dictionaries: Vec<Arc<Dictionary>>,
+}
+
+impl StreamKey {
+    /// The key of `plan`'s snapshot stream; `None` without a snapshot.
+    pub(crate) fn new(plan: &GlobalPlan) -> Option<Arc<Self>> {
+        let snapshot = plan.snapshot.clone()?;
+        let columns: Vec<_> = plan
+            .device_schema
+            .fields()
+            .iter()
+            .zip(&plan.columns)
+            .map(|(field, i)| {
+                let dictionary = plan
+                    .dictionaries
+                    .get(i)
+                    .map_or(0, |d| Arc::as_ptr(d) as usize);
+                (field.name().clone(), field.data_type().clone(), dictionary)
+            })
+            .collect();
+        let mut arrays = Vec::with_capacity(snapshot.batches.len() * plan.columns.len());
+        for batch in &snapshot.batches {
+            for &i in &plan.columns {
+                arrays.push(Arc::as_ptr(batch.column(snapshot.columns[i])) as *const () as usize);
+            }
+        }
+        let mut hasher = DefaultHasher::new();
+        columns.hash(&mut hasher);
+        arrays.hash(&mut hasher);
+        Some(Arc::new(Self {
+            hash: hasher.finish(),
+            columns,
+            arrays,
+            _dictionaries: plan.dictionaries.values().cloned().collect(),
+            _snapshot: snapshot,
+        }))
+    }
+}
+impl PartialEq for StreamKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.columns == other.columns && self.arrays == other.arrays
+    }
+}
+impl Eq for StreamKey {}
+impl Hash for StreamKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+impl fmt::Debug for StreamKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamKey")
+            .field("hash", &self.hash)
+            .field("columns", &self.columns)
+            .field("arrays", &self.arrays.len())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -213,29 +305,26 @@ impl InputCache {
         Self::pinned(executor, input.num_rows(), columns, arrays)
     }
 
-    /// Key a GROUP BY request gathered from `parts` (in order; each with the
-    /// columns of `device`, by position) as `executor` would upload their
-    /// concatenation with `device`'s types. `None` (never cached) for a
-    /// request without columns or with a column that is not a single-buffer
-    /// primitive array.
-    pub(crate) fn pin_parts(
+    /// Key rows `start..start + rows` of the snapshot stream `stream`.
+    pub(crate) fn range(
         executor: &Executor,
-        parts: &[RecordBatch],
-        device: &arrow_schema::Schema,
-    ) -> Option<Pinned> {
-        let mut columns = Vec::new();
-        let mut arrays = Vec::new();
-        for part in parts {
-            if part.num_columns() != device.fields().len() {
-                return None;
-            }
-            for (field, array) in device.fields().iter().zip(part.columns()) {
-                columns.push(ColumnKey::new(field.name(), array, field.data_type())?);
-                arrays.push(array.clone());
-            }
+        stream: &Arc<StreamKey>,
+        start: usize,
+        rows: usize,
+    ) -> Pinned {
+        Pinned {
+            key: Key {
+                service: executor.client.service_id(),
+                validity: executor.input_validity_mode(),
+                upload: executor.input_upload_mode(),
+                rows,
+                columns: Columns::Range {
+                    stream: stream.clone(),
+                    start,
+                },
+            },
+            arrays: Vec::new(),
         }
-        let rows = parts.iter().map(RecordBatch::num_rows).sum();
-        Self::pinned(executor, rows, columns, arrays)
     }
 
     fn pinned(
@@ -253,7 +342,7 @@ impl InputCache {
                 validity: executor.input_validity_mode(),
                 upload: executor.input_upload_mode(),
                 rows,
-                columns,
+                columns: Columns::Buffers(columns),
             },
             arrays,
         })

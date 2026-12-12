@@ -1,0 +1,19 @@
+generated SF 1 in 2415 ms: nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215
+| query | result | DataFusion ms | adapter ms | device nodes | CPU operators | device input rows / scanned rows | candidates left on CPU |
+|---|---|---|---|---|---|---|---|
+| Q1 | ok (4 rows) | 241.4 | 13.1 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 238.6 | 12.4 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 240.3 | 12.4 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 240.6 | 12.4 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 251.1 | 12.5 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 243.0 | 12.4 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 244.5 | 12.7 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 241.7 | 12.6 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 249.9 | 12.5 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 248.7 | 12.7 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 238.6 | 12.4 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+
+| rejection code | candidates | detail (queries) |
+|---|---|---|
+| unsupported_type | 11 | ProjectionExec: fragment output Utf8View without a device filter (Q1) |
+input_cache=InputCacheStats { capacity_bytes: 536870912, entries: 24, bytes: 168034048, hits: 504, misses: 24, inserts: 24, evictions: 0, invalidations: 0, oversized: 0 }

@@ -33,7 +33,8 @@ use ::datafusion::{
     },
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
-        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
+        SendableRecordBatchStream,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::Boundedness,
@@ -164,32 +165,99 @@ pub(crate) enum Kind {
     Sum,
 }
 
-/// Whether `plan` streams the arrays of an immutable memory snapshot
-/// themselves (sliced, never copied): a memory source, under coalesces,
+/// The rows of an immutable memory snapshot an aggregate input streams: its
+/// batches (partitions in order) and the source column of each input column.
+/// Streaming may interleave partitions, but an aggregate depends only on the
+/// multiset of rows, which these are.
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) rows: usize,
+}
+
+impl Snapshot {
+    /// The input arrays (by input column) of rows `start..start + len`, one
+    /// per source batch they span; slices, never copies.
+    pub(crate) fn parts(&self, start: usize, len: usize) -> Vec<(usize, Vec<ArrayRef>)> {
+        let mut out = Vec::new();
+        let (mut at, end) = (0, start + len);
+        for batch in &self.batches {
+            let rows = batch.num_rows();
+            let (lo, hi) = (start.max(at), end.min(at + rows));
+            if lo < hi {
+                let columns = self
+                    .columns
+                    .iter()
+                    .map(|&c| batch.column(c).slice(lo - at, hi - lo))
+                    .collect();
+                out.push((hi - lo, columns));
+            }
+            at += rows;
+            if at >= end {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// The snapshot `plan` streams the arrays of themselves (sliced, never
+/// copied): a memory source without a fetch limit, under coalesces,
 /// round-robin repartitions and plain-column projections, which pass batches
 /// or columns through unchanged. Any other operator (a filter, join, hash
-/// repartition or device fragment) builds fresh arrays per query, so an
-/// input cache keyed by their buffers could never hit, while each entry would
-/// keep those buffers, and the shared host bytes charged for them, alive.
-pub(crate) fn snapshot_input(plan: &Arc<dyn ExecutionPlan>) -> bool {
+/// repartition or device fragment) builds fresh arrays per query, so an input
+/// cache keyed by them could never hit, while each entry would keep those
+/// buffers, and the shared host bytes charged for them, alive.
+pub(crate) fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Snapshot> {
+    let mut columns: Vec<usize> = (0..plan.schema().fields().len()).collect();
     let mut plan = plan.clone();
     for _ in 0..64 {
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-            return source.data_source().is::<MemorySourceConfig>();
+            let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
+            if plan.fetch().is_some() {
+                return None;
+            }
+            if let Some(projection) = memory.projection() {
+                columns = columns
+                    .iter()
+                    .map(|&c| projection.get(c).copied())
+                    .collect::<Option<_>>()?;
+            }
+            let batches: Vec<RecordBatch> = memory.partitions().iter().flatten().cloned().collect();
+            if batches
+                .iter()
+                .any(|b| columns.iter().any(|&c| c >= b.num_columns()))
+            {
+                return None;
+            }
+            let rows = batches.iter().map(RecordBatch::num_rows).sum();
+            return Some(Snapshot {
+                batches,
+                columns,
+                rows,
+            });
         }
-        let passes = plan.is::<CoalescePartitionsExec>()
+        if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+            columns = columns
+                .iter()
+                .map(|&c| {
+                    projection.expr()[c]
+                        .expr
+                        .downcast_ref::<Column>()
+                        .map(Column::index)
+                })
+                .collect::<Option<_>>()?;
+        } else if !(plan.is::<CoalescePartitionsExec>()
             || plan.downcast_ref::<RepartitionExec>().is_some_and(|r| {
                 matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)) && !r.preserve_order()
-            })
-            || plan.downcast_ref::<ProjectionExec>().is_some_and(|p| {
-                p.expr().iter().all(|e| e.expr.is::<Column>())
-            });
-        if !passes {
-            return false;
+            }))
+        {
+            return None;
         }
         plan = plan.children()[0].clone();
     }
-    false
+    None
 }
 
 /// A proof from an immutable memory-source snapshot, not estimated statistics.
@@ -847,10 +915,10 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
 pub(crate) struct GlobalPlan {
     pub(crate) nodes: Vec<Arc<dyn ExecutionPlan>>,
     pub(crate) input: Arc<dyn ExecutionPlan>,
-    /// Whether `input` streams the arrays of an immutable memory snapshot
-    /// (see [`snapshot_input`]): only then can a later query present the same
-    /// arrays, so only then may its uploads enter the input cache.
-    pub(crate) snapshot_input: bool,
+    /// The immutable memory snapshot whose own arrays `input` streams (see
+    /// [`snapshot`]): only then can a later query present the same arrays, so
+    /// only then may its uploads enter the input cache.
+    pub(crate) snapshot: Option<Arc<Snapshot>>,
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
     pub(crate) inspection: GlobalAggregateInspection,
@@ -1615,7 +1683,7 @@ impl GlobalPlan {
         ));
         Ok(Self {
             nodes,
-            snapshot_input: snapshot_input(&input),
+            snapshot: snapshot(&input).map(Arc::new),
             input,
             schema: root.schema(),
             properties: root.properties().clone(),
@@ -1657,11 +1725,16 @@ impl GlobalPlan {
         if Arc::ptr_eq(batch.schema_ref(), &self.device_schema) {
             return Ok(batch.clone());
         }
+        self.input_arrays(batch.columns(), batch.num_rows())
+    }
+
+    /// [`Self::input_batch`] of `rows` rows whose input columns are `columns`.
+    pub(crate) fn input_arrays(&self, columns: &[ArrayRef], rows: usize) -> Result<RecordBatch> {
         let arrays = self
             .columns
             .iter()
             .map(|&i| {
-                let column = batch.column(i);
+                let column = &columns[i];
                 match self.dictionaries.get(&i) {
                     Some(dictionary) => dictionary.encode(column).map_err(execution),
                     None => Ok(column.clone()),
@@ -1671,9 +1744,29 @@ impl GlobalPlan {
         RecordBatch::try_new_with_options(
             self.input_schema.clone(),
             arrays,
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(execution)
+    }
+
+    /// The device request of snapshot rows `start..start + len`, as
+    /// streaming those rows and [`Self::concat_input`] of their
+    /// [`Self::input_batch`] results would build it.
+    pub(crate) fn snapshot_request(
+        &self,
+        snapshot: &Snapshot,
+        start: usize,
+        len: usize,
+    ) -> Result<RecordBatch> {
+        let parts = snapshot
+            .parts(start, len)
+            .into_iter()
+            .map(|(rows, columns)| self.input_arrays(&columns, rows))
+            .collect::<Result<Vec<_>>>()?;
+        match &parts[..] {
+            [one] => Ok(one.clone()),
+            _ => self.concat_input(&parts),
+        }
     }
 
     /// One request from device inputs ([`Self::input_batch`] results, or
@@ -2129,7 +2222,7 @@ impl ExecutionPlan for CubeAggregateExec {
         };
         // Gathering would copy the snapshot arrays a cached request is keyed by;
         // an input the cache does not serve is gathered as without one.
-        if request_rows > 1 && (engine.input_cache.is_none() || !plan.snapshot_input) {
+        if request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none()) {
             input = gather(input, plan.clone(), request_rows, observation.clone());
         }
         let stream_observation = observation.clone();
