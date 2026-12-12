@@ -200,6 +200,17 @@ fn context_config(
         Arc::new(MemTable::try_new(fact_schema(), fact_parts).unwrap()),
     )
     .unwrap();
+    // The dimension in many batches: a left semi/anti join keeps them apart.
+    let whole = dim(dim_rows);
+    let batches = (0..dim_rows)
+        .step_by(97)
+        .map(|start| whole.slice(start, 97.min(dim_rows - start)))
+        .collect();
+    ctx.register_table(
+        "dimb",
+        Arc::new(MemTable::try_new(dim_schema(), vec![batches]).unwrap()),
+    )
+    .unwrap();
     ctx
 }
 
@@ -453,6 +464,72 @@ async fn semi_anti(executor: Executor) {
     assert_eq!(seen.len(), 4, "{seen:?}");
 }
 
+/// Left semi/anti joins that mark build rows on the device concatenate only
+/// the build side's key and device filter columns, and take the emitted rows
+/// from the collected batches: keys and filter columns at other positions,
+/// marks across batch boundaries, no row kept, every row kept, and an empty
+/// build side.
+async fn semi_anti_segments(executor: Executor) {
+    for partitions in [1, 4] {
+        // Keep the many-batch `dimb` on the build side.
+        let config = || {
+            let mut config = SessionConfig::new().with_target_partitions(partitions);
+            config.options_mut().optimizer.join_reordering = false;
+            config
+        };
+        let cpu = context_config(config(), None, true, true);
+        let device = context_config(config(), Some(executor.clone()), true, true);
+        for (sql, nonempty) in [
+            (
+                "SELECT d_name, d_key FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+                true,
+            ),
+            (
+                "SELECT d_name, d_date, d_dec FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+                true,
+            ),
+            // Key in the third column.
+            (
+                "SELECT d_dec, d_name FROM dimb WHERE d_date IN (SELECT f_date FROM fact WHERE f_val > 990)",
+                true,
+            ),
+            // Device filter over build columns after the key.
+            (
+                "SELECT d_name, d_k2 FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val > d_k2 * 400)",
+                true,
+            ),
+            (
+                "SELECT d_name FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > d_k2 * 400)",
+                true,
+            ),
+            // No build row kept, every build row kept.
+            (
+                "SELECT d_name FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > 5000)",
+                false,
+            ),
+            (
+                "SELECT d_name, d_key FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > 5000)",
+                true,
+            ),
+            // An empty build side.
+            (
+                "SELECT d_name FROM dimb WHERE d_k2 > 100 AND NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key)",
+                false,
+            ),
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(
+                shown.contains("output=device_visited_build_rows"),
+                "{sql}\n{shown}"
+            );
+            assert_eq!(expected.is_empty(), !nonempty, "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+}
+
 /// D4: outer joins and join filters (inner, semi, anti, outer), with the
 /// pairs filtered on the host; unmatched rows of an outer join come back
 /// NULL-extended, the build side's from the last probe stream.
@@ -635,6 +712,7 @@ backends!(
     bounds,
     fused,
     semi_anti,
+    semi_anti_segments,
     outer_filters,
     partitioned
 );
