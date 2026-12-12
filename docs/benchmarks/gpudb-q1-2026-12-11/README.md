@@ -1,5 +1,7 @@
 # TPC-H Q1：cuberel 与 DuckDB gpudb 扩展对照（2026-12-11）
 
+> 测量基线：本文所有 cuberel 数字（包括 §6、§7 的筛选）都是在 lingodb 栈（`feat/lingodb-06-group-state-reuse`）上用 `examples/bench_join_payload` 测得的。该栈后来没有合并就关闭了，本批提交已 rebase 到 main（69ce9b7），`bench_join_payload` 不在 main 上。main 上的等价入口是 `examples/tpch metal 1 1 1,...`，它的计时口径不同，数字不能直接对照。
+
 ## 结论
 
 同一台 M1、同一条 SF1 Q1（[`q01.sql`](../../../benchmarks/tpch/q01.sql) 原文）：
@@ -137,3 +139,32 @@ target/release/examples/tpch metal 1 1 1 --metrics --profiling-host
 - warm −25%，两组范围不重叠；first 不变（kernel 编译为主）。
 - 22 条 TPC-H SF1 Metal 与 DataFusion 一致（[`optimization/tpch22-metal-sf1.md`](optimization/tpch22-metal-sf1.md)，单次，只作正确性回归）。
 - GPU 时间已与 gpudb `kernel_ms`（9.0）同量级；剩余差距在主机端：每次查询收集、收窄、编码并上传 168 MB，gpudb 只在首次做。
+
+## 7. GROUP BY 常驻输入
+
+gpudb 的 warm 计时建立在常驻集合上：首次查询（约 0.67 s）收窄、编码、上传，之后 transfer 为 0。cuberel 的 `InputCache` 原来只服务 windowed 全局聚合，§6 之后 Q1 每次查询仍要拼接、收窄、适配并上传 168 MB。现在 device GROUP BY 也查询它（[`sql-diagnostics.md`](../../sql-diagnostics.md#input-cache-2026-12-07)）：
+
+- 请求按其来源切片做 key：投影后的源数组，字符串列是快照字典缓存的码数组，各带 offset/长度，以及上传后的设备类型。命中时跳过拼接、收窄、适配和上传，直接在常驻 `DeviceBatch` 上跑 kernel。
+- 只保留整段累加的请求（拆成多段的请求逐段上传）；命中后若需要拆分，从切片重新收集。
+- 整个流成功才插入；出错或取消时，流用过的 key 全部失效。
+- 字符串码属于 adapter 的字典缓存，所以字符串列只在同一个 adapter（克隆的 `AdapterOptions`）的查询之间命中；其他列跨新 adapter 也命中。
+- `examples/tpch` 用 `TPCH_INPUT_CACHE_MIB` 挂缓存。
+
+单进程归因（[`input-cache/device`](input-cache/device)，`TPCH_INPUT_CACHE_MIB=512`，第二次设备查询）：24 个请求全部命中，上传 0 字节；GPU 窗口 9.26 ms，完成同步 15.69 ms，stream_wall 20.2 ms（无缓存时 39.8 ms）。
+
+筛选（[`input-cache/screen`](input-cache/screen)）：同一个二进制，无缓存 vs `TPCH_INPUT_CACHE_MIB=512`，`bench_join_payload metal 1 10 1`，Off，各 3 个新进程，first + 10 warm，顺序 off on on off off on（6 进程 / 66 样本），每个样本与 DataFusion CPU oracle 一致；有缓存的进程 first 全部未命中（24），10 个 warm 全部命中（240）。
+
+| | first ms | warm 中位数 ms | warm p95 ms | warm 范围 ms | 各进程中位数 ms |
+|---|---|---:|---:|---:|---|
+| 无缓存 | 785 / 749 / 777 | 43.4 | 47.5 | 40.6–77.4 | 41.7 / 43.4 / 43.6 |
+| 有缓存 | 795 / 730 / 795 | **23.0** | 23.6 | 22.1–23.9 | 23.0 / 23.3 / 22.8 |
+
+| Q1 SF1 warm 中位数 | ms |
+|---|---:|
+| cuberel 原始（结论表） | 57.6 |
+| cuberel §6（窄求和 + I32 输入） | 42.5 |
+| cuberel §6 + 常驻输入 | **23.0** |
+| DuckDB 2.0.1 原生 8 线程 | 17.6 |
+| DuckDB 1.5.5 + gpudb | 10.2 |
+
+剩余约 13 ms 差距：GPU 9.3 ms 对 gpudb kernel 9.0 ms 基本持平；差在 24 个请求各自完成同步的往返（完成同步 15.7 ms − GPU 9.3 ms ≈ 6.4 ms，约 0.27 ms/请求）和 DataFusion 规划/输出（约 3.5 ms）。把请求放大到 2^20 行的单次试验让请求被拆分、不能缓存，没有收益，数据未保留。

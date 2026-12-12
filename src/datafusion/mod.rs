@@ -320,13 +320,17 @@ impl AdapterOptions {
         }
         self
     }
-    /// Reuse uploaded global-aggregate inputs across queries through `cache`
-    /// (default: none). Only windowed aggregate completion
-    /// ([`AggregateCompletionMode::Windowed`], set by [`Self::throughput`])
-    /// consults it. A request whose input columns are exactly the Arrow arrays
+    /// Reuse uploaded aggregate inputs across queries through `cache`
+    /// (default: none). Global aggregates consult it only under windowed
+    /// completion ([`AggregateCompletionMode::Windowed`], set by
+    /// [`Self::throughput`]). A request whose input columns are exactly the Arrow arrays
     /// of an earlier successful upload launches on that resident upload
-    /// instead of encoding and uploading them again. Share one cache between
-    /// adapters (and the sessions built from them) to keep it across queries.
+    /// instead of encoding and uploading them again. Device GROUP BY requests
+    /// (not fused lookups) consult it too, keyed by the input slices they are
+    /// gathered from; their string columns are the adapter's dictionary codes,
+    /// so those hit only between queries through the same adapter (clones of
+    /// these options). Share one cache between adapters (and the sessions
+    /// built from them) to keep it across queries.
     ///
     /// The cache holds up to its capacity of device memory outside the shared
     /// limits, which still admit each request with its full estimate, and

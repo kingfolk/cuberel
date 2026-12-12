@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache)"
                 .into(),
         ),
     };
@@ -129,6 +129,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Placement::Device
     })
     .with_profiling_mode(profiling);
+    let cache = match env::var("TPCH_INPUT_CACHE_MIB") {
+        Ok(mib) => Some(cuberel::datafusion::InputCache::new(
+            mib.parse::<u64>()? << 20,
+        )),
+        Err(_) => None,
+    };
+    let options = match &cache {
+        Some(cache) => options.with_input_cache(cache.clone()),
+        None => options,
+    };
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);
@@ -274,6 +284,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             cell.push_str(&format!("<br>… {} more", texts.len() - shown));
         }
         println!("| {code} | {count} | {cell} |");
+    }
+    if let Some(cache) = &cache {
+        eprintln!("input_cache={:?}", cache.stats());
     }
     if failures > 0 {
         return Err(format!("{failures} queries failed or differed").into());
