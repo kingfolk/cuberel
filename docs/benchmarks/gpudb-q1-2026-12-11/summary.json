@@ -1,0 +1,44 @@
+{
+  "duckdb201_native_8t": {
+    "first_ms": 26.326,
+    "warm_n": 10,
+    "warm_median_ms": 17.586,
+    "warm_min_ms": 17.004,
+    "warm_max_ms": 17.858
+  },
+  "duckdb201_native_1t": {
+    "first_ms": 84.97,
+    "warm_n": 10,
+    "warm_median_ms": 74.183,
+    "warm_min_ms": 74.028,
+    "warm_max_ms": 74.753
+  },
+  "duckdb201_gpudb": {
+    "first_ms": 65.865,
+    "warm_n": 10,
+    "warm_median_ms": 17.71,
+    "warm_min_ms": 17.616,
+    "warm_max_ms": 18.427
+  },
+  "duckdb155_native_8t": {
+    "first_ms": 49.563,
+    "warm_n": 10,
+    "warm_median_ms": 36.798,
+    "warm_min_ms": 35.773,
+    "warm_max_ms": 45.414
+  },
+  "duckdb155_gpudb": {
+    "first_ms": 671.876,
+    "warm_n": 10,
+    "warm_median_ms": 10.192,
+    "warm_min_ms": 9.813,
+    "warm_max_ms": 46.533
+  },
+  "cuberel_metal": {
+    "first_ms": 844.526,
+    "warm_n": 10,
+    "warm_median_ms": 57.636,
+    "warm_min_ms": 56.401,
+    "warm_max_ms": 58.941
+  }
+}

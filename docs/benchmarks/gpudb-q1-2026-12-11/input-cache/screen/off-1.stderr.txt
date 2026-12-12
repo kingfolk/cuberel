@@ -1,0 +1,8 @@
+backend=metal scale=1 warm=10 source_partitions=1 source_batch_rows=8192 input_cache_bytes=0
+table_rows=nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215
+Q1 first physical plan:
+ProjectionExec: expr=[l_returnflag@0 as l_returnflag, l_linestatus@1 as l_linestatus, sum(lineitem.l_quantity)@2 as sum_qty, sum(lineitem.l_extendedprice)@3 as sum_base_price, sum(lineitem.l_extendedprice * Int64(1) - lineitem.l_discount)@4 as sum_disc_price, sum(lineitem.l_extendedprice * Int64(1) - lineitem.l_discount * Int64(1) + lineitem.l_tax)@5 as sum_charge, avg(lineitem.l_quantity)@6 as avg_qty, avg(lineitem.l_extendedprice)@7 as avg_price, avg(lineitem.l_discount)@8 as avg_disc, count(Int64(1))@9 as count_order]
+  SortExec: expr=[l_returnflag@0 ASC NULLS LAST, l_linestatus@1 ASC NULLS LAST], preserve_partitioning=[false]
+    CubeGroupAggregateExec: keys=2, string_keys=2, aggregates=16, filters=1, input_upper_bound=6001215, groups_upper_bound=12, max_groups=524288, initial_groups=262144, table_bytes=125830144, local_preaggregation=adaptive, fusion=hash_kernel, merge=device_table+device_grow+host_spill, partitions=1, semantic_profile=df55-i32-v1, fragment_id=root.0.0, device=metal, join_lookup=off
+      DataSourceExec: partitions=1, partition_sizes=[733]
+

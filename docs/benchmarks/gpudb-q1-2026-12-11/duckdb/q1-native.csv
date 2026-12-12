@@ -1,0 +1,12 @@
+mode,sample,elapsed_ms,route,detail
+native,first,26.326,native,
+native,warm1,17.682,native,
+native,warm2,17.662,native,
+native,warm3,17.489,native,
+native,warm4,17.387,native,
+native,warm5,17.858,native,
+native,warm6,17.823,native,
+native,warm7,17.662,native,
+native,warm8,17.510,native,
+native,warm9,17.004,native,
+native,warm10,17.130,native,

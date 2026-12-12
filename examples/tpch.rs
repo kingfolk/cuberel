@@ -5,7 +5,7 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
@@ -13,14 +13,15 @@
 //! prints each adapted plan and every candidate left on CPU with its reason;
 //! `--cpu-row-fragments` keeps filter / projection fragments on CPU;
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
-//! preset keeps them on CPU).
+//! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
+//! the adapter's fine-grained profile counters, which `--metrics` prints.
 #[path = "support/tpch.rs"]
 mod tpch;
 
 use cubecl::Device;
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, Placement, register},
+    datafusion::{AdapterOptions, Placement, ProfilingMode, register},
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
@@ -65,6 +66,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let metrics = args.iter().any(|a| a == "--metrics");
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
     let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
+    let profiling = match (
+        args.iter().any(|a| a == "--profiling-host"),
+        args.iter().any(|a| a == "--profiling-device"),
+    ) {
+        (false, false) => ProfilingMode::Off,
+        (true, false) => ProfilingMode::Host,
+        (false, true) => ProfilingMode::Device,
+        (true, true) => return Err("choose one of --profiling-host and --profiling-device".into()),
+    };
     let args: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let device = match args.first().map(|s| s.as_str()) {
         #[cfg(feature = "cpu")]
@@ -72,7 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache)"
                 .into(),
         ),
     };
@@ -85,6 +95,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .collect::<Result<_, _>>()?,
         None => (1..=22).collect(),
     };
+    let custom = env::var("TPCH_SQL_FILE")
+        .ok()
+        .map(std::fs::read_to_string)
+        .transpose()?;
     let executor = Executor::new(device.client())?;
     // The throughput execution modes (gathered requests, MultiRow, Compact,
     // Batched, windowed completion), with every placement on the device and
@@ -113,7 +127,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Placement::Cpu
     } else {
         Placement::Device
-    });
+    })
+    .with_profiling_mode(profiling);
+    let cache = match env::var("TPCH_INPUT_CACHE_MIB") {
+        Ok(mib) => Some(cuberel::datafusion::InputCache::new(
+            mib.parse::<u64>()? << 20,
+        )),
+        Err(_) => None,
+    };
+    let options = match &cache {
+        Some(cache) => options.with_input_cache(cache.clone()),
+        None => options,
+    };
 
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);
@@ -135,7 +160,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
     let mut failures = 0;
     for n in queries {
-        let sql = tpch::QUERIES[n - 1];
+        // TPCH_SQL_FILE replaces every selected query's SQL (one ad hoc
+        // statement on the same data and options, still checked against
+        // DataFusion); the row is labeled with the query number given.
+        let sql = custom.as_deref().unwrap_or(tpch::QUERIES[n - 1]);
         // One untimed run each first: kernel compilation and first-touch
         // costs are not what this report measures.
         let cpu_ctx = context(&tables, partitions, None)?;
@@ -256,6 +284,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             cell.push_str(&format!("<br>… {} more", texts.len() - shown));
         }
         println!("| {code} | {count} | {cell} |");
+    }
+    if let Some(cache) = &cache {
+        eprintln!("input_cache={:?}", cache.stats());
     }
     if failures > 0 {
         return Err(format!("{failures} queries failed or differed").into());

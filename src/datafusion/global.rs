@@ -278,6 +278,13 @@ pub(crate) enum Total {
         low: usize,
         count: usize,
     },
+    /// An I64 argument proven within `[base, base + 2^31)`: SUM and COUNT of
+    /// the nonnegative I32 `x - base`, so the sum is `s + n * base`.
+    Offset {
+        sum: usize,
+        count: usize,
+        base: i128,
+    },
 }
 
 /// DataFusion's AVG finish over the exact sum `s` of `n > 0` values.
@@ -325,6 +332,14 @@ impl Total {
                     (i128::from(h) << 32) + i128::from(l) + (i128::from(n) << 31),
                     n,
                 )),
+                _ => None,
+            },
+            Self::Offset {
+                sum: s,
+                count: n,
+                base,
+            } => match (sum(s)?, count(n)?) {
+                (Some(s), n) if n != 0 => Some((i128::from(s) + i128::from(n) * base, n)),
                 _ => None,
             },
         })
@@ -538,6 +553,37 @@ fn wide_total(
     })
 }
 
+/// The exact SUM and COUNT of an I64 program. When its proven range is
+/// narrower than 2^31, one I32 SUM of `x - lo` (nonnegative, so its high word
+/// rarely changes) replaces the high/low pair; `offsets` receives the bound
+/// parameter `lo - 2^31` for `low_word_biased(x - (lo - 2^31)) = x - lo`.
+fn exact_total(
+    add: &mut impl FnMut(String, Kind, Aggregate) -> usize,
+    offsets: &mut Vec<(String, i64)>,
+    name: &str,
+    program: &KernelProgram,
+    range: Option<Interval>,
+) -> Placement<Total> {
+    let Some((base, shift)) = range
+        .filter(|r| r.hi - r.lo < 1 << 31)
+        .and_then(|r| Some((r.lo, i64::try_from(r.lo - (1 << 31)).ok()?)))
+    else {
+        return wide_total(add, name, program);
+    };
+    let parameter = format!("{name}b");
+    offsets.push((parameter.clone(), shift));
+    let narrow = offset_low(program, &parameter)?;
+    Ok(Total::Offset {
+        sum: add(
+            format!("{name}s"),
+            Kind::Sum,
+            Aggregate::Sum(narrow.clone()),
+        ),
+        count: add(format!("{name}n"), Kind::Count, Aggregate::Count(narrow)),
+        base,
+    })
+}
+
 /// `low_word_biased(root - parameter)` of an I64 program, with the new I64
 /// parameter added to its schema.
 fn offset_low(program: &KernelProgram, parameter: &str) -> Placement<KernelProgram> {
@@ -580,6 +626,65 @@ fn split(program: &KernelProgram) -> Placement<(KernelProgram, KernelProgram)> {
     Ok((half(true)?, half(false)?))
 }
 
+/// `program` with every column named in `narrowed` declared I32 and read
+/// through an exact I32 -> I64 cast, so its value is unchanged.
+fn widen_narrowed(
+    program: &KernelProgram,
+    narrowed: &BTreeSet<String>,
+) -> Placement<KernelProgram> {
+    let schema = program.schema();
+    if !schema.columns().iter().any(|c| narrowed.contains(c.name())) {
+        return Ok(program.clone());
+    }
+    let mut nodes: Vec<ExprNode> = Vec::with_capacity(program.nodes().len() + 4);
+    let mut map: Vec<ExprId> = Vec::with_capacity(program.nodes().len());
+    for n in program.nodes() {
+        let at = |id: ExprId| map[id.index()];
+        let node = match node_of(program, n.op()) {
+            ExprNode::Add(a, b) => ExprNode::Add(at(a), at(b)),
+            ExprNode::Sub(a, b) => ExprNode::Sub(at(a), at(b)),
+            ExprNode::Mul(a, b) => ExprNode::Mul(at(a), at(b)),
+            ExprNode::Compare(c, a, b) => ExprNode::Compare(c, at(a), at(b)),
+            ExprNode::And(a, b) => ExprNode::And(at(a), at(b)),
+            ExprNode::Or(a, b) => ExprNode::Or(at(a), at(b)),
+            ExprNode::Not(a) => ExprNode::Not(at(a)),
+            ExprNode::IsNull(a) => ExprNode::IsNull(at(a)),
+            ExprNode::Cast(a, ty) => ExprNode::Cast(at(a), ty),
+            ExprNode::HighWord(a) => ExprNode::HighWord(at(a)),
+            ExprNode::LowWordBiased(a) => ExprNode::LowWordBiased(at(a)),
+            ExprNode::Select(c, a, b) => ExprNode::Select(at(c), at(a), at(b)),
+            leaf @ (ExprNode::Column(_) | ExprNode::Parameter(_)) => leaf,
+        };
+        let widen = matches!(&node, ExprNode::Column(name) if narrowed.contains(name.as_str()));
+        nodes.push(node);
+        if widen {
+            nodes.push(ExprNode::Cast(
+                ExprId::new(nodes.len() - 1),
+                crate::DataType::I64,
+            ));
+        }
+        map.push(ExprId::new(nodes.len() - 1));
+    }
+    let columns: Vec<Field> = schema
+        .columns()
+        .iter()
+        .map(|c| {
+            if narrowed.contains(c.name()) {
+                Field::new(c.name(), crate::DataType::I32).with_nullable(c.is_nullable())
+            } else {
+                c.clone()
+            }
+        })
+        .collect();
+    let schema = Schema::from_fields(&columns, schema.parameters())
+        .map_err(|e| reject("binding", e.to_string()))?;
+    prepare(
+        &Expr::from_nodes(nodes, map[program.root().index()]),
+        &schema,
+    )
+    .map_err(|e| reject("binding", e.to_string()))
+}
+
 /// The unbound node of a bound operation, by schema names.
 fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
     use crate::ScalarOp as Op;
@@ -614,10 +719,11 @@ pub(crate) struct GlobalPlan {
     pub(crate) kinds: Vec<Kind>,
     pub(crate) columns: Vec<usize>,
     pub(crate) input_schema: SchemaRef,
-    /// `input_schema` with decimal columns as Int64: the schema of the
-    /// requests [`Self::concat_input`] builds. [`Self::input_batch`]
+    /// `input_schema` with decimal columns as Int64, and GROUP BY columns
+    /// proven within I32 as Int32: the schema of the requests
+    /// [`Self::concat_input`] builds. [`Self::input_batch`]
     /// recognizes them by this `Arc`.
-    device_schema: SchemaRef,
+    pub(crate) device_schema: SchemaRef,
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
@@ -1016,10 +1122,10 @@ impl GlobalPlan {
                 && let Some(wide) = wide_sum(&args[0], &field, &argument_schema)?
             {
                 let arg = substitute(&args[0], &exprs, &argument_schema)?;
-                let (program, _) = translate(&arg, name.clone(), None)?;
+                let (program, range) = translate(&arg, name.clone(), None)?;
                 roots.push(arg);
                 outputs.push(OutputColumn::Sum(
-                    wide_total(&mut add, &name, &program)?,
+                    exact_total(&mut add, &mut offsets, &name, &program, range)?,
                     wide,
                 ));
                 continue;
@@ -1035,10 +1141,10 @@ impl GlobalPlan {
                         let multiplier = pow10((ts - s) as u32)
                             .ok_or_else(|| reject("semantic_mismatch", "AVG decimal scale"))?;
                         let arg = substitute(&args[0], &exprs, &argument_schema)?;
-                        let (program, _) = translate(&arg, name.clone(), None)?;
+                        let (program, range) = translate(&arg, name.clone(), None)?;
                         roots.push(arg);
                         OutputColumn::Avg(
-                            wide_total(&mut add, &name, &program)?,
+                            exact_total(&mut add, &mut offsets, &name, &program, range)?,
                             Average::Decimal {
                                 multiplier,
                                 precision: *tp,
@@ -1074,7 +1180,7 @@ impl GlobalPlan {
                             ));
                         }
                         let total = if program.output_type() == crate::DataType::I64 {
-                            wide_total(&mut add, &name, &program)?
+                            exact_total(&mut add, &mut offsets, &name, &program, range)?
                         } else {
                             Total::Narrow {
                                 sum: add(
@@ -1218,6 +1324,53 @@ impl GlobalPlan {
                 .map_err(|e| reject("binding", e.to_string()))?;
         }
         let columns: Vec<_> = columns.into_iter().collect();
+        // GROUP BY inputs: an Int64 / decimal column whose snapshot range
+        // fits I32 travels as I32 (half the bytes to copy and read) and is
+        // widened where a program reads it.
+        let narrowed: BTreeSet<String> = if grouped {
+            columns
+                .iter()
+                .filter(|&&i| {
+                    !dictionaries.contains_key(&i)
+                        && matches!(
+                            source.field(i).data_type(),
+                            ArrowType::Int64 | ArrowType::Decimal128(..)
+                        )
+                        && ranges
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .is_some_and(Interval::fits_i32)
+                })
+                .map(|&i| format!("c{i}"))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let keys = keys
+            .iter()
+            .map(|p| widen_narrowed(p, &narrowed))
+            .collect::<Placement<Vec<_>>>()?;
+        let filter_programs = filter_programs
+            .iter()
+            .map(|p| widen_narrowed(p, &narrowed))
+            .collect::<Placement<Vec<_>>>()?;
+        let specs = specs
+            .into_iter()
+            .map(|(name, aggregate)| {
+                let widen = |p: &KernelProgram| widen_narrowed(p, &narrowed);
+                Ok((
+                    name,
+                    match &aggregate {
+                        Aggregate::CountStar => Aggregate::CountStar,
+                        Aggregate::Count(p) => Aggregate::Count(widen(p)?),
+                        Aggregate::Min(p) => Aggregate::Min(widen(p)?),
+                        Aggregate::Max(p) => Aggregate::Max(widen(p)?),
+                        Aggregate::Sum(p) => Aggregate::Sum(widen(p)?),
+                    },
+                ))
+            })
+            .collect::<Placement<Vec<_>>>()?;
         // Dictionary columns reach the device as their Int32 codes.
         let fields: Vec<_> = columns
             .iter()
@@ -1232,14 +1385,17 @@ impl GlobalPlan {
                 }
             })
             .collect();
-        let own: Vec<_> =
-            fields
-                .iter()
-                .map(|f| {
-                    Ok(Field::new(f.name(), device_type(f.data_type())?)
-                        .with_nullable(f.is_nullable()))
-                })
-                .collect::<Placement<_>>()?;
+        let own: Vec<_> = fields
+            .iter()
+            .map(|f| {
+                let ty = if narrowed.contains(f.name()) {
+                    crate::DataType::I32
+                } else {
+                    device_type(f.data_type())?
+                };
+                Ok(Field::new(f.name(), ty).with_nullable(f.is_nullable()))
+            })
+            .collect::<Placement<_>>()?;
         let schema =
             Schema::from_fields(&own, &[]).map_err(|e| reject("binding", e.to_string()))?;
         let input_program = if fields.is_empty() {
@@ -1277,6 +1433,9 @@ impl GlobalPlan {
                 .fields()
                 .iter()
                 .map(|f| match f.data_type() {
+                    _ if narrowed.contains(f.name()) => {
+                        Arc::new(f.as_ref().clone().with_data_type(ArrowType::Int32))
+                    }
                     ArrowType::Decimal128(..) => {
                         Arc::new(f.as_ref().clone().with_data_type(ArrowType::Int64))
                     }
@@ -1359,10 +1518,18 @@ impl GlobalPlan {
             .input_schema
             .fields()
             .iter()
+            .zip(self.device_schema.fields())
             .enumerate()
-            .map(|(i, field)| {
+            .map(|(i, (field, device))| {
                 let parts: Vec<&ArrayRef> = batches.iter().map(|b| b.column(i)).collect();
-                if matches!(field.data_type(), ArrowType::Decimal128(..)) {
+                if device.data_type() == &ArrowType::Int32
+                    && matches!(
+                        field.data_type(),
+                        ArrowType::Int64 | ArrowType::Decimal128(..)
+                    )
+                {
+                    narrow_concat_i32(field.name(), &parts, rows)
+                } else if matches!(field.data_type(), ArrowType::Decimal128(..)) {
                     narrow_concat(field.name(), &parts, rows)
                 } else if let [part] = parts[..] {
                     Ok(part.clone())
@@ -1533,6 +1700,34 @@ fn gather(
 
 /// Decimal128 parts (or Int64 parts already narrowed by an earlier
 /// concatenation) as one Int64 column of `rows` rows.
+/// [`narrow_concat`] for a column proven within I32: Int64 / decimal (or
+/// already narrowed Int32) parts become one Int32 array.
+fn narrow_concat_i32(name: &str, parts: &[&ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let mut values = Vec::with_capacity(rows);
+    let mut nulls = parts
+        .iter()
+        .any(|a| a.null_count() != 0)
+        .then(|| BooleanBufferBuilder::new(rows));
+    for part in parts {
+        crate::arrow::narrow_i32(part.as_ref(), &mut values).map_err(|index| {
+            execution(crate::arrow::ArrowAdapterError::ValueRange {
+                name: name.into(),
+                index,
+            })
+        })?;
+        if let Some(builder) = nulls.as_mut() {
+            match part.nulls() {
+                Some(n) => builder.append_buffer(n.inner()),
+                None => builder.append_n(part.len(), true),
+            }
+        }
+    }
+    Ok(Arc::new(Int32Array::new(
+        values.into(),
+        nulls.map(|mut b| NullBuffer::new(b.finish())),
+    )))
+}
+
 fn narrow_concat(name: &str, parts: &[&ArrayRef], rows: usize) -> Result<ArrayRef> {
     let mut values = Vec::with_capacity(rows);
     let mut nulls = parts
