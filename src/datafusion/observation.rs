@@ -113,6 +113,8 @@ impl Observation {
             "join_probe_input_ns",
             "join_probe_device_ns",
             "join_output_ns",
+            // Joins a chain top evaluated as row IDs, itself included.
+            "join_chain_joins",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()

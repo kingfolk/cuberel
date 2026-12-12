@@ -146,6 +146,7 @@ fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> 
         executor,
         fusion,
         true,
+        true,
     )
 }
 
@@ -160,7 +161,7 @@ fn partitioned_context(
     let optimizer = &mut config.options_mut().optimizer;
     optimizer.hash_join_single_partition_threshold = 0;
     optimizer.hash_join_single_partition_threshold_rows = 0;
-    context_config(config, executor, true, place_partitioned)
+    context_config(config, executor, true, place_partitioned, true)
 }
 
 fn context_config(
@@ -168,6 +169,7 @@ fn context_config(
     executor: Option<Executor>,
     fusion: bool,
     place_partitioned: bool,
+    chains: bool,
 ) -> SessionContext {
     let partitions = config.target_partitions();
     let ctx = match executor {
@@ -178,7 +180,8 @@ fn context_config(
                     .with_join_placement(Placement::Device)
                     .with_group_aggregate_placement(Placement::Device)
                     .with_group_fusion(fusion)
-                    .with_partitioned_joins(place_partitioned),
+                    .with_partitioned_joins(place_partitioned)
+                    .with_join_chains(chains),
             )
             .build(),
         ),
@@ -198,6 +201,17 @@ fn context_config(
     ctx.register_table(
         "fact",
         Arc::new(MemTable::try_new(fact_schema(), fact_parts).unwrap()),
+    )
+    .unwrap();
+    // The dimension in many batches: a left semi/anti join keeps them apart.
+    let whole = dim(dim_rows);
+    let batches = (0..dim_rows)
+        .step_by(97)
+        .map(|start| whole.slice(start, 97.min(dim_rows - start)))
+        .collect();
+    ctx.register_table(
+        "dimb",
+        Arc::new(MemTable::try_new(dim_schema(), vec![batches]).unwrap()),
     )
     .unwrap();
     ctx
@@ -453,6 +467,150 @@ async fn semi_anti(executor: Executor) {
     assert_eq!(seen.len(), 4, "{seen:?}");
 }
 
+/// Left semi/anti joins that mark build rows on the device concatenate only
+/// the build side's key and device filter columns, and take the emitted rows
+/// from the collected batches: keys and filter columns at other positions,
+/// marks across batch boundaries, no row kept, every row kept, and an empty
+/// build side.
+async fn semi_anti_segments(executor: Executor) {
+    for partitions in [1, 4] {
+        // Keep the many-batch `dimb` on the build side.
+        let config = || {
+            let mut config = SessionConfig::new().with_target_partitions(partitions);
+            config.options_mut().optimizer.join_reordering = false;
+            config
+        };
+        let cpu = context_config(config(), None, true, true, true);
+        let device = context_config(config(), Some(executor.clone()), true, true, true);
+        for (sql, nonempty) in [
+            (
+                "SELECT d_name, d_key FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+                true,
+            ),
+            (
+                "SELECT d_name, d_date, d_dec FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+                true,
+            ),
+            // Key in the third column.
+            (
+                "SELECT d_dec, d_name FROM dimb WHERE d_date IN (SELECT f_date FROM fact WHERE f_val > 990)",
+                true,
+            ),
+            // Device filter over build columns after the key.
+            (
+                "SELECT d_name, d_k2 FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_date = d_date AND f_val > d_k2 * 400)",
+                true,
+            ),
+            (
+                "SELECT d_name FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > d_k2 * 400)",
+                true,
+            ),
+            // No build row kept, every build row kept.
+            (
+                "SELECT d_name FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > 5000)",
+                false,
+            ),
+            (
+                "SELECT d_name, d_key FROM dimb WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val > 5000)",
+                true,
+            ),
+            // An empty build side.
+            (
+                "SELECT d_name FROM dimb WHERE d_k2 > 100 AND NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key)",
+                false,
+            ),
+        ] {
+            let (_, expected) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(
+                shown.contains("output=device_visited_build_rows"),
+                "{sql}\n{shown}"
+            );
+            assert_eq!(expected.is_empty(), !nonempty, "{sql}");
+            assert_eq!(actual, expected, "{sql}\n{shown}");
+        }
+    }
+}
+
+/// G9: a device join over device joins evaluates the chain as row IDs and
+/// gathers columns for its output rows alone. Every query matches DataFusion
+/// with chains and without, and the chain path runs.
+async fn chains(executor: Executor) {
+    // Without reordering, semi joins keep the inner join as their marked
+    // build side.
+    let config = || {
+        let mut config = SessionConfig::new().with_target_partitions(1);
+        config.options_mut().optimizer.join_reordering = false;
+        config
+    };
+    let cpu = context_config(config(), None, true, true, true);
+    let chained = context_config(config(), Some(executor.clone()), true, true, true);
+    let streamed = context_config(config(), Some(executor), true, true, false);
+    for (sql, nonempty) in [
+        // Inner over inner, duplicate keys in the upper build.
+        (
+            "SELECT a.d_name, b.d_name, f_val FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date WHERE f_val < 20",
+            true,
+        ),
+        // Three inner joins, two-column key, payloads of every type.
+        (
+            "SELECT a.d_name, b.d_dec, c.d_name, f_s, f_dec FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_k2 = b.d_k2 AND f_date = b.d_date JOIN dim c ON b.d_key = c.d_key WHERE f_val < 5",
+            true,
+        ),
+        // A semi join keeping few rows of an inner join (Q18's shape).
+        (
+            "SELECT d_name, f_val, f_s FROM fact JOIN dimb ON f_key = d_key WHERE f_key IN (SELECT f_key FROM fact GROUP BY f_key HAVING sum(f_val) > 1500)",
+            true,
+        ),
+        // Anti and filtered semi joins over an inner join.
+        (
+            "SELECT d_name, f_s FROM fact JOIN dim ON f_key = d_key WHERE NOT EXISTS (SELECT 1 FROM dimb b WHERE b.d_date = fact.f_date AND b.d_k2 = 2)",
+            true,
+        ),
+        (
+            "SELECT d_name, f_val FROM fact JOIN dim ON f_key = d_key WHERE EXISTS (SELECT 1 FROM dimb b WHERE b.d_key = fact.f_key AND b.d_k2 * 400 < fact.f_val)",
+            true,
+        ),
+        // No output columns; no output rows.
+        (
+            "SELECT count(*) FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date",
+            true,
+        ),
+        (
+            "SELECT a.d_name, f_s FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date WHERE f_val > 5000",
+            false,
+        ),
+        // A chain below a device GROUP BY.
+        (
+            "SELECT b.d_k2, count(*), sum(f_val) FROM fact JOIN dim a ON f_key = a.d_key JOIN dimb b ON f_date = b.d_date GROUP BY b.d_k2",
+            true,
+        ),
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        assert_eq!(!expected.is_empty(), nonempty, "{sql}");
+        let (_, streamed_rows) = run(&streamed, sql).await;
+        assert_eq!(streamed_rows, expected, "{sql}");
+        let (plan, actual) = run(&chained, sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(find::<CubeHashJoinExec>(&plan) >= 2, "{sql}\n{shown}");
+        assert_eq!(actual, expected, "{sql}\n{shown}");
+        assert!(metric(&plan, "join_chain_joins") >= 2, "{sql}\n{shown}");
+    }
+}
+
+/// `name` summed over every node of `plan`.
+fn metric(plan: &Arc<dyn ExecutionPlan>, name: &str) -> usize {
+    plan.metrics()
+        .and_then(|m| m.sum_by_name(name))
+        .map_or(0, |v| v.as_usize())
+        + plan
+            .children()
+            .into_iter()
+            .map(|c| metric(c, name))
+            .sum::<usize>()
+}
+
 /// D4: outer joins and join filters (inner, semi, anti, outer), with the
 /// pairs filtered on the host; unmatched rows of an outer join come back
 /// NULL-extended, the build side's from the last probe stream.
@@ -635,6 +793,8 @@ backends!(
     bounds,
     fused,
     semi_anti,
+    semi_anti_segments,
+    chains,
     outer_filters,
     partitioned
 );

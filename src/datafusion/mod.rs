@@ -320,6 +320,17 @@ impl AdapterOptions {
         }
         self
     }
+    /// Evaluate chains of device joins (default): a device join whose input
+    /// is another one evaluates the whole chain as row IDs and gathers
+    /// columns only for the rows it emits, instead of every join
+    /// materializing its output. `false` streams every join on its own.
+    /// Rebuild queries to apply it.
+    pub fn with_join_chains(mut self, chains: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).join_chains = chains;
+        }
+        self
+    }
     /// Reuse uploaded aggregate inputs across queries through `cache`
     /// (default: none). Global aggregates consult it only under windowed
     /// completion ([`AggregateCompletionMode::Windowed`], set by
