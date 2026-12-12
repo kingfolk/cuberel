@@ -258,7 +258,7 @@ fn one_hot_group(device: Device, plan: Plan) {
     let mut table = group(&e, plan, &key, &aggregates(&schema), 1).unwrap();
     if matches!(plan, Plan::Auto) {
         // One group fits the smallest local table on a GPU.
-        let local = if e.client.name() == "cpu" { 0 } else { 64 };
+        let local = if e.client.name() == "cpu" { 0 } else { 16 };
         assert_eq!(table.stats().local_slots, local);
     }
     table.accumulate(&batch, &parameters).unwrap();

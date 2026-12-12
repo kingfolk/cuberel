@@ -53,6 +53,10 @@ const MAX_FUSED_NODES: usize = 384;
 /// larger local tables only add per-cube initialization and merge work. See
 /// `docs/benchmarks/gpu-group-by-gb3.md`.
 const LOCAL_MAX_SLOTS: u32 = 128;
+/// Smallest local table. Every cube initializes and merges all its slots, so
+/// with wide states (TPC-H Q1: 16 aggregates) a 64-slot floor cost more than
+/// the probes a fuller table adds; see `docs/gpudb-roadmap.md` (#5).
+const LOCAL_MIN_SLOTS: u32 = 16;
 /// Shared memory one cube's local table may use.
 const LOCAL_BUDGET: u64 = 16 * 1024;
 /// Row tiles per cube on the local path (`tiles * cube_dim` rows per cube).
@@ -60,9 +64,11 @@ const LOCAL_TILES: u32 = 16;
 
 /// The threadgroup pre-aggregation plan for a table, if it pays off: a GPU
 /// client, and a local table that fits [`LOCAL_BUDGET`] with every possible
-/// group at most half full, so no row spills to the global table and each
-/// cube merges at most `max_groups + 2` slots instead of issuing one update
-/// per row. The CPU backend emulates shared-memory atomics and barriers
+/// group at most three quarters full, so rows rarely spill to the global
+/// table (never past [`LOCAL_PROBES`](crate::group_kernel::LOCAL_PROBES)
+/// probes, and a spill only changes where a row is added) and each cube
+/// merges at most `max_groups + 2` slots instead of issuing one update per
+/// row. The CPU backend emulates shared-memory atomics and barriers
 /// orders of magnitude slower than its global atomics, so it never uses it.
 fn local_plan(
     client: &Client,
@@ -73,7 +79,10 @@ fn local_plan(
     if client.name() == "cpu" {
         return None;
     }
-    let slots = (u64::from(max_groups) * 2).next_power_of_two().max(64);
+    let slots = (u64::from(max_groups) * 4)
+        .div_ceil(3)
+        .next_power_of_two()
+        .max(u64::from(LOCAL_MIN_SLOTS));
     if slots > u64::from(LOCAL_MAX_SLOTS) {
         return None;
     }
