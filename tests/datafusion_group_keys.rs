@@ -195,6 +195,23 @@ async fn typed_keys(executor: Executor) {
             .sum::<usize>();
         assert!(text.contains(&format!("keys={words},")), "{sql}\n{text}");
     }
+    // Proven small domains share one word (digit 0 is NULL); a narrow Int64
+    // or wide key keeps its own words.
+    for (keys, packed) in [
+        ("d, s", 2),
+        ("s, d, q", 3),
+        ("q, x", 2),
+        ("n, s", 0),
+        ("v, s", 0),
+    ] {
+        let sql = format!("SELECT {keys}, {agg} FROM w GROUP BY {keys} ORDER BY {keys}");
+        let plan = check(&executor, &sql, 1).await;
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(
+            text.contains(&format!("packed_keys={packed},")),
+            "{sql}\n{text}"
+        );
+    }
     // A cast Int32 key is an Int64 key with a proven range.
     check(
         &executor,
@@ -256,13 +273,14 @@ async fn spilled_keys(executor: Executor) {
 async fn cardinality(executor: Executor) {
     // Groups bounds from the key domains (values plus NULL), not the 3000
     // input rows: d has 29 days, s 9 strings, n 41 values (narrow Int64).
-    // A one-word key's table is sized for its bound; a multi-word key's for
-    // the rows (its probe may split a group, which materialization merges).
+    // A one-word key's table is sized for its bound, and so is a packed
+    // one (d and s share one word); a multi-word key's for the rows (its
+    // probe may split a group, which materialization merges).
     for (keys, bound, max_groups) in [
         ("d", 30, 30),
         ("s", 10, 10),
         ("n", 42, 42),
-        ("d, s", 300, 3000),
+        ("d, s", 300, 300),
         ("n, s", 420, 3000),
         // A wide key has no useful domain: the input rows bound it.
         ("v, d", 3000, 3000),

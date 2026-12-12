@@ -605,6 +605,114 @@ fn offset_low(program: &KernelProgram, parameter: &str) -> Placement<KernelProgr
     prepare(&Expr::from_nodes(nodes, root), &schema).map_err(|e| reject("binding", e.to_string()))
 }
 
+/// One packed key word: `digit = 0` for NULL, else `value - (base + 1) + 1`,
+/// in mixed radix `radix`, most significant word first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PackedWord {
+    /// One below the word's proven minimum.
+    pub(crate) base: i32,
+    /// Distinct values plus NULL.
+    pub(crate) radix: u32,
+}
+
+/// Several I32 key words with proven ranges as one exact, non-negative word
+/// (`None` when their product of `hi - lo + 2` exceeds `i32::MAX` or their
+/// programs do not merge). One word probes without the wide-key protocol,
+/// so its claimed slots are bounded by the groups. `constants` receives the
+/// I32 parameters it reads.
+fn pack_keys(
+    keys: &[KernelProgram],
+    ranges: &[Interval],
+    constants: &mut Vec<(String, i32)>,
+) -> Placement<Option<(KernelProgram, Vec<PackedWord>)>> {
+    let mut words = Vec::with_capacity(keys.len());
+    let mut product: i128 = 1;
+    for range in ranges {
+        let (Ok(base), Ok(_)) = (i32::try_from(range.lo - 1), i32::try_from(range.hi)) else {
+            return Ok(None);
+        };
+        let radix = range.hi - range.lo + 2;
+        product = product.saturating_mul(radix.max(1));
+        if radix < 1 || product > i128::from(i32::MAX) {
+            return Ok(None);
+        }
+        words.push(PackedWord {
+            base,
+            radix: radix as u32,
+        });
+    }
+    let programs: Vec<&KernelProgram> = keys.iter().collect();
+    let Ok((merged, roots)) = crate::expr::merge_programs(&programs) else {
+        return Ok(None);
+    };
+    let mut nodes: Vec<ExprNode> = merged
+        .nodes()
+        .iter()
+        .map(|n| node_of(&merged, n.op()))
+        .collect();
+    let mut parameters = merged.schema().parameters().to_vec();
+    let mut parameter = |nodes: &mut Vec<ExprNode>, name: String, value: i32| {
+        parameters.push(Field::new(&name, crate::DataType::I32));
+        constants.push((name.clone(), value));
+        nodes.push(ExprNode::Parameter(name));
+        ExprId::new(nodes.len() - 1)
+    };
+    let zero = parameter(&mut nodes, "__key_pack_zero".into(), 0);
+    let mut packed: Option<ExprId> = None;
+    let mut multiplier: i32 = 1;
+    for (i, (root, word)) in roots.iter().zip(&words).enumerate().rev() {
+        let base = parameter(&mut nodes, format!("__key_pack_{i}_base"), word.base);
+        nodes.push(ExprNode::IsNull(*root));
+        let null = ExprId::new(nodes.len() - 1);
+        nodes.push(ExprNode::Sub(*root, base));
+        let offset = ExprId::new(nodes.len() - 1);
+        nodes.push(ExprNode::Select(null, zero, offset));
+        let mut digit = ExprId::new(nodes.len() - 1);
+        if multiplier != 1 {
+            let scale = parameter(&mut nodes, format!("__key_pack_{i}_scale"), multiplier);
+            nodes.push(ExprNode::Mul(digit, scale));
+            digit = ExprId::new(nodes.len() - 1);
+        }
+        packed = Some(match packed {
+            None => digit,
+            Some(lower) => {
+                nodes.push(ExprNode::Add(digit, lower));
+                ExprId::new(nodes.len() - 1)
+            }
+        });
+        // Fits: the product of every radix is at most i32::MAX.
+        multiplier *= word.radix as i32;
+    }
+    let schema = Schema::from_fields(merged.schema().columns(), &parameters)
+        .map_err(|e| reject("binding", e.to_string()))?;
+    let root = packed.expect("at least one key word");
+    let program = prepare(&Expr::from_nodes(nodes, root), &schema)
+        .map_err(|e| reject("binding", e.to_string()))?;
+    Ok(Some((program, words)))
+}
+
+/// The key words of packed `keys`, one column per word.
+pub(crate) fn unpack_keys(
+    words: &[PackedWord],
+    keys: &[Option<i32>],
+) -> Result<Vec<Vec<Option<i32>>>, &'static str> {
+    let mut out = vec![Vec::with_capacity(keys.len()); words.len()];
+    for key in keys {
+        let mut rest = key
+            .and_then(|k| u32::try_from(k).ok())
+            .ok_or("packed GROUP BY key out of range")?;
+        for (column, word) in out.iter_mut().zip(words).rev() {
+            let digit = rest % word.radix;
+            rest /= word.radix;
+            column.push((digit != 0).then(|| word.base + digit as i32));
+        }
+        if rest != 0 {
+            return Err("packed GROUP BY key out of range");
+        }
+    }
+    Ok(out)
+}
+
 /// The I32 halves of an I64 program, sharing its arena and schema.
 fn split(program: &KernelProgram) -> Placement<(KernelProgram, KernelProgram)> {
     let half = |high: bool| {
@@ -729,6 +837,8 @@ pub(crate) struct GlobalPlan {
     pub(crate) keys: Vec<KernelProgram>,
     /// How each key column is output, one per SQL key.
     pub(crate) key_outputs: Vec<KeyOutput>,
+    /// The key words packed into `keys[0]`, when they are.
+    pub(crate) packed_keys: Option<Vec<PackedWord>>,
     /// Proven upper bound on the groups (grouped plans): the input row bound,
     /// or the product of the keys' domains (each proven value range or
     /// dictionary, plus NULL) when smaller.
@@ -961,6 +1071,9 @@ impl GlobalPlan {
         // days, or Int64 / decimal payloads as one or two I32 words.
         let mut keys = Vec::new();
         let mut key_outputs = Vec::new();
+        // Per key word, its proven I32 value range when it may be packed
+        // with the others into one word.
+        let mut key_ranges: Vec<Option<Interval>> = Vec::new();
         // MIN/MAX and key offsets, bound as parameters after translation.
         let mut offsets = Vec::new();
         // Product of the key domains: distinct values plus NULL each.
@@ -984,12 +1097,12 @@ impl GlobalPlan {
                 let ty = expr
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
-                let (program, output) = if field.data_type() == &ArrowType::Int32
+                let (program, output, packable) = if field.data_type() == &ArrowType::Int32
                     && ty == ArrowType::Int32
                 {
                     let (program, range) = translate(&expr, format!("k{k}"), None)?;
                     domains = domains.saturating_mul(domain(range));
-                    (program, KeyOutput::Int32)
+                    (program, KeyOutput::Int32, range)
                 } else if is_string(field.data_type()) && &ty == field.data_type() {
                     let index = expr
                         .downcast_ref::<Column>()
@@ -1007,9 +1120,14 @@ impl GlobalPlan {
                             )
                         })?;
                     domains = domains.saturating_mul(dictionary.len() as u128 + 1);
+                    let codes = Interval {
+                        lo: 0,
+                        hi: dictionary.len() as i128 - 1,
+                    };
                     (
                         translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?.0,
                         KeyOutput::Dictionary(dictionary),
+                        Some(codes),
                     )
                 } else if &ty == field.data_type()
                     && matches!(
@@ -1020,7 +1138,7 @@ impl GlobalPlan {
                     let (program, range) = translate(&expr, format!("k{k}"), None)?;
                     domains = domains.saturating_mul(domain(range));
                     if program.output_type() == crate::DataType::I32 {
-                        (program, KeyOutput::Date32)
+                        (program, KeyOutput::Date32, range)
                     } else if let Some(lo) = range.filter(|r| r.hi - r.lo < 1 << 32).map(|r| r.lo) {
                         // x in [lo, lo + 2^32): low_word_biased(x - lo)
                         // = x - lo - 2^31 is exact and order-preserving.
@@ -1034,15 +1152,18 @@ impl GlobalPlan {
                                 data_type: ty.clone(),
                                 base: lo + (1 << 31),
                             },
+                            None,
                         )
                     } else {
                         let (high, low) = split(&program)?;
                         keys.push(high);
+                        key_ranges.push(None);
                         (
                             low,
                             KeyOutput::Wide {
                                 data_type: ty.clone(),
                             },
+                            None,
                         )
                     }
                 } else {
@@ -1052,6 +1173,7 @@ impl GlobalPlan {
                     ));
                 };
                 keys.push(program);
+                key_ranges.push(packable);
                 key_outputs.push(output);
                 roots.push(expr);
             }
@@ -1061,6 +1183,17 @@ impl GlobalPlan {
                 "fragment_limit",
                 format!("at most {} GROUP BY key words", crate::MAX_GROUP_KEYS),
             ));
+        }
+        // Small proven key domains share one word: Q1's two flag columns
+        // have 4 x 3 packed values.
+        let mut key_constants = Vec::new();
+        let mut packed_keys = None;
+        if keys.len() > 1
+            && let Some(ranges) = key_ranges.iter().copied().collect::<Option<Vec<_>>>()
+            && let Some((program, words)) = pack_keys(&keys, &ranges, &mut key_constants)?
+        {
+            keys = vec![program];
+            packed_keys = Some(words);
         }
         let offset = key_outputs.len();
         if root.schema().fields().len() != offset + original.aggr_expr().len() {
@@ -1323,6 +1456,11 @@ impl GlobalPlan {
                 .with(&name, value)
                 .map_err(|e| reject("binding", e.to_string()))?;
         }
+        for (name, value) in key_constants {
+            parameters = parameters
+                .with(&name, value)
+                .map_err(|e| reject("binding", e.to_string()))?;
+        }
         let columns: Vec<_> = columns.into_iter().collect();
         // GROUP BY inputs: an Int64 / decimal column whose snapshot range
         // fits I32 travels as I32 (half the bytes to copy and read) and is
@@ -1464,6 +1602,7 @@ impl GlobalPlan {
             input_program,
             keys,
             key_outputs,
+            packed_keys,
             dictionaries,
             filter_programs,
             specs,
