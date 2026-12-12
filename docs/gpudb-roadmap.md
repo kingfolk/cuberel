@@ -123,3 +123,15 @@ macOS `sample`（10 s，循环 Q1）：GROUP BY 流约 7.8 ms/次，其中约 6.
 | candidate | 9.4 / 9.4 / 9.3 | **9.0** | 8.7–9.3 | 9.1 / 8.9 / 9.1 |
 
 两组不重叠。
+
+### 其余项目的状态（#164 之后）
+
+Q1 warm 9.0 ms（gpudb 10.2 ms）：GPU 窗口约 4.3 ms，规划约 2 ms（大部分是 DataFusion 自己的逻辑与物理优化），其余是输出、排序和调度。
+
+| # | 状态 |
+|---|---|
+| 3 常驻段合并 | **不做**：#2 之后主机 gather 已不在热点里，24 次 launch 的提交开销低于噪声 |
+| 4 kernel 身份缓存 | **不做**：#2 之后采样里只剩约 4 个样本（≈0.2 ms/次） |
+| 6 设备时间戳 profiling | **需要改 CubeCL**：fork 的 Metal profile 窗口已经用 command buffer 的 GPU 时间戳，但 `profile_end` 会提交并等待 GPU 完成，所以 Device 模式会把执行串行化（Q1 adapter 19.8 vs 12.7 ms）。要做到不等待，需要给 CubeCL 加“延迟解析”的窗口（在完成回调里记录时间，下一次同步时读取）。这是 kingfolk/cubecl `main-rel` 上的后端同步改动 |
+| 7 计划缓存 | **收益有限**：cuberel 自己的改写约 0.5 ms；其余规划时间在 DataFusion 内部，跨 session 缓存要绕过 DataFusion 的 SessionContext |
+| 8 研究项 | 窄宽度存储：Q1 GPU 4.3 ms 对 168 MB 的读取下限约 2.8 ms，压到 u8/u16 能降低下限，但要改 kernel 的加载类型（CubeCL IR）。派生列缓存、首次后台上传、统一内存免拷贝：都会改变语义或首次延迟，需要先写设计说明 |
