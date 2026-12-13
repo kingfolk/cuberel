@@ -33,7 +33,8 @@ use ::datafusion::{
     },
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
-        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
+        SendableRecordBatchStream,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::Boundedness,
@@ -45,8 +46,9 @@ use ::datafusion::{
     },
 };
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array,
-    RecordBatch, RecordBatchOptions,
+    Array, ArrayRef, ArrowPrimitiveType, Date32Array, Decimal128Array, Float64Array, Int32Array,
+    Int64Array, PrimitiveArray, RecordBatch, RecordBatchOptions, UInt8Array, UInt16Array,
+    types::{UInt8Type, UInt16Type},
 };
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
@@ -164,32 +166,99 @@ pub(crate) enum Kind {
     Sum,
 }
 
-/// Whether `plan` streams the arrays of an immutable memory snapshot
-/// themselves (sliced, never copied): a memory source, under coalesces,
+/// The rows of an immutable memory snapshot an aggregate input streams: its
+/// batches (partitions in order) and the source column of each input column.
+/// Streaming may interleave partitions, but an aggregate depends only on the
+/// multiset of rows, which these are.
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) rows: usize,
+}
+
+impl Snapshot {
+    /// The input arrays (by input column) of rows `start..start + len`, one
+    /// per source batch they span; slices, never copies.
+    pub(crate) fn parts(&self, start: usize, len: usize) -> Vec<(usize, Vec<ArrayRef>)> {
+        let mut out = Vec::new();
+        let (mut at, end) = (0, start + len);
+        for batch in &self.batches {
+            let rows = batch.num_rows();
+            let (lo, hi) = (start.max(at), end.min(at + rows));
+            if lo < hi {
+                let columns = self
+                    .columns
+                    .iter()
+                    .map(|&c| batch.column(c).slice(lo - at, hi - lo))
+                    .collect();
+                out.push((hi - lo, columns));
+            }
+            at += rows;
+            if at >= end {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// The snapshot `plan` streams the arrays of themselves (sliced, never
+/// copied): a memory source without a fetch limit, under coalesces,
 /// round-robin repartitions and plain-column projections, which pass batches
 /// or columns through unchanged. Any other operator (a filter, join, hash
-/// repartition or device fragment) builds fresh arrays per query, so an
-/// input cache keyed by their buffers could never hit, while each entry would
-/// keep those buffers, and the shared host bytes charged for them, alive.
-pub(crate) fn snapshot_input(plan: &Arc<dyn ExecutionPlan>) -> bool {
+/// repartition or device fragment) builds fresh arrays per query, so an input
+/// cache keyed by them could never hit, while each entry would keep those
+/// buffers, and the shared host bytes charged for them, alive.
+pub(crate) fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Snapshot> {
+    let mut columns: Vec<usize> = (0..plan.schema().fields().len()).collect();
     let mut plan = plan.clone();
     for _ in 0..64 {
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-            return source.data_source().is::<MemorySourceConfig>();
+            let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
+            if plan.fetch().is_some() {
+                return None;
+            }
+            if let Some(projection) = memory.projection() {
+                columns = columns
+                    .iter()
+                    .map(|&c| projection.get(c).copied())
+                    .collect::<Option<_>>()?;
+            }
+            let batches: Vec<RecordBatch> = memory.partitions().iter().flatten().cloned().collect();
+            if batches
+                .iter()
+                .any(|b| columns.iter().any(|&c| c >= b.num_columns()))
+            {
+                return None;
+            }
+            let rows = batches.iter().map(RecordBatch::num_rows).sum();
+            return Some(Snapshot {
+                batches,
+                columns,
+                rows,
+            });
         }
-        let passes = plan.is::<CoalescePartitionsExec>()
+        if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+            columns = columns
+                .iter()
+                .map(|&c| {
+                    projection.expr()[c]
+                        .expr
+                        .downcast_ref::<Column>()
+                        .map(Column::index)
+                })
+                .collect::<Option<_>>()?;
+        } else if !(plan.is::<CoalescePartitionsExec>()
             || plan.downcast_ref::<RepartitionExec>().is_some_and(|r| {
                 matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)) && !r.preserve_order()
-            })
-            || plan.downcast_ref::<ProjectionExec>().is_some_and(|p| {
-                p.expr().iter().all(|e| e.expr.is::<Column>())
-            });
-        if !passes {
-            return false;
+            }))
+        {
+            return None;
         }
         plan = plan.children()[0].clone();
     }
-    false
+    None
 }
 
 /// A proof from an immutable memory-source snapshot, not estimated statistics.
@@ -762,18 +831,100 @@ fn split(program: &KernelProgram) -> Placement<(KernelProgram, KernelProgram)> {
     Ok((half(true)?, half(false)?))
 }
 
-/// `program` with every column named in `narrowed` declared I32 and read
-/// through an exact I32 -> I64 cast, so its value is unchanged.
-fn widen_narrowed(
+/// How a GROUP BY input column travels to the device, chosen from its
+/// proven snapshot range (gpudb roadmap 8b). Every form is exact: a program
+/// reads the stored payload back to the column's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Storage {
+    /// An Int64 / decimal column within I32, read through a cast to I64.
+    I32,
+    /// `value - base` in one byte, read as `Cast(I32) [+ base]`, then cast
+    /// to I64 for an Int64 / decimal column.
+    U8 { base: i32 },
+    /// `value - base` in two bytes, read like [`Self::U8`].
+    U16 { base: i32 },
+}
+impl Storage {
+    /// The narrowest storage for a column whose valid values lie in
+    /// `range`; `wide` columns are Int64 / decimal (the others are I32).
+    /// `None` keeps the column's own payload. A base is used only when the
+    /// range is not already within the storage's unsigned domain.
+    pub(crate) fn for_range(range: Interval, wide: bool) -> Option<Self> {
+        if !range.fits_i32() {
+            return None;
+        }
+        let span = range.hi - range.lo;
+        let base = |max: i128| {
+            if range.within(0, max) {
+                0
+            } else {
+                i32::try_from(range.lo).expect("range within I32")
+            }
+        };
+        if span <= i128::from(u8::MAX) {
+            Some(Self::U8 {
+                base: base(u8::MAX.into()),
+            })
+        } else if span <= i128::from(u16::MAX) {
+            Some(Self::U16 {
+                base: base(u16::MAX.into()),
+            })
+        } else {
+            wide.then_some(Self::I32)
+        }
+    }
+    fn device_type(self) -> crate::DataType {
+        match self {
+            Self::I32 => crate::DataType::I32,
+            Self::U8 { .. } => crate::DataType::U8,
+            Self::U16 { .. } => crate::DataType::U16,
+        }
+    }
+    pub(crate) fn arrow_type(self) -> ArrowType {
+        match self {
+            Self::I32 => ArrowType::Int32,
+            Self::U8 { .. } => ArrowType::UInt8,
+            Self::U16 { .. } => ArrowType::UInt16,
+        }
+    }
+    pub(crate) fn base(self) -> i32 {
+        match self {
+            Self::I32 => 0,
+            Self::U8 { base } | Self::U16 { base } => base,
+        }
+    }
+}
+
+/// A stored column: its storage and whether its value is Int64 / decimal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) storage: Storage,
+    pub(crate) wide: bool,
+}
+
+/// The parameter holding column `name`'s storage base.
+fn base_parameter(name: &str) -> String {
+    format!("{name}base")
+}
+
+/// `program` with every column in `stored` declared as its storage type and
+/// read back to its value: `Cast(I32)`, `+ base` when nonzero, then
+/// `Cast(I64)` for a wide column. Each step is exact for the proven range.
+fn widen_stored(
     program: &KernelProgram,
-    narrowed: &BTreeSet<String>,
+    stored: &BTreeMap<String, Stored>,
 ) -> Placement<KernelProgram> {
     let schema = program.schema();
-    if !schema.columns().iter().any(|c| narrowed.contains(c.name())) {
+    if !schema
+        .columns()
+        .iter()
+        .any(|c| stored.contains_key(c.name()))
+    {
         return Ok(program.clone());
     }
-    let mut nodes: Vec<ExprNode> = Vec::with_capacity(program.nodes().len() + 4);
+    let mut nodes: Vec<ExprNode> = Vec::with_capacity(program.nodes().len() + 8);
     let mut map: Vec<ExprId> = Vec::with_capacity(program.nodes().len());
+    let mut bases: Vec<Field> = Vec::new();
     for n in program.nodes() {
         let at = |id: ExprId| map[id.index()];
         let node = match node_of(program, n.op()) {
@@ -791,29 +942,43 @@ fn widen_narrowed(
             ExprNode::Select(c, a, b) => ExprNode::Select(at(c), at(a), at(b)),
             leaf @ (ExprNode::Column(_) | ExprNode::Parameter(_)) => leaf,
         };
-        let widen = matches!(&node, ExprNode::Column(name) if narrowed.contains(name.as_str()));
+        let column = match &node {
+            ExprNode::Column(name) => stored.get(name.as_str()).map(|s| (name.clone(), *s)),
+            _ => None,
+        };
         nodes.push(node);
-        if widen {
-            nodes.push(ExprNode::Cast(
-                ExprId::new(nodes.len() - 1),
-                crate::DataType::I64,
-            ));
+        if let Some((name, Stored { storage, wide })) = column {
+            let last = |nodes: &Vec<ExprNode>| ExprId::new(nodes.len() - 1);
+            if storage != Storage::I32 {
+                nodes.push(ExprNode::Cast(last(&nodes), crate::DataType::I32));
+                if storage.base() != 0 {
+                    let parameter = base_parameter(&name);
+                    if !bases.iter().any(|f| f.name() == parameter.as_str()) {
+                        bases.push(Field::new(&parameter, crate::DataType::I32));
+                    }
+                    let value = last(&nodes);
+                    nodes.push(ExprNode::Parameter(parameter));
+                    nodes.push(ExprNode::Add(value, last(&nodes)));
+                }
+            }
+            if wide {
+                nodes.push(ExprNode::Cast(last(&nodes), crate::DataType::I64));
+            }
         }
         map.push(ExprId::new(nodes.len() - 1));
     }
     let columns: Vec<Field> = schema
         .columns()
         .iter()
-        .map(|c| {
-            if narrowed.contains(c.name()) {
-                Field::new(c.name(), crate::DataType::I32).with_nullable(c.is_nullable())
-            } else {
-                c.clone()
-            }
+        .map(|c| match stored.get(c.name()) {
+            Some(s) => Field::new(c.name(), s.storage.device_type()).with_nullable(c.is_nullable()),
+            None => c.clone(),
         })
         .collect();
-    let schema = Schema::from_fields(&columns, schema.parameters())
-        .map_err(|e| reject("binding", e.to_string()))?;
+    let mut parameters = schema.parameters().to_vec();
+    parameters.extend(bases);
+    let schema =
+        Schema::from_fields(&columns, &parameters).map_err(|e| reject("binding", e.to_string()))?;
     prepare(
         &Expr::from_nodes(nodes, map[program.root().index()]),
         &schema,
@@ -847,10 +1012,10 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
 pub(crate) struct GlobalPlan {
     pub(crate) nodes: Vec<Arc<dyn ExecutionPlan>>,
     pub(crate) input: Arc<dyn ExecutionPlan>,
-    /// Whether `input` streams the arrays of an immutable memory snapshot
-    /// (see [`snapshot_input`]): only then can a later query present the same
-    /// arrays, so only then may its uploads enter the input cache.
-    pub(crate) snapshot_input: bool,
+    /// The immutable memory snapshot whose own arrays `input` streams (see
+    /// [`snapshot`]): only then can a later query present the same arrays, so
+    /// only then may its uploads enter the input cache.
+    pub(crate) snapshot: Option<Arc<Snapshot>>,
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
     pub(crate) inspection: GlobalAggregateInspection,
@@ -859,11 +1024,14 @@ pub(crate) struct GlobalPlan {
     pub(crate) kinds: Vec<Kind>,
     pub(crate) columns: Vec<usize>,
     pub(crate) input_schema: SchemaRef,
-    /// `input_schema` with decimal columns as Int64, and GROUP BY columns
-    /// proven within I32 as Int32: the schema of the requests
+    /// `input_schema` with decimal columns as Int64, and stored GROUP BY
+    /// columns as their storage (Int32, UInt8 or UInt16): the schema of the requests
     /// [`Self::concat_input`] builds. [`Self::input_batch`]
     /// recognizes them by this `Arc`.
     pub(crate) device_schema: SchemaRef,
+    /// Input columns in a narrower storage than their payload, by device
+    /// name; see [`Storage`].
+    pub(crate) stored: BTreeMap<String, Stored>,
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
@@ -1494,41 +1662,76 @@ impl GlobalPlan {
                 .map_err(|e| reject("binding", e.to_string()))?;
         }
         let columns: Vec<_> = columns.into_iter().collect();
-        // GROUP BY inputs: an Int64 / decimal column whose snapshot range
-        // fits I32 travels as I32 (half the bytes to copy and read) and is
-        // widened where a program reads it.
-        let narrowed: BTreeSet<String> = if grouped {
+        // GROUP BY inputs travel in the narrowest exact storage their
+        // snapshot range (or dictionary) allows: fewer bytes to copy and
+        // for the kernels to read. Programs read them back to their values.
+        // A fused join lookup (`group::lookup_plan`) gathers build-side
+        // columns on the device as 4- or 8-byte payloads: those are not
+        // stored as U8 / U16 (the I32 narrowing is unchanged).
+        let build_side: BTreeSet<usize> = cursor
+            .downcast_ref::<super::join::CubeHashJoinExec>()
+            .map(|exec| {
+                let origins = super::lineage::join_origins(exec.hash_join());
+                columns
+                    .iter()
+                    .copied()
+                    .filter(|&c| matches!(origins.get(c), Some(super::lineage::Origin::Left(_))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let stored: BTreeMap<String, Stored> = if grouped {
             columns
                 .iter()
-                .filter(|&&i| {
-                    !dictionaries.contains_key(&i)
-                        && matches!(
-                            source.field(i).data_type(),
-                            ArrowType::Int64 | ArrowType::Decimal128(..)
-                        )
-                        && ranges
-                            .get(i)
-                            .copied()
-                            .flatten()
-                            .is_some_and(Interval::fits_i32)
+                .filter_map(|&i| {
+                    let (range, wide) = match dictionaries.get(&i) {
+                        Some(d) => (
+                            Interval {
+                                lo: 0,
+                                hi: i128::try_from(d.len()).ok()?.saturating_sub(1).max(0),
+                            },
+                            false,
+                        ),
+                        None => match source.field(i).data_type() {
+                            ArrowType::Int64 | ArrowType::Decimal128(..) => {
+                                (ranges.get(i).copied().flatten()?, true)
+                            }
+                            ArrowType::Int32 | ArrowType::Date32 => {
+                                (ranges.get(i).copied().flatten()?, false)
+                            }
+                            _ => return None,
+                        },
+                    };
+                    let storage = match Storage::for_range(range, wide)? {
+                        Storage::U8 { .. } | Storage::U16 { .. } if build_side.contains(&i) => {
+                            wide.then_some(Storage::I32)?
+                        }
+                        storage => storage,
+                    };
+                    Some((format!("c{i}"), Stored { storage, wide }))
                 })
-                .map(|&i| format!("c{i}"))
                 .collect()
         } else {
-            BTreeSet::new()
+            BTreeMap::new()
         };
+        for (name, s) in &stored {
+            if s.storage.base() != 0 {
+                parameters = parameters
+                    .with(base_parameter(name), s.storage.base())
+                    .map_err(|e| reject("binding", e.to_string()))?;
+            }
+        }
         let keys = keys
             .iter()
-            .map(|p| widen_narrowed(p, &narrowed))
+            .map(|p| widen_stored(p, &stored))
             .collect::<Placement<Vec<_>>>()?;
         let filter_programs = filter_programs
             .iter()
-            .map(|p| widen_narrowed(p, &narrowed))
+            .map(|p| widen_stored(p, &stored))
             .collect::<Placement<Vec<_>>>()?;
         let specs = specs
             .into_iter()
             .map(|(name, aggregate)| {
-                let widen = |p: &KernelProgram| widen_narrowed(p, &narrowed);
+                let widen = |p: &KernelProgram| widen_stored(p, &stored);
                 Ok((
                     name,
                     match &aggregate {
@@ -1558,10 +1761,9 @@ impl GlobalPlan {
         let own: Vec<_> = fields
             .iter()
             .map(|f| {
-                let ty = if narrowed.contains(f.name()) {
-                    crate::DataType::I32
-                } else {
-                    device_type(f.data_type())?
+                let ty = match stored.get(f.name()) {
+                    Some(s) => s.storage.device_type(),
+                    None => device_type(f.data_type())?,
                 };
                 Ok(Field::new(f.name(), ty).with_nullable(f.is_nullable()))
             })
@@ -1579,16 +1781,19 @@ impl GlobalPlan {
                 .map_err(|e| reject("binding", e.to_string()))?,
             }
         } else {
-            prepare(
-                &Expr::from_nodes(
-                    own.iter()
-                        .map(|f| ExprNode::Column(f.name().into()))
-                        .collect(),
-                    ExprId::new(0),
-                ),
-                &schema,
-            )
-            .map_err(|e| reject("binding", e.to_string()))?
+            // Every input column; the root (never executed) reads the first
+            // one, through a cast when it is stored narrow.
+            let mut nodes: Vec<ExprNode> = own
+                .iter()
+                .map(|f| ExprNode::Column(f.name().into()))
+                .collect();
+            let mut root = ExprId::new(0);
+            if own[0].data_type().is_storage() {
+                nodes.push(ExprNode::Cast(root, crate::DataType::I32));
+                root = ExprId::new(nodes.len() - 1);
+            }
+            prepare(&Expr::from_nodes(nodes, root), &schema)
+                .map_err(|e| reject("binding", e.to_string()))?
         };
         let merges_partitions = cursor.output_partitioning().partition_count() != 1;
         let input: Arc<dyn ExecutionPlan> = if merges_partitions {
@@ -1603,9 +1808,11 @@ impl GlobalPlan {
                 .fields()
                 .iter()
                 .map(|f| match f.data_type() {
-                    _ if narrowed.contains(f.name()) => {
-                        Arc::new(f.as_ref().clone().with_data_type(ArrowType::Int32))
-                    }
+                    _ if stored.contains_key(f.name()) => Arc::new(
+                        f.as_ref()
+                            .clone()
+                            .with_data_type(stored[f.name()].storage.arrow_type()),
+                    ),
                     ArrowType::Decimal128(..) => {
                         Arc::new(f.as_ref().clone().with_data_type(ArrowType::Int64))
                     }
@@ -1615,7 +1822,7 @@ impl GlobalPlan {
         ));
         Ok(Self {
             nodes,
-            snapshot_input: snapshot_input(&input),
+            snapshot: snapshot(&input).map(Arc::new),
             input,
             schema: root.schema(),
             properties: root.properties().clone(),
@@ -1632,6 +1839,7 @@ impl GlobalPlan {
             columns,
             input_schema,
             device_schema,
+            stored,
             input_program,
             keys,
             key_outputs,
@@ -1657,11 +1865,16 @@ impl GlobalPlan {
         if Arc::ptr_eq(batch.schema_ref(), &self.device_schema) {
             return Ok(batch.clone());
         }
+        self.input_arrays(batch.columns(), batch.num_rows())
+    }
+
+    /// [`Self::input_batch`] of `rows` rows whose input columns are `columns`.
+    pub(crate) fn input_arrays(&self, columns: &[ArrayRef], rows: usize) -> Result<RecordBatch> {
         let arrays = self
             .columns
             .iter()
             .map(|&i| {
-                let column = batch.column(i);
+                let column = &columns[i];
                 match self.dictionaries.get(&i) {
                     Some(dictionary) => dictionary.encode(column).map_err(execution),
                     None => Ok(column.clone()),
@@ -1671,7 +1884,63 @@ impl GlobalPlan {
         RecordBatch::try_new_with_options(
             self.input_schema.clone(),
             arrays,
-            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(execution)
+    }
+
+    /// The device request of snapshot rows `start..start + len`, as
+    /// streaming those rows and [`Self::concat_input`] of their
+    /// [`Self::input_batch`] results would build it.
+    pub(crate) fn snapshot_request(
+        &self,
+        snapshot: &Snapshot,
+        start: usize,
+        len: usize,
+    ) -> Result<RecordBatch> {
+        let parts = snapshot
+            .parts(start, len)
+            .into_iter()
+            .map(|(rows, columns)| self.input_arrays(&columns, rows))
+            .collect::<Result<Vec<_>>>()?;
+        match &parts[..] {
+            [one] => Ok(one.clone()),
+            _ => self.concat_input(&parts),
+        }
+    }
+
+    /// `batch` with each column named in [`Self::stored`] as U8 / U16 encoded
+    /// to its storage (columns already stored, and all others, unchanged).
+    /// Columns are matched by name, so `batch` may carry any subset.
+    pub(crate) fn store_columns(&self, batch: RecordBatch) -> Result<RecordBatch> {
+        let schema = batch.schema();
+        let pending = |f: &arrow_schema::Field| {
+            self.stored.get(f.name()).is_some_and(|s| {
+                s.storage != Storage::I32 && f.data_type() != &s.storage.arrow_type()
+            })
+        };
+        if !schema.fields().iter().any(|f| pending(f)) {
+            return Ok(batch);
+        }
+        let rows = batch.num_rows();
+        let mut fields = Vec::with_capacity(schema.fields().len());
+        let mut arrays = Vec::with_capacity(schema.fields().len());
+        for (field, array) in schema.fields().iter().zip(batch.columns()) {
+            if pending(field) {
+                let storage = self.stored[field.name()].storage;
+                arrays.push(encode_stored(field.name(), storage, &[array], rows)?);
+                fields.push(Arc::new(
+                    field.as_ref().clone().with_data_type(storage.arrow_type()),
+                ));
+            } else {
+                arrays.push(array.clone());
+                fields.push(field.clone());
+            }
+        }
+        RecordBatch::try_new_with_options(
+            Arc::new(ArrowSchema::new(fields)),
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(execution)
     }
@@ -1694,7 +1963,13 @@ impl GlobalPlan {
             .enumerate()
             .map(|(i, (field, device))| {
                 let parts: Vec<&ArrayRef> = batches.iter().map(|b| b.column(i)).collect();
-                if device.data_type() == &ArrowType::Int32
+                if let Some(stored) = self
+                    .stored
+                    .get(field.name())
+                    .filter(|s| s.storage != Storage::I32)
+                {
+                    encode_stored(field.name(), stored.storage, &parts, rows)
+                } else if device.data_type() == &ArrowType::Int32
                     && matches!(
                         field.data_type(),
                         ArrowType::Int64 | ArrowType::Decimal128(..)
@@ -1868,6 +2143,159 @@ fn gather(
         }
     });
     Box::pin(RecordBatchStreamAdapter::new(schema, stream))
+}
+
+/// Parts of column `name` stored as `storage` (U8 / U16): each valid value
+/// minus the base, NULL rows as 0. Parts are source payloads (Int32, Date32,
+/// Int64, Decimal128 or dictionary codes) or already stored parts of an
+/// earlier request, copied as they are. A valid value outside the storage is
+/// the adapter's `ValueRange` error, never a truncation.
+fn encode_stored(
+    name: &str,
+    storage: Storage,
+    parts: &[&ArrayRef],
+    rows: usize,
+) -> Result<ArrayRef> {
+    let base = i64::from(storage.base());
+    let nulls = parts
+        .iter()
+        .any(|a| a.null_count() != 0)
+        .then(|| BooleanBufferBuilder::new(rows));
+    match storage {
+        Storage::U8 { .. } => {
+            let values = encode_parts::<u8>(name, base, parts, rows)?;
+            Ok(Arc::new(UInt8Array::new(
+                values.into(),
+                append_nulls(nulls, parts),
+            )))
+        }
+        Storage::U16 { .. } => {
+            let values = encode_parts::<u16>(name, base, parts, rows)?;
+            Ok(Arc::new(UInt16Array::new(
+                values.into(),
+                append_nulls(nulls, parts),
+            )))
+        }
+        Storage::I32 => unreachable!("I32 storage narrows through narrow_concat_i32"),
+    }
+}
+
+fn append_nulls(nulls: Option<BooleanBufferBuilder>, parts: &[&ArrayRef]) -> Option<NullBuffer> {
+    let mut builder = nulls?;
+    for part in parts {
+        match part.nulls() {
+            Some(n) => builder.append_buffer(n.inner()),
+            None => builder.append_n(part.len(), true),
+        }
+    }
+    Some(NullBuffer::new(builder.finish()))
+}
+
+/// A U8 / U16 storage payload.
+trait StoredNative: arrow_buffer::ArrowNativeType + Default {
+    type Arrow: ArrowPrimitiveType<Native = Self>;
+    const MAX: i64;
+    /// The low bits of `v`.
+    fn low(v: i64) -> Self;
+}
+impl StoredNative for u8 {
+    type Arrow = UInt8Type;
+    const MAX: i64 = u8::MAX as i64;
+    fn low(v: i64) -> Self {
+        v as u8
+    }
+}
+impl StoredNative for u16 {
+    type Arrow = UInt16Type;
+    const MAX: i64 = u16::MAX as i64;
+    fn low(v: i64) -> Self {
+        v as u16
+    }
+}
+
+/// Push the low bits of each `value - base`; true when some difference is
+/// outside the storage. Branch-free, so the loop vectorizes.
+fn push_stored<T: StoredNative>(
+    values: impl Iterator<Item = i64>,
+    base: i64,
+    out: &mut Vec<T>,
+) -> bool {
+    let mut outside = false;
+    out.extend(values.map(|v| {
+        let d = v.wrapping_sub(base);
+        outside |= (d as u64) > T::MAX as u64;
+        T::low(d)
+    }));
+    outside
+}
+
+/// The stored payload of every part, in order; see [`encode_stored`].
+fn encode_parts<T: StoredNative>(
+    name: &str,
+    base: i64,
+    parts: &[&ArrayRef],
+    rows: usize,
+) -> Result<Vec<T>> {
+    let mut out: Vec<T> = Vec::with_capacity(rows);
+    for part in parts {
+        let start = out.len();
+        let any = part.as_any();
+        if let Some(a) = any.downcast_ref::<PrimitiveArray<T::Arrow>>() {
+            // An already stored part of this column.
+            out.extend_from_slice(a.values().as_ref());
+            continue;
+        }
+        // One pass stores `value - base`; only a value that does not fit
+        // sends us looking for whether it is a valid row.
+        let (outside, value): (bool, Box<dyn Fn(usize) -> i128 + '_>) =
+            if let Some(a) = any.downcast_ref::<Int32Array>() {
+                let outside = push_stored(a.values().iter().map(|&v| i64::from(v)), base, &mut out);
+                (outside, Box::new(move |i| a.value(i).into()))
+            } else if let Some(a) = any.downcast_ref::<Date32Array>() {
+                let outside = push_stored(a.values().iter().map(|&v| i64::from(v)), base, &mut out);
+                (outside, Box::new(move |i| a.value(i).into()))
+            } else if let Some(a) = any.downcast_ref::<Int64Array>() {
+                let outside = push_stored(a.values().iter().copied(), base, &mut out);
+                (outside, Box::new(move |i| a.value(i).into()))
+            } else if let Some(a) = any.downcast_ref::<Decimal128Array>() {
+                // A value outside I64 is outside every storage: its low
+                // word alone could fit, so it is flagged separately.
+                let mut wide = false;
+                let outside = push_stored(
+                    a.values().iter().map(|&v| {
+                        let n = v as i64;
+                        wide |= i128::from(n) != v;
+                        n
+                    }),
+                    base,
+                    &mut out,
+                );
+                (outside | wide, Box::new(move |i| a.value(i)))
+            } else {
+                return Err(execution(format!(
+                    "stored input {name:?} is {}",
+                    part.data_type()
+                )));
+            };
+        if outside {
+            let fits = |v: i128| (0..=i128::from(T::MAX)).contains(&(v - i128::from(base)));
+            let valid = |i: usize| part.nulls().is_none_or(|n| n.is_valid(i));
+            if let Some(index) = (0..part.len()).find(|&i| valid(i) && !fits(value(i))) {
+                return Err(execution(crate::arrow::ArrowAdapterError::ValueRange {
+                    name: name.into(),
+                    index,
+                }));
+            }
+        }
+        if let Some(nulls) = part.nulls().filter(|n| n.null_count() != 0) {
+            for (out, valid) in out[start..].iter_mut().zip(nulls.iter()) {
+                if !valid {
+                    *out = T::default();
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Decimal128 parts (or Int64 parts already narrowed by an earlier
@@ -2129,7 +2557,7 @@ impl ExecutionPlan for CubeAggregateExec {
         };
         // Gathering would copy the snapshot arrays a cached request is keyed by;
         // an input the cache does not serve is gathered as without one.
-        if request_rows > 1 && (engine.input_cache.is_none() || !plan.snapshot_input) {
+        if request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none()) {
             input = gather(input, plan.clone(), request_rows, observation.clone());
         }
         let stream_observation = observation.clone();
@@ -2257,8 +2685,101 @@ impl ExecutionPlan for CubeAggregateExec {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, merge};
+    use super::{Kind, Storage, encode_stored, merge};
     use crate::AggregateValue;
+    use crate::datafusion::range::Interval;
+    use arrow_array::{
+        Array, ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, UInt8Array,
+        UInt16Array,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn storage_is_the_narrowest_exact_form() {
+        let at = |lo: i128, hi: i128, wide| Storage::for_range(Interval { lo, hi }, wide);
+        assert_eq!(at(0, 255, false), Some(Storage::U8 { base: 0 }));
+        assert_eq!(at(0, 0, true), Some(Storage::U8 { base: 0 }));
+        assert_eq!(at(1, 256, false), Some(Storage::U8 { base: 1 }));
+        assert_eq!(at(-1, 254, true), Some(Storage::U8 { base: -1 }));
+        assert_eq!(at(0, 256, false), Some(Storage::U16 { base: 0 }));
+        assert_eq!(at(0, 65535, false), Some(Storage::U16 { base: 0 }));
+        assert_eq!(
+            at(-40_000, 25_535, true),
+            Some(Storage::U16 { base: -40_000 })
+        );
+        // Past two bytes: Int64 / decimal narrows to I32; I32 stays as is.
+        assert_eq!(at(0, 65536, true), Some(Storage::I32));
+        assert_eq!(at(0, 65536, false), None);
+        let max = i128::from(i32::MAX);
+        assert_eq!(
+            at(max - 3, max, false),
+            Some(Storage::U8 { base: i32::MAX - 3 })
+        );
+        assert_eq!(at(max - 3, max + 1, true), None);
+        assert_eq!(at(i128::from(i32::MIN), 0, true), Some(Storage::I32));
+    }
+
+    #[test]
+    fn stored_payloads_are_exact_or_a_range_error() {
+        let i32s: ArrayRef = Arc::new(Int32Array::from(vec![
+            Some(300),
+            None,
+            Some(555),
+            Some(301),
+        ]));
+        let dates: ArrayRef = Arc::new(Date32Array::from(vec![300, 400]));
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![555, 300]));
+        let decimals: ArrayRef = Arc::new(Decimal128Array::from(vec![Some(310), None]));
+        // Earlier stored payloads are copied, not encoded again.
+        let stored: ArrayRef = Arc::new(UInt8Array::from(vec![7]));
+        let parts = [&i32s, &dates, &longs, &decimals, &stored];
+        let out = encode_stored("c", Storage::U8 { base: 300 }, &parts, 11).unwrap();
+        let out = out.as_any().downcast_ref::<UInt8Array>().unwrap();
+        assert_eq!(
+            out.values().as_ref(),
+            [0, 0, 255, 1, 0, 100, 255, 0, 10, 0, 7]
+        );
+        let nulls: Vec<_> = (0..out.len()).map(|i| out.is_valid(i)).collect();
+        assert_eq!(
+            nulls,
+            [
+                true, false, true, true, true, true, true, true, true, false, true
+            ]
+        );
+        // NULL rows may hold any payload.
+        let garbage: ArrayRef = Arc::new(Int32Array::new(
+            vec![1_000_000, 12].into(),
+            Some(vec![false, true].into()),
+        ));
+        let out = encode_stored("c", Storage::U16 { base: 0 }, &[&garbage], 2).unwrap();
+        let out = out.as_any().downcast_ref::<UInt16Array>().unwrap();
+        assert_eq!(out.values().as_ref(), [0, 12]);
+        assert!(out.is_null(0));
+        // A valid value outside the storage is an error at its row, on
+        // either side and beyond I64.
+        let range = |array: ArrayRef, storage| {
+            let message = encode_stored("c", storage, &[&array], array.len())
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("row 1"), "{message}");
+        };
+        range(
+            Arc::new(Int32Array::from(vec![300, 299])),
+            Storage::U8 { base: 300 },
+        );
+        range(
+            Arc::new(Int32Array::from(vec![300, 556])),
+            Storage::U8 { base: 300 },
+        );
+        range(
+            Arc::new(Int64Array::from(vec![0, 65536])),
+            Storage::U16 { base: 0 },
+        );
+        range(
+            Arc::new(Decimal128Array::from(vec![0, i128::from(i64::MAX) + 1])),
+            Storage::U16 { base: 0 },
+        );
+    }
     #[test]
     fn sql_count_merge_checks_int64_range() {
         let mut states = vec![AggregateValue::Count(i64::MAX as u64)];

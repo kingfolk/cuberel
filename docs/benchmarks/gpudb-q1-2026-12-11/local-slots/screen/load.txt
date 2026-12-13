@@ -1,0 +1,6 @@
+# 1 P 16:21  up 92 days,  7:36, 6 users, load averages: 8.05 6.86 10.46
+# 2 C 16:21  up 92 days,  7:37, 6 users, load averages: 6.96 6.67 10.35
+# 3 C 16:21  up 92 days,  7:37, 6 users, load averages: 6.48 6.57 10.29
+# 4 P 16:21  up 92 days,  7:37, 6 users, load averages: 5.64 6.39 10.18
+# 5 P 16:22  up 92 days,  7:37, 6 users, load averages: 4.93 6.21 10.07
+# 6 C 16:22  up 92 days,  7:37, 6 users, load averages: 4.71 6.12 10.00

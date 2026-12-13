@@ -203,7 +203,8 @@ impl AdapterOptions {
         self
     }
     /// Enable fine-grained SQL worker diagnostics. Host adds no synchronization;
-    /// Device adds coarse backend windows and boundary synchronization. Existing
+    /// Device adds coarse backend windows, which commit queued work but read
+    /// their GPU time only when the operator's stream ends. Existing
     /// rewritten plans retain their engine; rebuild queries to change this mode.
     pub fn with_profiling_mode(mut self, mode: ProfilingMode) -> Self {
         self.profiling_mode = mode;
@@ -338,8 +339,9 @@ impl AdapterOptions {
     /// [`Self::throughput`]). A request whose input columns are exactly the Arrow arrays
     /// of an earlier successful upload launches on that resident upload
     /// instead of encoding and uploading them again. Device GROUP BY requests
-    /// (not fused lookups) consult it too, keyed by the input slices they are
-    /// gathered from; their string columns are the adapter's dictionary codes,
+    /// (not fused lookups) consult it too: they are then cut from the memory
+    /// snapshot as row ranges and keyed by them, so a warm query reads no host
+    /// input; their string columns are the adapter's dictionary codes,
     /// so those hit only between queries through the same adapter (clones of
     /// these options). Share one cache between adapters (and the sessions
     /// built from them) to keep it across queries.

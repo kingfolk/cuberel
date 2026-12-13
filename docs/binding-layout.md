@@ -79,7 +79,9 @@ The pure `validate_buffers` API checks descriptors without allocating device
 memory. The device binding path also applies these checks:
 
 - Exact buffer count, declared physical element type and logical length equal to row count.
-- Checked start/end offsets, four-byte alignment and sufficient visible capacity.
+- Checked start/end offsets, alignment to the element size (one byte for U8
+  storage, two for U16, eight for I64, otherwise four) and sufficient visible
+  capacity.
 - U32 row count, byte length and active byte endpoint; U64 addressing is rejected.
 - Every handle belongs to the selected client service.
 - Output does not share an allocation with any input, including disjoint views.
