@@ -20,6 +20,7 @@ mod observation;
 mod range;
 mod resources;
 mod snapshot;
+mod semijoin;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};

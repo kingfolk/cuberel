@@ -769,6 +769,11 @@ pub(crate) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
 ) -> Result<Arc<dyn ExecutionPlan>> {
+    let plan = if engine.joins == super::Placement::Device {
+        super::semijoin::rewrite(plan)?
+    } else {
+        plan
+    };
     rewrite_at(plan, engine, "root")
 }
 fn rewrite_at(

@@ -879,6 +879,16 @@ async fn late_payload(executor: Executor) {
             .unwrap();
         }
     }
+    for predicate in ["b.id = 1", "b.id = 999", "b.id IS NULL"] {
+        let sql = format!(
+            "SELECT f.price, f.k FROM f JOIN d a ON f.k=a.id JOIN d b ON a.id=b.id WHERE {predicate}"
+        );
+        let (_, expected) = run(&cpu, &sql).await;
+        for ctx in [&chain, &stream] {
+            let (_, actual) = run(ctx, &sql).await;
+            assert_eq!(actual, expected, "{sql}");
+        }
+    }
     for (name, threshold) in [("f", 0), ("f_null", 0), ("f", 1)] {
         let sql = format!(
             "SELECT f.discount, f.k, f.price FROM d a JOIN d b ON a.id=b.id JOIN {name} f ON a.id=f.k WHERE f.flag > {threshold}"
