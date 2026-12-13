@@ -800,6 +800,134 @@ async fn partitioned(executor: Executor) {
     }
 }
 
+/// The build and probe see the same filtered fact rows, including duplicates.
+/// A changed predicate, projection, slice or batch order must miss.
+async fn filtered_snapshot(executor: Executor) {
+    use cuberel::datafusion::{SharedLimits, SharedResources};
+    let pool = SharedResources::default();
+    let config = || {
+        let mut config = SessionConfig::new().with_target_partitions(1);
+        config.options_mut().optimizer.join_reordering = false;
+        config
+    };
+    let cpu = SessionContext::new_with_config(config());
+    let adapter = |resources| {
+        SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config()),
+                AdapterOptions::with_resources(executor.clone(), resources)
+                    .with_join_placement(Placement::Device),
+            )
+            .build(),
+        )
+    };
+    let device = adapter(pool.clone());
+    let batch = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from(vec![1, 1, 1, 2, 2, 3, 4, 5])) as arrow_array::ArrayRef,
+        ),
+        (
+            "v",
+            Arc::new(Int64Array::from(vec![5, 5, 6, 7, 8, 9, 10, 11])),
+        ),
+        (
+            "x",
+            Arc::new(Int32Array::from(vec![
+                Some(3),
+                Some(3),
+                Some(4),
+                Some(2),
+                None,
+                Some(5),
+                Some(3),
+                Some(6),
+            ])),
+        ),
+    ])
+    .unwrap();
+    for ctx in [&cpu, &device] {
+        let a = batch.slice(0, 3);
+        let b = batch.slice(3, 4);
+        for (name, parts) in [
+            ("t", vec![a.clone(), b.clone()]),
+            ("reversed", vec![b, a]),
+            ("shifted", vec![batch.slice(1, 3), batch.slice(4, 4)]),
+        ] {
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(batch.schema(), vec![parts]).unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    // The probe needs only k, so its projection differs.
+    let sql = "SELECT a.k, a.v FROM t a WHERE a.x > 2 AND NOT EXISTS (SELECT 1 FROM t b WHERE b.k = a.k AND b.x > 2)";
+    let (plan, rows) = run(&device, sql).await;
+    assert_eq!(rows, run(&cpu, sql).await.1);
+    assert_eq!(metric(&plan, "filter_reuse_partitions"), 0);
+
+    // Many small batches increase the conservative bound without a large
+    // actual working set. Under tight headroom both filters must still run.
+    let tight = adapter(SharedResources::new(SharedLimits {
+        max_host_bytes: 256 << 10,
+        ..Default::default()
+    }));
+    let mut batches = vec![batch.slice(0, 0); 300];
+    batches.push(batch.clone());
+    let padded = Arc::new(MemTable::try_new(batch.schema(), vec![batches]).unwrap());
+    let sql = "SELECT a.k, a.v FROM padded a WHERE a.x > 2 AND NOT EXISTS (SELECT 1 FROM padded b WHERE b.k = a.k AND b.v <> a.v AND b.x > 2)";
+    cpu.register_table("padded", padded.clone()).unwrap();
+    let expected = run(&cpu, sql).await.1;
+    for (ctx, hits) in [(&device, 1), (&tight, 0)] {
+        ctx.register_table("padded", padded.clone()).unwrap();
+        let (plan, rows) = run(ctx, sql).await;
+        assert_eq!(rows, expected);
+        assert_eq!(find::<CubeHashJoinExec>(&plan), 1);
+        assert_eq!(metric(&plan, "filter_reuse_partitions"), hits);
+    }
+
+    for (op, table, threshold, hit) in [
+        ("NOT EXISTS", "t", 2, true),
+        ("EXISTS", "t", 2, true),
+        ("NOT EXISTS", "t", 3, false),
+        ("NOT EXISTS", "shifted", 2, false),
+        ("NOT EXISTS", "reversed", 2, false),
+    ] {
+        let sql = format!(
+            "SELECT a.k, a.v FROM t a WHERE a.x > 2 AND {op} (SELECT 1 FROM {table} b WHERE b.k = a.k AND b.v <> a.v AND b.x > {threshold})"
+        );
+        let (_, expected) = run(&cpu, &sql).await;
+        let (plan, actual) = run(&device, &sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(actual, expected, "{sql}\n{shown}");
+        assert_eq!(
+            metric(&plan, "filter_reuse_partitions"),
+            usize::from(hit),
+            "{sql}\n{shown}"
+        );
+        if hit {
+            assert_eq!(metric(&plan, "filter_reuse_rows"), 5);
+            let before = metric(&plan, "requests_completed");
+            // A second execution of the same physical plan must recompute.
+            drop(collect(plan.clone(), device.task_ctx()).await.unwrap());
+            assert_eq!(metric(&plan, "requests_completed"), 2 * before);
+            assert_eq!(metric(&plan, "filter_reuse_rows"), 10);
+        }
+        let snap = pool.snapshot();
+        assert_eq!(
+            (
+                snap.host_bytes,
+                snap.device_bytes,
+                snap.active_requests,
+                snap.active_streams
+            ),
+            (0, 0, 0, 0),
+            "{sql}"
+        );
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -823,6 +951,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    filtered_snapshot,
     semantics,
     placement,
     bounds,

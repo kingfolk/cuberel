@@ -75,6 +75,8 @@ use tokio::sync::OnceCell;
 
 #[path = "join/chain.rs"]
 mod chain;
+mod reuse;
+pub(crate) use reuse::FilterReuse;
 
 type Placement<T> = std::result::Result<T, Unsupported>;
 
@@ -251,7 +253,13 @@ pub(crate) struct Build {
     _lease: Mutex<StreamLease>,
 }
 
-type SharedBuild = Arc<OnceCell<Arc<Build>>>;
+struct BuildState {
+    table: OnceCell<Arc<Build>>,
+    // Never replay into a different task, even if a caller has kept a
+    // previous build alive while beginning another execution.
+    reuse: Option<(Weak<TaskContext>, Arc<TaskContext>)>,
+}
+type SharedBuild = Arc<BuildState>;
 
 /// A left semi/anti join's filter, evaluated in the device mark kernel:
 /// the build-side columns it reads are uploaded once with the table, the
@@ -344,7 +352,7 @@ pub struct CubeHashJoinExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     /// One build per build partition: a single one in `CollectLeft` mode.
-    builds: Mutex<Vec<Weak<OnceCell<Arc<Build>>>>>,
+    builds: Mutex<Vec<Weak<BuildState>>>,
 }
 
 impl fmt::Debug for Build {
@@ -428,7 +436,7 @@ impl CubeHashJoinExec {
     /// The shared build of build partition `partition` in the current
     /// execution, created by the first stream that asks after the previous
     /// one ended.
-    fn shared_build(&self, partition: usize) -> SharedBuild {
+    fn shared_build(&self, partition: usize, context: &Arc<TaskContext>) -> SharedBuild {
         let mut builds = self.builds.lock().unwrap();
         if builds.len() <= partition {
             builds.resize_with(partition + 1, Weak::new);
@@ -436,7 +444,11 @@ impl CubeHashJoinExec {
         if let Some(shared) = builds[partition].upgrade() {
             return shared;
         }
-        let shared = Arc::new(OnceCell::new());
+        let shared = Arc::new(BuildState {
+            table: OnceCell::new(),
+            reuse: FilterReuse::context(self, context)
+                .map(|scoped| (Arc::downgrade(context), scoped)),
+        });
         builds[partition] = Arc::downgrade(&shared);
         shared
     }
@@ -449,11 +461,12 @@ impl CubeHashJoinExec {
         context: Arc<TaskContext>,
         cancel: Arc<AtomicBool>,
     ) -> impl std::future::Future<Output = Result<Arc<Build>>> + Send + 'static {
-        let shared = self.shared_build(0);
+        let shared = self.shared_build(0, &context);
         let source = self.source.clone();
         let engine = self.engine.clone();
         async move {
             shared
+                .table
                 .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0, None))
                 .await
                 .cloned()
@@ -930,6 +943,7 @@ impl ProbeState {
         }
         let build = self
             .shared
+            .table
             .get_or_try_init(|| {
                 CubeHashJoinExec::collect_build(
                     self.source.clone(),
@@ -1342,9 +1356,18 @@ impl ExecutionPlan for CubeHashJoinExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         if partition == 0 && chain::is_top(self) {
+            let context = FilterReuse::context(self, &context).unwrap_or(context);
             return chain::execute(self, context);
         }
         let join = self.hash_join();
+        let build_partition = Self::build_partition(join, partition);
+        let shared = self.shared_build(build_partition, &context);
+        let context = match &shared.reuse {
+            Some((original, scoped)) if original.as_ptr() == Arc::as_ptr(&context) => {
+                scoped.clone()
+            }
+            _ => context,
+        };
         let input = join.right().execute(partition, context.clone())?;
         let observation = super::observation::Observation::cached(
             &self.observations,
@@ -1354,10 +1377,9 @@ impl ExecutionPlan for CubeHashJoinExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
-        let build_partition = Self::build_partition(join, partition);
         let state = ProbeState {
             input,
-            shared: self.shared_build(build_partition),
+            shared,
             build_partition,
             source: self.source.clone(),
             engine: self.engine.clone(),

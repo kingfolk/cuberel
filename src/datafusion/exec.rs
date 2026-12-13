@@ -383,8 +383,8 @@ pub struct CubeExec {
     pub(crate) input: Arc<dyn ExecutionPlan>,
     pub(crate) region: Region,
     pub(crate) id: String,
-    fragment: Arc<Fragment>,
-    engine: Arc<Engine>,
+    pub(crate) fragment: Arc<Fragment>,
+    pub(crate) engine: Arc<Engine>,
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
     observations: ObservationCache,
@@ -501,6 +501,10 @@ impl ExecutionPlan for CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        let reuse = context
+            .session_config()
+            .get_extension::<super::join::FilterReuse>()
+            .filter(|r| r.matches(self));
         let stream = self.input.execute(partition, context)?;
         let observation = Observation::cached(
             &self.observations,
@@ -583,10 +587,12 @@ impl ExecutionPlan for CubeExec {
                 }
             }
         });
-        Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(
-            self.schema(),
-            stream,
-        ))))
+        let stream = Box::pin(RecordBatchStreamAdapter::new(self.schema(), stream));
+        let stream = match reuse {
+            Some(reuse) => reuse.stream(partition, stream, observation.clone()),
+            None => stream,
+        };
+        Ok(observation.stream(stream))
     }
 }
 pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
