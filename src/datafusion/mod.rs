@@ -193,7 +193,8 @@ impl AdapterOptions {
     /// request per source batch. Each request pays a fixed upload, launch and
     /// completion cost, which DataFusion's 8192-row batches would otherwise
     /// pay per batch. Gathered requests are new arrays, so an input cache
-    /// ([`Self::with_input_cache`]) turns gathering off. Rebuild queries to
+    /// ([`Self::with_input_cache`]) turns gathering off for the aggregates it
+    /// serves (those over a memory snapshot). Rebuild queries to
     /// apply it.
     pub fn with_aggregate_request_rows(mut self, rows: usize) -> Self {
         if let Some(engine) = &mut self.engine {
@@ -202,7 +203,8 @@ impl AdapterOptions {
         self
     }
     /// Enable fine-grained SQL worker diagnostics. Host adds no synchronization;
-    /// Device adds coarse backend windows and boundary synchronization. Existing
+    /// Device adds coarse backend windows, which commit queued work but read
+    /// their GPU time only when the operator's stream ends. Existing
     /// rewritten plans retain their engine; rebuild queries to change this mode.
     pub fn with_profiling_mode(mut self, mode: ProfilingMode) -> Self {
         self.profiling_mode = mode;
@@ -337,11 +339,16 @@ impl AdapterOptions {
     /// [`Self::throughput`]). A request whose input columns are exactly the Arrow arrays
     /// of an earlier successful upload launches on that resident upload
     /// instead of encoding and uploading them again. Device GROUP BY requests
-    /// (not fused lookups) consult it too, keyed by the input slices they are
-    /// gathered from; their string columns are the adapter's dictionary codes,
+    /// (not fused lookups) consult it too: they are then cut from the memory
+    /// snapshot as row ranges and keyed by them, so a warm query reads no host
+    /// input; their string columns are the adapter's dictionary codes,
     /// so those hit only between queries through the same adapter (clones of
     /// these options). Share one cache between adapters (and the sessions
     /// built from them) to keep it across queries.
+    ///
+    /// Only aggregates whose input streams an immutable memory snapshot's own
+    /// arrays (through coalesces, round-robin repartitions and plain-column
+    /// projections) use it: any other input is new arrays on every query.
     ///
     /// The cache holds up to its capacity of device memory outside the shared
     /// limits, which still admit each request with its full estimate, and

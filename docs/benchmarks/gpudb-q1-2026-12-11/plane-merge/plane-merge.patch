@@ -1,0 +1,495 @@
+diff --git a/src/group.rs b/src/group.rs
+index 6d7e636..b0b9982 100644
+--- a/src/group.rs
++++ b/src/group.rs
+@@ -57,6 +57,20 @@ const LOCAL_MAX_SLOTS: u32 = 128;
+ const LOCAL_BUDGET: u64 = 16 * 1024;
+ /// Row tiles per cube on the local path (`tiles * cube_dim` rows per cube).
+ const LOCAL_TILES: u32 = 16;
++/// Most groups for which the local path reduces each plane's rows first
++/// ([`LocalPlan::plane`]): the plane then loops over at most this many (plus
++/// two fixed) distinct slots, each iteration a handful of plane operations,
++/// instead of every lane issuing one shared atomic per state word.
++const PLANE_MAX_GROUPS: u32 = 16;
++
++/// Whether `client` compiles plane operations.
++fn plane_ops(client: &Client) -> bool {
++    client
++        .properties()
++        .features
++        .plane
++        .contains(cubecl::ir::features::Plane::Ops)
++}
+ 
+ /// The threadgroup pre-aggregation plan for a table, if it pays off: a GPU
+ /// client, and a local table that fits [`LOCAL_BUDGET`] with every possible
+@@ -80,6 +94,7 @@ fn local_plan(
+     let plan = LocalPlan {
+         slots: slots as u32,
+         tiles: LOCAL_TILES,
++        plane: max_groups <= PLANE_MAX_GROUPS && plane_ops(client),
+     };
+     (plan.shared_bytes(stride, key_words) <= LOCAL_BUDGET.min(shared_limit as u64)).then_some(plan)
+ }
+@@ -621,11 +636,24 @@ impl DeviceGroupTable {
+         Ok(())
+     }
+ 
+-    /// Force (or disable) the local path for tests and benchmarks.
++    /// Force (or disable) the local path for tests and benchmarks, without
++    /// the plane reduction.
+     #[doc(hidden)]
+     pub fn set_local_plan(&mut self, slots: u32, tiles: u32) {
++        self.set_local_plan_with(slots, tiles, false);
++    }
++
++    /// [`Self::set_local_plan`], with the plane reduction where the client
++    /// compiles plane operations.
++    #[doc(hidden)]
++    pub fn set_local_plan_with(&mut self, slots: u32, tiles: u32, plane: bool) {
+         assert!(slots == 0 || (slots.is_power_of_two() && tiles > 0));
+-        let plan = (slots > 0).then_some(LocalPlan { slots, tiles });
++        let plane = plane && plane_ops(&self.client);
++        let plan = (slots > 0).then_some(LocalPlan {
++            slots,
++            tiles,
++            plane,
++        });
+         if let Some(plan) = plan {
+             let limit = self.client.properties().hardware.max_shared_memory_size as u64;
+             assert!(
+diff --git a/src/group_kernel.rs b/src/group_kernel.rs
+index 5606fbe..fcf961e 100644
+--- a/src/group_kernel.rs
++++ b/src/group_kernel.rs
+@@ -46,12 +46,13 @@ use cubecl::{
+                 AtomicCompareExchangeWeakOp, AtomicExchangeOp, AtomicIAddOp, AtomicLoadOp,
+                 AtomicOrOp, AtomicStoreOp, AtomicUMaxOp, AtomicUMinOp,
+             },
+-            bitwise::{BitwiseAndOp, BitwiseOrOp, BitwiseXorOp, ShiftRightOp},
++            bitwise::{BitwiseAndOp, BitwiseOrOp, BitwiseXorOp, ShiftLeftOp, ShiftRightOp},
+             branch::ReturnOp,
+             cmp::{IEqualOp, INotEqualOp, UGreaterThanOp, ULessThanOp},
+             general::{BoolAndOp, BoolOrOp, CastOp, ReadScalarOp, ReinterpretCastOp, SelectOp},
+             math::{IAddOp, IMulOp, ISubOp, URemOp},
+             memory::{LoadOp, StoreOp},
++            plane::{AnyOp, ISumOp, UMaxOp as PlaneUMaxOp, UMinOp as PlaneUMinOp},
+         },
+         pliron::{op::Op, operation::verify_operation, value::Value},
+         types::{ArrayType, AtomicType},
+@@ -327,6 +328,11 @@ pub(crate) struct LocalPlan {
+     pub(crate) slots: u32,
+     /// Row tiles per cube.
+     pub(crate) tiles: u32,
++    /// Reduce each tile's rows per plane before the local atomics: the lanes
++    /// of a plane that hit the same local slot are summed (or min/max-ed)
++    /// with plane operations and one lane updates the slot. Only for few
++    /// groups (a plane then holds few distinct slots); see `plane_merge`.
++    pub(crate) plane: bool,
+ }
+ impl LocalPlan {
+     /// Shared memory of the local keys and states.
+@@ -527,7 +533,7 @@ impl KernelMetadata for GroupAccumulateKernel {
+         KernelId::new::<Self>()
+             .with_info((
+                 5u32,
+-                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v3;local-v1;wide-tag-v2",
++                "open-addressing-linear-probe-fmix32;load-then-cas;slot-major;sum-i64-carry-words-v3;local-v1;wide-tag-v2;plane-merge-v1",
+                 self.layout.clone(),
+                 source,
+                 self.local,
+@@ -1026,13 +1032,6 @@ impl GroupAccumulateKernel {
+     fn apply(s: &Scope, states: Value, base: Value, op: GroupOp, value: Value) {
+         match op {
+             GroupOp::SumI64 { low } => {
+-                let low_index = uint(s, low);
+-                let low_index = add(s, base, low_index);
+-                let old = atomic_add(s, states, low_index, value);
+-                let sum = add(s, old, value);
+-                let carry = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), sum, old));
+-                let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+-                let carry = s.register_with_result(&CastOp::new(s.ctx_mut(), u32_ty, carry));
+                 let sign = uint(s, 0x7fff_ffff);
+                 let negative =
+                     s.register_with_result(&UGreaterThanOp::new(s.ctx_mut(), value, sign));
+@@ -1040,17 +1039,7 @@ impl GroupAccumulateKernel {
+                 let z = uint(s, 0);
+                 let extension =
+                     s.register_with_result(&SelectOp::new(s.ctx_mut(), negative, ones, z));
+-                let high = add(s, extension, carry);
+-                // A nonnegative value without a carry leaves the high word
+-                // as it is: skip that atomic, the common case for offset
+-                // sums and on hot low-cardinality slots.
+-                let zero = uint(s, 0);
+-                let changes = ne(s, high, zero);
+-                branch(s, changes, |s| {
+-                    let high_index = uint(s, low + 1);
+-                    let high_index = add(s, base, high_index);
+-                    atomic_add(s, states, high_index, high);
+-                });
++                Self::add_i64(s, states, base, low, value, extension);
+             }
+             GroupOp::MinI32 { word } | GroupOp::MaxI32 { word } => {
+                 let flip = uint(s, SIGN);
+@@ -1060,6 +1049,29 @@ impl GroupAccumulateKernel {
+         }
+     }
+ 
++    /// Adds the I64 `high:value` (two's complement words) to the carry-word
++    /// sum whose low word is `low`.
++    fn add_i64(s: &Scope, states: Value, base: Value, low: u32, value: Value, high: Value) {
++        let low_index = uint(s, low);
++        let low_index = add(s, base, low_index);
++        let old = atomic_add(s, states, low_index, value);
++        let sum = add(s, old, value);
++        let carry = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), sum, old));
++        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
++        let carry = s.register_with_result(&CastOp::new(s.ctx_mut(), u32_ty, carry));
++        let high = add(s, high, carry);
++        // A nonnegative value without a carry leaves the high word as it is:
++        // skip that atomic, the common case for offset sums and on hot
++        // low-cardinality slots.
++        let zero = uint(s, 0);
++        let changes = ne(s, high, zero);
++        branch(s, changes, |s| {
++            let high_index = uint(s, low + 1);
++            let high_index = add(s, base, high_index);
++            atomic_add(s, states, high_index, high);
++        });
++    }
++
+     fn extreme(s: &Scope, states: Value, base: Value, op: GroupOp, word: u32, ordered: Value) {
+         let index = uint(s, word);
+         let index = add(s, base, index);
+@@ -1387,6 +1399,10 @@ impl GroupAccumulateKernel {
+             let cube = uint(t_scope, cube);
+             let offset = mul(t_scope, t, cube);
+             let row = add(t_scope, first, offset);
++            if plan.plane {
++                self.plane_tile(t_scope, env, row, plan, tables, (local_keys, local_states), slot_var);
++                return;
++            }
+             self.with_row(t_scope, env, row, |active, values| {
+                 let slots = uint(active, plan.slots);
+                 let limit = uint(active, LOCAL_PROBES.min(plan.slots));
+@@ -1476,6 +1492,279 @@ impl GroupAccumulateKernel {
+     }
+ }
+ 
++/// Per-plane reductions of `u32` lanes (every lane of the plane takes part).
++fn plane_sum(s: &Scope, value: Value) -> Value {
++    s.register_with_result(&ISumOp::new(s.ctx_mut(), value))
++}
++fn plane_min(s: &Scope, value: Value) -> Value {
++    s.register_with_result(&PlaneUMinOp::new(s.ctx_mut(), value))
++}
++fn plane_max(s: &Scope, value: Value) -> Value {
++    s.register_with_result(&PlaneUMaxOp::new(s.ctx_mut(), value))
++}
++fn select(s: &Scope, condition: Value, a: Value, b: Value) -> Value {
++    s.register_with_result(&SelectOp::new(s.ctx_mut(), condition, a, b))
++}
++fn and(s: &Scope, a: Value, b: Value) -> Value {
++    s.register_with_result(&BoolAndOp::new(s.ctx_mut(), a, b))
++}
++
++/// One state update a plane's leader lane applies for the rows of a slot.
++enum Reduced {
++    /// Add to the count word at this offset.
++    Count(u32, Value),
++    /// Add the I64 `high:low` to the carry-word sum at this low word.
++    Sum(u32, Value, Value),
++    /// Fold an order-flipped extreme into the word of this op.
++    Extreme(GroupOp, Value),
++}
++
++impl GroupAccumulateKernel {
++    /// One tile of the local path with plane reduction: every lane finds its
++    /// row's local slot and keeps the row's argument words in registers; then
++    /// [`Self::plane_merge`], which every lane of the cube reaches. A row
++    /// with no local room goes to the global table at once, as without the
++    /// plane reduction.
++    #[allow(clippy::too_many_arguments)]
++    fn plane_tile(
++        &self,
++        s: &Scope,
++        env: &Env,
++        row: Value,
++        plan: LocalPlan,
++        tables: Tables,
++        (local_keys, local_states): (Value, Value),
++        slot_var: Value,
++    ) {
++        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
++        let local_mut = |s: &Scope, init: u32| {
++            let var = s.create_local_mut(u32_ty, None);
++            let value = uint(s, init);
++            s.register(&StoreOp::new(s.ctx_mut(), var, value));
++            var
++        };
++        let lane_slot = local_mut(s, EMPTY);
++        let registers: Vec<(Option<Value>, Option<Value>)> = self
++            .layout
++            .arguments
++            .iter()
++            .map(|argument| {
++                (
++                    argument.reads_values().then(|| local_mut(s, 0)),
++                    argument.reads_validity().then(|| local_mut(s, 0)),
++                )
++            })
++            .collect();
++        self.with_row(s, env, row, |active, values| {
++            let slots = uint(active, plan.slots);
++            let limit = uint(active, LOCAL_PROBES.min(plan.slots));
++            find_key_slot(
++                active,
++                &self.layout.keys,
++                local_keys,
++                None,
++                &values.keys,
++                slots,
++                limit,
++                slot_var,
++            );
++            let slot = active.register_with_result(&LoadOp::new(active.ctx_mut(), slot_var));
++            let none = uint(active, EMPTY);
++            let hit = ne(active, slot, none);
++            branch(active, hit, |hit| {
++                hit.register(&StoreOp::new(hit.ctx_mut(), lane_slot, slot));
++                for (&(value_reg, valid_reg), &(value, valid)) in
++                    registers.iter().zip(&values.arguments)
++                {
++                    if let (Some(reg), Some(value)) = (value_reg, value) {
++                        hit.register(&StoreOp::new(hit.ctx_mut(), reg, value));
++                    }
++                    if let (Some(reg), Some(valid)) = (valid_reg, valid) {
++                        let one = uint(hit, 1);
++                        let zero = uint(hit, 0);
++                        let bit = select(hit, valid, one, zero);
++                        hit.register(&StoreOp::new(hit.ctx_mut(), reg, bit));
++                    }
++                }
++            });
++            let miss = eq(active, slot, none);
++            branch(active, miss, |miss| {
++                self.global_row(miss, tables, values, slot_var);
++            });
++        });
++        self.plane_merge(s, local_states, lane_slot, &registers);
++    }
++
++    /// Folds the rows a plane's lanes hold into the local table, one slot at
++    /// a time: the smallest slot still pending is the target; the lanes on
++    /// it are reduced with plane operations (counts and sums by `plane_sum`,
++    /// extremes by `plane_min` / `plane_max` of their order-flipped words) and
++    /// the lowest of them applies the result. Exactness: a lane's I32 word
++    /// enters a sum as its two 16-bit halves and its sign, each summed
++    /// without wrapping (a plane has far fewer than 2^15 lanes), and the
++    /// leader adds the recombined I64 with the carry-word protocol, which is
++    /// the sum of the rows' sign-extended values modulo 2^64, as adding them
++    /// one by one gives. Every lane runs the loop until no lane of its plane
++    /// is pending, so the plane operations see the whole plane.
++    fn plane_merge(
++        &self,
++        s: &Scope,
++        states: Value,
++        lane_slot: Value,
++        registers: &[(Option<Value>, Option<Value>)],
++    ) {
++        let u32_ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
++        let lane = builtin(s, Builtin::UnitPosPlane);
++        let pending = s.create_local_mut(u32_ty, None);
++        let slot = s.register_with_result(&LoadOp::new(s.ctx_mut(), lane_slot));
++        let none = uint(s, EMPTY);
++        let held = ne(s, slot, none);
++        let one = uint(s, 1);
++        let zero = uint(s, 0);
++        let flag = select(s, held, one, zero);
++        s.register(&StoreOp::new(s.ctx_mut(), pending, flag));
++        while_loop(
++            s,
++            |head| {
++                let p = head.register_with_result(&LoadOp::new(head.ctx_mut(), pending));
++                let zero = uint(head, 0);
++                let p = ne(head, p, zero);
++                head.register_with_result(&AnyOp::new(head.ctx_mut(), p))
++            },
++            |b| {
++                let p = b.register_with_result(&LoadOp::new(b.ctx_mut(), pending));
++                let zero = uint(b, 0);
++                let one = uint(b, 1);
++                let max = uint(b, u32::MAX);
++                let waiting = ne(b, p, zero);
++                let slot = b.register_with_result(&LoadOp::new(b.ctx_mut(), lane_slot));
++                let candidate = select(b, waiting, slot, max);
++                let target = plane_min(b, candidate);
++                let on_target = eq(b, slot, target);
++                let same = and(b, waiting, on_target);
++                let rows = plane_sum(b, select(b, same, one, zero));
++                let first = plane_min(b, select(b, same, lane, max));
++                let leader = eq(b, lane, first);
++                let mut updates = Vec::new();
++                for (argument, &(value_reg, valid_reg)) in
++                    self.layout.arguments.iter().zip(registers)
++                {
++                    let valid = match valid_reg {
++                        Some(reg) => {
++                            let bit = b.register_with_result(&LoadOp::new(b.ctx_mut(), reg));
++                            let set = ne(b, bit, zero);
++                            and(b, same, set)
++                        }
++                        None => same,
++                    };
++                    if let Some(count) = argument.count {
++                        updates.push(Reduced::Count(
++                            count,
++                            plane_sum(b, select(b, valid, one, zero)),
++                        ));
++                    }
++                    let Some(reg) = value_reg else { continue };
++                    let value = b.register_with_result(&LoadOp::new(b.ctx_mut(), reg));
++                    for &op in &argument.ops {
++                        match op {
++                            GroupOp::SumI64 { low } => {
++                                let mask = uint(b, 0xffff);
++                                let sixteen = uint(b, 16);
++                                let lo = b.register_with_result(&BitwiseAndOp::new(
++                                    b.ctx_mut(),
++                                    value,
++                                    mask,
++                                ));
++                                let hi = b.register_with_result(&ShiftRightOp::new(
++                                    b.ctx_mut(),
++                                    value,
++                                    sixteen,
++                                ));
++                                let sign = uint(b, 0x7fff_ffff);
++                                let negative = b.register_with_result(&UGreaterThanOp::new(
++                                    b.ctx_mut(),
++                                    value,
++                                    sign,
++                                ));
++                                let negative = and(b, valid, negative);
++                                let lo = plane_sum(b, select(b, valid, lo, zero));
++                                let hi = plane_sum(b, select(b, valid, hi, zero));
++                                let negatives = plane_sum(b, select(b, negative, one, zero));
++                                // hi * 2^16 + lo - negatives * 2^32, as words.
++                                let shifted = b.register_with_result(&ShiftLeftOp::new(
++                                    b.ctx_mut(),
++                                    hi,
++                                    sixteen,
++                                ));
++                                let low_word = add(b, shifted, lo);
++                                let carry = b.register_with_result(&ULessThanOp::new(
++                                    b.ctx_mut(),
++                                    low_word,
++                                    lo,
++                                ));
++                                let carry = select(b, carry, one, zero);
++                                let top = b.register_with_result(&ShiftRightOp::new(
++                                    b.ctx_mut(),
++                                    hi,
++                                    sixteen,
++                                ));
++                                let high = add(b, top, carry);
++                                let high = b.register_with_result(&ISubOp::new(
++                                    b.ctx_mut(),
++                                    high,
++                                    negatives,
++                                ));
++                                updates.push(Reduced::Sum(low, low_word, high));
++                            }
++                            GroupOp::MinI32 { .. } | GroupOp::MaxI32 { .. } => {
++                                let flip = uint(b, SIGN);
++                                let ordered = b.register_with_result(&BitwiseXorOp::new(
++                                    b.ctx_mut(),
++                                    value,
++                                    flip,
++                                ));
++                                // Identities: no stored word changes.
++                                let extreme = if matches!(op, GroupOp::MinI32 { .. }) {
++                                    plane_min(b, select(b, valid, ordered, max))
++                                } else {
++                                    plane_max(b, select(b, valid, ordered, zero))
++                                };
++                                updates.push(Reduced::Extreme(op, extreme));
++                            }
++                        }
++                    }
++                }
++                branch(b, leader, |l| {
++                    let stride = uint(l, self.layout.stride);
++                    let base = mul(l, target, stride);
++                    atomic_add(l, states, base, rows);
++                    for update in &updates {
++                        match *update {
++                            Reduced::Count(offset, value) => {
++                                let index = uint(l, offset);
++                                let index = add(l, base, index);
++                                atomic_add(l, states, index, value);
++                            }
++                            Reduced::Sum(low, value, high) => {
++                                Self::add_i64(l, states, base, low, value, high);
++                            }
++                            Reduced::Extreme(op, ordered) => {
++                                let (GroupOp::MinI32 { word } | GroupOp::MaxI32 { word }) = op
++                                else {
++                                    unreachable!("extreme op");
++                                };
++                                Self::extreme(l, states, base, op, word, ordered);
++                            }
++                        }
++                    }
++                });
++                let next = select(b, same, zero, p);
++                b.register(&StoreOp::new(b.ctx_mut(), pending, next));
++            },
++        );
++    }
++}
++
+ impl GroupAccumulateKernel {
+     /// Lanes run the local path, or one row each on the global table.
+     fn body(&self, s: &Scope, tables: Tables, env: &Env, slot_var: Value) {
+diff --git a/src/group_tests.rs b/src/group_tests.rs
+index 28b4e17..c13855d 100644
+--- a/src/group_tests.rs
++++ b/src/group_tests.rs
+@@ -151,12 +151,19 @@ enum Plan {
+     Auto,
+     Global,
+     Local(u32, u32),
++    /// A forced local table whose tiles are reduced per plane first (where
++    /// the backend compiles plane operations; otherwise as `Local`). A large
++    /// table puts many distinct slots in one plane.
++    Plane(u32, u32),
+ }
+-const PLANS: [Plan; 4] = [
++const PLANS: [Plan; 7] = [
+     Plan::Auto,
+     Plan::Global,
+     Plan::Local(4, 3),
+     Plan::Local(256, 16),
++    Plan::Plane(4, 3),
++    Plan::Plane(64, 16),
++    Plan::Plane(256, 16),
+ ];
+ 
+ thread_local! {
+@@ -178,6 +185,7 @@ fn group(
+         Plan::Auto => {}
+         Plan::Global => table.set_local_plan(0, 0),
+         Plan::Local(slots, tiles) => table.set_local_plan(slots, tiles),
++        Plan::Plane(slots, tiles) => table.set_local_plan_with(slots, tiles, true),
+     }
+     Ok(table)
+ }
+@@ -822,6 +830,7 @@ fn wide_group(
+         Plan::Auto => {}
+         Plan::Global => table.set_local_plan(0, 0),
+         Plan::Local(slots, tiles) => table.set_local_plan(slots, tiles),
++        Plan::Plane(slots, tiles) => table.set_local_plan_with(slots, tiles, true),
+     }
+     table
+ }

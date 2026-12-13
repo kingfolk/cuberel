@@ -53,6 +53,10 @@ const MAX_FUSED_NODES: usize = 384;
 /// larger local tables only add per-cube initialization and merge work. See
 /// `docs/benchmarks/gpu-group-by-gb3.md`.
 const LOCAL_MAX_SLOTS: u32 = 128;
+/// Smallest local table. Every cube initializes and merges all its slots, so
+/// with wide states (TPC-H Q1: 16 aggregates) a 64-slot floor cost more than
+/// the probes a fuller table adds; see `docs/gpudb-roadmap.md` (#5).
+const LOCAL_MIN_SLOTS: u32 = 16;
 /// Shared memory one cube's local table may use.
 const LOCAL_BUDGET: u64 = 16 * 1024;
 /// Row tiles per cube on the local path (`tiles * cube_dim` rows per cube).
@@ -60,9 +64,11 @@ const LOCAL_TILES: u32 = 16;
 
 /// The threadgroup pre-aggregation plan for a table, if it pays off: a GPU
 /// client, and a local table that fits [`LOCAL_BUDGET`] with every possible
-/// group at most half full, so no row spills to the global table and each
-/// cube merges at most `max_groups + 2` slots instead of issuing one update
-/// per row. The CPU backend emulates shared-memory atomics and barriers
+/// group at most three quarters full, so rows rarely spill to the global
+/// table (never past [`LOCAL_PROBES`](crate::group_kernel::LOCAL_PROBES)
+/// probes, and a spill only changes where a row is added) and each cube
+/// merges at most `max_groups + 2` slots instead of issuing one update per
+/// row. The CPU backend emulates shared-memory atomics and barriers
 /// orders of magnitude slower than its global atomics, so it never uses it.
 fn local_plan(
     client: &Client,
@@ -73,7 +79,10 @@ fn local_plan(
     if client.name() == "cpu" {
         return None;
     }
-    let slots = (u64::from(max_groups) * 2).next_power_of_two().max(64);
+    let slots = (u64::from(max_groups) * 4)
+        .div_ceil(3)
+        .next_power_of_two()
+        .max(u64::from(LOCAL_MIN_SLOTS));
     if slots > u64::from(LOCAL_MAX_SLOTS) {
         return None;
     }
@@ -215,6 +224,9 @@ pub struct DeviceGroupTable {
     /// Per batch, its expression dependencies; retained until completion.
     pending: Vec<Vec<Dependency>>,
     retained: Vec<Handle>,
+    /// Per fused batch (by its `fused_batches` ordinal), its input planes:
+    /// retained until completion or [`Self::release_inputs`].
+    fused_inputs: Vec<(u64, Vec<Handle>)>,
     stats: GroupTableStats,
     poisoned: bool,
     /// Evaluate inputs inside the accumulate kernel when possible (default).
@@ -427,6 +439,7 @@ impl Executor {
             claimed: 0,
             pending: Vec::new(),
             retained: Vec::new(),
+            fused_inputs: Vec::new(),
             stats: GroupTableStats {
                 capacity,
                 max_groups,
@@ -506,6 +519,16 @@ impl DeviceGroupTable {
     /// Accumulated batches not yet completed.
     pub fn pending_batches(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Stop retaining the input planes of fused batches up to `through` (a
+    /// [`GroupTableStats::fused_batches`] value read after the submission),
+    /// leaving their errors pending. The caller must already have waited
+    /// for that work and checked those inputs (for example
+    /// `Client::sync_buffers` of them, taken right after the submission):
+    /// completion no longer synchronizes or checks them.
+    pub(crate) fn release_inputs(&mut self, through: u64) {
+        self.fused_inputs.retain(|(batch, _)| *batch > through);
     }
 
     /// Complete, then bound the groups the table holds: claimed hash slots
@@ -850,7 +873,8 @@ impl DeviceGroupTable {
             })
             .collect();
         let errors = self.client.create_from_slice(&vec![0xff_u8; words * 4]);
-        self.retained.extend(buffers.iter().cloned());
+        self.fused_inputs
+            .push((self.stats.fused_batches + 1, buffers.clone()));
         buffers.extend([
             self.control.clone(),
             self.keys.clone(),
@@ -1028,6 +1052,11 @@ impl DeviceGroupTable {
     fn complete_impl(&mut self) -> Result<(), ExecutionError> {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
+        handles.extend(
+            self.fused_inputs
+                .iter()
+                .flat_map(|(_, h)| h.iter().cloned()),
+        );
         synchronize(&self.client, &handles)?;
         // One read for the control words and every fused batch's error words.
         let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
@@ -1074,6 +1103,7 @@ impl DeviceGroupTable {
         self.claimed = words[CONTROL_GROUPS];
         self.pending.clear();
         self.retained.clear();
+        self.fused_inputs.clear();
         Ok(())
     }
 

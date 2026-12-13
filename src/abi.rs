@@ -34,6 +34,9 @@ pub enum PhysicalType {
     I32,
     /// Eight-byte native I64; only column inputs and I64 parameters use it.
     I64,
+    /// Narrow column storage; column inputs only.
+    U8,
+    U16,
 }
 
 impl PhysicalType {
@@ -42,6 +45,8 @@ impl PhysicalType {
             DataType::F32 => Self::F32,
             DataType::I32 => Self::I32,
             DataType::I64 => Self::I64,
+            DataType::U8 => Self::U8,
+            DataType::U16 => Self::U16,
             _ => unreachable!("prepared numeric input"),
         }
     }
@@ -51,6 +56,8 @@ impl PhysicalType {
             Self::F32 => DataType::F32,
             Self::I32 => DataType::I32,
             Self::I64 => DataType::I64,
+            Self::U8 => DataType::U8,
+            Self::U16 => DataType::U16,
             Self::U32 => unreachable!("U32 is not a numeric input payload"),
         }
     }
@@ -58,6 +65,8 @@ impl PhysicalType {
     pub const fn size_bytes(self) -> u64 {
         match self {
             Self::I64 => 8,
+            Self::U8 => 1,
+            Self::U16 => 2,
             _ => 4,
         }
     }
@@ -202,6 +211,8 @@ impl BindingLayout {
                 DataType::I32 => PhysicalType::I32,
                 // Rejected by preflight; the slot keeps the ABI well formed.
                 DataType::I64 => PhysicalType::I64,
+                // `prepare` rejects a storage root.
+                DataType::U8 | DataType::U16 => unreachable!("storage output"),
             },
         });
         if program.output_nullable() {

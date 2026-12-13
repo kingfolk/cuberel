@@ -385,9 +385,15 @@ pub(crate) fn emit_scalar_at(
                     values[a.index()],
                 ))
             }
-            ScalarOp::Cast(a, _) => {
-                // Signed widening I32 -> I64 (sign extension), always exact.
-                let ty = ElemType::Int(IntKind::I64).to_type(body.ctx());
+            ScalarOp::Cast(a, to) => {
+                // Exact widening: sign extension from I32, zero extension
+                // from the unsigned U8 / U16 storage.
+                let kind = if to == DataType::I64 {
+                    IntKind::I64
+                } else {
+                    IntKind::I32
+                };
+                let ty = ElemType::Int(kind).to_type(body.ctx());
                 body.register_with_result(&CastOp::new(body.ctx_mut(), ty, values[a.index()]))
             }
             ScalarOp::HighWord(a) | ScalarOp::LowWordBiased(a) => {
@@ -640,6 +646,8 @@ pub(crate) fn emit_scalar_at(
                     value,
                     long_zero,
                 )),
+                // Read only by a Cast, which canonicalizes.
+                DataType::U8 | DataType::U16 => value,
             }
         } else {
             value

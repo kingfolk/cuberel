@@ -9,6 +9,7 @@ use ::datafusion::{
 };
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use cubecl::profile::ProfileDuration;
 use futures::Stream;
 use std::{
     collections::BTreeMap,
@@ -39,10 +40,24 @@ pub(crate) struct Observation {
     stages: Gauge,
     output_capacity: Gauge,
     input_batch_rows: Gauge,
+    deferred_uploads: Gauge,
+    deferred_upload_bytes: Gauge,
     set: ExecutionPlanMetricsSet,
     pub(crate) partition: usize,
     pub(crate) fragment: String,
     fallback: Mutex<BTreeMap<&'static str, Count>>,
+    /// Device windows the workers closed, read when the stream ends: by then
+    /// their work has run, so reading them waits for nothing the query does
+    /// not already wait for.
+    device_pending: Mutex<Pending>,
+}
+/// Closed device windows not read yet.
+#[derive(Default)]
+struct Pending(Vec<ProfileDuration>);
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} device windows", self.0.len())
+    }
 }
 impl Observation {
     pub(crate) fn cached(
@@ -164,14 +179,42 @@ impl Observation {
             stages: MetricBuilder::new(set).gauge("max_estimated_stages", partition),
             output_capacity: MetricBuilder::new(set).gauge("max_output_capacity", partition),
             input_batch_rows: MetricBuilder::new(set).gauge("max_input_batch_rows", partition),
+            deferred_uploads: MetricBuilder::new(set).gauge("max_deferred_uploads", partition),
+            deferred_upload_bytes: MetricBuilder::new(set)
+                .gauge("max_deferred_upload_bytes", partition),
             set: set.clone(),
             partition,
             fragment: fragment.into(),
             fallback: Mutex::new(BTreeMap::new()),
+            device_pending: Mutex::new(Pending::default()),
         })
     }
     pub(crate) fn add(&self, name: &'static str, value: u64) {
         self.counts[name].add(usize::try_from(value).unwrap_or(usize::MAX));
+    }
+    /// Read the closed device windows into the profile counters.
+    fn resolve_device(&self) {
+        let pending = std::mem::take(&mut self.device_pending.lock().unwrap().0);
+        crate::profiling::resolve(pending, |metric, value| {
+            self.add(crate::profiling::NAMES[metric as usize], value)
+        });
+    }
+    /// Drop the closed device windows of a stream that failed or was
+    /// canceled: a query that did not succeed publishes no device time.
+    fn discard_device(&self) {
+        let pending = std::mem::take(&mut self.device_pending.lock().unwrap().0);
+        if !pending.is_empty() {
+            self.add(
+                crate::profiling::NAMES[crate::profiling::Metric::DeviceFailed as usize],
+                pending.len() as u64,
+            );
+        }
+    }
+    /// Uncompleted uploads a GROUP BY stream holds device bytes for now.
+    pub(crate) fn deferred_uploads(&self, uploads: usize, bytes: u64) {
+        self.deferred_uploads.set_max(uploads);
+        self.deferred_upload_bytes
+            .set_max(usize::try_from(bytes).unwrap_or(usize::MAX));
     }
     pub(crate) fn input(&self, rows: usize) {
         self.input_batch_rows.set_max(rows);
@@ -263,6 +306,16 @@ pub(crate) struct WorkerObservation {
 }
 impl Drop for WorkerObservation {
     fn drop(&mut self) {
+        // Taken before the snapshot, which would wait for their work.
+        let pending = self.profile.take_pending();
+        if !pending.is_empty() {
+            self.observer
+                .device_pending
+                .lock()
+                .unwrap()
+                .0
+                .extend(pending);
+        }
         if let Some(snapshot) = self.profile.snapshot() {
             for (name, value) in crate::profiling::NAMES.into_iter().zip(snapshot) {
                 self.observer.add(name, value);
@@ -330,11 +383,13 @@ impl Stream for ObservedStream {
             }
             Poll::Ready(Some(Err(_))) => {
                 this.observer.add("streams_failed", 1);
+                this.observer.discard_device();
                 this.done = true;
                 this.stop();
             }
             Poll::Ready(None) => {
                 this.observer.add("streams_completed", 1);
+                this.observer.resolve_device();
                 this.done = true;
                 this.stop();
             }
@@ -347,6 +402,7 @@ impl Drop for ObservedStream {
     fn drop(&mut self) {
         if !self.done && self.start.is_some() {
             self.observer.add("streams_canceled", 1);
+            self.observer.discard_device();
         }
         self.stop();
     }
