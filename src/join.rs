@@ -201,6 +201,13 @@ pub struct SelectedJoinProbe {
     first: Option<Handle>,
 }
 impl SelectedJoinProbe {
+    /// Keep matching probe rows as a device selection in original source
+    /// coordinates. The result can feed aggregate_selected directly.
+    pub fn matched_selection(&self) -> Result<crate::DeviceSelection, ExecutionError> {
+        self.executor
+            .compact_join_matches(&self.selection, self.first.clone())
+    }
+
     pub fn materialize(&self) -> Result<JoinMatches, ExecutionError> {
         let count = self.selection.selected_count()?;
         if count == 0 {
@@ -337,7 +344,12 @@ impl Executor {
         self.upload_owned_bytes(input_bytes::copy(padded(bytes)))
     }
 
-    fn join_kernel(&self, stage: JoinStage, layout: &JoinKeyLayout, nullable: bool) -> JoinKernel {
+    pub(crate) fn join_kernel(
+        &self,
+        stage: JoinStage,
+        layout: &JoinKeyLayout,
+        nullable: bool,
+    ) -> JoinKernel {
         JoinKernel {
             stage,
             layout: layout.clone(),

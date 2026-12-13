@@ -381,6 +381,66 @@ impl Executor {
         Ok(selection)
     }
 
+    pub(crate) fn compact_join_matches(
+        &self,
+        parent: &DeviceSelection,
+        first: Option<Handle>,
+    ) -> Result<DeviceSelection, ExecutionError> {
+        let plan = SelectionPlan::new(&self.client, parent.capacity, self.cube_size())?;
+        if plan.rows != 0 && self.client.properties().hardware.max_bindings < 7 {
+            return Err(ExecutionError::UnsupportedDevice {
+                reason: "matched selection needs 7 buffer bindings",
+            });
+        }
+        let input_bytes = parent
+            .source
+            .input_bytes
+            .checked_add(parent.residency().total_bytes())
+            .and_then(|n| n.checked_add(u64::from(plan.rows) * 8))
+            .ok_or(ExecutionError::InvalidJoin {
+                reason: "matched selection extent overflow",
+            })?;
+        let mut estimate = self.select_estimate(plan.rows, input_bytes, None, plan.stats)?;
+        estimate.stages += 1;
+        self.enforce(estimate)?;
+        let mask = if plan.rows == 0 {
+            None
+        } else {
+            let mask = self.allocate(plan.rows as usize * 4);
+            let first = first.ok_or(ExecutionError::InvalidJoin {
+                reason: "missing selected join result",
+            })?;
+            let buffers = [first, parent.count_handle(), mask.clone()];
+            let buffers: Vec<_> = buffers
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    (
+                        h,
+                        if i == 2 {
+                            cubecl::prelude::BufferIOAttr::WriteOnly
+                        } else {
+                            cubecl::prelude::BufferIOAttr::ReadOnly
+                        },
+                    )
+                })
+                .collect();
+            self.join_kernel(
+                crate::join_kernel::JoinStage::MatchMask,
+                &crate::join_kernel::JoinKeyLayout { widths: vec![] },
+                false,
+            )
+            .launch(&buffers, plan.rows, 0);
+            self.counters
+                .launches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(mask)
+        };
+        let mut selected = self.submit_selection(plan, mask, None, Some(parent))?;
+        selected.source = parent.source.clone();
+        Ok(selected)
+    }
+
     fn submit_selection(
         &self,
         plan: SelectionPlan,

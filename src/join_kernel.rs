@@ -372,6 +372,7 @@ pub(crate) enum JoinStage {
     /// As Probe, with original source row IDs and device selection count
     /// before the output plane. Launch over selection capacity.
     SelectedProbe,
+    MatchMask,
     /// Lane per probe row: a row with matches takes the next entry of `list`
     /// (atomic `cursor[0]`) and writes (row, first match, match count) there,
     /// three words; unmatched rows write nothing.
@@ -524,6 +525,7 @@ impl CubeKernel for JoinKernel {
             JoinStage::Duplicates => "cuberel_join_duplicates",
             JoinStage::Probe => "cuberel_join_probe",
             JoinStage::SelectedProbe => "cuberel_join_selected_probe",
+            JoinStage::MatchMask => "cuberel_join_match_mask",
             JoinStage::Compact => "cuberel_join_compact",
             JoinStage::ExpandRows => "cuberel_join_expand_rows",
             JoinStage::Mark => "cuberel_join_mark",
@@ -642,6 +644,34 @@ impl CubeKernel for JoinKernel {
                     store(s, first, i, f);
                 });
                 finish(s, "selected join probe")
+            }
+            JoinStage::MatchMask => {
+                let first = builder.buffer(ty);
+                let count = builder.buffer(ty);
+                let mask = builder.buffer(ty);
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let (rows, _) = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let inside = lt(s, i, rows);
+                branch(s, inside, |s| {
+                    let zero = uint(s, 0);
+                    let flag = local(s, zero);
+                    let n = load(s, count, zero);
+                    let active = lt(s, i, n);
+                    branch(s, active, |s| {
+                        let first = load(s, first, i);
+                        let empty = uint(s, EMPTY);
+                        let matched = ne(s, first, empty);
+                        branch(s, matched, |s| {
+                            let one = uint(s, 1);
+                            set(s, flag, one);
+                        });
+                    });
+                    let value = get(s, flag);
+                    store(s, mask, i, value);
+                });
+                finish(s, "join match mask")
             }
             JoinStage::Compact => {
                 let build = planes(&mut builder, false);
