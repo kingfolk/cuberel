@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, error::Error as StdError, fmt, sync::Arc};
 
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Int32Array,
-    Int64Array, RecordBatch, UInt64Array,
+    Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
 };
 use arrow_buffer::{BooleanBuffer, NullBuffer};
 use arrow_schema::{DataType as ArrowDataType, Schema as ArrowSchema};
@@ -246,6 +246,16 @@ impl<'a> ArrowBatch<'a> {
                         ColumnData::I64(a.values().as_ref()),
                         shared(a.values().inner()),
                     )
+                } else if let Some(a) = any.downcast_ref::<UInt8Array>() {
+                    (
+                        ColumnData::U8(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
+                } else if let Some(a) = any.downcast_ref::<UInt16Array>() {
+                    (
+                        ColumnData::U16(a.values().as_ref()),
+                        shared(a.values().inner()),
+                    )
                 } else {
                     let a = any
                         .downcast_ref::<Decimal128Array>()
@@ -346,6 +356,12 @@ impl<'a> ArrowBatch<'a> {
                 }
                 (ColumnData::I64(values), Some(validity)) => {
                     ColumnData::NullableI64 { values, validity }
+                }
+                (ColumnData::U8(values), Some(validity)) => {
+                    ColumnData::NullableU8 { values, validity }
+                }
+                (ColumnData::U16(values), Some(validity)) => {
+                    ColumnData::NullableU16 { values, validity }
                 }
                 (values, None) => values,
                 _ => unreachable!("normalized Arrow payload"),
@@ -490,11 +506,13 @@ impl Executor {
                 self.execute_nullable_i32(program, &batch, parameters)?
                     .into_arrow(),
             )),
-            DataType::I64 => Err(ExecutionError::OutputType {
-                expected: DataType::I32,
-                actual: DataType::I64,
+            ty @ (DataType::I64 | DataType::U8 | DataType::U16) => {
+                Err(ExecutionError::OutputType {
+                    expected: DataType::I32,
+                    actual: ty,
+                }
+                .into())
             }
-            .into()),
         }
     }
 
@@ -585,6 +603,8 @@ fn projection_record_batch(columns: Vec<SelectedColumn>) -> Result<RecordBatch, 
             DataType::I32 => ArrowDataType::Int32,
             DataType::Bool => ArrowDataType::Boolean,
             DataType::I64 => ArrowDataType::Int64,
+            DataType::U8 => ArrowDataType::UInt8,
+            DataType::U16 => ArrowDataType::UInt16,
         };
         fields.push(arrow_schema::Field::new(
             column.field.name(),
@@ -674,6 +694,9 @@ fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapter
         ArrowDataType::Float32 => Ok(DataType::F32),
         ArrowDataType::Int32 | ArrowDataType::Date32 => Ok(DataType::I32),
         ArrowDataType::Int64 | ArrowDataType::Decimal128(..) => Ok(DataType::I64),
+        // Narrow storage, read only through a widening cast.
+        ArrowDataType::UInt8 => Ok(DataType::U8),
+        ArrowDataType::UInt16 => Ok(DataType::U16),
         _ => Err(ArrowAdapterError::UnsupportedType {
             name: name.into(),
             data_type: ty.clone(),

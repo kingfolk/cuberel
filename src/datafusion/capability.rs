@@ -555,6 +555,10 @@ impl Translator<'_> {
                     DataType::Bool => {
                         return Err(reject("unsupported_type", "Boolean CASE without ELSE"));
                     }
+                    // Translation never yields a storage value.
+                    DataType::U8 | DataType::U16 => {
+                        return Err(reject("unsupported_type", "storage CASE result"));
+                    }
                 };
                 Value {
                     expr: self.bind(ty, null, true),

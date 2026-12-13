@@ -54,9 +54,25 @@ const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
 /// room than this (or than the rows left) remains under the cap, the table
 /// spills to the host instead of being filled in ever smaller pieces.
 const MIN_PIECE: u64 = 1 << 14;
-/// Resident batches a table may hold uncompleted (see
-/// [`CubeGroupAggregateExec::accumulate_resident`]).
+/// Batches a table may hold uncompleted (see
+/// [`CubeGroupAggregateExec::accumulate_resident`] and
+/// [`CubeGroupAggregateExec::accumulate`]).
 const MAX_DEFERRED: usize = 64;
+/// Uploads a stream may keep on the device while their work runs (see
+/// [`CubeGroupAggregateExec::accumulate`]); the oldest is retired first.
+const MAX_DEFERRED_UPLOADS: usize = 8;
+
+/// An uploaded request left uncompleted: the table retains its inputs until
+/// it is retired.
+struct DeferredUpload {
+    /// The table's `fused_batches` after its submission.
+    through: u64,
+    /// `sync_buffers` of its inputs, taken right after the submission: it
+    /// waits for that work only, then checks the inputs.
+    done: cubecl::future::DynFut<std::result::Result<(), cubecl::server::ServerError>>,
+    /// Its device bytes, moved off the request lease.
+    hold: super::resources::DeviceHold,
+}
 
 /// Exact device bytes of a table for `max_groups` groups of the plan's
 /// aggregates (the layout the table itself will use).
@@ -158,6 +174,24 @@ struct State {
     /// The upload of the last request asked to be retained (an input cache
     /// miss), when it was accumulated whole.
     uploaded: Option<DeviceBatch>,
+    /// Uploads left uncompleted, oldest first; at most
+    /// [`MAX_DEFERRED_UPLOADS`]. Emptied whenever the table completes.
+    deferred: VecDeque<DeferredUpload>,
+}
+impl State {
+    /// Wait for the oldest deferred upload's work and stop retaining its
+    /// inputs (its errors stay pending), releasing its bytes.
+    fn retire_oldest(&mut self) -> Result<bool> {
+        let Some(upload) = self.deferred.pop_front() else {
+            return Ok(false);
+        };
+        cubecl::future::block_on(upload.done).map_err(execution)?;
+        if let Some(table) = self.table.as_mut() {
+            table.release_inputs(upload.through);
+        }
+        drop(upload.hold);
+        Ok(true)
+    }
 }
 
 /// How one request's rows reach the device.
@@ -630,15 +664,26 @@ impl CubeGroupAggregateExec {
                         .as_ref()
                         .expect("gathered")
                         .slice(start, len as usize);
-                    Self::accumulate(plan, table, executor, &piece, observation)?;
+                    let defer = fits && !input_overflow;
+                    Self::accumulate(plan, &mut state, executor, &piece, defer, observation)?;
                 }
                 (None, Source::Host { retain }) => {
                     let piece = batch.slice(start, len as usize);
-                    let uploaded = Self::accumulate(plan, table, executor, &piece, observation)?;
+                    let defer = fits && !input_overflow;
+                    let uploaded =
+                        Self::accumulate(plan, &mut state, executor, &piece, defer, observation)?;
                     if *retain && whole {
                         state.uploaded = Some(uploaded);
                     }
                 }
+            }
+            // A completion synchronized every deferred upload.
+            if state
+                .table
+                .as_ref()
+                .is_some_and(|t| t.pending_batches() == 0)
+            {
+                state.deferred.clear();
             }
             start += len as usize;
         }
@@ -647,14 +692,28 @@ impl CubeGroupAggregateExec {
 
     /// Upload one piece (an input batch, see [`GlobalPlan::input_batch`]),
     /// apply the filters, accumulate and complete it. Returns the upload.
+    ///
+    /// With `defer` (no claim can exceed the table or the cap), a fused
+    /// submission is left uncompleted, as in [`Self::accumulate_resident`],
+    /// while the stream can hold its upload's bytes: they move off the
+    /// request lease to a hold of their own, and the table retains the
+    /// upload. At most [`MAX_DEFERRED_UPLOADS`] are kept; to make room (for
+    /// the count, or for the bytes) the oldest is retired: its own work is
+    /// waited for, not the stream's, and its inputs and bytes are released.
+    /// Its errors are checked at the next completion, in row order. Without
+    /// this, every uncached request waited for its own work, so host and
+    /// device never overlapped (see `docs/gpudb-roadmap.md`, 8a).
     fn accumulate(
         plan: &GlobalPlan,
-        table: &mut DeviceGroupTable,
+        state: &mut State,
         executor: &Executor,
         batch: &RecordBatch,
+        defer: bool,
         observation: &super::observation::Observation,
     ) -> Result<DeviceBatch> {
+        let table = state.table.as_mut().expect("table");
         let _prepare = observation.prepare.timer();
+        let batch = &plan.store_columns(batch.clone())?;
         let arrow = ArrowBatch::try_new_with_mode(
             &plan.input_program,
             batch,
@@ -670,12 +729,41 @@ impl CubeGroupAggregateExec {
             crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
         let submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
+        let fused = table.stats().fused_batches;
         Self::submit(plan, table, &resident, observation)?;
         drop(submit);
         if let Some(window) = device_window {
             window.finish();
         }
-        Self::complete(table, observation)?;
+        let through = table.stats().fused_batches;
+        if defer
+            && through > fused
+            && table.pending_batches() < MAX_DEFERRED
+            && let Ok(bytes) = resident.logical_bytes()
+        {
+            let mut hold = state.hold.sibling();
+            loop {
+                if state.deferred.len() < MAX_DEFERRED_UPLOADS && hold.reserve(bytes).is_ok() {
+                    let done = executor.client.sync_buffers(resident.handles().iter());
+                    state.deferred.push_back(DeferredUpload {
+                        through,
+                        done,
+                        hold,
+                    });
+                    observation.add("group_deferred_completions", 1);
+                    observation.deferred_uploads(
+                        state.deferred.len(),
+                        state.deferred.iter().map(|u| u.hold.bytes()).sum(),
+                    );
+                    return Ok(resident);
+                }
+                let _complete = observation.complete_export.timer();
+                if !state.retire_oldest()? {
+                    break;
+                }
+            }
+        }
+        Self::complete(state.table.as_mut().expect("table"), observation)?;
         Ok(resident)
     }
 
@@ -771,6 +859,7 @@ impl CubeGroupAggregateExec {
             &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
         )
         .map_err(execution)?;
+        let input = plan.store_columns(input)?;
         let arrow = ArrowBatch::try_new_partial(
             &plan.input_program,
             &input,
@@ -1097,6 +1186,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     spills: 0,
                     hold,
                     uploaded: None,
+                    deferred: VecDeque::new(),
                 }));
                 // Slices keep every request within the table's cap, and leave
                 // the initial table room for `REQUEST_SLACK` groups already
