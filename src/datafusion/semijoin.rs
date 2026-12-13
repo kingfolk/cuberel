@@ -293,7 +293,7 @@ mod tests {
             repartition::RepartitionExec,
         },
     };
-    use arrow_array::Int64Array;
+    use arrow_array::{Int64Array, RecordBatch};
     use std::sync::Arc;
 
     #[test]
