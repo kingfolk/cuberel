@@ -705,10 +705,7 @@ impl CubeGroupAggregateExec {
         if let Some(window) = device_window {
             window.finish();
         }
-        if defer
-            && table.stats().fused_batches > fused
-            && table.pending_batches() < MAX_DEFERRED
-        {
+        if defer && table.stats().fused_batches > fused && table.pending_batches() < MAX_DEFERRED {
             observation.add("group_deferred_completions", 1);
             return Ok(());
         }
