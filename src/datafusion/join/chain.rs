@@ -94,6 +94,7 @@ pub(super) fn is_top(exec: &CubeHashJoinExec) -> bool {
 
 /// The rows of one chain input, collected as they came.
 struct Source {
+    late: Option<super::late::Payload>,
     schema: SchemaRef,
     batches: Vec<RecordBatch>,
     /// Row index after each batch.
@@ -104,7 +105,11 @@ struct Source {
 }
 
 impl Source {
-    fn new(schema: SchemaRef, batches: Vec<RecordBatch>) -> Result<Self> {
+    fn new(
+        schema: SchemaRef,
+        batches: Vec<RecordBatch>,
+        late: Option<super::late::Payload>,
+    ) -> Result<Self> {
         let batches: Vec<_> = batches.into_iter().filter(|b| b.num_rows() > 0).collect();
         let mut ends = Vec::with_capacity(batches.len());
         let mut rows = 0usize;
@@ -116,6 +121,7 @@ impl Source {
             return Err(execution("join chain input exceeds the U32 row limit"));
         }
         Ok(Self {
+            late,
             schema,
             batches,
             ends,
@@ -250,7 +256,13 @@ impl Rel {
     /// Column `c` at rows `at` (all rows when `None`).
     fn column(&self, c: usize, at: Option<&[u32]>) -> Result<ArrayRef> {
         match self {
-            Self::Leaf(source) => source.column(c, at),
+            Self::Leaf(source) => {
+                let array = source.column(c, at)?;
+                match &source.late {
+                    Some(late) => late.resolve(c, array),
+                    None => Ok(array),
+                }
+            }
             Self::Pairs {
                 left,
                 right,
@@ -472,13 +484,20 @@ enum Found {
 /// Evaluate `plan`: a chained join as row IDs, anything else collected.
 fn evaluate(
     plan: Arc<dyn ExecutionPlan>,
+    parent: Arc<Observation>,
     context: Arc<TaskContext>,
     cancel: Arc<AtomicBool>,
 ) -> BoxFuture<'static, Result<Arc<Rel>>> {
     async move {
         let Some(exec) = chained(&plan) else {
-            let batches: Vec<RecordBatch> = plan.execute(0, context)?.try_collect().await?;
-            return Ok(Arc::new(Rel::Leaf(Source::new(plan.schema(), batches)?)));
+            let (stream, late) = super::late::input(&plan, 0, context, parent)?;
+            let stream_schema = stream.schema();
+            let batches: Vec<RecordBatch> = stream.try_collect().await?;
+            return Ok(Arc::new(Rel::Leaf(Source::new(
+                stream_schema,
+                batches,
+                late,
+            )?)));
         };
         let observation = observation(exec);
         stage(
@@ -505,8 +524,18 @@ async fn stage(
     let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
     let start = std::time::Instant::now();
     let (left, right) = futures::try_join!(
-        evaluate(join.left().clone(), context.clone(), cancel.clone()),
-        evaluate(join.right().clone(), context, cancel.clone()),
+        evaluate(
+            join.left().clone(),
+            observation.clone(),
+            context.clone(),
+            cancel.clone()
+        ),
+        evaluate(
+            join.right().clone(),
+            observation.clone(),
+            context,
+            cancel.clone()
+        ),
     )?;
     observation.add("join_build_collect_ns", start.elapsed().as_nanos() as u64);
     observation.input(right.rows());
