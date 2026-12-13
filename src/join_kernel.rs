@@ -324,7 +324,15 @@ fn matches_of(
     let valid = row_valid(s, side, row);
     guarded(s, valid, |s| {
         walk(
-            s, layout, build, slots, next, side, row, capacity, stop,
+            s,
+            layout,
+            build,
+            slots,
+            next,
+            side,
+            row,
+            capacity,
+            stop,
             |s, q| {
                 let current = get(s, first_var);
                 let empty = uint(s, EMPTY);
@@ -361,6 +369,9 @@ pub(crate) enum JoinStage {
     /// ABI: build key planes, slots, next, probe key planes, [probe valid],
     /// first. Scalars: rows, capacity.
     Probe,
+    /// As Probe, with original source row IDs and device selection count
+    /// before the output plane. Launch over selection capacity.
+    SelectedProbe,
     /// Lane per probe row: a row with matches takes the next entry of `list`
     /// (atomic `cursor[0]`) and writes (row, first match, match count) there,
     /// three words; unmatched rows write nothing.
@@ -512,6 +523,7 @@ impl CubeKernel for JoinKernel {
             JoinStage::Build => "cuberel_join_build",
             JoinStage::Duplicates => "cuberel_join_duplicates",
             JoinStage::Probe => "cuberel_join_probe",
+            JoinStage::SelectedProbe => "cuberel_join_selected_probe",
             JoinStage::Compact => "cuberel_join_compact",
             JoinStage::ExpandRows => "cuberel_join_expand_rows",
             JoinStage::Mark => "cuberel_join_mark",
@@ -599,13 +611,37 @@ impl CubeKernel for JoinKernel {
                 let inside = lt(s, i, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let (first_var, _) = matches_of(
-                        s, &layout, &build, slots, next, &probe, i, capacity, true,
-                    );
+                    let (first_var, _) =
+                        matches_of(s, &layout, &build, slots, next, &probe, i, capacity, true);
                     let f = get(s, first_var);
                     store(s, first, i, f);
                 });
                 finish(s, "join probe")
+            }
+            JoinStage::SelectedProbe => {
+                let build = planes(&mut builder, false);
+                let slots = builder.buffer(ty);
+                let next = builder.buffer(ty);
+                let probe = planes(&mut builder, false);
+                let ids = builder.buffer(ty);
+                let count = builder.buffer(ty);
+                let first = builder.buffer(ty);
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let (_, capacity) = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let zero = uint(s, 0);
+                let n = load(s, count, zero);
+                let inside = lt(s, i, n);
+                let layout = self.layout.clone();
+                branch(s, inside, |s| {
+                    let row = load(s, ids, i);
+                    let (first_var, _) =
+                        matches_of(s, &layout, &build, slots, next, &probe, row, capacity, true);
+                    let f = get(s, first_var);
+                    store(s, first, i, f);
+                });
+                finish(s, "selected join probe")
             }
             JoinStage::Compact => {
                 let build = planes(&mut builder, false);
@@ -621,9 +657,8 @@ impl CubeKernel for JoinKernel {
                 let inside = lt(s, i, rows);
                 let layout = self.layout.clone();
                 branch(s, inside, |s| {
-                    let (first_var, count_var) = matches_of(
-                        s, &layout, &build, slots, next, &probe, i, capacity, false,
-                    );
+                    let (first_var, count_var) =
+                        matches_of(s, &layout, &build, slots, next, &probe, i, capacity, false);
                     let n = get(s, count_var);
                     let zero = uint(s, 0);
                     let any = ne(s, n, zero);

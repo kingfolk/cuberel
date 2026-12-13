@@ -278,6 +278,40 @@ impl DeviceBatch {
     pub fn columns(&self) -> impl ExactSizeIterator<Item = &Field> {
         self.columns.values().map(|c| &c.field)
     }
+    /// Join-key buffers in the source's original row coordinates.
+    pub(crate) fn join_planes(
+        &self,
+        names: &[&str],
+    ) -> Result<(Vec<Handle>, Vec<u32>), ExecutionError> {
+        let invalid = |reason| ExecutionError::InvalidJoin { reason };
+        let mut planes = Vec::new();
+        let mut widths = Vec::new();
+        for name in names {
+            let c = self
+                .columns
+                .get(*name)
+                .ok_or_else(|| invalid("missing resident join key"))?;
+            if c.has_null {
+                return Err(invalid(
+                    "resident join keys with NULL need a validity plane",
+                ));
+            }
+            let width = match c.field.data_type() {
+                crate::DataType::I32 => 1,
+                crate::DataType::I64 => 2,
+                _ => return Err(invalid("resident join key must be I32 or I64")),
+            };
+            if self.rows > 0 {
+                planes.push(
+                    c.values
+                        .clone()
+                        .ok_or_else(|| invalid("missing resident key values"))?,
+                );
+            }
+            widths.push(width);
+        }
+        Ok((planes, widths))
+    }
     pub fn same_source(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.source, &other.source)
     }

@@ -94,7 +94,9 @@ pub use group::{
     MAX_GROUPS,
 };
 pub use input::{Batch, ColumnData, Parameters, ScalarValue};
-pub use join::{DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, VisitedRows};
+pub use join::{
+    DeviceJoinTable, JoinKeyColumn, JoinKeys, JoinMatches, SelectedJoinProbe, VisitedRows,
+};
 pub use pipeline::{
     DevicePipeline, FusionMode, Pipeline, PipelineResult, PipelineStage, StageGraph, StageKind,
 };
