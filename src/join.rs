@@ -32,8 +32,15 @@ use cubecl::{
 };
 use std::{
     collections::BTreeSet,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+/// Probe rows a unique table sees before [`DeviceJoinTable::probe`] judges
+/// whether its matches are sparse.
+const SPARSE_SAMPLE_ROWS: u64 = 1 << 16;
 
 /// One key column of one side: I32 (also Date32 days) or I64 values.
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +184,11 @@ pub struct DeviceJoinTable {
     /// Per build row: the next build row with the same key, or `EMPTY`.
     next: Handle,
     duplicate_rows: u32,
+    /// Probe rows and matches seen by [`Self::probe`] on a unique table,
+    /// which lists only the matching rows on the device once matches are
+    /// sparse.
+    probed: AtomicU64,
+    matched: AtomicU64,
 }
 
 impl Executor {
@@ -268,6 +280,8 @@ impl Executor {
             slots,
             next,
             duplicate_rows,
+            probed: AtomicU64::new(0),
+            matched: AtomicU64::new(0),
         })
     }
 
@@ -327,6 +341,16 @@ impl DeviceJoinTable {
     }
     pub fn capacity(&self) -> u32 {
         self.capacity
+    }
+    /// Whether earlier probes of this unique table matched under a sixteenth
+    /// of their rows: then [`Self::probe`] lists the matches on the device
+    /// and reads back only them, instead of a word per probe row. Listing
+    /// costs a second readback (its length), which outweighs the smaller
+    /// list at denser matches when requests overlap (Q5's 14% probe of
+    /// lineitem was 30% slower listed).
+    fn sparse(&self) -> bool {
+        let probed = self.probed.load(Ordering::Relaxed);
+        probed >= SPARSE_SAMPLE_ROWS && self.matched.load(Ordering::Relaxed) * 16 < probed
     }
 
     fn check(&self, probe: &JoinKeys<'_>) -> Result<usize, ExecutionError> {
@@ -710,14 +734,18 @@ impl DeviceJoinTable {
             return Ok(JoinMatches::default());
         }
         if self.unique() {
-            let first = self.probe_pass(probe, rows)?;
-            let mut matches = JoinMatches::default();
-            for (i, &b) in first.iter().enumerate() {
-                if b != EMPTY {
-                    matches.probe.push(i as u32);
-                    matches.build.push(b);
+            let matches = if self.sparse() {
+                let entries = self.compact(&self.probe_inputs(probe), probe.valid.is_some(), rows)?;
+                JoinMatches {
+                    probe: entries.iter().map(|entry| entry[0]).collect(),
+                    build: entries.iter().map(|entry| entry[1]).collect(),
                 }
-            }
+            } else {
+                dense_matches(self.probe_pass(probe, rows)?)
+            };
+            self.probed.fetch_add(rows as u64, Ordering::Relaxed);
+            self.matched
+                .fetch_add(matches.probe.len() as u64, Ordering::Relaxed);
             return Ok(matches);
         }
         // Upload the probe keys once for both passes; the expand pass binds
@@ -784,6 +812,30 @@ impl DeviceJoinTable {
         }
         Ok(matches)
     }
+}
+
+/// The matches of a unique probe from each row's first match (`EMPTY` for
+/// none). Every row matching is common (foreign keys), so that case takes the
+/// rows as they are.
+fn dense_matches(first: Vec<u32>) -> JoinMatches {
+    let matched = first.iter().filter(|&&b| b != EMPTY).count();
+    if matched == first.len() {
+        return JoinMatches {
+            probe: (0..first.len() as u32).collect(),
+            build: first,
+        };
+    }
+    let mut matches = JoinMatches {
+        probe: Vec::with_capacity(matched),
+        build: Vec::with_capacity(matched),
+    };
+    for (i, &b) in first.iter().enumerate() {
+        if b != EMPTY {
+            matches.probe.push(i as u32);
+            matches.build.push(b);
+        }
+    }
+    matches
 }
 
 /// `entries` in probe row order. Each probe row appears at most once and is

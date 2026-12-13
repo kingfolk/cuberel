@@ -86,7 +86,41 @@ Picks of strings and binaries now fall back to taking from the concatenated colu
 
 All 22 queries match DataFusion with chains on. Twelve of them have a chain top: Q2, Q3, Q5, Q7, Q8, Q9, Q10, Q11, Q16, Q18, Q20 and Q21.
 
+## Origins (2026-12-12, follow-up)
+
+A join whose key columns all come from one input of a fanned-out relation does not need that relation's rows. Q18's semi join marks build rows keyed by `o_orderkey`, but its build side is the 6M lineitem pairs: the key repeats once per line item, while only 1.5M orders hold it.
+
+`Rel::origin` walks down from a relation while every key (and device filter) column comes from one input. It picks the relation on that path with the fewest rows; among equals it prefers the deepest, since a leaf's columns need no gather. It returns that relation and the composed row IDs that lead to it. The join then works on the origin's rows:
+
+- A left semi/anti join builds its marked table on the origin's rows. Its kept rows are the input rows whose origin row was marked. Rows of the origin that no input row references may be marked as well; nothing reads those marks.
+- A right semi/anti join, or an inner join on unique build keys, probes the origin's rows for their first match. Each input row then takes its origin row's match. This is only correct when the first match is all the join reads, so an inner join on repeated build keys probes its input rows as before.
+
+`join_chain_origins` counts the joins that did this.
+
+The probe of a unique table also changed in `src/join.rs`:
+
+- When every probe row matches, as foreign keys do, it takes the rows as they are, without testing each one.
+- It no longer grows its output one pair at a time. A 6M-row probe went from 37 ms to 21.5 ms, run serially.
+- A table whose earlier probes matched under 1/16 of their rows lists the matches on the device and reads back only them. Listing needs a second readback for the list's length. Under overlapping requests that extra readback made Q5's lineitem probe 30% slower at its 14% match rate, which is why the threshold is 1/16 rather than 1/4.
+
+### Results
+
+These are warm medians of 30 samples per variant (3 fresh processes × 10 warm, A/B order rotated), at SF 1 with one partition, comparing main (chains on) with this change. Load average was 3–8.
+
+| Query | main (ms) | origins (ms) | change |
+|---|---|---|---|
+| Q18 | 222.7 | 175.0 | −21.4% |
+| Q11 | 34.1 | 28.4 | −16.6% |
+| Q2 | 44.9 | 41.0 | −8.6% |
+| Q5 | 45.9 | 43.3 | −5.6% |
+| Q21 | 142.9 | 140.1 | −2.0% |
+| Q3, Q7, Q8, Q9, Q1 | | | within ±2.3% |
+
+The Q11 and Q2 rows come from the first run, which listed at 1/4. The others are from the rerun at 1/16.
+
+In Q18, the semi join's prepare and table phases (18.6 and 31.5 ms) now cover the 1.5M orders rows instead of 6M pairs.
+
 ## Next
 
-- The relations here are host row IDs. Keeping them on the device (the survey's item 1) would also remove the readback of the pairs, and the upload of the next join's keys.
+- The relations here are host row IDs. Keeping them on the device (the survey's item 1) would also remove the readback of the pairs, and the upload of the next join's keys. Measured on its own, a 6M-row unique probe spends about 7 ms reading back its first-match words. Most of what is left is the fixed cost of each request (about 0.8 ms per 256K rows). So the remaining gain from device residency is smaller than the host work removed above.
 - Partitioned joins could chain per partition when both inputs are partitioned on the same keys.
