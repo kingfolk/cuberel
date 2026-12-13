@@ -1,0 +1,13 @@
+generated SF 1 in 2592 ms: nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215
+| query | result | DataFusion ms | adapter ms | device nodes | CPU operators | device input rows / scanned rows | candidates left on CPU |
+|---|---|---|---|---|---|---|---|
+| Q1 | ok (4 rows) | 256.5 | 38.5 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 251.0 | 40.3 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 258.3 | 54.3 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 253.9 | 35.1 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 240.2 | 34.1 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+| Q1 | ok (4 rows) | 238.2 | 34.6 | CubeGroupAggregateExec×1 | 3 | 6001215 / 6001215 | unsupported_type×1 |
+
+| rejection code | candidates | detail (queries) |
+|---|---|---|
+| unsupported_type | 6 | ProjectionExec: fragment output Utf8View without a device filter (Q1) |
