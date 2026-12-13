@@ -13,6 +13,11 @@ pub enum DataType {
     /// Two's-complement 64-bit integer with wrapping arithmetic. Usable as an
     /// input and inside expressions; expression outputs are not supported yet.
     I64,
+    /// Unsigned 8-bit column storage. Input only: a program reads it solely
+    /// through an exact zero-extending `Cast` to I32 or I64.
+    U8,
+    /// Unsigned 16-bit column storage, read like [`Self::U8`].
+    U16,
 }
 
 impl DataType {
@@ -20,8 +25,14 @@ impl DataType {
     pub(crate) const fn size_bytes(self) -> u64 {
         match self {
             Self::I64 => 8,
+            Self::U8 => 1,
+            Self::U16 => 2,
             _ => 4,
         }
+    }
+    /// A narrow storage type ([`Self::U8`] / [`Self::U16`]).
+    pub(crate) const fn is_storage(self) -> bool {
+        matches!(self, Self::U8 | Self::U16)
     }
 }
 
@@ -32,6 +43,8 @@ impl fmt::Display for DataType {
             Self::I32 => "i32",
             Self::Bool => "bool",
             Self::I64 => "i64",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
         })
     }
 }

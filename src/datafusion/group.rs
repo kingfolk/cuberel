@@ -655,6 +655,7 @@ impl CubeGroupAggregateExec {
         observation: &super::observation::Observation,
     ) -> Result<DeviceBatch> {
         let _prepare = observation.prepare.timer();
+        let batch = &plan.store_columns(batch.clone())?;
         let arrow = ArrowBatch::try_new_with_mode(
             &plan.input_program,
             batch,
@@ -771,6 +772,7 @@ impl CubeGroupAggregateExec {
             &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
         )
         .map_err(execution)?;
+        let input = plan.store_columns(input)?;
         let arrow = ArrowBatch::try_new_partial(
             &plan.input_program,
             &input,
