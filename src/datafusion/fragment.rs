@@ -260,7 +260,7 @@ pub(crate) struct Fragment {
     pub(crate) filter_count: usize,
     /// Per output: the source column the host takes at the selected rows, or
     /// `None` for a device projection.
-    passthrough: Vec<Option<usize>>,
+    pub(crate) passthrough: Vec<Option<usize>>,
     /// Input string columns uploaded as dictionary codes, parallel to
     /// `input_columns` (G3).
     dictionaries: Vec<Option<Arc<Dictionary>>>,
@@ -599,6 +599,7 @@ impl Fragment {
         sources: &[RecordBatch],
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
+        late: Option<(SchemaRef, u32)>,
     ) -> Result<RecordBatch> {
         let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
@@ -684,11 +685,31 @@ impl Fragment {
                 .map(|b| b.columns().to_vec())
                 .unwrap_or_default()
                 .into_iter();
+            // Reuse the same selection buffer for all delayed columns.
+            let mut selection: Option<ArrayRef> = None;
             let mut payload = 0;
             let columns = self
                 .passthrough
                 .iter()
-                .map(|p| match p {
+                .enumerate()
+                .map(|(c, p)| match p {
+                    Some(_)
+                        if let Some((_, base)) = &late
+                            && matches!(
+                                self.output_schema.field(c).data_type(),
+                                DataType::Decimal128(..)
+                            ) =>
+                    {
+                        payload += 1;
+                        observation.add("late_decimal_candidates", indices.len() as u64);
+                        Ok(selection
+                            .get_or_insert_with(|| {
+                                Arc::new(arrow_array::UInt32Array::from_iter_values(
+                                    indices.values().iter().map(|i| *i + *base),
+                                ))
+                            })
+                            .clone())
+                    }
                     Some(_) if !sources.is_empty() => {
                         let taken = take_segments(sources, payload, indices.values());
                         payload += 1;
@@ -702,7 +723,7 @@ impl Fragment {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let result = RecordBatch::try_new_with_options(
-                self.output_schema.clone(),
+                late.map_or_else(|| self.output_schema.clone(), |(schema, _)| schema),
                 columns,
                 &RecordBatchOptions::new().with_row_count(Some(indices.len())),
             )

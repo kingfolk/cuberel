@@ -1,0 +1,9 @@
+variant,partitions,query,rows,peak_host_bytes,late_decimal_candidates_display,late_decimal_values_display
+reference,1,Q3,10,274002120,,
+reference,1,Q7,4,210432552,,
+reference,4,Q3,10,233836352,,
+reference,4,Q7,4,318408280,,
+candidate,1,Q3,10,183232392,6.48 M,61.04 K
+candidate,1,Q7,4,159235952,3.66 M,291.4 K
+candidate,4,Q3,10,236884232,6.48 M,61.04 K
+candidate,4,Q7,4,314293728,0,0

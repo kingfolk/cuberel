@@ -501,6 +501,19 @@ impl ExecutionPlan for CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        self.execute_stream(partition, context, None)
+    }
+}
+
+impl CubeExec {
+    /// Only the join's private input may request selection IDs in place
+    /// of decimals. The ExecutionPlan stream always has its public schema.
+    pub(crate) fn execute_stream(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+        late_schema: Option<arrow_schema::SchemaRef>,
+    ) -> Result<SendableRecordBatchStream> {
         let reuse = context
             .session_config()
             .get_extension::<super::join::FilterReuse>()
@@ -525,6 +538,7 @@ impl ExecutionPlan for CubeExec {
             observation: observation.clone(),
             lease: None,
             held: None,
+            late: late_schema.clone().map(|schema| (schema, 0)),
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             if state.lease.is_none() {
@@ -553,6 +567,11 @@ impl ExecutionPlan for CubeExec {
                 let fragment = state.fragment.clone();
                 let cancelled = state.cancellation.0.clone();
                 let worker_observation = state.observation.clone();
+                let late = state.late.clone();
+                if let Some((_, base)) = &mut state.late {
+                    // The snapshot check bounded the entire partition by u32::MAX.
+                    *base += batch.num_rows() as u32;
+                }
                 let result = state
                     .engine
                     .run_retained(
@@ -561,7 +580,7 @@ impl ExecutionPlan for CubeExec {
                         cancelled,
                         Some(state.observation.clone()),
                         move |executor, batch, sources, lease| {
-                            fragment.run(executor, batch, sources, lease, &worker_observation)
+                            fragment.run(executor, batch, sources, lease, &worker_observation, late)
                         },
                     )
                     .await?;
@@ -587,7 +606,10 @@ impl ExecutionPlan for CubeExec {
                 }
             }
         });
-        let stream = Box::pin(RecordBatchStreamAdapter::new(self.schema(), stream));
+        let stream = Box::pin(RecordBatchStreamAdapter::new(
+            late_schema.unwrap_or_else(|| self.schema()),
+            stream,
+        ));
         let stream = match reuse {
             Some(reuse) => reuse.stream(partition, stream, observation.clone()),
             None => stream,
@@ -613,6 +635,7 @@ struct StreamState {
     lease: Option<StreamLease>,
     /// An input batch read ahead that did not fit the previous request.
     held: Option<arrow_array::RecordBatch>,
+    late: Option<(arrow_schema::SchemaRef, u32)>,
 }
 
 /// Rows a pass-through fragment request gathers from its input batches.

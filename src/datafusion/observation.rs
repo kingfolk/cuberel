@@ -118,6 +118,8 @@ impl Observation {
             "dictionary_misses",
             // Source rows whose pass-through columns skipped concatenation.
             "segmented_gather_rows",
+            "late_decimal_candidates",
+            "late_decimal_values",
             "filter_reuse_partitions",
             "filter_reuse_rows",
             "join_pairs",

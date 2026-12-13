@@ -800,6 +800,119 @@ async fn partitioned(executor: Executor) {
     }
 }
 
+/// Composing the filter and join selections must preserve absolute offsets,
+/// duplicates, projection order and the physical scale of both decimals.
+async fn late_payload(executor: Executor) {
+    use cuberel::datafusion::SharedResources;
+    let pool = SharedResources::default();
+    let config = || {
+        let mut config = SessionConfig::new().with_target_partitions(1);
+        config.options_mut().optimizer.join_reordering = false;
+        config
+    };
+    let cpu = SessionContext::new_with_config(config());
+    let device = |chains| {
+        SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config()),
+                AdapterOptions::with_resources(executor.clone(), pool.clone())
+                    .with_join_placement(Placement::Device)
+                    .with_join_chains(chains),
+            )
+            .build(),
+        )
+    };
+    let chain = device(true);
+    let stream = device(false);
+    let keys = RecordBatch::try_from_iter([(
+        "id",
+        Arc::new(Int64Array::from(vec![1, 1, 2])) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    // Two requests. The second begins after an uneven slice and contains
+    // another empty batch. Source positions differ from projected positions.
+    let n = 270_010;
+    let decimal = |scale, nullable| {
+        let array: Decimal128Array = (0..n)
+            .map(|i| (!(nullable && i == 262_153)).then_some(i as i128 * 7 - 500))
+            .collect();
+        Arc::new(array.with_precision_and_scale(16, scale).unwrap()) as arrow_array::ArrayRef
+    };
+    let facts = |nullable| {
+        let batch = RecordBatch::try_from_iter([
+            ("unused", decimal(1, false)),
+            ("price", decimal(2, nullable)),
+            (
+                "k",
+                Arc::new(Int64Array::from_iter_values(
+                    (0..n).map(|i| (i % 11) as i64),
+                )),
+            ),
+            ("discount", decimal(4, false)),
+            (
+                "flag",
+                Arc::new(Int32Array::from_iter_values(
+                    (0..n).map(|i| i32::from(i % 101 == 0 || i == 262_153)),
+                )),
+            ),
+        ])
+        .unwrap();
+        vec![
+            batch.slice(3, 130_000),
+            batch.slice(130_003, 131_999),
+            batch.slice(262_002, 0),
+            batch.slice(262_002, 8000),
+        ]
+    };
+    for ctx in [&cpu, &chain, &stream] {
+        ctx.register_table(
+            "d",
+            Arc::new(MemTable::try_new(keys.schema(), vec![vec![keys.clone()]]).unwrap()),
+        )
+        .unwrap();
+        for (name, nullable) in [("f", false), ("f_null", true)] {
+            let parts = facts(nullable);
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(parts[0].schema(), vec![parts]).unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    for (name, threshold) in [("f", 0), ("f_null", 0), ("f", 1)] {
+        let sql = format!(
+            "SELECT f.discount, f.k, f.price FROM d a JOIN d b ON a.id=b.id JOIN {name} f ON a.id=f.k WHERE f.flag > {threshold}"
+        );
+        let (_, expected) = run(&cpu, &sql).await;
+        assert_eq!(expected.is_empty(), threshold == 1);
+        for ctx in [&chain, &stream] {
+            let (plan, actual) = run(ctx, &sql).await;
+            let show = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(actual, expected, "{sql}\n{show}");
+            let candidates = metric(&plan, "late_decimal_candidates");
+            let values = metric(&plan, "late_decimal_values");
+            if name == "f" && threshold == 0 {
+                assert!(
+                    candidates > values && values == 2 * actual.len(),
+                    "{candidates} / {values}\n{show}"
+                );
+            } else {
+                assert_eq!((candidates, values), (0, 0), "{show}");
+            }
+            let snapshot = pool.snapshot();
+            assert_eq!(
+                (
+                    snapshot.host_bytes,
+                    snapshot.device_bytes,
+                    snapshot.active_streams,
+                    snapshot.active_requests
+                ),
+                (0, 0, 0, 0)
+            );
+        }
+    }
+}
+
 /// The build and probe see the same filtered fact rows, including duplicates.
 /// A changed predicate, projection, slice or batch order must miss.
 async fn filtered_snapshot(executor: Executor) {
@@ -951,6 +1064,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    late_payload,
     filtered_snapshot,
     semantics,
     placement,

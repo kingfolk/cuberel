@@ -111,24 +111,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Ok(requests) = env::var("TPCH_DEVICE_REQUESTS") {
         limits.max_device_requests = requests.parse()?;
     }
-    let options = AdapterOptions::throughput_with_resources(
-        executor,
-        cuberel::datafusion::SharedResources::new(limits),
-    )
-    .with_min_device_rows(0)
-    .with_group_aggregate_placement(Placement::Device)
-    .with_join_placement(if cpu_joins {
-        Placement::Cpu
-    } else {
-        Placement::Device
-    })
-    .with_partitioned_joins(partitioned_joins)
-    .with_row_fragment_placement(if cpu_rows {
-        Placement::Cpu
-    } else {
-        Placement::Device
-    })
-    .with_profiling_mode(profiling);
+    let resources = cuberel::datafusion::SharedResources::new(limits);
+    let options = AdapterOptions::throughput_with_resources(executor, resources.clone())
+        .with_min_device_rows(0)
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(if cpu_joins {
+            Placement::Cpu
+        } else {
+            Placement::Device
+        })
+        .with_partitioned_joins(partitioned_joins)
+        .with_row_fragment_placement(if cpu_rows {
+            Placement::Cpu
+        } else {
+            Placement::Device
+        })
+        .with_profiling_mode(profiling);
     let cache = match env::var("TPCH_INPUT_CACHE_MIB") {
         Ok(mib) => Some(cuberel::datafusion::InputCache::new(
             mib.parse::<u64>()? << 20,
@@ -242,6 +240,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             },
         );
         if metrics {
+            // The controller is shared across warmups and queries in this process.
+            eprintln!(
+                "process peak_host_bytes={}",
+                resources.snapshot().peak_host_bytes
+            );
             eprintln!(
                 "Q{n} metrics:\n{}",
                 ::datafusion::physical_plan::display::DisplayableExecutionPlan::with_metrics(

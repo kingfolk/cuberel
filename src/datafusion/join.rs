@@ -75,6 +75,7 @@ use tokio::sync::OnceCell;
 
 #[path = "join/chain.rs"]
 mod chain;
+mod late;
 mod reuse;
 pub(crate) use reuse::FilterReuse;
 
@@ -575,6 +576,7 @@ impl CubeHashJoinExec {
         schema: &SchemaRef,
         build: &RecordBatch,
         probe: &SchemaRef,
+        late: Option<&late::Payload>,
         sides: (Option<&UInt32Array>, Option<(&RecordBatch, &UInt32Array)>),
         rows: usize,
     ) -> Result<RecordBatch> {
@@ -593,7 +595,13 @@ impl CubeHashJoinExec {
                 } else {
                     let i = i - left_columns;
                     match probe_rows {
-                        Some((batch, r)) => take(batch.column(i), r, None).map_err(execution),
+                        Some((batch, r)) => {
+                            let array = take(batch.column(i), r, None).map_err(execution)?;
+                            match late {
+                                Some(payload) => payload.resolve(i, array),
+                                None => Ok(array),
+                            }
+                        }
                         None => Ok(new_null_array(probe.field(i).data_type(), rows)),
                     }
                 }
@@ -908,6 +916,7 @@ impl DisplayAs for CubeHashJoinExec {
 }
 
 struct ProbeState {
+    late: Option<late::Payload>,
     input: SendableRecordBatchStream,
     shared: SharedBuild,
     /// The build partition this stream joins.
@@ -1107,6 +1116,7 @@ impl ProbeState {
                     &self.schema,
                     &build.batch,
                     &probe_schema,
+                    self.late.as_ref(),
                     (Some(&b), Some((&probe, &p))),
                     end - start,
                 )?;
@@ -1131,6 +1141,7 @@ impl ProbeState {
                     &self.schema,
                     &build.batch,
                     &probe_schema,
+                    None,
                     (None, Some((&probe, &unmatched))),
                     rows,
                 )?)
@@ -1209,6 +1220,7 @@ impl ProbeState {
                 &self.schema,
                 &build.batch,
                 &join.right().schema(),
+                None,
                 (Some(&unmatched), None),
                 rows,
             )?
@@ -1368,7 +1380,6 @@ impl ExecutionPlan for CubeHashJoinExec {
             }
             _ => context,
         };
-        let input = join.right().execute(partition, context.clone())?;
         let observation = super::observation::Observation::cached(
             &self.observations,
             &self.metrics,
@@ -1377,7 +1388,18 @@ impl ExecutionPlan for CubeHashJoinExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
+        let (input, late) = if late::streaming(join) {
+            late::input(
+                join.right(),
+                partition,
+                context.clone(),
+                observation.clone(),
+            )?
+        } else {
+            (join.right().execute(partition, context.clone())?, None)
+        };
         let state = ProbeState {
+            late,
             input,
             shared,
             build_partition,
