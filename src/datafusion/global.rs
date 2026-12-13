@@ -45,10 +45,11 @@ use ::datafusion::{
     },
 };
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array,
-    RecordBatch, RecordBatchOptions,
+    Array, ArrayRef, ArrowPrimitiveType, Date32Array, Decimal128Array, Float64Array, Int32Array,
+    Int64Array, PrimitiveArray, RecordBatch, RecordBatchOptions,
+    types::{Date32Type, Int32Type, Int64Type},
 };
-use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer, NullBufferBuilder};
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
@@ -112,7 +113,7 @@ impl KeyOutput {
         start: usize,
         end: usize,
     ) -> std::result::Result<ArrayRef, String> {
-        use arrow_array::{Date32Array, Decimal128Array, Int64Array};
+        use arrow_array::{Decimal128Array, Int64Array};
         let first = &words[0][start..end];
         let payload = |values: Vec<Option<i64>>,
                        data_type: &ArrowType|
@@ -128,9 +129,14 @@ impl KeyOutput {
             })
         };
         Ok(match self {
-            Self::Int32 => Arc::new(arrow_array::Int32Array::from(first.to_vec())),
+            Self::Int32 => Arc::new(
+                primitive::<Int32Type>(first.len(), |r| Ok(first[r])).map_err(|e| e.to_string())?,
+            ),
             Self::Dictionary(dictionary) => dictionary.decode(first)?,
-            Self::Date32 => Arc::new(Date32Array::from(first.to_vec())),
+            Self::Date32 => Arc::new(
+                primitive::<Date32Type>(first.len(), |r| Ok(first[r]))
+                    .map_err(|e| e.to_string())?,
+            ),
             Self::Narrow { data_type, base } => payload(
                 first
                     .iter()
@@ -346,6 +352,30 @@ impl Total {
     }
 }
 
+/// A primitive array of `rows` optional values in one pass, with no
+/// validity buffer when every value is present (output of up to `MAX_GROUPS`
+/// groups is built per batch, so the per-value cost matters).
+fn primitive<T: ArrowPrimitiveType>(
+    rows: usize,
+    mut value: impl FnMut(usize) -> Result<Option<T::Native>>,
+) -> Result<PrimitiveArray<T>> {
+    let mut values = Vec::with_capacity(rows);
+    let mut nulls = NullBufferBuilder::new(rows);
+    for row in 0..rows {
+        match value(row)? {
+            Some(v) => {
+                values.push(v);
+                nulls.append_non_null();
+            }
+            None => {
+                values.push(T::Native::default());
+                nulls.append_null();
+            }
+        }
+    }
+    Ok(PrimitiveArray::new(values.into(), nulls.finish()))
+}
+
 /// An exact integer column as `data_type`; Int64 keeps the low 64 bits.
 fn integers(values: Vec<Option<i128>>, data_type: &ArrowType) -> Result<ArrayRef> {
     let narrow = |v: i128| i32::try_from(v).map_err(execution);
@@ -388,32 +418,26 @@ impl OutputColumn {
         let state = || execution("aggregate state type");
         match self {
             Self::Direct(entry, kind) => {
-                let values = (0..rows).map(|r| get(r, *entry));
+                let entry = *entry;
                 Ok(match kind {
-                    Kind::Count => Arc::new(Int64Array::from(
-                        values
-                            .map(|v| match v {
-                                AggregateValue::Count(n) => i64::try_from(*n).map_err(execution),
-                                _ => Err(state()),
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    )),
-                    Kind::Sum => Arc::new(Int64Array::from(
-                        values
-                            .map(|v| match v {
-                                AggregateValue::I64(n) => Ok(*n),
-                                _ => Err(state()),
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    )),
-                    Kind::Min | Kind::Max => Arc::new(Int32Array::from(
-                        values
-                            .map(|v| match v {
-                                AggregateValue::I32(n) => Ok(*n),
-                                _ => Err(state()),
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    )),
+                    Kind::Count => {
+                        Arc::new(primitive::<Int64Type>(rows, |r| match get(r, entry) {
+                            AggregateValue::Count(n) => {
+                                Ok(Some(i64::try_from(*n).map_err(execution)?))
+                            }
+                            _ => Err(state()),
+                        })?)
+                    }
+                    Kind::Sum => Arc::new(primitive::<Int64Type>(rows, |r| match get(r, entry) {
+                        AggregateValue::I64(n) => Ok(*n),
+                        _ => Err(state()),
+                    })?),
+                    Kind::Min | Kind::Max => {
+                        Arc::new(primitive::<Int32Type>(rows, |r| match get(r, entry) {
+                            AggregateValue::I32(n) => Ok(*n),
+                            _ => Err(state()),
+                        })?)
+                    }
                 })
             }
             Self::Sum(total, data_type) => {
