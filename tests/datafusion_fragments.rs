@@ -631,7 +631,100 @@ async fn string_predicates(executor: &Executor) {
     }
 }
 
+async fn sparse_snapshot(executor: &Executor) {
+    use arrow_array::{Array, Int64Array};
+    use cuberel::datafusion::{BatchPolicy, SharedResources};
+    use datafusion::datasource::MemTable;
+    let n = (2 << 20) + 17;
+    for (mode, capped, wide) in [
+        (0, false, true),
+        (1, false, true),
+        (2, false, false),
+        (0, true, false),
+    ] {
+        let resources = SharedResources::default();
+        let mut options = AdapterOptions::with_resources(executor.clone(), resources.clone());
+        if capped {
+            options = options.with_batch_policy(BatchPolicy::new(8192, 1 << 18).unwrap());
+        }
+        let ctx = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features()
+                    .with_config(SessionConfig::new().with_target_partitions(1)),
+                options,
+            )
+            .build(),
+        );
+        let matches = |i: usize| match mode {
+            0 => i % 1000 == 1,
+            1 => i >= 1 << 18 && i < 5 << 18,
+            _ => true,
+        };
+        let keys: Int64Array = (0..n)
+            .map(|i| (i % 17 != 0).then_some(i as i64 - 13))
+            .collect();
+        let flags: Int32Array = (0..n).map(|i| Some(i32::from(matches(i)))).collect();
+        let batch = RecordBatch::try_from_iter([
+            ("k", Arc::new(keys) as arrow_array::ArrayRef),
+            ("x", Arc::new(flags)),
+        ])
+        .unwrap();
+        // Nonzero array offset and an empty middle source batch.
+        let sliced = batch.slice(3, n - 3);
+        let mut batches: Vec<_> = (0..sliced.num_rows())
+            .step_by(8192)
+            .map(|i| sliced.slice(i, 8192.min(sliced.num_rows() - i)))
+            .collect();
+        batches.insert(31, sliced.slice(0, 0));
+        ctx.register_table(
+            "s",
+            Arc::new(MemTable::try_new(batch.schema(), vec![batches]).unwrap()),
+        )
+        .unwrap();
+        let plan = ctx
+            .sql("SELECT k FROM s WHERE x > CAST(0 AS INT)")
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let actual = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+        let values: Vec<Option<i64>> = actual
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .iter()
+            })
+            .collect();
+        let expected: Vec<_> = (3..n)
+            .filter(|&i| matches(i))
+            .map(|i| (i % 17 != 0).then_some(i as i64 - 13))
+            .collect();
+        assert_eq!(values, expected);
+        assert_eq!(metric(&plan, "sparse_filter_requests") > 0, wide);
+        if mode == 1 {
+            // The dense second request permanently disables growth.
+            assert_eq!(metric(&plan, "sparse_filter_requests"), 1);
+        }
+        drop(actual);
+        let snap = resources.snapshot();
+        assert_eq!(
+            (
+                snap.host_bytes,
+                snap.device_bytes,
+                snap.active_requests,
+                snap.active_streams
+            ),
+            (0, 0, 0, 0)
+        );
+    }
+}
+
 async fn exercise(executor: Executor) {
+    sparse_snapshot(&executor).await;
     string_predicates(&executor).await;
     passthrough(&executor).await;
     chains(&executor).await;

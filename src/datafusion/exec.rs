@@ -539,6 +539,17 @@ impl CubeExec {
             lease: None,
             held: None,
             late: late_schema.clone().map(|schema| (schema, 0)),
+            sparse: None,
+            snapshot_filter: self.fragment.filter_count == 1
+                && self.fragment.passthrough.iter().all(Option::is_some)
+                && self
+                    .input
+                    .downcast_ref::<::datafusion::datasource::source::DataSourceExec>()
+                    .is_some_and(|p| {
+                        p.data_source()
+                            .downcast_ref::<::datafusion::datasource::memory::MemorySourceConfig>()
+                            .is_some_and(|m| m.partitions().len() == 1)
+                    }),
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             if state.lease.is_none() {
@@ -564,6 +575,7 @@ impl CubeExec {
                 };
                 state.observation.input(batch.num_rows());
                 let scratch = state.fragment.workspace(batch.num_rows())?;
+                let input_rows = batch.num_rows();
                 let fragment = state.fragment.clone();
                 let cancelled = state.cancellation.0.clone();
                 let worker_observation = state.observation.clone();
@@ -584,6 +596,12 @@ impl CubeExec {
                         },
                     )
                     .await?;
+                if state.snapshot_filter {
+                    state.sparse = Some(
+                        state.sparse.unwrap_or(true)
+                            && result.num_rows().saturating_mul(32) <= input_rows,
+                    );
+                }
                 state.batch += 1;
                 Ok(Some(result))
             }
@@ -636,10 +654,61 @@ struct StreamState {
     /// An input batch read ahead that did not fit the previous request.
     held: Option<arrow_array::RecordBatch>,
     late: Option<(arrow_schema::SchemaRef, u32)>,
+    // Once a request exceeds 1/32 selectivity, keep the ordinary size for
+    // the remainder of the partition. No source batch is split.
+    sparse: Option<bool>,
+    snapshot_filter: bool,
 }
 
 /// Rows a pass-through fragment request gathers from its input batches.
 const PASSTHROUGH_REQUEST_ROWS: usize = 1 << 18;
+
+/// Grow only when the existing host workspace estimate fits within a
+/// quarter of the currently available host budget. Admission still checks
+/// retained buffers and device estimates before upload.
+fn gathered_limit(
+    requested: usize,
+    policy: Option<super::BatchPolicy>,
+    host_bytes: u64,
+    workspace: impl Fn(usize) -> Option<u64>,
+) -> usize {
+    let mut capped = policy.map_or(requested, |p| p.max_request_rows().min(requested));
+    while capped > PASSTHROUGH_REQUEST_ROWS
+        && workspace(capped).is_none_or(|bytes| bytes > host_bytes / 4)
+    {
+        capped = (capped / 2).max(PASSTHROUGH_REQUEST_ROWS);
+    }
+    capped
+}
+
+#[cfg(test)]
+mod gathered_tests {
+    use super::{PASSTHROUGH_REQUEST_ROWS, gathered_limit};
+    use crate::datafusion::BatchPolicy;
+    #[test]
+    fn sparse_requests_respect_explicit_limits_and_host_headroom() {
+        let wide = 1 << 20;
+        assert_eq!(
+            gathered_limit(wide, None, 4 * wide as u64, |n| Some(n as u64)),
+            wide
+        );
+        assert_eq!(
+            gathered_limit(wide, None, 4 * wide as u64 - 1, |n| Some(n as u64)),
+            wide / 2
+        );
+        assert_eq!(
+            gathered_limit(wide, None, u64::MAX, |_| None),
+            PASSTHROUGH_REQUEST_ROWS
+        );
+        let policy = BatchPolicy::new(8192, 8192).unwrap();
+        assert_eq!(gathered_limit(wide, Some(policy), 0, |_| None), 8192);
+        let policy = BatchPolicy::new(8192, 1 << 19).unwrap();
+        assert_eq!(
+            gathered_limit(wide, Some(policy), u64::MAX, |_| Some(0)),
+            1 << 19
+        );
+    }
+}
 
 impl StreamState {
     /// The next request: one input batch, or for fragments with pass-through
@@ -660,12 +729,21 @@ impl StreamState {
         if !self.fragment.coalesces() {
             return Ok(Some((first, Vec::new())));
         }
-        let limit = self
-            .engine
-            .batch_policy
-            .map_or(PASSTHROUGH_REQUEST_ROWS, |p| {
-                p.max_request_rows().min(PASSTHROUGH_REQUEST_ROWS)
-            });
+        let sparse = self.snapshot_filter && self.sparse == Some(true);
+        let requested = if sparse {
+            1 << 20
+        } else {
+            PASSTHROUGH_REQUEST_ROWS
+        };
+        let limit = gathered_limit(
+            requested,
+            self.engine.batch_policy,
+            self.engine.resources.headroom().host_bytes,
+            |rows| self.fragment.workspace(rows).ok(),
+        );
+        if limit > PASSTHROUGH_REQUEST_ROWS {
+            self.observation.add("sparse_filter_requests", 1);
+        }
         let mut rows = first.num_rows();
         let mut batches = vec![first];
         while rows < limit {
