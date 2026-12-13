@@ -343,7 +343,20 @@ impl SharedResources {
         })
     }
     pub(crate) fn request(&self, batch: &RecordBatch, scratch: u64) -> Result<RequestLease> {
-        let buffers = batch_buffers(batch);
+        self.request_with_sources(batch, &[], scratch)
+    }
+    /// Charge the device input and any source arrays retained for a later
+    /// gather together. Slices sharing an allocation count only once.
+    pub(crate) fn request_with_sources(
+        &self,
+        batch: &RecordBatch,
+        sources: &[RecordBatch],
+        scratch: u64,
+    ) -> Result<RequestLease> {
+        let mut buffers = batch_buffers(batch);
+        for source in sources {
+            add_buffers(&mut buffers, source);
+        }
         let host = self.reserve(&buffers, scratch, false)?;
         Ok(RequestLease {
             resources: self.clone(),
@@ -627,6 +640,11 @@ impl Drop for OutputLease {
 
 fn batch_buffers(batch: &RecordBatch) -> BTreeMap<usize, u64> {
     let mut buffers = BTreeMap::new();
+    add_buffers(&mut buffers, batch);
+    buffers
+}
+
+fn add_buffers(buffers: &mut BTreeMap<usize, u64>, batch: &RecordBatch) {
     let mut pending = batch
         .columns()
         .iter()
@@ -648,7 +666,6 @@ fn batch_buffers(batch: &RecordBatch) -> BTreeMap<usize, u64> {
         }
         pending.extend(data.child_data().iter().cloned());
     }
-    buffers
 }
 // The owner pins both original allocation and reservation. Rebuilding ArrayData
 // preserves concrete Arrow array types, offsets and validity without copies.
@@ -777,6 +794,27 @@ mod tests {
         drop(a);
         assert_eq!(resources.snapshot().device_bytes, 0);
     }
+    #[test]
+    fn retained_gather_sources_are_charged_once_and_released() {
+        let input = batch();
+        let payload = batch();
+        let sources = [payload.slice(0, 2), payload.slice(2, 1), input.slice(0, 1)];
+        let bytes = batch_buffers(&input).values().sum::<u64>()
+            + batch_buffers(&payload).values().sum::<u64>();
+        let resources = SharedResources::new(SharedLimits {
+            max_host_bytes: bytes,
+            ..SharedLimits::default()
+        });
+        assert!(resources.request_with_sources(&input, &sources, 1).is_err());
+        assert_eq!(resources.snapshot().host_bytes, 0);
+        assert_eq!(resources.snapshot().active_requests, 0);
+        let lease = resources.request_with_sources(&input, &sources, 0).unwrap();
+        assert_eq!(resources.snapshot().host_bytes, bytes);
+        drop(lease);
+        assert_eq!(resources.snapshot().host_bytes, 0);
+        assert_eq!(resources.snapshot().active_requests, 0);
+    }
+
     #[test]
     fn owned_slices_count_their_buffers_once() {
         let resources = SharedResources::default();

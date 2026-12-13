@@ -151,6 +151,35 @@ impl Engine {
             + Send
             + 'static,
     {
+        self.run_retained(
+            (batch, Vec::new()),
+            scratch,
+            canceled,
+            observation,
+            move |executor, batch, _, lease| work(executor, batch, lease),
+        )
+        .await
+    }
+
+    async fn run_retained<T, F>(
+        self: &Arc<Self>,
+        (batch, sources): (arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>),
+        scratch: u64,
+        canceled: Arc<AtomicBool>,
+        observation: Option<Arc<Observation>>,
+        work: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &Executor,
+                &arrow_array::RecordBatch,
+                &[arrow_array::RecordBatch],
+                &mut RequestLease,
+            ) -> Result<T>
+            + Send
+            + 'static,
+    {
         let request = self.trace.as_ref().map(|context| {
             context.request(
                 observation.as_ref().map(|o| o.partition),
@@ -173,7 +202,10 @@ impl Engine {
                 .check(batch.num_rows())
                 .map_err(|e| failure(DataFusionError::External(Box::new(e))))?;
         }
-        let mut lease = self.resources.request(&batch, scratch).map_err(failure)?;
+        let mut lease = self
+            .resources
+            .request_with_sources(&batch, &sources, scratch)
+            .map_err(failure)?;
         let queue_trace = request_context
             .as_ref()
             .map(|c| c.span_with_source("设备准入排队", crate::trace_source!()));
@@ -207,7 +239,7 @@ impl Engine {
                     .as_ref()
                     .map(|o| o.worker(&engine.executor));
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(&engine.executor, &batch, &mut lease)
+                    work(&engine.executor, &batch, &sources, &mut lease)
                 }))
                 .unwrap_or_else(|_| Err(execution("blocking device worker panicked")));
                 if result.is_err() {
@@ -509,7 +541,7 @@ impl ExecutionPlan for CubeExec {
                 );
             }
             let result: Result<Option<arrow_array::RecordBatch>> = async {
-                let Some(batch) = state.next_request().await? else {
+                let Some((batch, sources)) = state.next_request().await? else {
                     return Ok(None);
                 };
                 state.observation.input(batch.num_rows());
@@ -519,13 +551,13 @@ impl ExecutionPlan for CubeExec {
                 let worker_observation = state.observation.clone();
                 let result = state
                     .engine
-                    .run_observed(
-                        batch,
+                    .run_retained(
+                        (batch, sources),
                         scratch,
                         cancelled,
                         Some(state.observation.clone()),
-                        move |executor, batch, lease| {
-                            fragment.run(executor, batch, lease, &worker_observation)
+                        move |executor, batch, sources, lease| {
+                            fragment.run(executor, batch, sources, lease, &worker_observation)
                         },
                     )
                     .await?;
@@ -586,7 +618,9 @@ impl StreamState {
     /// [`PASSTHROUGH_REQUEST_ROWS`] (and the batch policy's request ceiling).
     /// Their device work is a predicate over a few columns, so the per-request
     /// round trip dominates at the source's batch size.
-    async fn next_request(&mut self) -> Result<Option<arrow_array::RecordBatch>> {
+    async fn next_request(
+        &mut self,
+    ) -> Result<Option<(arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>)>> {
         let first = match self.held.take() {
             Some(batch) => batch,
             None => match self.input.try_next().await? {
@@ -595,7 +629,7 @@ impl StreamState {
             },
         };
         if !self.fragment.coalesces() {
-            return Ok(Some(first));
+            return Ok(Some((first, Vec::new())));
         }
         let limit = self
             .engine
@@ -618,14 +652,10 @@ impl StreamState {
             batches.push(batch);
         }
         if batches.len() == 1 {
-            return Ok(batches.pop());
+            return Ok(batches.pop().map(|batch| (batch, Vec::new())));
         }
-        concat_requests(&batches).map(Some)
+        self.fragment.gather(batches, rows).map(Some)
     }
-}
-
-fn concat_requests(batches: &[arrow_array::RecordBatch]) -> Result<arrow_array::RecordBatch> {
-    ::datafusion::arrow::compute::concat_batches(&batches[0].schema(), batches).map_err(execution)
 }
 
 pub(crate) fn rewrite(
