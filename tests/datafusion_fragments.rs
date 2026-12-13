@@ -418,31 +418,47 @@ async fn passthrough(executor: &Executor) {
     let (gpu, cpu) = typed(executor, None).await;
     let policy = cuberel::datafusion::BatchPolicy::new(4, 12).unwrap();
     let (small_gpu, small_cpu) = typed(executor, Some(policy)).await;
-    for (query, device) in [
+    for (query, device, segmented) in [
+        // Sliced non-null payloads, empty middle batch, repeated columns,
+        // and a nullable predicate with an interleaved device expression.
+        (
+            "SELECT k, x + CAST(1 AS INT) AS y, k AS k2 FROM t WHERE x >= CAST(30 AS INT)",
+            true,
+            true,
+        ),
+        ("SELECT k FROM t WHERE x > CAST(1000 AS INT)", true, true),
         // Filter only: no device outputs at all.
         (
             "SELECT k, s, p, v, d FROM t WHERE x >= CAST(30 AS INT)",
             true,
+            false,
         ),
-        ("SELECT * FROM t WHERE x IS NULL", true),
-        ("SELECT k, v FROM t WHERE x > CAST(1000 AS INT)", true),
+        ("SELECT * FROM t WHERE x IS NULL", true, false),
+        (
+            "SELECT k, v FROM t WHERE x > CAST(1000 AS INT)",
+            true,
+            false,
+        ),
         (
             "SELECT k, v FROM t WHERE x IS NULL OR x >= CAST(0 AS INT)",
             true,
+            false,
         ),
         // Device and host outputs interleaved; Date32 and Int64 predicates.
         (
             "SELECT k, x + CAST(1 AS INT) AS y, v, x FROM t \
              WHERE d < DATE '1994-09-01' AND k > CAST(50000000000 AS BIGINT)",
             true,
+            false,
         ),
         // No device filter: nothing to select on the device.
-        ("SELECT k, s FROM t", false),
+        ("SELECT k, s FROM t", false, false),
         // A computed Int64 output is not a pass-through: its projection stays
         // on CPU above the device filter.
         (
             "SELECT k + CAST(1 AS BIGINT) AS k1 FROM t WHERE x > CAST(3 AS INT)",
             true,
+            false,
         ),
     ] {
         let plan = gpu
@@ -457,7 +473,14 @@ async fn passthrough(executor: &Executor) {
             .lines()
             .any(|l| l.trim_start().starts_with("CubeExec:") && !l.contains("filters=0"));
         assert_eq!(fragment, device, "{query}\n{text}");
-        let actual = collect(plan, gpu.task_ctx()).await.unwrap();
+        let actual = collect(plan.clone(), gpu.task_ctx()).await.unwrap();
+        if segmented {
+            assert_eq!(
+                metric(&plan, "segmented_gather_rows"),
+                40,
+                "{query}\n{text}"
+            );
+        }
         let expected = cpu.sql(query).await.unwrap().collect().await.unwrap();
         assert_eq!(rows(&actual), rows(&expected), "{query}");
         if let (Some(a), Some(e)) = (actual.first(), expected.first()) {

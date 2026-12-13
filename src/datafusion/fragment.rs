@@ -15,8 +15,12 @@ use ::datafusion::{
         execution_plan::Boundedness, filter::FilterExec, projection::ProjectionExec,
     },
 };
-use arrow_array::{RecordBatch, RecordBatchOptions};
-use arrow_schema::{Schema as ArrowSchema, SchemaRef};
+use arrow_array::{
+    Array, ArrayRef, PrimitiveArray, RecordBatch, RecordBatchOptions,
+    cast::AsArray,
+    types::{ArrowPrimitiveType, Date32Type, Decimal128Type, Int64Type},
+};
+use arrow_schema::{DataType, Schema as ArrowSchema, SchemaRef};
 
 use super::{
     Unsupported,
@@ -525,10 +529,74 @@ impl Fragment {
     pub(crate) fn workspace(&self, rows: usize) -> Result<u64> {
         super::resources::workspace(rows, self.input_columns.len(), self.outputs())
     }
+    /// Coalesce only columns read by device programs. Stable source IDs
+    /// let fixed-width outputs gather directly from the original batches.
+    /// Other types and null-bearing payloads keep Arrow concat + take.
+    pub(crate) fn gather(
+        &self,
+        batches: Vec<RecordBatch>,
+        rows: usize,
+    ) -> Result<(RecordBatch, Vec<RecordBatch>)> {
+        use ::datafusion::arrow::compute::{concat, concat_batches};
+        let first = &batches[0];
+        let direct = self.passthrough.iter().flatten().all(|&i| {
+            matches!(
+                first.column(i).data_type(),
+                DataType::Int64 | DataType::Date32 | DataType::Decimal128(..)
+            ) && batches.iter().all(|b| b.column(i).null_count() == 0)
+        });
+        if !direct {
+            let input =
+                concat_batches(&first.schema(), &batches).map_err(super::exec::execution)?;
+            return Ok((input, Vec::new()));
+        }
+        let columns = self
+            .device_indices()
+            .map(|i| {
+                let parts = batches
+                    .iter()
+                    .map(|b| b.column(i).as_ref())
+                    .collect::<Vec<_>>();
+                concat(&parts).map_err(super::exec::execution)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let input = RecordBatch::try_new_with_options(
+            self.input_schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(super::exec::execution)?;
+        // Drop predicate-only columns (including string dictionary inputs)
+        // before admission. Keep the payload in pass-through output order.
+        let payload: Vec<_> = self.passthrough.iter().flatten().copied().collect();
+        let sources = batches
+            .iter()
+            .map(|b| b.project(&payload).map_err(super::exec::execution))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((input, sources))
+    }
+
+    /// Every batch passes through with_codes before gathering or execution.
+    fn device_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut code = self.source_width;
+        self.input_columns
+            .iter()
+            .zip(&self.dictionaries)
+            .map(move |(&i, dictionary)| {
+                if dictionary.is_some() {
+                    code += 1;
+                    code - 1
+                } else {
+                    i
+                }
+            })
+    }
+
     pub(crate) fn run(
         &self,
         executor: &Executor,
         input: &RecordBatch,
+        sources: &[RecordBatch],
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
     ) -> Result<RecordBatch> {
@@ -537,35 +605,21 @@ impl Fragment {
         let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
         let error = |e| super::exec::execution(e);
-        // Code columns appended by `with_codes`, in input column order.
-        let coded = self.coded_schema.is_some() && input.num_columns() > self.source_width;
-        let mut code_column = self.source_width;
-        let columns = self
-            .input_columns
-            .iter()
-            .zip(&self.dictionaries)
-            .map(|(&i, dictionary)| match dictionary {
-                Some(_) if coded => {
-                    code_column += 1;
-                    Ok(input.column(code_column - 1).clone())
-                }
-                Some(dictionary) => {
-                    let misses = dictionary.misses();
-                    let codes = dictionary
-                        .encode(input.column(i))
-                        .map_err(super::exec::execution)?;
-                    observation.add("dictionary_misses", dictionary.misses() - misses);
-                    Ok(codes)
-                }
-                None => Ok(input.column(i).clone()),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let renamed = RecordBatch::try_new_with_options(
-            self.input_schema.clone(),
-            columns,
-            &RecordBatchOptions::new().with_row_count(Some(input.num_rows())),
-        )
-        .map_err(error)?;
+        let renamed = if sources.is_empty() {
+            let columns = self
+                .device_indices()
+                .map(|i| input.column(i).clone())
+                .collect();
+            RecordBatch::try_new_with_options(
+                self.input_schema.clone(),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(input.num_rows())),
+            )
+            .map_err(error)?
+        } else {
+            observation.add("segmented_gather_rows", input.num_rows() as u64);
+            input.clone()
+        };
         let adapter = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &renamed,
@@ -630,10 +684,16 @@ impl Fragment {
                 .map(|b| b.columns().to_vec())
                 .unwrap_or_default()
                 .into_iter();
+            let mut payload = 0;
             let columns = self
                 .passthrough
                 .iter()
                 .map(|p| match p {
+                    Some(_) if !sources.is_empty() => {
+                        let taken = take_segments(sources, payload, indices.values());
+                        payload += 1;
+                        taken
+                    }
                     Some(i) => ::datafusion::arrow::compute::take(input.column(*i), &indices, None)
                         .map_err(super::exec::execution),
                     None => device
@@ -659,5 +719,44 @@ impl Fragment {
             window.finish();
         }
         Ok(result)
+    }
+}
+
+/// The selection is ordered by source row, including across nested filters.
+/// Each batch consumes a contiguous range of the IDs, even with empty batches.
+fn take_segments(sources: &[RecordBatch], column: usize, ids: &[u32]) -> Result<ArrayRef> {
+    fn gather<T: ArrowPrimitiveType>(
+        sources: &[RecordBatch],
+        column: usize,
+        mut ids: &[u32],
+    ) -> Result<ArrayRef> {
+        let mut values = Vec::with_capacity(ids.len());
+        let mut base = 0;
+        for batch in sources {
+            if ids.is_empty() {
+                break;
+            }
+            let end = base + batch.num_rows() as u32;
+            let n = ids.partition_point(|&i| i < end);
+            if n != 0 {
+                let data = batch.column(column).as_primitive::<T>().values();
+                values.extend(ids[..n].iter().map(|&i| data[(i - base) as usize]));
+                ids = &ids[n..];
+            }
+            base = end;
+        }
+        if !ids.is_empty() {
+            return Err(super::exec::execution("selection exceeds source rows"));
+        }
+        let ty = sources[0].column(column).data_type().clone();
+        Ok(Arc::new(
+            PrimitiveArray::<T>::new(values.into(), None).with_data_type(ty),
+        ))
+    }
+    match sources[0].column(column).data_type() {
+        DataType::Int64 => gather::<Int64Type>(sources, column, ids),
+        DataType::Date32 => gather::<Date32Type>(sources, column, ids),
+        DataType::Decimal128(..) => gather::<Decimal128Type>(sources, column, ids),
+        _ => Err(super::exec::execution("unsupported segmented column")),
     }
 }

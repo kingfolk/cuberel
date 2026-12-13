@@ -116,6 +116,8 @@ impl Observation {
             "group_deferred_completions",
             "output_groups",
             "dictionary_misses",
+            // Source rows whose pass-through columns skipped concatenation.
+            "segmented_gather_rows",
             "join_pairs",
             "join_lookups",
             // Join phases in nanoseconds (G8): building collects the build

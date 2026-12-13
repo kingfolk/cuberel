@@ -595,6 +595,14 @@ async fn chains(executor: Executor) {
             true,
             true,
         ),
+        // Q11: a filtered unique dimension restricts the lower build.
+        // With chains off the GROUP BY fuses its lookup; with chains on
+        // only the matching pairs should reach that same device aggregate.
+        (
+            "SELECT t.f_k2, sum(t.f_val) FROM dim c JOIN (SELECT a.d_key, f_k2, f_val FROM dim a JOIN fact ON f_key = a.d_key) t ON c.d_key = t.d_key WHERE c.d_k2 = 1 GROUP BY t.f_k2",
+            true,
+            true,
+        ),
         // A semi join keyed by the dim side of a fanned-out inner join marks
         // the dim rows (Q18's semi join on orders over lineitem pairs).
         (

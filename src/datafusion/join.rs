@@ -358,6 +358,29 @@ impl CubeHashJoinExec {
     pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
         self.source.clone()
     }
+    /// The top probes with columns of the lower inner join's build side.
+    /// A chain can probe those rows once before mapping hits to its pairs.
+    pub(crate) fn probes_build_origin(&self) -> bool {
+        if !chain::is_top(self) {
+            return false;
+        }
+        let join = self.hash_join();
+        let Some(child) = join.right().downcast_ref::<Self>() else {
+            return false;
+        };
+        let lower = child.hash_join();
+        if lower.join_type() != &JoinType::Inner {
+            return false;
+        }
+        let origins = super::lineage::join_origins(lower);
+        super::lineage::key_columns(join, false).is_some_and(|keys| {
+            !keys.is_empty()
+                && keys
+                    .iter()
+                    .all(|&k| matches!(origins[k], super::lineage::Origin::Left(_)))
+        })
+    }
+
     pub(crate) fn hash_join(&self) -> &HashJoinExec {
         self.source.downcast_ref().expect("hash join source")
     }
