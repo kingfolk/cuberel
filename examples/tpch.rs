@@ -61,6 +61,7 @@ fn ms(start: Instant) -> f64 {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
+    let measured_placement = args.iter().any(|a| a == "--measured-placement");
     let plans = args.iter().any(|a| a == "--plans");
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
     let metrics = args.iter().any(|a| a == "--metrics");
@@ -138,6 +139,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => options,
     };
 
+    let cost_model = cuberel::datafusion::QueryCostModel::new(32);
+    let options = if measured_placement {
+        options.with_query_cost_model(cost_model.clone())
+    } else {
+        options
+    };
+    let mut calibration = std::collections::HashMap::<usize, (Vec<u64>, Vec<u64>)>::new();
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);
     eprintln!(
@@ -169,6 +177,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let expected = tpch::run(&cpu_ctx, sql).await?;
         let cpu_ms = ms(start);
+        // Capture an unexecuted plan before dynamic filter state can change.
+        let cost_plan = if measured_placement {
+            cpu_ctx.sql(sql).await?.create_physical_plan().await?
+        } else {
+            expected.plan.clone()
+        };
+        let cost_key = measured_placement
+            .then(|| cost_model.prepare(&cost_plan))
+            .flatten();
+        let cost_known = measured_placement && cost_model.choice(&cost_plan).is_some();
         let expected = tpch::canonical(&expected.plan, &expected.batches);
         let device_ctx = context(&tables, partitions, Some(options.clone()))?;
         let _ = tpch::run(&device_ctx, sql).await;
@@ -197,6 +215,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "DIFF".into()
             }
         };
+        if measured_placement && !cost_known && result.starts_with("ok") {
+            let (cpu, adapter) = calibration.entry(n).or_default();
+            cpu.push((cpu_ms * 1e6) as u64);
+            adapter.push((device_ms * 1e6) as u64);
+            if cpu.len() == 3
+                && cost_key
+                    .as_ref()
+                    .is_some_and(|key| cost_model.record_key(key, cpu, adapter))
+            {
+                eprintln!(
+                    "Q{n} measured placement {:?}",
+                    cost_model.choice(&cost_plan).unwrap()
+                );
+            }
+        }
         let c = tpch::coverage(&actual.plan, &options)?;
         for (code, count) in &c.rejections {
             *totals.entry(code.clone()).or_default() += count;
