@@ -1,6 +1,10 @@
 //! Opt-in, worker-thread-local profiling. Host hooks never synchronize.
 #![cfg_attr(not(feature = "datafusion"), allow(dead_code))]
-use cubecl::{client::ProfileWindow, prelude::Client, profile::TimingMethod};
+use cubecl::{
+    client::ProfileWindow,
+    prelude::Client,
+    profile::{ProfileDuration, TimingMethod},
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -15,8 +19,9 @@ pub enum ProfilingMode {
     Off,
     /// Host wall scopes, with no additional device synchronization.
     Host,
-    /// Host scopes plus one device window per nonempty SQL request. Adds backend
-    /// boundary synchronization; compare its overhead with Off and Host.
+    /// Host scopes plus one device window per nonempty SQL request. Windows
+    /// are read when the operator's stream ends, so they add no
+    /// synchronization of their own; compare its overhead with Off and Host.
     Device,
 }
 #[derive(Clone, Copy)]
@@ -66,11 +71,34 @@ pub(crate) const NAMES: [&str; 19] = [
 struct State {
     mode: ProfilingMode,
     values: [Cell<u64>; NAMES.len()],
+    /// Closed device windows whose GPU timestamps have not been read.
+    pending: RefCell<Vec<ProfileDuration>>,
 }
 impl State {
     fn add(&self, metric: Metric, value: u64) {
         let cell = &self.values[metric as usize];
         cell.set(cell.get().saturating_add(value));
+    }
+}
+/// Read closed device windows, waiting for their GPU work, and count each as
+/// a window or a failure through `add`.
+pub(crate) fn resolve(durations: Vec<ProfileDuration>, mut add: impl FnMut(Metric, u64)) {
+    for duration in durations {
+        let resolved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cubecl::future::block_on(duration.resolve()).map(|ticks| ticks.duration())
+        }));
+        match resolved {
+            // The backend can report zero on invalid timestamps: a nonempty
+            // window that measured nothing is a failure, not fast work.
+            Ok(Some(duration)) if !duration.is_zero() => {
+                add(
+                    Metric::DeviceWindowNs,
+                    duration.as_nanos().min(u64::MAX as u128) as u64,
+                );
+                add(Metric::DeviceWindows, 1);
+            }
+            _ => add(Metric::DeviceFailed, 1),
+        }
     }
 }
 thread_local! {
@@ -88,15 +116,26 @@ impl Scope {
             Rc::new(State {
                 mode,
                 values: std::array::from_fn(|_| Cell::new(0)),
+                pending: RefCell::new(Vec::new()),
             })
         });
         let previous = CURRENT.with(|c| c.replace(state.clone()));
         Self { state, previous }
     }
+    /// The scope's values, after reading every device window it closed.
     pub(crate) fn snapshot(&self) -> Option<[u64; NAMES.len()]> {
+        let state = self.state.as_ref()?;
+        resolve(state.pending.take(), |metric, value| {
+            state.add(metric, value)
+        });
+        Some(std::array::from_fn(|i| state.values[i].get()))
+    }
+    /// The device windows this scope closed and has not read, for a caller
+    /// that reads them after the scope ends, when their work has run.
+    pub(crate) fn take_pending(&self) -> Vec<ProfileDuration> {
         self.state
             .as_ref()
-            .map(|s| std::array::from_fn(|i| s.values[i].get()))
+            .map_or_else(Vec::new, |state| state.pending.take())
     }
 }
 impl Drop for Scope {
@@ -198,24 +237,17 @@ impl DeviceWindow {
             }
         }
     }
+    /// Close the window. Its GPU time is read later (see [`Scope::snapshot`]
+    /// and [`Scope::take_pending`]), so closing waits for no device work.
     pub(crate) fn finish(mut self) {
         let _timer = scope!(Metric::DeviceBoundaryNs);
         let token = self.token.take().expect("open profile window");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let duration = self.client.profile_end(token).ok()?;
-            if duration.timing_method() != TimingMethod::Device {
-                return None;
-            }
-            cubecl::future::block_on(duration.resolve()).map(|ticks| ticks.duration())
+            (duration.timing_method() == TimingMethod::Device).then_some(duration)
         }));
         match result {
-            Ok(Some(duration)) if !duration.is_zero() => {
-                self.state.add(
-                    Metric::DeviceWindowNs,
-                    duration.as_nanos().min(u64::MAX as u128) as u64,
-                );
-                self.state.add(Metric::DeviceWindows, 1);
-            }
+            Ok(Some(duration)) => self.state.pending.borrow_mut().push(duration),
             _ => {
                 self.state.add(Metric::DeviceFailed, 1);
                 // End consumes the token even on a normal backend error. A panic

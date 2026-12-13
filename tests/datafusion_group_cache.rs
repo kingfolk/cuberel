@@ -1,7 +1,8 @@
 //! Device GROUP BY over a shared input cache, against DataFusion's own
 //! aggregation: repeated queries reuse the resident uploads of their
-//! requests, other arrays never hit, and a failed stream invalidates what it
-//! used. String columns reach the device as the codes of the adapter's
+//! requests (cut from the memory snapshot itself, so a warm query reads no
+//! host input), other arrays never hit, and a failed stream invalidates what
+//! it used. String columns reach the device as the codes of the adapter's
 //! snapshot dictionary, so they hit while queries share one adapter; other
 //! columns hit across fresh adapters too.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
@@ -10,7 +11,8 @@ use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor, ResourceBudget,
     datafusion::{
-        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, register,
+        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, SharedLimits,
+        SharedResources, register,
     },
 };
 use datafusion::{
@@ -186,7 +188,8 @@ async fn deferred(executor: Executor) {
         .indent(true)
         .to_string();
     assert!(text.contains("packed_keys=2,"), "{text}");
-    assert_eq!(metric(&plan, "group_deferred_completions"), 0);
+    // Uploads (here the cache misses) are left uncompleted as well.
+    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
     for _ in 0..2 {
         let (warm, plan) = query_plan(Some(shared.clone()), &data, PACKED)
             .await
@@ -197,6 +200,184 @@ async fn deferred(executor: Executor) {
     }
     let stats = cache.stats();
     assert_eq!((stats.misses, stats.hits), (2, 4), "{stats:?}");
+
+    // Without a cache, the stream holds each uncompleted upload's bytes and
+    // releases all of them by the end.
+    let resources = SharedResources::new(SharedLimits::default());
+    let uncached = AdapterOptions::with_resources(executor.clone(), resources.clone())
+        .with_group_aggregate_placement(Placement::Device);
+    let (result, plan) = query_plan(Some(uncached.clone()), &data, PACKED)
+        .await
+        .unwrap();
+    assert_eq!(result, expected);
+    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
+    assert_eq!(metric(&plan, "max_deferred_uploads"), 2);
+    assert!(metric(&plan, "max_deferred_upload_bytes") > 0);
+    let deferring = resources.snapshot();
+    assert_eq!(deferring.device_bytes, 0, "{deferring:?}");
+
+    // Ten requests: at most eight uploads are kept; each later one first
+    // retires the oldest (waiting for that request only), so every request
+    // is still left uncompleted.
+    let long = table_of(2500, 0);
+    let long_expected = query_sql(None, &long, PACKED).await.unwrap();
+    let (result, plan) = query_plan(Some(uncached), &long, PACKED).await.unwrap();
+    assert_eq!(result, long_expected);
+    assert_eq!(metric(&plan, "group_deferred_completions"), 10);
+    assert_eq!(metric(&plan, "max_deferred_uploads"), 8);
+    assert_eq!(resources.snapshot().device_bytes, 0);
+
+    // A limit without room for those holds: requests complete at once,
+    // within the limit, with the same answer.
+    let limit = deferring.peak_device_bytes - 1;
+    let resources = SharedResources::new(SharedLimits {
+        max_device_bytes: limit,
+        ..SharedLimits::default()
+    });
+    let tight = AdapterOptions::with_resources(executor.clone(), resources.clone())
+        .with_group_aggregate_placement(Placement::Device);
+    let (result, plan) = query_plan(Some(tight), &data, PACKED).await.unwrap();
+    assert_eq!(result, expected);
+    assert!(metric(&plan, "group_deferred_completions") < 2);
+    let synchronous = resources.snapshot();
+    assert!(synchronous.peak_device_bytes <= limit, "{synchronous:?}");
+    assert!(synchronous.rejected_reservations > 0, "{synchronous:?}");
+    assert_eq!(synchronous.device_bytes, 0, "{synchronous:?}");
+}
+
+/// A GROUP BY over a join: its input is the join's new arrays on every
+/// query, never a snapshot's, so the cache serves (and retains) nothing.
+const JOINED: &str = "SELECT t.s, count(*) AS n, sum(t.w) AS sw, sum(k.v) AS sv FROM t \
+                      JOIN k ON t.q = k.q GROUP BY t.s ORDER BY t.s";
+
+async fn query_joined(
+    options: Option<AdapterOptions>,
+    batches: &[RecordBatch],
+) -> (String, Arc<dyn ExecutionPlan>) {
+    let config = SessionConfig::new()
+        .with_target_partitions(1)
+        .with_batch_size(BATCH_ROWS);
+    let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
+    let device = options.is_some();
+    if let Some(options) = options {
+        builder = register(builder, options);
+    }
+    let ctx = SessionContext::new_with_state(builder.build());
+    ctx.register_table(
+        "t",
+        Arc::new(MemTable::try_new(batches[0].schema(), vec![batches.to_vec()]).unwrap()),
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("q", DataType::Int32, false),
+        Field::new("v", DataType::Int32, false),
+    ]));
+    let keys = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from_iter_values((-500..500).step_by(3))),
+            Arc::new(Int32Array::from_iter_values(
+                (-500..500).step_by(3).map(|q| q * 7),
+            )),
+        ],
+    )
+    .unwrap();
+    ctx.register_table(
+        "k",
+        Arc::new(MemTable::try_new(schema, vec![vec![keys]]).unwrap()),
+    )
+    .unwrap();
+    let plan = ctx
+        .sql(JOINED)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&plan),
+        usize::from(device),
+        "{}",
+        datafusion::physical_plan::displayable(plan.as_ref()).indent(true)
+    );
+    let out = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    (pretty_format_batches(&out).unwrap().to_string(), plan)
+}
+
+async fn not_snapshot(executor: Executor) {
+    let data = table(0);
+    let (expected, _) = query_joined(None, &data).await;
+    let cache = InputCache::new(256 << 20);
+    let shared = options(&executor, &cache);
+    for _ in 0..2 {
+        let (rows, plan) = query_joined(Some(shared.clone()), &data).await;
+        assert_eq!(rows, expected);
+        assert_eq!(metric(&plan, "input_cache_misses"), 0);
+        assert_eq!(metric(&plan, "input_cache_hits"), 0);
+    }
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.entries, stats.misses, stats.hits, stats.bytes),
+        (0, 0, 0, 0),
+        "{stats:?}"
+    );
+}
+
+/// A snapshot of three partitions read through four target partitions: the
+/// requests are cut from the snapshot itself, never from the input stream
+/// (one input batch per request), and warm queries hit every one.
+async fn partitioned(executor: Executor) {
+    let data = table(0);
+    let thirds: Vec<Vec<RecordBatch>> = data.chunks(100).map(<[RecordBatch]>::to_vec).collect();
+    let run = |options: Option<AdapterOptions>| {
+        let thirds = thirds.clone();
+        async move {
+            let config = SessionConfig::new()
+                .with_target_partitions(4)
+                .with_batch_size(BATCH_ROWS);
+            let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
+            let device = options.is_some();
+            if let Some(options) = options {
+                builder = register(builder, options);
+            }
+            let ctx = SessionContext::new_with_state(builder.build());
+            ctx.register_table(
+                "t",
+                Arc::new(MemTable::try_new(thirds[0][0].schema(), thirds).unwrap()),
+            )
+            .unwrap();
+            let plan = ctx
+                .sql(SQL)
+                .await
+                .unwrap()
+                .create_physical_plan()
+                .await
+                .unwrap();
+            assert_eq!(
+                count(&plan),
+                usize::from(device),
+                "{}",
+                datafusion::physical_plan::displayable(plan.as_ref()).indent(true)
+            );
+            let out = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+            (pretty_format_batches(&out).unwrap().to_string(), plan)
+        }
+    };
+    let (expected, _) = run(None).await;
+    let cache = InputCache::new(256 << 20);
+    let shared = options(&executor, &cache);
+    for warm in [false, true, true] {
+        let (rows, plan) = run(Some(shared.clone())).await;
+        assert_eq!(rows, expected);
+        assert_eq!(metric(&plan, "input_batches"), 2);
+        assert_eq!(metric(&plan, "input_cache_hits"), if warm { 2 } else { 0 });
+    }
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.misses, stats.hits, stats.entries),
+        (2, 4, 2),
+        "{stats:?}"
+    );
 }
 
 async fn cases(executor: Executor) {
@@ -276,6 +457,23 @@ async fn cases(executor: Executor) {
         (8, 6, 8),
         "{stats:?}"
     );
+    // Nor do other numeric arrays of the same shape: only the arrays tell
+    // the two snapshots apart.
+    let other = table(5);
+    let other_numeric = query_sql(None, &other, NUMERIC).await.unwrap();
+    assert_ne!(other_numeric, numeric);
+    assert_eq!(
+        query_sql(Some(options(&executor, &cache)), &other, NUMERIC)
+            .await
+            .unwrap(),
+        other_numeric
+    );
+    let stats = cache.stats();
+    assert_eq!(
+        (stats.misses, stats.hits, stats.entries),
+        (10, 6, 10),
+        "{stats:?}"
+    );
 
     // A failing stream (its first request exceeds an explicit request cap
     // after its input was found resident) commits nothing and invalidates
@@ -287,10 +485,10 @@ async fn cases(executor: Executor) {
     assert!(error.contains("max_request_rows"), "{error}");
     let failed = cache.stats();
     assert!(failed.invalidations >= 1, "{failed:?}");
-    assert_eq!(failed.entries, 8 - failed.invalidations, "{failed:?}");
+    assert_eq!(failed.entries, 10 - failed.invalidations, "{failed:?}");
     assert_eq!(query(Some(shared.clone()), &data).await.unwrap(), expected);
     let after = cache.stats();
-    assert_eq!(after.entries, 8, "{after:?}");
+    assert_eq!(after.entries, 10, "{after:?}");
     assert_eq!(after.misses, failed.misses + failed.invalidations);
 
     // Requests split into pieces upload each piece, so only the requests
@@ -397,4 +595,34 @@ async fn cpu_group_input_cache() {
 async fn metal_group_input_cache() {
     cases(Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap())
         .await;
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cpu_join_input_not_cached() {
+    not_snapshot(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn metal_join_input_not_cached() {
+    not_snapshot(
+        Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
+    )
+    .await;
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cpu_partitioned_snapshot() {
+    partitioned(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn metal_partitioned_snapshot() {
+    partitioned(
+        Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
+    )
+    .await;
 }

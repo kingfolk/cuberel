@@ -258,7 +258,7 @@ fn one_hot_group(device: Device, plan: Plan) {
     let mut table = group(&e, plan, &key, &aggregates(&schema), 1).unwrap();
     if matches!(plan, Plan::Auto) {
         // One group fits the smallest local table on a GPU.
-        let local = if e.client.name() == "cpu" { 0 } else { 64 };
+        let local = if e.client.name() == "cpu" { 0 } else { 16 };
         assert_eq!(table.stats().local_slots, local);
     }
     table.accumulate(&batch, &parameters).unwrap();
@@ -607,12 +607,52 @@ fn filtered_errors(device: Device, plan: Plan) {
         .accumulate_filtered(&batch, std::slice::from_ref(&positive_x), &parameters)
         .unwrap();
     table
-        .accumulate_filtered(&late, &[positive_x], &parameters)
+        .accumulate_filtered(&late, std::slice::from_ref(&positive_x), &parameters)
         .unwrap();
     assert!(matches!(
         table.complete(),
         Err(ExecutionError::IntegerOverflow { row: 1 })
     ));
+    // Released inputs (their work waited for and checked by the caller)
+    // keep their errors pending: still the earlier batch's, in row order.
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    table
+        .accumulate_filtered(&batch, std::slice::from_ref(&positive_x), &parameters)
+        .unwrap();
+    let first = table.stats().fused_batches;
+    cubecl::future::block_on(e.client.sync_buffers(batch.handles().iter())).unwrap();
+    table.release_inputs(first);
+    table
+        .accumulate_filtered(&late, std::slice::from_ref(&positive_x), &parameters)
+        .unwrap();
+    if first > 0 {
+        assert_eq!(table.fused_inputs.len(), 1);
+    }
+    assert!(matches!(
+        table.complete(),
+        Err(ExecutionError::IntegerOverflow { row: 1 })
+    ));
+    // Without errors, the groups of every batch, released or not.
+    let rows = [(Some(1), Some(1)), (Some(2), Some(3))];
+    let columns = Columns::new(&rows);
+    let small = e.upload(&columns.batch()).unwrap();
+    let mut table = group(&e, plan, &key, &aggregates, 8).unwrap();
+    for i in 0..3 {
+        table
+            .accumulate_filtered(&small, std::slice::from_ref(&positive_x), &parameters)
+            .unwrap();
+        if i < 2 {
+            let through = table.stats().fused_batches;
+            cubecl::future::block_on(e.client.sync_buffers(small.handles().iter())).unwrap();
+            table.release_inputs(through);
+        }
+    }
+    let result = table.materialize().unwrap().sorted();
+    assert_eq!(result.keys, [Some(2), Some(4)]);
+    assert_eq!(
+        result.columns[0].1,
+        [AggregateValue::I64(Some(6)), AggregateValue::I64(Some(18))]
+    );
 }
 
 /// A program past the fused size limit takes the planes path, exactly.

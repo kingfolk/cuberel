@@ -1,0 +1,409 @@
+diff --git a/docs/sql-group-by.md b/docs/sql-group-by.md
+index b540280..f090e43 100644
+--- a/docs/sql-group-by.md
++++ b/docs/sql-group-by.md
+@@ -43,8 +43,11 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
+    - 每一块的工作是：上传，一个 kernel 完成过滤、键和参数求值以及累加（E3），然后一次完成等待，在这里检查错误。不融合时是上传、过滤选择、每个表达式一个 kernel、累加，完成后释放这一块的中间平面。
+ 4. **自适应局部预聚合（GB4）**：每块完成后，按已认领的组数重新选择 GB3 的局部表。实际组数不超过 64 时，后面的块先在共享内存里预聚合（只在 GPU 上）。
+ 5. **输出**：EOF 时用设备端压缩读回存在的组（GB4），读回量与组数成正比。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
+-6. **推迟完成**：计划能认领的槽位上界不超过上限和当前表时，第 3 步不读回已认领的槽位数。整段命中输入缓存、走融合 kernel 的请求只提交、不等完成：表持有输入句柄，下一次完成（host 请求或 materialize）按批次顺序检查错误，最多积累 64 个批次。
+-7. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）、`group_deferred_completions`（推迟完成的请求数）、`output_groups`，以及 `dictionary_misses`（没有识别为快照数组、按值编码的数组数，正常为 0）。
++6. **推迟完成**：计划能认领的槽位上界不超过上限和当前表时，第 3 步不读回已认领的槽位数。走融合 kernel 的请求只提交、不等完成：表持有输入句柄，下一次完成（不能推迟的请求、扩容、溢出或 materialize）按批次顺序检查错误，最多积累 64 个批次。
++   - 命中输入缓存的请求：输入在缓存里，缓存不计入共享上限。
++   - 上传的请求（未命中或没有缓存，2026-12-12 起）：请求的 lease 随 worker 结束，所以流为每个未完成的上传另外预留它的设备字节（`DeviceHold`），表没有未完成批次时才释放。预留失败就立即完成，与之前相同。TPC-H Q1 SF1 不带缓存时，每个请求原来要等自己的上传、kernel 和同步（每次约 0.9 ms，GPU 只占 0.26 ms）；推迟后主机 gather 与 GPU 重叠（[路线 8a](gpudb-roadmap.md)）。
++   - 大于 65536 行的请求，gather 按列并行拷贝（Decimal128 每个值读 16 字节，单线程带宽不够）。
++7. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）、`group_deferred_completions`（推迟完成的请求数）、`max_deferred_uploads` / `max_deferred_upload_bytes`（同时为推迟的上传预留的个数和字节数的最大值）、`output_groups`，以及 `dictionary_misses`（没有识别为快照数组、按值编码的数组数，正常为 0）。
+ 
+ ## 限制
+ 
+diff --git a/src/datafusion/global.rs b/src/datafusion/global.rs
+index 8760e51..574a570 100644
+--- a/src/datafusion/global.rs
++++ b/src/datafusion/global.rs
+@@ -1778,32 +1778,51 @@ impl GlobalPlan {
+         if batches.is_empty() {
+             return Ok(RecordBatch::new_empty(self.device_schema.clone()));
+         }
+-        let rows = batches.iter().map(RecordBatch::num_rows).sum();
+-        let arrays = self
+-            .input_schema
+-            .fields()
+-            .iter()
+-            .zip(self.device_schema.fields())
+-            .enumerate()
+-            .map(|(i, (field, device))| {
+-                let parts: Vec<&ArrayRef> = batches.iter().map(|b| b.column(i)).collect();
+-                if device.data_type() == &ArrowType::Int32
+-                    && matches!(
+-                        field.data_type(),
+-                        ArrowType::Int64 | ArrowType::Decimal128(..)
+-                    )
+-                {
+-                    narrow_concat_i32(field.name(), &parts, rows)
+-                } else if matches!(field.data_type(), ArrowType::Decimal128(..)) {
+-                    narrow_concat(field.name(), &parts, rows)
+-                } else if let [part] = parts[..] {
+-                    Ok(part.clone())
+-                } else {
+-                    let parts: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
+-                    ::datafusion::arrow::compute::concat(&parts).map_err(execution)
+-                }
+-            })
+-            .collect::<Result<Vec<_>>>()?;
++        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
++        let column = |i: usize| {
++            let field = self.input_schema.field(i);
++            let device = self.device_schema.field(i);
++            let parts: Vec<&ArrayRef> = batches.iter().map(|b| b.column(i)).collect();
++            if device.data_type() == &ArrowType::Int32
++                && matches!(
++                    field.data_type(),
++                    ArrowType::Int64 | ArrowType::Decimal128(..)
++                )
++            {
++                narrow_concat_i32(field.name(), &parts, rows)
++            } else if matches!(field.data_type(), ArrowType::Decimal128(..)) {
++                narrow_concat(field.name(), &parts, rows)
++            } else if let [part] = parts[..] {
++                Ok(part.clone())
++            } else {
++                let parts: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
++                ::datafusion::arrow::compute::concat(&parts).map_err(execution)
++            }
++        };
++        let columns = self.input_schema.fields().len();
++        // Each column is one memory-bound pass (a Decimal128 narrows from 16
++        // bytes a value), and one thread's bandwidth is a fraction of the
++        // machine's: large gathers copy their columns on parallel threads.
++        // Once uncached GROUP BY requests stopped waiting for their own
++        // completion, this gather bounded TPC-H Q1 without an input cache.
++        let arrays = if rows >= PARALLEL_GATHER_ROWS && batches.len() > 1 && columns > 1 {
++            std::thread::scope(|scope| {
++                let column = &column;
++                let workers: Vec<_> = (1..columns)
++                    .map(|i| scope.spawn(move || column(i)))
++                    .collect();
++                let first = column(0);
++                std::iter::once(first)
++                    .chain(workers.into_iter().map(|worker| {
++                        worker
++                            .join()
++                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
++                    }))
++                    .collect::<Result<Vec<_>>>()
++            })?
++        } else {
++            (0..columns).map(column).collect::<Result<Vec<_>>>()?
++        };
+         RecordBatch::try_new_with_options(
+             self.device_schema.clone(),
+             arrays,
+@@ -1967,6 +1986,10 @@ fn gather(
+ /// concatenation) as one Int64 column of `rows` rows.
+ /// [`narrow_concat`] for a column proven within I32: Int64 / decimal (or
+ /// already narrowed Int32) parts become one Int32 array.
++/// Rows from which [`GlobalPlan::concat_input`] gathers its columns on
++/// parallel threads.
++const PARALLEL_GATHER_ROWS: usize = 1 << 16;
++
+ fn narrow_concat_i32(name: &str, parts: &[&ArrayRef], rows: usize) -> Result<ArrayRef> {
+     let mut values = Vec::with_capacity(rows);
+     let mut nulls = parts
+diff --git a/src/datafusion/group.rs b/src/datafusion/group.rs
+index ff8ad12..059db05 100644
+--- a/src/datafusion/group.rs
++++ b/src/datafusion/group.rs
+@@ -54,8 +54,9 @@ const INITIAL_GROUPS: u32 = REQUEST_ROWS as u32;
+ /// room than this (or than the rows left) remains under the cap, the table
+ /// spills to the host instead of being filled in ever smaller pieces.
+ const MIN_PIECE: u64 = 1 << 14;
+-/// Resident batches a table may hold uncompleted (see
+-/// [`CubeGroupAggregateExec::accumulate_resident`]).
++/// Batches a table may hold uncompleted (see
++/// [`CubeGroupAggregateExec::accumulate_resident`] and
++/// [`CubeGroupAggregateExec::accumulate`]).
+ const MAX_DEFERRED: usize = 64;
+ 
+ /// Exact device bytes of a table for `max_groups` groups of the plan's
+@@ -158,6 +159,10 @@ struct State {
+     /// The upload of the last request asked to be retained (an input cache
+     /// miss), when it was accumulated whole.
+     uploaded: Option<DeviceBatch>,
++    /// The device bytes of uploads the table retains uncompleted, one hold
++    /// each: their request leases end with their workers. Released once the
++    /// table has nothing pending.
++    deferred: Vec<super::resources::DeviceHold>,
+ }
+ 
+ /// How one request's rows reach the device.
+@@ -597,6 +602,7 @@ impl CubeGroupAggregateExec {
+                 }
+             }
+             let whole = start == 0 && len as usize == total;
++            let defer = (fits && !input_overflow).then(|| state.hold.sibling());
+             let table = state.table.as_mut().expect("table");
+             match (runtime, source) {
+                 (Some(runtime), _) => {
+@@ -630,16 +636,31 @@ impl CubeGroupAggregateExec {
+                         .as_ref()
+                         .expect("gathered")
+                         .slice(start, len as usize);
+-                    Self::accumulate(plan, table, executor, &piece, observation)?;
++                    Self::accumulate(plan, table, executor, &piece, None, observation)?;
+                 }
+                 (None, Source::Host { retain }) => {
+                     let piece = batch.slice(start, len as usize);
+-                    let uploaded = Self::accumulate(plan, table, executor, &piece, observation)?;
++                    let (uploaded, deferred) =
++                        Self::accumulate(plan, table, executor, &piece, defer, observation)?;
++                    state.deferred.extend(deferred);
++                    observation.deferred_uploads(
++                        state.deferred.len(),
++                        state.deferred.iter().map(|hold| hold.bytes()).sum(),
++                    );
+                     if *retain && whole {
+                         state.uploaded = Some(uploaded);
+                     }
+                 }
+             }
++            // Holding past the completion is only conservative; releasing
++            // before it would let other streams use memory still in use.
++            if state
++                .table
++                .as_ref()
++                .is_some_and(|t| t.pending_batches() == 0)
++            {
++                state.deferred.clear();
++            }
+             start += len as usize;
+         }
+         Ok(())
+@@ -647,13 +668,23 @@ impl CubeGroupAggregateExec {
+ 
+     /// Upload one piece (an input batch, see [`GlobalPlan::input_batch`]),
+     /// apply the filters, accumulate and complete it. Returns the upload.
++    ///
++    /// With `defer` (no claim can exceed the table or the cap), a fused
++    /// submission is left uncompleted as in [`Self::accumulate_resident`],
++    /// when `defer` can hold the upload's bytes: the request's lease ends
++    /// with its worker, while the table retains the upload until the next
++    /// completion. The hold is then returned for the stream to keep. Without
++    /// this, every uncached request waited for its own work, and host and
++    /// device never overlapped (TPC-H Q1 SF1 without an input cache: 22.5 of
++    /// 37.5 ms in completion syncs; see `docs/gpudb-roadmap.md`, 8a).
+     fn accumulate(
+         plan: &GlobalPlan,
+         table: &mut DeviceGroupTable,
+         executor: &Executor,
+         batch: &RecordBatch,
++        defer: Option<super::resources::DeviceHold>,
+         observation: &super::observation::Observation,
+-    ) -> Result<DeviceBatch> {
++    ) -> Result<(DeviceBatch, Option<super::resources::DeviceHold>)> {
+         let _prepare = observation.prepare.timer();
+         let arrow = ArrowBatch::try_new_with_mode(
+             &plan.input_program,
+@@ -670,13 +701,23 @@ impl CubeGroupAggregateExec {
+             crate::profiling::DeviceWindow::begin(&executor.client, batch.num_rows() != 0);
+         let submit = observation.upload_submit.timer();
+         let resident = executor.upload(&host).map_err(execution)?;
++        let fused = table.stats().fused_batches;
+         Self::submit(plan, table, &resident, observation)?;
+         drop(submit);
+         if let Some(window) = device_window {
+             window.finish();
+         }
++        if let Some(mut hold) = defer
++            && table.stats().fused_batches > fused
++            && table.pending_batches() < MAX_DEFERRED
++            && let Ok(bytes) = resident.logical_bytes()
++            && hold.reserve(bytes).is_ok()
++        {
++            observation.add("group_deferred_completions", 1);
++            return Ok((resident, Some(hold)));
++        }
+         Self::complete(table, observation)?;
+-        Ok(resident)
++        Ok((resident, None))
+     }
+ 
+     /// [`Self::accumulate`] of a whole request whose input is already
+@@ -705,10 +746,7 @@ impl CubeGroupAggregateExec {
+         if let Some(window) = device_window {
+             window.finish();
+         }
+-        if defer
+-            && table.stats().fused_batches > fused
+-            && table.pending_batches() < MAX_DEFERRED
+-        {
++        if defer && table.stats().fused_batches > fused && table.pending_batches() < MAX_DEFERRED {
+             observation.add("group_deferred_completions", 1);
+             return Ok(());
+         }
+@@ -1100,6 +1138,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
+                     spills: 0,
+                     hold,
+                     uploaded: None,
++                    deferred: Vec::new(),
+                 }));
+                 // Slices keep every request within the table's cap, and leave
+                 // the initial table room for `REQUEST_SLACK` groups already
+diff --git a/src/datafusion/observation.rs b/src/datafusion/observation.rs
+index e495c1a..48e7960 100644
+--- a/src/datafusion/observation.rs
++++ b/src/datafusion/observation.rs
+@@ -8,8 +8,8 @@ use ::datafusion::{
+     },
+ };
+ use arrow_array::RecordBatch;
+-use cubecl::profile::ProfileDuration;
+ use arrow_schema::SchemaRef;
++use cubecl::profile::ProfileDuration;
+ use futures::Stream;
+ use std::{
+     collections::BTreeMap,
+@@ -40,6 +40,8 @@ pub(crate) struct Observation {
+     stages: Gauge,
+     output_capacity: Gauge,
+     input_batch_rows: Gauge,
++    deferred_uploads: Gauge,
++    deferred_upload_bytes: Gauge,
+     set: ExecutionPlanMetricsSet,
+     pub(crate) partition: usize,
+     pub(crate) fragment: String,
+@@ -174,6 +176,9 @@ impl Observation {
+             stages: MetricBuilder::new(set).gauge("max_estimated_stages", partition),
+             output_capacity: MetricBuilder::new(set).gauge("max_output_capacity", partition),
+             input_batch_rows: MetricBuilder::new(set).gauge("max_input_batch_rows", partition),
++            deferred_uploads: MetricBuilder::new(set).gauge("max_deferred_uploads", partition),
++            deferred_upload_bytes: MetricBuilder::new(set)
++                .gauge("max_deferred_upload_bytes", partition),
+             set: set.clone(),
+             partition,
+             fragment: fragment.into(),
+@@ -202,6 +207,12 @@ impl Observation {
+             );
+         }
+     }
++    /// Uncompleted uploads a GROUP BY stream holds device bytes for now.
++    pub(crate) fn deferred_uploads(&self, uploads: usize, bytes: u64) {
++        self.deferred_uploads.set_max(uploads);
++        self.deferred_upload_bytes
++            .set_max(usize::try_from(bytes).unwrap_or(usize::MAX));
++    }
+     pub(crate) fn input(&self, rows: usize) {
+         self.input_batch_rows.set_max(rows);
+         self.add("input_rows", rows as u64);
+@@ -295,7 +306,12 @@ impl Drop for WorkerObservation {
+         // Taken before the snapshot, which would wait for their work.
+         let pending = self.profile.take_pending();
+         if !pending.is_empty() {
+-            self.observer.device_pending.lock().unwrap().0.extend(pending);
++            self.observer
++                .device_pending
++                .lock()
++                .unwrap()
++                .0
++                .extend(pending);
+         }
+         if let Some(snapshot) = self.profile.snapshot() {
+             for (name, value) in crate::profiling::NAMES.into_iter().zip(snapshot) {
+diff --git a/src/datafusion/resources.rs b/src/datafusion/resources.rs
+index 615f804..b0a9fed 100644
+--- a/src/datafusion/resources.rs
++++ b/src/datafusion/resources.rs
+@@ -521,6 +521,14 @@ impl DeviceHold {
+             bytes: 0,
+         }
+     }
++    /// Bytes held.
++    pub(crate) fn bytes(&self) -> u64 {
++        self.bytes
++    }
++    /// An empty hold on the same shared resources.
++    pub(crate) fn sibling(&self) -> Self {
++        Self::new(&self.resources)
++    }
+     /// Hold at least `bytes` in all; fails, holding what it held, when the
+     /// shared limit would be exceeded.
+     pub(crate) fn reserve(&mut self, bytes: u64) -> Result<()> {
+diff --git a/src/profiling.rs b/src/profiling.rs
+index c66906f..198e307 100644
+--- a/src/profiling.rs
++++ b/src/profiling.rs
+@@ -125,7 +125,9 @@ impl Scope {
+     /// The scope's values, after reading every device window it closed.
+     pub(crate) fn snapshot(&self) -> Option<[u64; NAMES.len()]> {
+         let state = self.state.as_ref()?;
+-        resolve(state.pending.take(), |metric, value| state.add(metric, value));
++        resolve(state.pending.take(), |metric, value| {
++            state.add(metric, value)
++        });
+         Some(std::array::from_fn(|i| state.values[i].get()))
+     }
+     /// The device windows this scope closed and has not read, for a caller
+diff --git a/tests/datafusion_group_cache.rs b/tests/datafusion_group_cache.rs
+index 413d7d3..4d5dfd7 100644
+--- a/tests/datafusion_group_cache.rs
++++ b/tests/datafusion_group_cache.rs
+@@ -11,7 +11,8 @@ use arrow_schema::{DataType, Field, Schema};
+ use cuberel::{
+     Executor, ResourceBudget,
+     datafusion::{
+-        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, register,
++        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, SharedLimits,
++        SharedResources, register,
+     },
+ };
+ use datafusion::{
+@@ -187,7 +188,8 @@ async fn deferred(executor: Executor) {
+         .indent(true)
+         .to_string();
+     assert!(text.contains("packed_keys=2,"), "{text}");
+-    assert_eq!(metric(&plan, "group_deferred_completions"), 0);
++    // Uploads (here the cache misses) are left uncompleted as well.
++    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
+     for _ in 0..2 {
+         let (warm, plan) = query_plan(Some(shared.clone()), &data, PACKED)
+             .await
+@@ -198,6 +200,40 @@ async fn deferred(executor: Executor) {
+     }
+     let stats = cache.stats();
+     assert_eq!((stats.misses, stats.hits), (2, 4), "{stats:?}");
++
++    // Without a cache, the stream holds each uncompleted upload's bytes
++    // until completion, and releases all of them by the end.
++    let resources = SharedResources::new(SharedLimits::default());
++    let uncached = || {
++        AdapterOptions::with_resources(executor.clone(), resources.clone())
++            .with_group_aggregate_placement(Placement::Device)
++    };
++    let (result, plan) = query_plan(Some(uncached()), &data, PACKED).await.unwrap();
++    assert_eq!(result, expected);
++    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
++    // Both uploads were held at once: the first until the materialization
++    // that completed them both.
++    assert_eq!(metric(&plan, "max_deferred_uploads"), 2);
++    assert!(metric(&plan, "max_deferred_upload_bytes") > 0);
++    let deferring = resources.snapshot();
++    assert_eq!(deferring.device_bytes, 0, "{deferring:?}");
++
++    // A limit without room for those holds: every request completes at
++    // once, within the limit, with the same answer.
++    let limit = deferring.peak_device_bytes - 1;
++    let resources = SharedResources::new(SharedLimits {
++        max_device_bytes: limit,
++        ..SharedLimits::default()
++    });
++    let tight = AdapterOptions::with_resources(executor.clone(), resources.clone())
++        .with_group_aggregate_placement(Placement::Device);
++    let (result, plan) = query_plan(Some(tight), &data, PACKED).await.unwrap();
++    assert_eq!(result, expected);
++    assert!(metric(&plan, "group_deferred_completions") < 2);
++    let synchronous = resources.snapshot();
++    assert!(synchronous.peak_device_bytes <= limit, "{synchronous:?}");
++    assert!(synchronous.rejected_reservations > 0, "{synchronous:?}");
++    assert_eq!(synchronous.device_bytes, 0, "{synchronous:?}");
+ }
+ 
+ /// A GROUP BY over a join: its input is the join's new arrays on every

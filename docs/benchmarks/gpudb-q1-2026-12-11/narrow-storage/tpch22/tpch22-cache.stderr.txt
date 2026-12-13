@@ -1,0 +1,2 @@
+generated SF 1 in 2398 ms: nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215
+input_cache=InputCacheStats { capacity_bytes: 1073741824, entries: 805, bytes: 330068480, hits: 2511, misses: 805, inserts: 805, evictions: 0, invalidations: 0, oversized: 0 }
