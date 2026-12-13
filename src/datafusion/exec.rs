@@ -76,6 +76,7 @@ pub(crate) struct Engine {
     /// Snapshot dictionaries of string columns (B4), shared by every plan
     /// this engine places.
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
+    pub(crate) join_build_cache: Arc<super::join::BuildCache>,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -118,6 +119,7 @@ impl Engine {
             resources,
             input_cache: None,
             dictionaries: Default::default(),
+            join_build_cache: Default::default(),
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
