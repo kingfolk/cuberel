@@ -147,7 +147,31 @@ pub fn placement_report(
         max_device_groups: options.engine.as_ref().map(|e| e.max_device_groups),
         decisions: Vec::new(),
     };
-    walk(plan, "root".into(), options, &mut report)?;
+    let measured = options
+        .query_cost_model
+        .as_ref()
+        .and_then(|m| m.execution_choice(&plan))
+        .filter(|c| c.placement == Placement::Cpu);
+    let effective = measured.map(|_| options.clone().with_placement_mode(PlacementMode::CpuOnly));
+    walk(
+        plan,
+        "root".into(),
+        effective.as_ref().unwrap_or(options),
+        &mut report,
+    )?;
+    if let Some(choice) = measured {
+        for decision in &mut report.decisions {
+            if decision.reason.code == "disabled" {
+                decision.reason = reject(
+                    POLICY,
+                    format!(
+                        "measured query costs cpu={} ns adapter={} ns",
+                        choice.cpu_ns, choice.adapter_ns
+                    ),
+                );
+            }
+        }
+    }
     Ok(report)
 }
 fn walk(

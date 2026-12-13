@@ -17,9 +17,11 @@ mod input_cache;
 mod join;
 mod lineage;
 mod observation;
+mod query_cost;
 mod range;
 mod resources;
 mod snapshot;
+pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel};
 mod semijoin;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
@@ -55,6 +57,7 @@ pub struct AdapterOptions {
     pub(crate) batch_policy: Option<BatchPolicy>,
     pub(crate) engine: Option<Arc<exec::Engine>>,
     pub(crate) placement_mode: PlacementMode,
+    pub(crate) query_cost_model: Option<QueryCostModel>,
 }
 
 impl AdapterOptions {
@@ -66,6 +69,7 @@ impl AdapterOptions {
             batch_policy: None,
             engine: None,
             placement_mode: PlacementMode::OptIn,
+            query_cost_model: None,
         }
     }
 
@@ -144,6 +148,7 @@ impl AdapterOptions {
             batch_policy: None,
             engine: Some(Arc::new(exec::Engine::with_resources(executor, resources))),
             placement_mode: PlacementMode::OptIn,
+            query_cost_model: None,
         }
     }
     /// Explicitly configure source granularity and cap actual device-worker input rows.
@@ -361,6 +366,12 @@ impl AdapterOptions {
         }
         self
     }
+    /// Use paired query timings for this machine and adapter configuration.
+    /// Unknown plans and snapshots keep the existing placement policy.
+    pub fn with_query_cost_model(mut self, model: QueryCostModel) -> Self {
+        self.query_cost_model = Some(model);
+        self
+    }
     pub fn with_placement_mode(mut self, mode: PlacementMode) -> Self {
         self.placement_mode = mode;
         self
@@ -413,6 +424,14 @@ impl PhysicalOptimizerRule for CubeRule {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         if self.options.placement_mode == PlacementMode::CpuOnly {
             return exec::restore_cpu(plan);
+        }
+        if let Some(model) = &self.options.query_cost_model
+            && let Some(choice) = model.choice(&plan)
+            && choice.placement == Placement::Cpu
+        {
+            let plan = exec::restore_cpu(plan)?;
+            model.remember_cpu(&plan, choice);
+            return Ok(plan);
         }
         if self.options.placement_mode == PlacementMode::RequireCandidates {
             diagnostics::require(&placement_report(plan.clone(), &self.options)?)?;

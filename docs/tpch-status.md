@@ -2,6 +2,8 @@
 
 数据来自 `examples/tpch.rs`（Metal，SF 0.1 / 1，1 / 4 分区，所有放置选项打开）。`--plans` 现在会在每个计划后面逐个列出留在 CPU 的候选节点（`CPU <fragment_id> <code>: <node>: <detail>`）。
 
+> **2026-12-13 更新。** [G15](tpch-g15-resident-probe.md) 与 [G16](tpch-g16-resident-aggregate.md) 新增设备选择探测及聚合交接接口，[G17](tpch-g17-shared-build.md) 共享同任务重叠执行的只读构建。[G18](tpch-g18-query-cost.md) 提供显式实测查询路径选择。SF1 四分区校准后 Q3/Q14/Q11 走 CPU，Q7/Q21 保留适配器路径。G15/G16 尚未自动组合至一般 SQL 计划，具体范围及五查询同轮结果见各阶段文档。
+
 > **2026-12-13 更新。** [G14](tpch-g14-semijoin.md) 提前用小维表的精确连接键过滤内连接输入。Q7 的 SF1 中位耗时在 1 分区由 121.4 降至 53.8 ms（−55.7%），4 分区由 114.0 降至 47.4 ms（−58.4%），两种配置均快于同轮 DataFusion。
 
 > **2026-12-13 更新。** [G13](tpch-g13-sparse-filter.md) 根据已完成过滤请求的低通过率适当增加单分区请求规模。Q14 单分区耗时中位数由 26.4 降至 24.4 ms（-7.6%），仍慢于同轮 DataFusion。更大请求增加工作区占用，单分区主机峰值由约 48 MB 升至 93 MB。四分区保留原请求规模。
