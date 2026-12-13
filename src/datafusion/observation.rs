@@ -8,8 +8,8 @@ use ::datafusion::{
     },
 };
 use arrow_array::RecordBatch;
-use cubecl::profile::ProfileDuration;
 use arrow_schema::SchemaRef;
+use cubecl::profile::ProfileDuration;
 use futures::Stream;
 use std::{
     collections::BTreeMap,
@@ -295,7 +295,12 @@ impl Drop for WorkerObservation {
         // Taken before the snapshot, which would wait for their work.
         let pending = self.profile.take_pending();
         if !pending.is_empty() {
-            self.observer.device_pending.lock().unwrap().0.extend(pending);
+            self.observer
+                .device_pending
+                .lock()
+                .unwrap()
+                .0
+                .extend(pending);
         }
         if let Some(snapshot) = self.profile.snapshot() {
             for (name, value) in crate::profiling::NAMES.into_iter().zip(snapshot) {

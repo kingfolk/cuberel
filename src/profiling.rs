@@ -125,7 +125,9 @@ impl Scope {
     /// The scope's values, after reading every device window it closed.
     pub(crate) fn snapshot(&self) -> Option<[u64; NAMES.len()]> {
         let state = self.state.as_ref()?;
-        resolve(state.pending.take(), |metric, value| state.add(metric, value));
+        resolve(state.pending.take(), |metric, value| {
+            state.add(metric, value)
+        });
         Some(std::array::from_fn(|i| state.values[i].get()))
     }
     /// The device windows this scope closed and has not read, for a caller
