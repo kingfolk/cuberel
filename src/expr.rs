@@ -33,7 +33,9 @@ pub enum Comparison {
 /// An unbound node. Binary operands must precede their parent in the arena.
 ///
 /// Arithmetic is same-type: F32 is IEEE, I32 is checked (overflow is a row
-/// error) and I64 wraps in two's complement. `Cast` widens I32 to I64 exactly.
+/// error) and I64 wraps in two's complement. `Cast` widens exactly: I32 to I64
+/// (sign extension), or a U8 / U16 storage column to I32 or I64 (zero
+/// extension); a storage column has no other use.
 /// `HighWord` / `LowWordBiased` split an I64 `x` into I32 halves with
 /// `x = HighWord(x) * 2^32 + LowWordBiased(x) + 2^31`, so exact wide sums can
 /// reuse I32 reductions. `Select(c, a, b)` is SQL `CASE WHEN c THEN a ELSE
@@ -475,7 +477,9 @@ pub fn prepare_with_limits(
                     name: name.clone(),
                 })?;
                 let ty = schema.columns()[id.index()].data_type();
-                require_numeric(kind, name, ty)?;
+                if !ty.is_storage() {
+                    require_numeric(kind, name, ty)?;
+                }
                 (ScalarOp::Column(id), 1, ty)
             }
             ExprNode::Parameter(name) => {
@@ -506,7 +510,7 @@ pub fn prepare_with_limits(
                                 operand: *a,
                             })?
                             .data_type;
-                        if ty == DataType::Bool {
+                        if ty == DataType::Bool || ty.is_storage() {
                             return Err(Error::OperandTypeMismatch {
                                 node: node_id,
                                 operand: *a,
@@ -546,17 +550,40 @@ pub fn prepare_with_limits(
                 (ScalarOp::IsNull(*a), depths[a.0] + 1, DataType::Bool)
             }
             ExprNode::Cast(a, to) => {
-                // The only supported conversion is the exact I32 -> I64 widening.
-                if *to != DataType::I64 {
-                    return Err(Error::OperandTypeMismatch {
+                // Exact widenings only: I32 -> I64, U8 / U16 -> I32 / I64.
+                let from = nodes
+                    .get(a.index())
+                    .ok_or(Error::InvalidReference {
                         node: node_id,
                         operand: *a,
-                        expected: DataType::I64,
-                        actual: *to,
-                    });
+                    })?
+                    .data_type;
+                match (from, *to) {
+                    (DataType::I32, DataType::I64) => {}
+                    (DataType::U8 | DataType::U16, DataType::I32 | DataType::I64) => {}
+                    (_, DataType::I32 | DataType::I64) => {
+                        let expected = if *to == DataType::I64 {
+                            DataType::I32
+                        } else {
+                            DataType::U16
+                        };
+                        return Err(Error::OperandTypeMismatch {
+                            node: node_id,
+                            operand: *a,
+                            expected,
+                            actual: from,
+                        });
+                    }
+                    _ => {
+                        return Err(Error::OperandTypeMismatch {
+                            node: node_id,
+                            operand: *a,
+                            expected: DataType::I64,
+                            actual: *to,
+                        });
+                    }
                 }
-                validate_operand(&nodes, node_id, *a, DataType::I32)?;
-                (ScalarOp::Cast(*a, *to), depths[a.0] + 1, DataType::I64)
+                (ScalarOp::Cast(*a, *to), depths[a.0] + 1, *to)
             }
             ExprNode::Select(c, a, b) => {
                 validate_operand(&nodes, node_id, *c, DataType::Bool)?;
@@ -567,6 +594,14 @@ pub fn prepare_with_limits(
                         operand: *a,
                     })?
                     .data_type;
+                if ty.is_storage() {
+                    return Err(Error::OperandTypeMismatch {
+                        node: node_id,
+                        operand: *a,
+                        expected: DataType::I32,
+                        actual: ty,
+                    });
+                }
                 validate_operand(&nodes, node_id, *b, ty)?;
                 let depth = depths[c.0].max(depths[a.0]).max(depths[b.0]) + 1;
                 (ScalarOp::Select(*c, *a, *b), depth, ty)
@@ -601,6 +636,15 @@ pub fn prepare_with_limits(
             nullable,
         });
         depths.push(depth);
+    }
+    // A storage column is read only through a widening Cast (or IsNull).
+    if let ty @ (DataType::U8 | DataType::U16) = nodes[expr.root.index()].data_type {
+        return Err(Error::OperandTypeMismatch {
+            node: expr.root,
+            operand: expr.root,
+            expected: DataType::I32,
+            actual: ty,
+        });
     }
     let reachable = reachable_from(&nodes, expr.root);
     Ok(KernelProgram {

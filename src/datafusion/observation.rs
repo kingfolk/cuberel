@@ -40,6 +40,8 @@ pub(crate) struct Observation {
     stages: Gauge,
     output_capacity: Gauge,
     input_batch_rows: Gauge,
+    deferred_uploads: Gauge,
+    deferred_upload_bytes: Gauge,
     set: ExecutionPlanMetricsSet,
     pub(crate) partition: usize,
     pub(crate) fragment: String,
@@ -174,6 +176,9 @@ impl Observation {
             stages: MetricBuilder::new(set).gauge("max_estimated_stages", partition),
             output_capacity: MetricBuilder::new(set).gauge("max_output_capacity", partition),
             input_batch_rows: MetricBuilder::new(set).gauge("max_input_batch_rows", partition),
+            deferred_uploads: MetricBuilder::new(set).gauge("max_deferred_uploads", partition),
+            deferred_upload_bytes: MetricBuilder::new(set)
+                .gauge("max_deferred_upload_bytes", partition),
             set: set.clone(),
             partition,
             fragment: fragment.into(),
@@ -201,6 +206,12 @@ impl Observation {
                 pending.len() as u64,
             );
         }
+    }
+    /// Uncompleted uploads a GROUP BY stream holds device bytes for now.
+    pub(crate) fn deferred_uploads(&self, uploads: usize, bytes: u64) {
+        self.deferred_uploads.set_max(uploads);
+        self.deferred_upload_bytes
+            .set_max(usize::try_from(bytes).unwrap_or(usize::MAX));
     }
     pub(crate) fn input(&self, rows: usize) {
         self.input_batch_rows.set_max(rows);
