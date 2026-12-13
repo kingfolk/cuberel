@@ -385,6 +385,19 @@ fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
             super::lineage::Origin::Mark => return None,
         }
     }
+    // A filtered dimension used only for membership (Q11). Fusing the
+    // lookup here would force the lower join to materialize every pair and
+    // upload every aggregate argument before applying the match flag.
+    if *join.join_type() == JoinType::Inner
+        && build.is_empty()
+        && join
+            .left()
+            .downcast_ref::<super::CubeExec>()
+            .is_some_and(|f| f.fragment_filters() > 0)
+        && exec.probes_build_origin()
+    {
+        return None;
+    }
     let schema = crate::Schema::from_fields(
         &[crate::Field::new(MATCHED, crate::DataType::I32).with_nullable(true)],
         &[],
