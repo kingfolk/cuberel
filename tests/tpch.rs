@@ -61,6 +61,15 @@ async fn query(executor: Executor, n: usize) {
             .await
             .unwrap_or_else(|e| panic!("Q{n} with Cuberel, {partitions} partitions: {e}"));
         let plan = tpch::indent(&actual.plan);
+        if n == 21 {
+            fn hits(plan: &std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>) -> usize {
+                plan.metrics()
+                    .and_then(|m| m.sum_by_name("filter_reuse_partitions"))
+                    .map_or(0, |v| v.as_usize())
+                    + plan.children().into_iter().map(hits).sum::<usize>()
+            }
+            assert_eq!(hits(&actual.plan), partitions, "{plan}");
+        }
         let actual = tpch::canonical(&actual.plan, &actual.batches);
         if let Some(diff) = tpch::first_difference(&expected, &actual) {
             panic!("Q{n}, {partitions} partitions: {diff}\n{plan}");
