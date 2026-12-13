@@ -29,6 +29,8 @@ impl PhysicalType {
             Self::U32 => UIntKind::U32.into(),
             Self::I32 => IntKind::I32.into(),
             Self::I64 => IntKind::I64.into(),
+            Self::U8 => UIntKind::U8.into(),
+            Self::U16 => UIntKind::U16.into(),
         }
     }
 }

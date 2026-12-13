@@ -88,18 +88,34 @@ hits launch as soon as they are staged and queued work is committed every 4
 launches ([evidence](benchmarks/sql-hit-commit.md)).
 
 Device GROUP BY (2026-12-11) consults the same cache, except for fused
-lookups. A request is keyed by the slices of the projected input batches it is
-gathered from (the source arrays, and the snapshot dictionary's cached code
-arrays for string columns) and the type each column is uploaded as; a hit
-skips concatenation, decimal narrowing, adaptation and upload. String codes
-belong to the adapter's dictionary cache, so string columns hit only between
-queries through one adapter (clones of its `AdapterOptions`); other columns
-hit across fresh adapters too. Only requests accumulated whole are retained (a
-request split into pieces uploads each piece); a resident request that must
-be split is gathered again from its slices. Entries are inserted only when
-the whole stream succeeds; an error or cancellation removes every entry the
-stream used. `examples/tpch` attaches a cache of
+lookups. Since 2026-12-12 a GROUP BY over a memory snapshot does not poll its
+input when a cache is attached: its requests are row ranges of the snapshot
+itself (partitions in order; an aggregate depends only on the multiset of
+rows), each keyed by its range and the stream key, which records the address
+of every input array (the `Arc` it is shared by), the dictionary each string
+column is encoded with and the type each column is uploaded as. The key keeps
+the snapshot and the dictionaries alive, so equal keys denote the same arrays
+and codes. A hit reads nothing of the host input (no projection, dictionary
+encoding, concatenation, narrowing or upload); a miss gathers the range from
+the snapshot. `input_batches` then counts requests. String codes belong to the
+adapter's dictionary cache, so string columns hit only between queries through
+one adapter (clones of its `AdapterOptions`); other columns hit across fresh
+adapters too. Only requests accumulated whole are retained (a request split
+into pieces uploads each piece); a resident request that must be split is
+gathered again from the snapshot. Entries are inserted only when the whole
+stream succeeds; an error or cancellation removes every entry the stream
+used. `examples/tpch` attaches a cache of
 `TPCH_INPUT_CACHE_MIB` MiB ([evidence](benchmarks/gpudb-q1-2026-12-11/README.md#7-group-by-常驻输入)).
+
+Both paths use the cache only when the aggregate's input streams an immutable
+memory snapshot's own arrays: a memory source under coalesces, round-robin
+repartitions and plain-column projections (2026-12-12). Any other input (a
+join's, a hash repartition's, a device fragment's) is new arrays on every
+query, so its entries could never hit, yet each kept its arrays alive: those
+of a device operator's output stayed charged to the shared host bytes. Before
+this, TPC-H SF1 run twice per query with a 1024 MiB cache held 925 entries and
+Q21 failed with `shared host_bytes needs ~560M`. Such inputs are gathered into
+larger requests as without a cache.
 
 Default AdapterOptions remain disabled. Selecting a mode alone does not enable
 registration. The minimum device rows is a fixed row threshold, not a cost model;

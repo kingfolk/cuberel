@@ -21,6 +21,17 @@ pub enum ColumnData<'a> {
         values: &'a [i64],
         validity: &'a [u32],
     },
+    /// Narrow storage; see [`DataType::U8`].
+    U8(&'a [u8]),
+    NullableU8 {
+        values: &'a [u8],
+        validity: &'a [u32],
+    },
+    U16(&'a [u16]),
+    NullableU16 {
+        values: &'a [u16],
+        validity: &'a [u32],
+    },
 }
 
 impl<'a> ColumnData<'a> {
@@ -46,7 +57,9 @@ impl<'a> ColumnData<'a> {
         match self {
             Self::NullableF32 { validity, .. }
             | Self::NullableI32 { validity, .. }
-            | Self::NullableI64 { validity, .. } => Some(validity),
+            | Self::NullableI64 { validity, .. }
+            | Self::NullableU8 { validity, .. }
+            | Self::NullableU16 { validity, .. } => Some(validity),
             _ => None,
         }
     }
@@ -56,12 +69,14 @@ impl<'a> ColumnData<'a> {
             Self::F32(v) | Self::NullableF32 { values: v, .. } => Self::F32(v),
             Self::I32(v) | Self::NullableI32 { values: v, .. } => Self::I32(v),
             Self::I64(v) | Self::NullableI64 { values: v, .. } => Self::I64(v),
+            Self::U8(v) | Self::NullableU8 { values: v, .. } => Self::U8(v),
+            Self::U16(v) | Self::NullableU16 { values: v, .. } => Self::U16(v),
         }
     }
     pub(crate) fn to_bytes(self) -> cubecl::bytes::Bytes {
         let (pointer, length) = self.value_extent();
         let pointer = pointer as *const u8;
-        // SAFETY: I32/I64/F32 have no padding and all payloads (including NULL
+        // SAFETY: I32/I64/F32/U8/U16 have no padding and all payloads (including NULL
         // rows) are initialized by ColumnData's slice contract. Read only the
         // borrowed slice extent, then copy it into independent owned storage.
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
@@ -79,6 +94,12 @@ impl<'a> ColumnData<'a> {
             Self::I64(v) | Self::NullableI64 { values: v, .. } => {
                 (v.as_ptr() as usize, size_of_val(v))
             }
+            Self::U8(v) | Self::NullableU8 { values: v, .. } => {
+                (v.as_ptr() as usize, size_of_val(v))
+            }
+            Self::U16(v) | Self::NullableU16 { values: v, .. } => {
+                (v.as_ptr() as usize, size_of_val(v))
+            }
         }
     }
 
@@ -87,6 +108,8 @@ impl<'a> ColumnData<'a> {
             Self::F32(_) | Self::NullableF32 { .. } => DataType::F32,
             Self::I32(_) | Self::NullableI32 { .. } => DataType::I32,
             Self::I64(_) | Self::NullableI64 { .. } => DataType::I64,
+            Self::U8(_) | Self::NullableU8 { .. } => DataType::U8,
+            Self::U16(_) | Self::NullableU16 { .. } => DataType::U16,
         }
     }
     pub fn len(self) -> usize {
@@ -95,6 +118,8 @@ impl<'a> ColumnData<'a> {
             Self::NullableF32 { values, .. } => values.len(),
             Self::I32(v) | Self::NullableI32 { values: v, .. } => v.len(),
             Self::I64(v) | Self::NullableI64 { values: v, .. } => v.len(),
+            Self::U8(v) | Self::NullableU8 { values: v, .. } => v.len(),
+            Self::U16(v) | Self::NullableU16 { values: v, .. } => v.len(),
         }
     }
     pub fn is_empty(self) -> bool {
