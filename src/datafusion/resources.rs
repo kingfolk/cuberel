@@ -521,6 +521,14 @@ impl DeviceHold {
             bytes: 0,
         }
     }
+    /// An empty hold on the same shared resources.
+    pub(crate) fn sibling(&self) -> Self {
+        Self::new(&self.resources)
+    }
+    /// The bytes held.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
     /// Hold at least `bytes` in all; fails, holding what it held, when the
     /// shared limit would be exceeded.
     pub(crate) fn reserve(&mut self, bytes: u64) -> Result<()> {
