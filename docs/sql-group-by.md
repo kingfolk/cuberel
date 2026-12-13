@@ -44,8 +44,8 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
    - 每一块的工作是：上传，一个 kernel 完成过滤、键和参数求值以及累加（E3），然后一次完成等待，在这里检查错误。不融合时是上传、过滤选择、每个表达式一个 kernel、累加，完成后释放这一块的中间平面。
 4. **自适应局部预聚合（GB4）**：每块完成后，按已认领的组数重新选择 GB3 的局部表。实际组数不超过 64 时，后面的块先在共享内存里预聚合（只在 GPU 上）。
 5. **输出**：EOF 时用设备端压缩读回存在的组（GB4），读回量与组数成正比。如果中途溢出过，就把 host 上的部分结果也合并进来，然后按 session 的 `batch_size` 切成若干个 RecordBatch 输出，每个都转为流 lease 下的输出所有权。
-6. **推迟完成**：计划能认领的槽位上界不超过上限和当前表时，第 3 步不读回已认领的槽位数。整段命中输入缓存、走融合 kernel 的请求只提交、不等完成：表持有输入句柄，下一次完成（host 请求或 materialize）按批次顺序检查错误，最多积累 64 个批次。
-7. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）、`group_deferred_completions`（推迟完成的请求数）、`output_groups`，以及 `dictionary_misses`（没有识别为快照数组、按值编码的数组数，正常为 0）。
+6. **推迟完成**：计划能认领的槽位上界不超过上限和当前表时，第 3 步不读回已认领的槽位数。整段命中输入缓存、走融合 kernel 的请求只提交、不等完成：表持有输入句柄，下一次完成（host 请求或 materialize）按批次顺序检查错误，最多积累 64 个批次。没有命中缓存的上传也一样推迟，但它的输入字节要另外预留（失败就立即完成），而且一个流最多保留 8 个上传：再多时先等最老那个上传自己的工作（提交后立即取的 `sync_buffers` future，不等后面的批次），释放它的输入和预留，错误仍在下一次完成时按顺序检查。
+7. **指标**：`group_spills`、`group_grows`、`group_fused_batches`（走融合 kernel 的块数）、`group_deferred_completions`（推迟完成的请求数）、`max_deferred_uploads` / `max_deferred_upload_bytes`（同时保留的未完成上传及其字节）、`output_groups`，以及 `dictionary_misses`（没有识别为快照数组、按值编码的数组数，正常为 0）。
 
 ## 限制
 

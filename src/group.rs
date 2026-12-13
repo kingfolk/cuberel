@@ -224,6 +224,9 @@ pub struct DeviceGroupTable {
     /// Per batch, its expression dependencies; retained until completion.
     pending: Vec<Vec<Dependency>>,
     retained: Vec<Handle>,
+    /// Per fused batch (by its `fused_batches` ordinal), its input planes:
+    /// retained until completion or [`Self::release_inputs`].
+    fused_inputs: Vec<(u64, Vec<Handle>)>,
     stats: GroupTableStats,
     poisoned: bool,
     /// Evaluate inputs inside the accumulate kernel when possible (default).
@@ -436,6 +439,7 @@ impl Executor {
             claimed: 0,
             pending: Vec::new(),
             retained: Vec::new(),
+            fused_inputs: Vec::new(),
             stats: GroupTableStats {
                 capacity,
                 max_groups,
@@ -515,6 +519,16 @@ impl DeviceGroupTable {
     /// Accumulated batches not yet completed.
     pub fn pending_batches(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Stop retaining the input planes of fused batches up to `through` (a
+    /// [`GroupTableStats::fused_batches`] value read after the submission),
+    /// leaving their errors pending. The caller must already have waited
+    /// for that work and checked those inputs (for example
+    /// `Client::sync_buffers` of them, taken right after the submission):
+    /// completion no longer synchronizes or checks them.
+    pub(crate) fn release_inputs(&mut self, through: u64) {
+        self.fused_inputs.retain(|(batch, _)| *batch > through);
     }
 
     /// Complete, then bound the groups the table holds: claimed hash slots
@@ -859,7 +873,8 @@ impl DeviceGroupTable {
             })
             .collect();
         let errors = self.client.create_from_slice(&vec![0xff_u8; words * 4]);
-        self.retained.extend(buffers.iter().cloned());
+        self.fused_inputs
+            .push((self.stats.fused_batches + 1, buffers.clone()));
         buffers.extend([
             self.control.clone(),
             self.keys.clone(),
@@ -1037,6 +1052,11 @@ impl DeviceGroupTable {
     fn complete_impl(&mut self) -> Result<(), ExecutionError> {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
+        handles.extend(
+            self.fused_inputs
+                .iter()
+                .flat_map(|(_, h)| h.iter().cloned()),
+        );
         synchronize(&self.client, &handles)?;
         // One read for the control words and every fused batch's error words.
         let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
@@ -1083,6 +1103,7 @@ impl DeviceGroupTable {
         self.claimed = words[CONTROL_GROUPS];
         self.pending.clear();
         self.retained.clear();
+        self.fused_inputs.clear();
         Ok(())
     }
 
