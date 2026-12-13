@@ -267,6 +267,321 @@ fn low_cardinality(executor: Executor) {
     assert_eq!(table.duplicate_rows(), 2);
 }
 
+fn resident_selection(executor: Executor) {
+    use cuberel::{Batch, ColumnData, DataType, Parameters, Schema, col, param, prepare};
+    let schema = Schema::new(
+        &[("k", DataType::I64), ("flag", DataType::I32)],
+        &[("limit", DataType::I32)],
+    )
+    .unwrap();
+    let program = prepare(&col("flag").gt(param("limit")), &schema).unwrap();
+    let build = [i64::MIN, -1, 7, i64::MAX];
+    let table = executor
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&build)], None))
+        .unwrap();
+    for n in [0, 1, 17, 8193] {
+        let values: Vec<i64> = (0..n)
+            .map(|i| [i64::MIN, -1, 7, i64::MAX, 99][i % 5])
+            .collect();
+        let flags: Vec<i32> = (0..n).map(|i| (i % 3) as i32).collect();
+        let input = Batch::new(n)
+            .with_column("k", ColumnData::I64(&values))
+            .unwrap()
+            .with_column("flag", ColumnData::I32(&flags))
+            .unwrap();
+        let resident = executor.upload(&input).unwrap();
+        for limit in [-1_i32, 0, 9] {
+            let params = Parameters::new().with("limit", limit).unwrap();
+            let selection = executor
+                .select_resident(&program, &resident, &params)
+                .unwrap();
+            let before = executor.stats();
+            let pending = table
+                .submit_selected_probe(&resident, &["k"], &selection)
+                .unwrap();
+            assert_eq!(executor.stats().readback_calls, before.readback_calls);
+            let result = pending.materialize().unwrap();
+            let after = executor.stats();
+            assert_eq!(before.upload_bytes, after.upload_bytes);
+            assert_eq!(before.upload_calls, after.upload_calls);
+            let expected: Vec<_> = (0..n)
+                .filter(|&i| flags[i] > limit)
+                .filter_map(|i| {
+                    build
+                        .iter()
+                        .position(|k| *k == values[i])
+                        .map(|b| (i as u32, b as u32))
+                })
+                .collect();
+            assert_eq!(
+                result
+                    .probe
+                    .iter()
+                    .copied()
+                    .zip(result.build.iter().copied())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        let foreign = executor.compact_mask(&vec![1; n]).unwrap();
+        let before = executor.stats().allocation_calls;
+        assert!(table.probe_selected(&resident, &["k"], &foreign).is_err());
+        assert_eq!(executor.stats().allocation_calls, before);
+    }
+
+    // I32 resident keys, including both signed extremes, use the same
+    // original-coordinate result contract as I64 keys.
+    let build32 = [i32::MIN, -1, 0, i32::MAX];
+    let table32 = executor
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I32(&build32)], None))
+        .unwrap();
+    let keys32 = [i32::MAX, 123, i32::MIN, -1, 0];
+    let flags32 = [1, 1, 0, 1, 1];
+    let schema32 = Schema::new(
+        &[("k", DataType::I32), ("flag", DataType::I32)],
+        &[("limit", DataType::I32)],
+    )
+    .unwrap();
+    let program32 = prepare(&col("flag").gt(param("limit")), &schema32).unwrap();
+    let batch32 = Batch::new(keys32.len())
+        .with_column("k", ColumnData::I32(&keys32))
+        .unwrap()
+        .with_column("flag", ColumnData::I32(&flags32))
+        .unwrap();
+    let resident32 = executor.upload(&batch32).unwrap();
+    let selection32 = executor
+        .select_resident(
+            &program32,
+            &resident32,
+            &Parameters::new().with("limit", 0_i32).unwrap(),
+        )
+        .unwrap();
+    let result32 = table32
+        .probe_selected(&resident32, &["k"], &selection32)
+        .unwrap();
+    assert_eq!(
+        result32
+            .probe
+            .iter()
+            .copied()
+            .zip(result32.build.iter().copied())
+            .collect::<Vec<_>>(),
+        vec![(0, 3), (3, 1), (4, 2)]
+    );
+
+    // Empty build tables remain valid for selected resident probes.
+    let empty_table = executor
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I32(&[])], None))
+        .unwrap();
+    assert!(empty_table.unique());
+    assert_eq!(
+        empty_table
+            .probe_selected(&resident32, &["k"], &selection32)
+            .unwrap(),
+        JoinMatches::default()
+    );
+
+    // Different selected subsets still report the original source coordinates.
+    let stable_values = [7_i64, 99, -1, 7];
+    let stable_flags = [1_i32, 1, 0, 1];
+    let stable_batch = Batch::new(stable_values.len())
+        .with_column("k", ColumnData::I64(&stable_values))
+        .unwrap()
+        .with_column("flag", ColumnData::I32(&stable_flags))
+        .unwrap();
+    let stable_resident = executor.upload(&stable_batch).unwrap();
+    let second_program = prepare(&col("flag").gt(param("limit")), &schema).unwrap();
+    let second_selection = executor
+        .select_resident(
+            &second_program,
+            &stable_resident,
+            &Parameters::new().with("limit", 0_i32).unwrap(),
+        )
+        .unwrap();
+    let result = table
+        .probe_selected(&stable_resident, &["k"], &second_selection)
+        .unwrap();
+    let expected: Vec<_> = (0..stable_flags.len())
+        .filter(|&i| stable_flags[i] > 0)
+        .filter_map(|i| {
+            build
+                .iter()
+                .position(|k| *k == stable_values[i])
+                .map(|b| (i as u32, b as u32))
+        })
+        .collect();
+    assert_eq!(
+        result
+            .probe
+            .iter()
+            .copied()
+            .zip(result.build.iter().copied())
+            .collect::<Vec<_>>(),
+        expected
+    );
+
+    // A cloned pending result retains everything needed to materialize after
+    // its source batch, selection, and join table have been dropped.
+    let pending_clone = {
+        let owned_values = vec![7_i64, 99, -1];
+        let owned_flags = vec![1_i32, 1, 1];
+        let owned_batch = Batch::new(3)
+            .with_column("k", ColumnData::I64(&owned_values))
+            .unwrap()
+            .with_column("flag", ColumnData::I32(&owned_flags))
+            .unwrap();
+        let owned_resident = executor.upload(&owned_batch).unwrap();
+        let owned_selection = executor
+            .select_resident(
+                &program,
+                &owned_resident,
+                &Parameters::new().with("limit", 0_i32).unwrap(),
+            )
+            .unwrap();
+        let owned_table = executor
+            .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&build)], None))
+            .unwrap();
+        let pending = owned_table
+            .submit_selected_probe(&owned_resident, &["k"], &owned_selection)
+            .unwrap();
+        pending.clone()
+    };
+    assert_eq!(
+        pending_clone.materialize().unwrap(),
+        JoinMatches {
+            probe: vec![0, 2],
+            build: vec![2, 1],
+        }
+    );
+
+    // Invalid layout, nullable key and non-unique build are rejected before
+    // the selected-probe output buffer is allocated.
+    let before = executor.stats().allocation_calls;
+    assert!(
+        table32
+            .submit_selected_probe(&resident32, &["missing"], &selection32)
+            .is_err()
+    );
+    assert_eq!(executor.stats().allocation_calls, before);
+
+    let nullable_schema = Schema::new(
+        &[("k", DataType::I64), ("flag", DataType::I32)],
+        &[("limit", DataType::I32)],
+    )
+    .unwrap();
+    let nullable_program = prepare(&col("flag").gt(param("limit")), &nullable_schema).unwrap();
+    let nullable_batch = Batch::new(1)
+        .with_column(
+            "k",
+            ColumnData::NullableI64 {
+                values: &[7],
+                validity: &[0],
+            },
+        )
+        .unwrap()
+        .with_column("flag", ColumnData::I32(&[1]))
+        .unwrap();
+    let nullable_resident = executor.upload(&nullable_batch).unwrap();
+    let nullable_selection = executor
+        .select_resident(
+            &nullable_program,
+            &nullable_resident,
+            &Parameters::new().with("limit", 0_i32).unwrap(),
+        )
+        .unwrap();
+    let before = executor.stats().allocation_calls;
+    assert!(
+        table
+            .submit_selected_probe(&nullable_resident, &["k"], &nullable_selection)
+            .is_err()
+    );
+    assert_eq!(executor.stats().allocation_calls, before);
+
+    let duplicate_build = [7_i64, 7];
+    let duplicate_table = executor
+        .join_table(&JoinKeys::new(
+            vec![JoinKeyColumn::I64(&duplicate_build)],
+            None,
+        ))
+        .unwrap();
+    assert!(!duplicate_table.unique());
+    let before = executor.stats().allocation_calls;
+    assert!(
+        duplicate_table
+            .submit_selected_probe(&stable_resident, &["k"], &second_selection)
+            .is_err()
+    );
+    assert_eq!(executor.stats().allocation_calls, before);
+}
+
+fn resident_selection_errors(executor: Executor) {
+    use cuberel::{
+        Batch, ColumnData, DataType, Parameters, ResourceBudget, Schema, col, param, prepare,
+    };
+    let schema = Schema::new(
+        &[("k", DataType::I64), ("flag", DataType::I32)],
+        &[("bias", DataType::I32), ("limit", DataType::I32)],
+    )
+    .unwrap();
+    let overflow = prepare(&(col("flag") + param("bias")).gt(param("limit")), &schema).unwrap();
+    let resident = executor
+        .upload(
+            &Batch::new(1)
+                .with_column("k", ColumnData::I64(&[7]))
+                .unwrap()
+                .with_column("flag", ColumnData::I32(&[i32::MAX]))
+                .unwrap(),
+        )
+        .unwrap();
+    let params = Parameters::new()
+        .with("bias", 1_i32)
+        .unwrap()
+        .with("limit", 0_i32)
+        .unwrap();
+    let selection = executor
+        .select_resident(&overflow, &resident, &params)
+        .unwrap();
+    let table = executor
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&[7])], None))
+        .unwrap();
+    let pending = table
+        .submit_selected_probe(&resident, &["k"], &selection)
+        .unwrap();
+    assert!(
+        pending.materialize().is_err(),
+        "checked predicate failure must survive join submission"
+    );
+    let tiny = executor.clone().with_budget(ResourceBudget {
+        max_device_bytes: 4096,
+        max_output_rows: 1,
+        max_stages: 64,
+    });
+    let limited = tiny
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&[7])], None))
+        .unwrap();
+    let resident = executor
+        .upload(
+            &Batch::new(2)
+                .with_column("k", ColumnData::I64(&[7, 7]))
+                .unwrap()
+                .with_column("flag", ColumnData::I32(&[1, 1]))
+                .unwrap(),
+        )
+        .unwrap();
+    let predicate = prepare(&col("flag").gt(param("limit")), &schema).unwrap();
+    let selection = executor
+        .select_resident(&predicate, &resident, &params)
+        .unwrap();
+    let before = executor.stats().allocation_calls;
+    assert!(
+        limited
+            .submit_selected_probe(&resident, &["k"], &selection)
+            .is_err(),
+        "capacity must obey output budget before allocation"
+    );
+    assert_eq!(executor.stats().allocation_calls, before);
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -289,4 +604,12 @@ macro_rules! backends {
         }
     };
 }
-backends!(unique_build, duplicates, edges, marks, low_cardinality);
+backends!(
+    resident_selection_errors,
+    resident_selection,
+    unique_build,
+    duplicates,
+    edges,
+    marks,
+    low_cardinality
+);

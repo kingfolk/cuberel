@@ -191,6 +191,40 @@ pub struct DeviceJoinTable {
     matched: AtomicU64,
 }
 
+/// Pending unique-key join results in selected-row order. Clones retain
+/// the selection and predicate/error dependencies. Submission reads no
+/// device counters or payloads.
+#[derive(Clone)]
+pub struct SelectedJoinProbe {
+    executor: Executor,
+    selection: crate::DeviceSelection,
+    first: Option<Handle>,
+}
+impl SelectedJoinProbe {
+    pub fn materialize(&self) -> Result<JoinMatches, ExecutionError> {
+        let count = self.selection.selected_count()?;
+        if count == 0 {
+            return Ok(JoinMatches::default());
+        }
+        let ids = self.selection.read_indices(count)?;
+        let first = self.first.clone().expect("nonempty probe");
+        let unused = first.size_in_used() - u64::from(count) * 4;
+        let first = words(&self.executor.counters.read(
+            &self.executor.client,
+            first.offset_end(unused),
+            count as usize * 4,
+        )?);
+        let mut result = JoinMatches::default();
+        for (id, b) in ids.into_iter().zip(first) {
+            if b != EMPTY {
+                result.probe.push(id);
+                result.build.push(b);
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl Executor {
     /// Upload `build`'s keys and build the join table. Synchronous: the
     /// table is complete, and its duplicate count read, when this returns.
@@ -401,6 +435,87 @@ impl DeviceJoinTable {
         self.probe_pass(probe, rows)
     }
 
+    /// Probe a unique table directly from a resident batch and its device
+    /// selection. No key upload or selection readback occurs before launch.
+    /// Returned probe IDs are original batch coordinates.
+    pub fn submit_selected_probe(
+        &self,
+        batch: &DeviceBatch,
+        keys: &[&str],
+        selection: &crate::DeviceSelection,
+    ) -> Result<SelectedJoinProbe, ExecutionError> {
+        batch.validate_client(&self.client)?;
+        if !selection.belongs_to(batch) {
+            return Err(invalid("selection belongs to another resident source"));
+        }
+        if !self.unique() {
+            return Err(invalid("selected probe requires unique build keys"));
+        }
+        let (planes, widths) = batch.join_planes(keys)?;
+        if widths != self.layout.widths {
+            return Err(invalid("resident key layout differs from build"));
+        }
+        if widths.len().saturating_mul(2).saturating_add(5)
+            > self.client.properties().hardware.max_bindings as usize
+        {
+            return Err(ExecutionError::UnsupportedDevice {
+                reason: "selected probe exceeds buffer binding limit",
+            });
+        }
+        let rows = selection.capacity() as usize;
+        if rows == 0 {
+            return Ok(SelectedJoinProbe {
+                executor: self.executor.clone(),
+                selection: selection.clone(),
+                first: None,
+            });
+        }
+        let e = &self.executor;
+        let table_bytes = self
+            .keys
+            .iter()
+            .chain([&self.slots, &self.next])
+            .try_fold(0u64, |sum, h| sum.checked_add(h.size_in_used()))
+            .ok_or_else(|| invalid("resident join byte extent overflow"))?;
+        let device_bytes = batch
+            .logical_bytes()?
+            .checked_add(selection.residency().total_bytes())
+            .and_then(|n| n.checked_add(table_bytes))
+            .and_then(|n| n.checked_add(rows as u64 * 4))
+            .ok_or_else(|| invalid("resident probe byte extent overflow"))?;
+        e.enforce(ResourceEstimate {
+            partial_bytes: rows as u64 * 16,
+            device_bytes,
+            output_rows: rows as u64,
+            stages: selection.stats().kernel_launches as u64 + 1,
+            ..ResourceEstimate::default()
+        })?;
+        let first = e.allocate(rows * 4);
+        let mut buffers = self.bind(planes);
+        buffers.push((selection.indices_handle(), BufferIOAttr::ReadOnly));
+        buffers.push((selection.count_handle(), BufferIOAttr::ReadOnly));
+        buffers.push((first.clone(), BufferIOAttr::WriteOnly));
+        e.join_kernel(JoinStage::SelectedProbe, &self.layout, false)
+            .launch(&buffers, rows as u32, self.capacity);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        Ok(SelectedJoinProbe {
+            executor: e.clone(),
+            selection: selection.clone(),
+            first: Some(first),
+        })
+    }
+
+    /// Submit and complete a selected resident probe.
+    pub fn probe_selected(
+        &self,
+        batch: &DeviceBatch,
+        keys: &[&str],
+        selection: &crate::DeviceSelection,
+    ) -> Result<JoinMatches, ExecutionError> {
+        self.submit_selected_probe(batch, keys, selection)?
+            .materialize()
+    }
+
     /// Run the probe kernel; returns each row's first match.
     fn probe_pass(&self, probe: &JoinKeys<'_>, rows: usize) -> Result<Vec<u32>, ExecutionError> {
         let e = &self.executor;
@@ -551,12 +666,8 @@ impl DeviceJoinTable {
         }
         let mut buffers = self.probe_inputs(probe);
         buffers.push((first.clone(), BufferIOAttr::WriteOnly));
-        e.join_kernel(
-            JoinStage::Probe,
-            &self.layout,
-            probe.valid.is_some(),
-        )
-        .launch(&buffers, rows as u32, self.capacity);
+        e.join_kernel(JoinStage::Probe, &self.layout, probe.valid.is_some())
+            .launch(&buffers, rows as u32, self.capacity);
         let mut buffers = vec![(first, BufferIOAttr::ReadOnly)];
         for (values, valid) in &payload.columns {
             buffers.push((values.clone(), BufferIOAttr::ReadOnly));
@@ -735,7 +846,8 @@ impl DeviceJoinTable {
         }
         if self.unique() {
             let matches = if self.sparse() {
-                let entries = self.compact(&self.probe_inputs(probe), probe.valid.is_some(), rows)?;
+                let entries =
+                    self.compact(&self.probe_inputs(probe), probe.valid.is_some(), rows)?;
                 JoinMatches {
                     probe: entries.iter().map(|entry| entry[0]).collect(),
                     build: entries.iter().map(|entry| entry[1]).collect(),
@@ -779,8 +891,12 @@ impl DeviceJoinTable {
                 offsets.push(expanded);
                 at.push(matches.build.len());
                 counts.push(count as usize);
-                matches.probe.extend(std::iter::repeat_n(row, count as usize));
-                matches.build.extend(std::iter::repeat_n(EMPTY, count as usize));
+                matches
+                    .probe
+                    .extend(std::iter::repeat_n(row, count as usize));
+                matches
+                    .build
+                    .extend(std::iter::repeat_n(EMPTY, count as usize));
                 expanded += count;
             }
         }
@@ -798,14 +914,23 @@ impl DeviceJoinTable {
         let mut buffers = self.bind(keys);
         let pairs = e.allocate(expanded as usize * 4);
         buffers.extend([
-            (e.upload_owned_bytes(input_bytes::words(&listed)), BufferIOAttr::ReadOnly),
-            (e.upload_owned_bytes(input_bytes::words(&offsets)), BufferIOAttr::ReadOnly),
+            (
+                e.upload_owned_bytes(input_bytes::words(&listed)),
+                BufferIOAttr::ReadOnly,
+            ),
+            (
+                e.upload_owned_bytes(input_bytes::words(&offsets)),
+                BufferIOAttr::ReadOnly,
+            ),
             (pairs.clone(), BufferIOAttr::WriteOnly),
         ]);
         e.join_kernel(JoinStage::ExpandRows, &self.layout, false)
             .launch(&buffers, listed.len() as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let pairs = words(&e.counters.read(&self.client, pairs, expanded as usize * 4)?);
+        let pairs = words(
+            &e.counters
+                .read(&self.client, pairs, expanded as usize * 4)?,
+        );
         for ((&offset, &at), &count) in offsets.iter().zip(&at).zip(&counts) {
             let offset = offset as usize;
             matches.build[at..at + count].copy_from_slice(&pairs[offset..offset + count]);
