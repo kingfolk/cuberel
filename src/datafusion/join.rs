@@ -75,6 +75,8 @@ use tokio::sync::OnceCell;
 
 #[path = "join/chain.rs"]
 mod chain;
+mod shared;
+pub(crate) use shared::BuildCache;
 mod late;
 mod reuse;
 pub(crate) use reuse::FilterReuse;
@@ -254,7 +256,9 @@ pub(crate) struct Build {
     _lease: Mutex<StreamLease>,
 }
 
+#[derive(Debug)]
 struct BuildState {
+    task: Weak<TaskContext>,
     table: OnceCell<Arc<Build>>,
     // Never replay into a different task, even if a caller has kept a
     // previous build alive while beginning another execution.
@@ -442,14 +446,30 @@ impl CubeHashJoinExec {
         if builds.len() <= partition {
             builds.resize_with(partition + 1, Weak::new);
         }
-        if let Some(shared) = builds[partition].upgrade() {
+        if let Some(shared) = builds[partition].upgrade()
+            && shared.task.as_ptr() == Arc::as_ptr(context)
+        {
             return shared;
         }
-        let shared = Arc::new(BuildState {
-            table: OnceCell::new(),
-            reuse: FilterReuse::context(self, context)
-                .map(|scoped| (Arc::downgrade(context), scoped)),
+        let (shared, reused) = self.engine.join_build_cache.get(self, context, || {
+            Arc::new(BuildState {
+                task: Arc::downgrade(context),
+                table: OnceCell::new(),
+                reuse: FilterReuse::context(self, context)
+                    .map(|scoped| (Arc::downgrade(context), scoped)),
+            })
         });
+        if reused {
+            super::observation::Observation::cached(
+                &self.observations,
+                &self.metrics,
+                partition,
+                self.engine.profiling_mode,
+                self.engine.stage_graph_limit,
+                &self.id,
+            )
+            .add("join_shared_builds", 1);
+        }
         builds[partition] = Arc::downgrade(&shared);
         shared
     }

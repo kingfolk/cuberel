@@ -1051,6 +1051,107 @@ async fn filtered_snapshot(executor: Executor) {
     }
 }
 
+async fn shared_builds(executor: Executor) {
+    use cuberel::datafusion::SharedResources;
+    use futures::TryStreamExt;
+    let config = || {
+        let mut c = SessionConfig::new().with_target_partitions(1);
+        c.options_mut().optimizer.join_reordering = false;
+        c
+    };
+    let cpu = context_config(config(), None, true, true, false);
+    let pool = SharedResources::default();
+    let device = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config()),
+            AdapterOptions::with_resources(executor, pool.clone())
+                .with_join_placement(Placement::Device)
+                .with_join_chains(false),
+        )
+        .build(),
+    );
+    let dimension = dim(1500);
+    device
+        .register_table(
+            "dim",
+            Arc::new(MemTable::try_new(dimension.schema(), vec![vec![dimension]]).unwrap()),
+        )
+        .unwrap();
+    let facts = fact(40_000, 4096, 1500, 17);
+    device
+        .register_table(
+            "fact",
+            Arc::new(MemTable::try_new(fact_schema(), vec![facts]).unwrap()),
+        )
+        .unwrap();
+    let sql = "SELECT f_val FROM dim JOIN fact ON d_key=f_key";
+    let expected = cpu.sql(sql).await.unwrap().collect().await.unwrap();
+    let a = device
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let b = device
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let c = device
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    assert_eq!(find::<CubeHashJoinExec>(&a), 1);
+    let task = device.task_ctx();
+    let sa = a.execute(0, task.clone()).unwrap();
+    let sb = b.execute(0, task.clone()).unwrap();
+    let sc = c.execute(0, device.task_ctx()).unwrap();
+    assert_eq!(metric(&b, "join_shared_builds"), 1);
+    assert_eq!(metric(&c, "join_shared_builds"), 0);
+    let (x, y, z) = futures::try_join!(
+        sa.try_collect::<Vec<_>>(),
+        sb.try_collect::<Vec<_>>(),
+        sc.try_collect::<Vec<_>>()
+    )
+    .unwrap();
+    let values = |batches: &[RecordBatch]| {
+        let mut v: Vec<_> = batches
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .iter()
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    for result in [&x, &y, &z] {
+        assert_eq!(values(result), values(&expected));
+    }
+    drop((x, y, z));
+    assert_eq!(
+        (pool.snapshot().host_bytes, pool.snapshot().device_bytes),
+        (0, 0)
+    );
+    // An idle completed query keeps no build alive in the weak cache.
+    let before = metric(&a, "requests_completed");
+    drop(collect(a.clone(), task).await.unwrap());
+    assert!(metric(&a, "requests_completed") > before);
+    assert_eq!(
+        (pool.snapshot().host_bytes, pool.snapshot().device_bytes),
+        (0, 0)
+    );
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -1074,6 +1175,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    shared_builds,
     late_payload,
     filtered_snapshot,
     semantics,
