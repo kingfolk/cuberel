@@ -1006,11 +1006,6 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             return Err(execution("grouped aggregate requires partition 0"));
         }
         let batch_size = context.session_config().batch_size().max(1);
-        // A fused lookup reads the join's probe side after its build.
-        let input = match self.lookup {
-            None => Some(self.plan.input.execute(0, context.clone())?),
-            Some(_) => None,
-        };
         let task = context;
         let exec = Arc::new(Self {
             plan: self.plan.clone(),
@@ -1034,6 +1029,22 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
+        // A fused lookup reads the join's probe side after its build. With no
+        // input cache, the partitions of a merged input filter on the host.
+        let input = match self.lookup {
+            None => Some(
+                match self.engine.input_cache.is_none() {
+                    true => super::global::filter_partitions(
+                        &self.plan,
+                        task.clone(),
+                        observation.clone(),
+                    )?,
+                    false => None,
+                }
+                .map_or_else(|| self.plan.input.execute(0, task.clone()), Ok)?,
+            ),
+            Some(_) => None,
+        };
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
         let stream = futures::stream::once(async move {
