@@ -551,6 +551,14 @@ fn resident_selection_errors(executor: Executor) {
         pending.materialize().is_err(),
         "checked predicate failure must survive join submission"
     );
+    assert!(
+        pending
+            .matched_selection()
+            .unwrap()
+            .selected_count()
+            .is_err(),
+        "predicate failure must survive device match compaction"
+    );
     let tiny = executor.clone().with_budget(ResourceBudget {
         max_device_bytes: 4096,
         max_output_rows: 1,
@@ -582,6 +590,81 @@ fn resident_selection_errors(executor: Executor) {
     assert_eq!(executor.stats().allocation_calls, before);
 }
 
+fn resident_join_aggregate(executor: Executor) {
+    use cuberel::{
+        Aggregate, AggregateValue, Batch, ColumnData, DataType, Parameters, Schema, col, param,
+        prepare,
+    };
+    let schema = Schema::new(
+        &[("k", DataType::I64), ("x", DataType::I32)],
+        &[("limit", DataType::I32)],
+    )
+    .unwrap();
+    let predicate = prepare(&col("x").gt(param("limit")), &schema).unwrap();
+    let value = prepare(&col("x"), &schema).unwrap();
+    for build in [vec![-1_i64, 0, 7], vec![]] {
+        let table = executor
+            .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&build)], None))
+            .unwrap();
+        for n in [0, 1, 31, 8193] {
+            let keys: Vec<_> = (0..n).map(|i| (i % 11) as i64 - 1).collect();
+            let x: Vec<_> = (0..n).map(|i| (i % 17) as i32 - 8).collect();
+            let source = executor
+                .upload(
+                    &Batch::new(n)
+                        .with_column("k", ColumnData::I64(&keys))
+                        .unwrap()
+                        .with_column("x", ColumnData::I32(&x))
+                        .unwrap(),
+                )
+                .unwrap();
+            for limit in [-9_i32, 0, 99] {
+                let params = Parameters::new().with("limit", limit).unwrap();
+                let selected = executor
+                    .select_resident(&predicate, &source, &params)
+                    .unwrap();
+                let before = executor.stats();
+                let joined = table
+                    .submit_selected_probe(&source, &["k"], &selected)
+                    .unwrap();
+                let matched = joined.matched_selection().unwrap();
+                assert!(matched.belongs_to(&source));
+                let aggregates = executor
+                    .aggregate_selected(
+                        &source,
+                        &matched,
+                        &[
+                            ("rows", Aggregate::CountStar),
+                            ("sum", Aggregate::Sum(value.clone())),
+                        ],
+                        &Parameters::new(),
+                    )
+                    .unwrap();
+                assert_eq!(executor.stats().readback_calls, before.readback_calls);
+                assert_eq!(executor.stats().upload_bytes, before.upload_bytes);
+                let expected: Vec<_> = (0..n)
+                    .filter(|&i| x[i] > limit && build.contains(&keys[i]))
+                    .collect();
+                let expected_sum = (!expected.is_empty())
+                    .then(|| expected.iter().map(|&i| x[i] as i64).sum::<i64>());
+                let actual: Vec<_> = aggregates
+                    .materialize()
+                    .unwrap()
+                    .into_iter()
+                    .map(|a| a.value)
+                    .collect();
+                assert_eq!(
+                    actual,
+                    vec![
+                        AggregateValue::Count(expected.len() as u64),
+                        AggregateValue::I64(expected_sum)
+                    ]
+                );
+            }
+        }
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -605,6 +688,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    resident_join_aggregate,
     resident_selection_errors,
     resident_selection,
     unique_build,
