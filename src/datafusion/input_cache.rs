@@ -126,8 +126,9 @@ enum Columns {
 
 /// What a device GROUP BY request over a memory snapshot is uploaded from,
 /// apart from its row range: per device column its name, the type it is
-/// uploaded as and the dictionary (by address) whose codes it carries; per
-/// source batch, the address of each input array.
+/// uploaded as, the dictionary (by address) whose codes it carries and its
+/// storage base (see `Storage`); per source batch, the address of each input
+/// array.
 ///
 /// An array's address is that of the `Arc` it is shared by. The key keeps
 /// the snapshot (so every one of those arrays) and the dictionaries alive, so
@@ -137,7 +138,7 @@ enum Columns {
 /// [`GlobalPlan::snapshot_request`] builds for a range is the same.
 pub(crate) struct StreamKey {
     hash: u64,
-    columns: Vec<(String, arrow_schema::DataType, usize)>,
+    columns: Vec<(String, arrow_schema::DataType, usize, i32)>,
     arrays: Vec<usize>,
     _snapshot: Arc<Snapshot>,
     _dictionaries: Vec<Arc<Dictionary>>,
@@ -157,7 +158,17 @@ impl StreamKey {
                     .dictionaries
                     .get(i)
                     .map_or(0, |d| Arc::as_ptr(d) as usize);
-                (field.name().clone(), field.data_type().clone(), dictionary)
+                // A stored column's payload also depends on its base.
+                let base = plan
+                    .stored
+                    .get(field.name())
+                    .map_or(0, |s| s.storage.base());
+                (
+                    field.name().clone(),
+                    field.data_type().clone(),
+                    dictionary,
+                    base,
+                )
             })
             .collect();
         let mut arrays = Vec::with_capacity(snapshot.batches.len() * plan.columns.len());

@@ -11,7 +11,8 @@ use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor, ResourceBudget,
     datafusion::{
-        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, register,
+        AdapterOptions, BatchPolicy, CubeGroupAggregateExec, InputCache, Placement, SharedLimits,
+        SharedResources, register,
     },
 };
 use datafusion::{
@@ -187,7 +188,8 @@ async fn deferred(executor: Executor) {
         .indent(true)
         .to_string();
     assert!(text.contains("packed_keys=2,"), "{text}");
-    assert_eq!(metric(&plan, "group_deferred_completions"), 0);
+    // Uploads (here the cache misses) are left uncompleted as well.
+    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
     for _ in 0..2 {
         let (warm, plan) = query_plan(Some(shared.clone()), &data, PACKED)
             .await
@@ -198,6 +200,49 @@ async fn deferred(executor: Executor) {
     }
     let stats = cache.stats();
     assert_eq!((stats.misses, stats.hits), (2, 4), "{stats:?}");
+
+    // Without a cache, the stream holds each uncompleted upload's bytes and
+    // releases all of them by the end.
+    let resources = SharedResources::new(SharedLimits::default());
+    let uncached = AdapterOptions::with_resources(executor.clone(), resources.clone())
+        .with_group_aggregate_placement(Placement::Device);
+    let (result, plan) = query_plan(Some(uncached.clone()), &data, PACKED)
+        .await
+        .unwrap();
+    assert_eq!(result, expected);
+    assert_eq!(metric(&plan, "group_deferred_completions"), 2);
+    assert_eq!(metric(&plan, "max_deferred_uploads"), 2);
+    assert!(metric(&plan, "max_deferred_upload_bytes") > 0);
+    let deferring = resources.snapshot();
+    assert_eq!(deferring.device_bytes, 0, "{deferring:?}");
+
+    // Ten requests: at most eight uploads are kept; each later one first
+    // retires the oldest (waiting for that request only), so every request
+    // is still left uncompleted.
+    let long = table_of(2500, 0);
+    let long_expected = query_sql(None, &long, PACKED).await.unwrap();
+    let (result, plan) = query_plan(Some(uncached), &long, PACKED).await.unwrap();
+    assert_eq!(result, long_expected);
+    assert_eq!(metric(&plan, "group_deferred_completions"), 10);
+    assert_eq!(metric(&plan, "max_deferred_uploads"), 8);
+    assert_eq!(resources.snapshot().device_bytes, 0);
+
+    // A limit without room for those holds: requests complete at once,
+    // within the limit, with the same answer.
+    let limit = deferring.peak_device_bytes - 1;
+    let resources = SharedResources::new(SharedLimits {
+        max_device_bytes: limit,
+        ..SharedLimits::default()
+    });
+    let tight = AdapterOptions::with_resources(executor.clone(), resources.clone())
+        .with_group_aggregate_placement(Placement::Device);
+    let (result, plan) = query_plan(Some(tight), &data, PACKED).await.unwrap();
+    assert_eq!(result, expected);
+    assert!(metric(&plan, "group_deferred_completions") < 2);
+    let synchronous = resources.snapshot();
+    assert!(synchronous.peak_device_bytes <= limit, "{synchronous:?}");
+    assert!(synchronous.rejected_reservations > 0, "{synchronous:?}");
+    assert_eq!(synchronous.device_bytes, 0, "{synchronous:?}");
 }
 
 /// A GROUP BY over a join: its input is the join's new arrays on every

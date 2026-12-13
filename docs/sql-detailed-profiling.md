@@ -3,9 +3,13 @@
 `AdapterOptions::with_profiling_mode(ProfilingMode::Host)` exposes fine-grained
 host wall scopes in executed Cube nodes. `Off` is the default and retains the
 existing coarse metrics. `Device` adds one coarse device window per nonempty
-request on the verified native Metal backend. It is a diagnostic mode:
-opening/closing the pinned Metal window synchronizes the stream. No per-kernel
-synchronization or kernel/ABI change is added.
+request on the verified native Metal backend. Opening and closing a window
+only commits the stream's queued work; the window's GPU timestamps are read when
+the operator's output stream ends, after its work has run. Device mode therefore
+keeps Off's execution shape for GROUP BY (deferred completions included): on
+TPC-H Q1 SF1 its warm time matches Off (9.0 ms), where the earlier synchronizing
+windows took 16.2 ms. No per-kernel synchronization or kernel/ABI change is
+added.
 
 ```rust,ignore
 use cuberel::datafusion::{AdapterOptions, ProfilingMode};
@@ -71,7 +75,11 @@ method again. Device mode skips the backend window on CPU, increments
 system timing as GPU timing. Empty requests open no window.
 
 On Metal, the window begins after adapter preflight, before ordinary host pipeline
-execution, and ends after checked materialization. The backend collects
+execution. For GROUP BY it ends after the request's upload and submission, before
+its completion check (which may be deferred to a later request); for the other
+operators it ends after checked materialization. Closing waits for nothing: the
+closed windows of a stream are read when it ends, and dropped (each counted in
+`profile_device_failed`) when it fails or is canceled. The backend collects
 work-bearing command buffers and reports **latest GPU end minus earliest GPU
 start**. This is a GPU wall span across those command buffers, including gaps;
 it is not the sum of kernel busy times, per-kernel timestamps, occupancy or
@@ -82,8 +90,8 @@ The collector does not preserve individual command-buffer timestamps.
 - `profile_device_windows`: number of positive, successfully resolved windows.
 - `profile_device_unavailable`: nonempty requests on a backend without device timing.
 - `profile_device_failed`: failed/refused/abandoned/nonpositive windows.
-- `profile_device_boundary_ns`: host time in start/end/abandon calls, including
-  additional boundary synchronization. It is nested diagnostic overhead, not GPU time.
+- `profile_device_boundary_ns`: host time in start/end/abandon calls (commits, no
+  waits). It is nested diagnostic overhead, not GPU time.
 
 The backend can report zero on invalid timestamps. Conservatively treat a
 nonempty zero-duration window as failed instead of presenting it as fast work.
@@ -108,9 +116,11 @@ intentional backend-failure tests.
 Use a dedicated engine/client and avoid concurrent external work or another
 CubeCL profiling observer during Device sampling. The SQL gate isolates this
 engine's requests, not arbitrary external uses/streams of the same client;
-the backend cannot establish whole-device exclusivity. Device synchronization
-changes batching and may perturb latency, so performance recommendations must
-use Off samples, with Host/Device overhead reported alongside them.
+the backend cannot establish whole-device exclusivity. A window commits the open
+batch at each boundary, which can still change batching and perturb latency
+(ungrouped aggregates also skip Windowed completion in Device mode), so
+performance recommendations must use Off samples, with Host/Device overhead
+reported alongside them.
 
 ## Harness and focused attribution contract
 

@@ -1,0 +1,1 @@
+generated SF 1 in 2421 ms: nation=25 region=5 part=200000 supplier=10000 partsupp=800000 customer=150000 orders=1500000 lineitem=6001215

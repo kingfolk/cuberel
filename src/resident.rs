@@ -1088,11 +1088,12 @@ pub(crate) fn decode_host_column(
         DataType::Bool => {
             HostColumn::Bool(NullableBool::new(decode_validity(&bytes.values)?, validity))
         }
-        // Preflight rejects I64 expression outputs before any submission.
-        DataType::I64 => {
+        // Preflight rejects I64 expression outputs before any submission;
+        // `prepare` rejects storage outputs.
+        ty @ (DataType::I64 | DataType::U8 | DataType::U16) => {
             return Err(ExecutionError::OutputType {
                 expected: DataType::I32,
-                actual: DataType::I64,
+                actual: ty,
             });
         }
     })
