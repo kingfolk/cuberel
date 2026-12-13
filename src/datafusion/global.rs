@@ -219,6 +219,9 @@ pub(crate) fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Snapshot> {
     let mut columns: Vec<usize> = (0..plan.schema().fields().len()).collect();
     let mut plan = plan.clone();
     for _ in 0..64 {
+        if plan.fetch().is_some() {
+            return None;
+        }
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
             let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
             if plan.fetch().is_some() {
@@ -2580,7 +2583,32 @@ impl ExecutionPlan for CubeAggregateExec {
         };
         // Gathering would copy the snapshot arrays a cached request is keyed by;
         // an input the cache does not serve is gathered as without one.
-        if request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none()) {
+        let snapshot_ranges = request_rows > 1
+            && engine.input_cache.is_some()
+            && plan.snapshot.is_some()
+            && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
+            && engine.profiling_mode != super::ProfilingMode::Device;
+        if snapshot_ranges {
+            // Use deterministic snapshot row ranges so repartition scheduling
+            // cannot change which rows a cache key represents.
+            drop(input);
+            let snapshot = plan.snapshot.as_ref().unwrap().clone();
+            let request_plan = plan.clone();
+            let schema = plan.device_schema.clone();
+            let stream = futures::stream::try_unfold(0usize, move |start| {
+                let snapshot = snapshot.clone();
+                let plan = request_plan.clone();
+                async move {
+                    if start >= snapshot.rows {
+                        return Ok(None);
+                    }
+                    let len = request_rows.min(snapshot.rows - start);
+                    let batch = plan.snapshot_request(&snapshot, start, len)?;
+                    Ok(Some((batch, start + len)))
+                }
+            });
+            input = Box::pin(RecordBatchStreamAdapter::new(schema, stream));
+        } else if request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none()) {
             input = gather(input, plan.clone(), request_rows, observation.clone());
         }
         let stream_observation = observation.clone();
@@ -2605,7 +2633,7 @@ impl ExecutionPlan for CubeAggregateExec {
                 if engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device
                 {
-                    window::consume(
+                    window::consume_with_ranges(
                         &mut input,
                         plan.clone(),
                         engine.clone(),
@@ -2613,6 +2641,7 @@ impl ExecutionPlan for CubeAggregateExec {
                         cancellation.0.clone(),
                         &fragment_id,
                         &mut states,
+                        snapshot_ranges,
                     )
                     .await?;
                 } else {
@@ -2716,6 +2745,29 @@ mod tests {
         UInt16Array,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn snapshot_proof_stops_at_coalesce_fetch() {
+        use ::datafusion::{
+            datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+            physical_plan::{ExecutionPlan, coalesce_partitions::CoalescePartitionsExec},
+        };
+        use arrow_array::RecordBatch;
+        let batch = RecordBatch::try_from_iter([(
+            "x",
+            Arc::new(Int32Array::from(vec![1, 2, 3])) as ArrayRef,
+        )])
+        .unwrap();
+        let source: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(
+            MemorySourceConfig::try_new(&[vec![batch.clone()]], batch.schema(), None).unwrap(),
+        );
+        let unlimited: Arc<dyn ExecutionPlan> =
+            Arc::new(CoalescePartitionsExec::new(source.clone()));
+        assert_eq!(super::snapshot(&unlimited).unwrap().rows, 3);
+        let limited: Arc<dyn ExecutionPlan> =
+            Arc::new(CoalescePartitionsExec::new(source).with_fetch(Some(1)));
+        assert!(super::snapshot(&limited).is_none());
+    }
 
     #[test]
     fn storage_is_the_narrowest_exact_form() {

@@ -198,10 +198,9 @@ impl AdapterOptions {
     /// [`BatchPolicy`]'s `max_request_rows` caps it). 0 (default) keeps one
     /// request per source batch. Each request pays a fixed upload, launch and
     /// completion cost, which DataFusion's 8192-row batches would otherwise
-    /// pay per batch. Gathered requests are new arrays, so an input cache
-    /// ([`Self::with_input_cache`]) turns gathering off for the aggregates it
-    /// serves (those over a memory snapshot). Rebuild queries to
-    /// apply it.
+    /// pay per batch. Cached windowed aggregates use deterministic snapshot
+    /// row ranges so gathered requests retain stable cache keys. Other cached
+    /// completion modes retain their source batches. Rebuild queries to apply it.
     pub fn with_aggregate_request_rows(mut self, rows: usize) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).aggregate_request_rows = rows;

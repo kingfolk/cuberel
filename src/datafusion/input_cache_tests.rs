@@ -60,6 +60,7 @@ async fn query(options: Option<AdapterOptions>, parts: &[RecordBatch]) -> String
 fn options(executor: &Executor, cache: &InputCache) -> AdapterOptions {
     AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
         .with_min_device_rows(0)
+        .with_aggregate_request_rows(4096)
         .with_input_cache(cache.clone())
 }
 
@@ -161,6 +162,41 @@ async fn cases(executor: Executor) {
             ..InputCacheStats::default()
         }
     );
+}
+
+async fn gathered_cases(executor: Executor) {
+    let parts = table(7, 4096, 0);
+    let expected = query(None, &parts).await;
+    let cache = InputCache::new(64 << 20);
+    let opts = || options(&executor, &cache).with_aggregate_request_rows(8192);
+    assert_eq!(query(Some(opts()), &parts).await, expected);
+    assert_eq!(cache.stats().entries, 4);
+    assert_eq!(cache.stats().misses, 4);
+    let uploads = executor.stats().upload_calls;
+    assert_eq!(query(Some(opts()), &parts).await, expected);
+    assert_eq!(cache.stats().hits, 4);
+    assert_eq!(executor.stats().upload_calls, uploads);
+    let other = table(7, 4096, 7);
+    assert_eq!(query(Some(opts()), &other).await, query(None, &other).await);
+    assert_eq!(cache.stats().hits, 4);
+    assert_eq!(cache.stats().misses, 8);
+    cache.clear();
+    assert_eq!(cache.stats().bytes, 0);
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cpu_cached_global_gathers_snapshot_ranges() {
+    gathered_cases(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn metal_cached_global_gathers_snapshot_ranges() {
+    gathered_cases(
+        Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
+    )
+    .await;
 }
 
 #[cfg(feature = "cpu")]

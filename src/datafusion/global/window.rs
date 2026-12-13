@@ -3,7 +3,7 @@
 use super::{GlobalPlan, merge};
 use crate::datafusion::{
     exec::{Engine, execution},
-    input_cache::{InputCache, WindowCache},
+    input_cache::{InputCache, StreamKey, WindowCache},
     observation::Observation,
     resources::RequestLease,
 };
@@ -46,6 +46,7 @@ impl GlobalPlan {
         lease: &mut RequestLease,
         observation: &Observation,
         cache: Option<&mut WindowCache>,
+        range: Option<(&Arc<StreamKey>, usize)>,
     ) -> Result<StagedPipeline> {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
@@ -70,9 +71,11 @@ impl GlobalPlan {
         drop(preflight);
         drop(prepare);
         let _execute = observation.execute_export.timer();
-        let pinned = cache
-            .as_ref()
-            .and_then(|_| InputCache::pin(executor, &input, host.columns().map(|(name, _)| name)));
+        let pinned = cache.as_ref().and_then(|_| {
+            range
+                .map(|(stream, start)| InputCache::range(executor, stream, start, batch.num_rows()))
+                .or_else(|| InputCache::pin(executor, &input, host.columns().map(|(name, _)| name)))
+        });
         let (Some(cache), Some(pinned)) = (cache, pinned) else {
             let _upload_trace = crate::trace::scope!("窗口上传");
             let _upload = observation.upload_submit.timer();
@@ -122,6 +125,7 @@ impl GlobalPlan {
         canceled: &AtomicBool,
         ordinal: usize,
         fragment: &str,
+        range_start: Option<usize>,
     ) -> Result<Vec<Vec<AggregateValue>>> {
         let context = |error, offset| {
             ::datafusion::common::DataFusionError::Context(
@@ -155,6 +159,8 @@ impl GlobalPlan {
         let mut pending = Vec::with_capacity(requests.len());
         let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;
+        let stream_key = range_start.and_then(|_| StreamKey::new(self));
+        let mut range_at = range_start.unwrap_or(0);
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
             if canceled.load(Ordering::Acquire) {
                 deferred = Some(context(
@@ -169,6 +175,7 @@ impl GlobalPlan {
                 lease,
                 observation,
                 cache.as_mut(),
+                stream_key.as_ref().map(|key| (key, range_at)),
             ) {
                 Ok(request) => request,
                 Err(error) => {
@@ -176,6 +183,7 @@ impl GlobalPlan {
                     break;
                 }
             };
+            range_at += batch.num_rows();
             if !staged.is_empty() || !request.is_resident() {
                 staged.push((offset, request, batch.num_rows()));
                 continue;
@@ -239,6 +247,7 @@ impl GlobalPlan {
 /// Launched resident requests between commits of queued device work.
 const HIT_COMMIT_STRIDE: usize = 4;
 
+#[cfg(test)]
 pub(super) async fn consume(
     input: &mut SendableRecordBatchStream,
     plan: Arc<GlobalPlan>,
@@ -248,6 +257,29 @@ pub(super) async fn consume(
     fragment: &str,
     states: &mut [AggregateValue],
 ) -> Result<()> {
+    consume_with_ranges(
+        input,
+        plan,
+        engine,
+        observation,
+        canceled,
+        fragment,
+        states,
+        false,
+    )
+    .await
+}
+
+pub(super) async fn consume_with_ranges(
+    input: &mut SendableRecordBatchStream,
+    plan: Arc<GlobalPlan>,
+    engine: Arc<Engine>,
+    observation: Arc<Observation>,
+    canceled: Arc<AtomicBool>,
+    fragment: &str,
+    states: &mut [AggregateValue],
+    snapshot_ranges: bool,
+) -> Result<()> {
     let mut seen = 0u64;
     let mut ordinal = 0;
     let mut eof = false;
@@ -256,6 +288,7 @@ pub(super) async fn consume(
     let mut max_request_host = 0u64;
     let mut first_device = None;
     while !eof {
+        let window_start = seen as usize;
         let mut requests: Vec<(RecordBatch, RequestLease)> = Vec::with_capacity(2);
         let mut deferred = None;
         // Admit each original batch before retaining it across another child
@@ -340,6 +373,7 @@ pub(super) async fn consume(
                             &worker_cancel,
                             ordinal,
                             &worker_fragment,
+                            snapshot_ranges.then_some(window_start),
                         )
                     },
                 )
