@@ -252,7 +252,10 @@ async fn fusion(executor: Executor) {
             let fused = metric(&exec, "group_fused_batches");
             if fusion {
                 assert!(shown.contains("fusion=hash_kernel"), "{shown}");
-                assert!(fused >= 1, "{sql}: {shown}");
+                // A filter no row passes drops them all on the host, before
+                // any request (each of the two partitions filters its own).
+                let dropped = metric(&exec, "host_filtered_rows");
+                assert!(fused >= 1 || dropped == 50_000, "{sql}: {shown}");
             } else {
                 assert!(shown.contains("fusion=off"), "{shown}");
                 assert_eq!(fused, 0, "{sql}");
@@ -370,6 +373,53 @@ async fn placement(executor: Executor) {
     assert!(find::<CubeGroupAggregateExec>(&plan).is_none());
 }
 
+async fn host_filter(executor: Executor) {
+    // Four partitions of 100K rows prepare their own requests. A filter that
+    // keeps few rows is applied on the host too; one that keeps most is
+    // dropped after the sampled rows. The device applies both either way.
+    let data = batches(400_000, 8192, 500, 23);
+    let mut parts = vec![Vec::new(); 4];
+    for (i, batch) in data.into_iter().enumerate() {
+        parts[i % 4].push(batch);
+    }
+    let selective =
+        "SELECT k, count(*), sum(x) FROM t WHERE x > CAST(900000 AS INT) GROUP BY k ORDER BY k";
+    let exec = check(&executor, parts.clone(), 4, selective).await;
+    assert!(metric(&exec, "host_filtered_rows") > 300_000);
+    let broad =
+        "SELECT k, count(*), sum(x) FROM t WHERE x > CAST(-900000 AS INT) GROUP BY k ORDER BY k";
+    let exec = check(&executor, parts.clone(), 4, broad).await;
+    let dropped = metric(&exec, "host_filtered_rows");
+    assert!(dropped > 0 && dropped < 100_000, "{dropped}");
+    // A global aggregate over the same partitions, gathering requests as
+    // the throughput preset does.
+    let gathered = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features()
+                .with_config(SessionConfig::new().with_target_partitions(4)),
+            AdapterOptions::throughput(executor.clone()).with_min_device_rows(0),
+        )
+        .build(),
+    );
+    gathered
+        .register_table(
+            "t",
+            Arc::new(MemTable::try_new(schema(), parts.clone()).unwrap()),
+        )
+        .unwrap();
+    for sql in [
+        "SELECT count(*), count(x), sum(x), min(x), max(x) FROM t WHERE x > CAST(900000 AS INT)",
+        "SELECT count(*), sum(x) FROM t WHERE x > CAST(-900000 AS INT) AND k <> CAST(4 AS INT)",
+    ] {
+        let (_, expected) = run(&context(parts.clone(), 4, None), sql).await;
+        let (plan, actual) = run(&gathered, sql).await;
+        let exec = find::<CubeAggregateExec>(&plan)
+            .unwrap_or_else(|| panic!("{}", displayable(plan.as_ref()).indent(true)));
+        assert_eq!(actual, expected, "{sql}");
+        assert!(metric(&exec, "host_filtered_rows") > 0, "{sql}");
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -392,4 +442,12 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, spills, grows, fusion, pipeline, placement);
+backends!(
+    semantics,
+    spills,
+    grows,
+    fusion,
+    pipeline,
+    placement,
+    host_filter
+);

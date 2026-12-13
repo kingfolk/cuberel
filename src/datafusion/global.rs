@@ -58,7 +58,10 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+mod prepare;
 mod window;
+
+pub(crate) use prepare::filter_partitions;
 
 type Placement<T> = std::result::Result<T, Unsupported>;
 
@@ -876,6 +879,9 @@ pub(crate) struct GlobalPlan {
     /// SQL aggregate columns in output order, built from device states.
     pub(crate) outputs: Vec<OutputColumn>,
     pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
+    /// The absorbed filters' DataFusion predicates over the input's source
+    /// columns, in application order (see [`filter_partitions`]).
+    pub(crate) host_filters: Vec<Arc<dyn PhysicalExpr>>,
     /// Belongs to `pipeline`; shared by every batch and execution of this plan.
     cache: PipelineCache,
 }
@@ -1052,6 +1058,14 @@ impl GlobalPlan {
             return Err(reject("fragment_limit", "16 aggregate filters"));
         }
         let filters = predicates.len();
+        // A volatile predicate would draw again on the host.
+        let host_filters = match predicates
+            .iter()
+            .any(::datafusion::physical_expr_common::physical_expr::is_volatile)
+        {
+            true => Vec::new(),
+            false => predicates.clone(),
+        };
         let mut roots = predicates.clone();
         let mut pipeline = Pipeline::new();
         let mut parameters = Parameters::new();
@@ -1632,6 +1646,7 @@ impl GlobalPlan {
             specs,
             outputs,
             roots,
+            host_filters,
             cache: PipelineCache::default(),
         })
     }
@@ -1643,9 +1658,13 @@ impl GlobalPlan {
 
     /// The device input of one source batch: the read columns, with every
     /// dictionary string column replaced by its I32 codes.
-    /// A request [`Self::concat_input`] built is already a device input.
+    /// A request [`Self::concat_input`] built is already a device input, and
+    /// a batch this function returned (see [`filter_partitions`]) is returned
+    /// as it is.
     pub(crate) fn input_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
-        if Arc::ptr_eq(batch.schema_ref(), &self.device_schema) {
+        if Arc::ptr_eq(batch.schema_ref(), &self.device_schema)
+            || Arc::ptr_eq(batch.schema_ref(), &self.input_schema)
+        {
             return Ok(batch.clone());
         }
         let arrays = self
@@ -2102,7 +2121,6 @@ impl ExecutionPlan for CubeAggregateExec {
         if partition != 0 {
             return Err(execution("global aggregate requires partition 0"));
         }
-        let mut input = self.plan.input.execute(0, context)?;
         let plan = self.plan.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
@@ -2117,6 +2135,14 @@ impl ExecutionPlan for CubeAggregateExec {
         let request_rows = match engine.batch_policy {
             Some(policy) => engine.aggregate_request_rows.min(policy.max_request_rows()),
             None => engine.aggregate_request_rows,
+        };
+        let filtered = match engine.input_cache {
+            None => filter_partitions(&plan, context.clone(), observation.clone())?,
+            Some(_) => None,
+        };
+        let mut input = match filtered {
+            Some(input) => input,
+            None => self.plan.input.execute(0, context)?,
         };
         if request_rows > 1 && engine.input_cache.is_none() {
             input = gather(input, plan.clone(), request_rows, observation.clone());
