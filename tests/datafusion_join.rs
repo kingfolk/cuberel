@@ -802,6 +802,73 @@ async fn partitioned(executor: Executor) {
 
 /// Composing the filter and join selections must preserve absolute offsets,
 /// duplicates, projection order and the physical scale of both decimals.
+async fn semijoin_boundaries(executor: Executor) {
+    for partitions in [1, 4] {
+        let cpu = SessionContext::new_with_config(
+            SessionConfig::new().with_target_partitions(partitions),
+        );
+        let device = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features()
+                    .with_config(SessionConfig::new().with_target_partitions(partitions)),
+                AdapterOptions::throughput(executor.clone())
+                    .with_min_device_rows(0)
+                    .with_join_placement(Placement::Device),
+            )
+            .build(),
+        );
+        let r = RecordBatch::try_from_iter([(
+            "rk",
+            Arc::new(Int64Array::from(vec![0, 1, 2, 3, 4])) as arrow_array::ArrayRef,
+        )])
+        .unwrap();
+        let n = RecordBatch::try_from_iter([
+            (
+                "nk",
+                Arc::new(Int64Array::from_iter_values(0..25)) as arrow_array::ArrayRef,
+            ),
+            (
+                "nr",
+                Arc::new(Int64Array::from_iter_values((0..25).map(|v| v % 5))),
+            ),
+        ])
+        .unwrap();
+        for ctx in [&cpu, &device] {
+            ctx.register_batch("region", r.clone()).unwrap();
+            ctx.register_batch("nation", n.clone()).unwrap();
+        }
+        for (sql, expected) in [
+            (
+                "SELECT count(*) FROM (region r JOIN nation b ON r.rk=b.nr) JOIN nation n ON r.rk=n.nr WHERE n.nk=7",
+                5i64,
+            ),
+            (
+                "SELECT count(*) FROM (region r JOIN (SELECT nr FROM nation WHERE nk>=6) b ON r.rk=b.nr) JOIN region n ON r.rk=n.rk WHERE n.rk=3",
+                4,
+            ),
+            (
+                "SELECT count(*) FROM (region r JOIN nation b ON r.rk=b.nr) JOIN nation n ON r.rk=n.nr WHERE n.nk=99",
+                0,
+            ),
+            (
+                "SELECT count(*) FROM (region r JOIN nation b ON r.rk=b.nr) JOIN nation n ON r.rk=n.nr WHERE n.nk IS NULL",
+                0,
+            ),
+        ] {
+            for ctx in [&cpu, &device] {
+                let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+                let count = batches[0]
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0);
+                assert_eq!(count, expected, "{partitions} {sql}");
+            }
+        }
+    }
+}
+
 async fn late_payload(executor: Executor) {
     use cuberel::datafusion::SharedResources;
     let pool = SharedResources::default();
@@ -1175,6 +1242,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    semijoin_boundaries,
     shared_builds,
     late_payload,
     filtered_snapshot,

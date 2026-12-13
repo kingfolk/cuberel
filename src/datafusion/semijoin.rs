@@ -77,7 +77,11 @@ fn small(p: &Arc<dyn ExecutionPlan>) -> Option<Vec<RecordBatch>> {
                     .into_array(b.num_rows())
                     .ok()?;
                 let mask = mask.as_any().downcast_ref::<arrow_array::BooleanArray>()?;
-                ::datafusion::arrow::compute::filter_record_batch(&b, mask).ok()
+                let filtered = ::datafusion::arrow::compute::filter_record_batch(&b, mask).ok()?;
+                match f.projection() {
+                    Some(cols) => filtered.project(cols.as_ref()).ok(),
+                    None => Some(filtered),
+                }
             })
             .collect();
     }
@@ -135,7 +139,7 @@ fn push(
     values: &[Arc<dyn PhysicalExpr>],
     depth: usize,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    if depth > 64 {
+    if depth > 64 || p.fetch().is_some() {
         return Ok(p);
     }
     if let Some(j) = p.downcast_ref::<HashJoinExec>() {
@@ -177,10 +181,16 @@ fn push(
             ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
         );
     }
-    if let Some(f) = p.downcast_ref::<FilterExec>()
-        && !pure(f.predicate())
-    {
-        return Ok(p);
+    if let Some(f) = p.downcast_ref::<FilterExec>() {
+        if !pure(f.predicate()) {
+            return Ok(p);
+        }
+        let input_col = f.projection().as_ref().map_or(c, |cols| cols[c]);
+        let child = push(f.input().clone(), input_col, values, depth + 1)?;
+        return p.replace_children(
+            vec![child],
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        );
     }
     if let Some(r) = p.downcast_ref::<RepartitionExec>()
         && let ::datafusion::physical_plan::Partitioning::Hash(keys, _) = r.partitioning()
@@ -207,7 +217,8 @@ fn push(
     Ok(Arc::new(FilterExec::try_new(expr, p)?))
 }
 fn safe_join(j: &HashJoinExec) -> bool {
-    *j.join_type() == JoinType::Inner
+    j.fetch().is_none()
+        && *j.join_type() == JoinType::Inner
         && j.null_equality() == NullEquality::NullEqualsNothing
         && j.on()
             .iter()
@@ -260,4 +271,82 @@ fn contains_join(p: &Arc<dyn ExecutionPlan>) -> bool {
             || p.is::<RepartitionExec>()
             || p.is::<ProjectionExec>())
             && contains_join(p.children()[0]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{push, safe_join, small};
+    use ::datafusion::physical_plan::Partitioning;
+    use ::datafusion::{
+        common::{JoinType, NullEquality, ScalarValue},
+        datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+        logical_expr::Operator,
+        physical_expr::{
+            PhysicalExpr,
+            expressions::{BinaryExpr, Column, Literal},
+        },
+        physical_plan::{
+            ExecutionPlan,
+            coalesce_partitions::CoalescePartitionsExec,
+            filter::FilterExec,
+            joins::{HashJoinExec, PartitionMode},
+            repartition::RepartitionExec,
+        },
+    };
+    use arrow_array::Int64Array;
+    use std::sync::Arc;
+
+    #[test]
+    fn fetch_is_a_pushdown_barrier() {
+        let batch = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(vec![0, 1, 2])) as arrow_array::ArrayRef,
+        )])
+        .unwrap();
+        let source = DataSourceExec::from_data_source(
+            MemorySourceConfig::try_new(&[vec![batch.clone()]], batch.schema(), None).unwrap(),
+        );
+        let source: Arc<dyn ExecutionPlan> = source;
+        let predicate: Arc<dyn PhysicalExpr> = Arc::new(BinaryExpr::new(
+            Arc::new(Column::new("id", 0)),
+            Operator::GtEq,
+            Arc::new(Literal::new(ScalarValue::Int64(Some(0)))),
+        ));
+        let filter: Arc<dyn ExecutionPlan> = FilterExec::try_new(predicate, source.clone())
+            .unwrap()
+            .with_fetch(Some(1))
+            .unwrap();
+        let coalesce: Arc<dyn ExecutionPlan> =
+            Arc::new(CoalescePartitionsExec::new(source.clone()).with_fetch(Some(1)));
+        let values: Vec<Arc<dyn PhysicalExpr>> =
+            vec![Arc::new(Literal::new(ScalarValue::Int64(Some(2))))];
+        let key: Arc<dyn PhysicalExpr> = Arc::new(Column::new("id", 0));
+        let join = HashJoinExec::try_new(
+            source.clone(),
+            source.clone(),
+            vec![(key.clone(), key)],
+            None,
+            &JoinType::Inner,
+            None,
+            PartitionMode::CollectLeft,
+            NullEquality::NullEqualsNothing,
+            false,
+        )
+        .unwrap();
+        assert!(safe_join(&join));
+        let fetched = join.with_fetch(Some(1)).unwrap();
+        assert!(!safe_join(fetched.downcast_ref::<HashJoinExec>().unwrap()));
+        for plan in [filter, coalesce, fetched] {
+            assert!(small(&plan).is_none());
+            let result = push(plan.clone(), 0, &values, 0).unwrap();
+            assert!(Arc::ptr_eq(&plan, &result));
+        }
+        // Repartition itself has no limit and may transmit a domain.
+        let repartition: Arc<dyn ExecutionPlan> =
+            Arc::new(RepartitionExec::try_new(source, Partitioning::RoundRobinBatch(2)).unwrap());
+        assert!(!Arc::ptr_eq(
+            &repartition,
+            &push(repartition.clone(), 0, &values, 0).unwrap()
+        ));
+    }
 }
