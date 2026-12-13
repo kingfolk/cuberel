@@ -69,7 +69,7 @@
 | 1 | #160 | 只缓存内存快照输入。TPC-H SF1 每条两次、1024 MiB 缓存：44/44 通过（之前 Q21 两次失败），条目 925 → 805，命中数不变 |
 | 2 | #162 | 快照输入的 GROUP BY 按快照行区间切请求，命中时不读主机输入（[证据](benchmarks/gpudb-q1-2026-12-11/snapshot-requests)）。Q1 warm 中位数 12.4 → **10.5 ms**（gpudb 10.2 ms），input_batches 733 → 24 |
 | 5 | #164 | 局部表槽位改为“最多四分之三满、至少 16”（原来“最多半满、至少 64”）。Q1 GPU 窗口 5.86 → 4.29 ms，warm 中位数 10.55 → **9.0 ms**（[证据](benchmarks/gpudb-q1-2026-12-11/local-slots)）。plane 归约试验退步，未采用（见下） |
-| 8a | 待定 | 无缓存上传也推迟完成，最多 8 个上传，按批次退役（不再整表同步）。无缓存 Q1 warm 28.4 → **27.3 ms**（−4%，进程中位数不重叠）；完成等待 15.9 ms → 0.02 ms，但 stream_wall 不变，现在关键路径是主机 gather（[证据](benchmarks/gpudb-q1-2026-12-11/uncached-deferral-v2)） |
+| 8a | #169 | 无缓存上传也推迟完成，最多 8 个上传，按批次退役（不再整表同步）。无缓存 Q1 warm 28.4 → **27.3 ms**（−4%，进程中位数不重叠）；完成等待 15.9 ms → 0.02 ms，但 stream_wall 不变，现在关键路径是主机 gather（[证据](benchmarks/gpudb-q1-2026-12-11/uncached-deferral-v2)） |
 | 8b | #167 | GROUP BY 输入按值域存成 U8 / U16（Q1 168 → 72 MB）。无缓存 Q1 warm 37.0 → **30.15 ms**；带缓存时 GPU 窗口约少 0.2 ms，wall 没有可确认的变化（[证据](benchmarks/gpudb-q1-2026-12-11/narrow-storage)） |
 
 ### #2 筛选
