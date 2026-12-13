@@ -1,4 +1,10 @@
-//! Opt-in, bounded cross-query cache of uploaded aggregate inputs.
+//! Opt-in, bounded cross-query cache of uploaded snapshot inputs.
+//!
+//! Row fragments over direct immutable memory sources key primitive columns
+//! by their ordered source slices before gathering. Their uploaded inputs
+//! can therefore be reused even though gathering builds fresh arrays. Dictionary
+//! row fragments remain uncached. A row request publishes its cache use only
+//! after successful materialization and output ownership.
 //!
 //! An aggregate over an immutable memory source receives the same Arrow
 //! arrays on every query. Without a cache, each query encodes and uploads
@@ -117,6 +123,8 @@ pub(crate) struct Key {
 enum Columns {
     /// Per uploaded column, its buffers (a windowed global request).
     Buffers(Vec<ColumnKey>),
+    /// Device input columns in each source batch, before gathering copies.
+    Segments(Vec<Vec<ColumnKey>>),
     /// Rows `start..start + rows` of one snapshot stream (a GROUP BY request).
     Range {
         stream: Arc<StreamKey>,
@@ -314,6 +322,41 @@ impl InputCache {
             arrays.push(array.clone());
         }
         Self::pinned(executor, input.num_rows(), columns, arrays)
+    }
+
+    /// Key primitive inputs of a gathered row fragment by their original
+    /// immutable source slices, preserving batch and column order.
+    pub(crate) fn segments(
+        executor: &Executor,
+        batches: &[arrow_array::RecordBatch],
+        columns: &[(usize, String)],
+    ) -> Option<Pinned> {
+        let mut parts = Vec::new();
+        let mut arrays = Vec::new();
+        let mut rows = 0usize;
+        for batch in batches {
+            rows = rows.checked_add(batch.num_rows())?;
+            let mut keys = Vec::new();
+            for (index, name) in columns {
+                let array = batch.columns().get(*index)?;
+                keys.push(ColumnKey::new(name, array, array.data_type())?);
+                arrays.push(array.clone());
+            }
+            parts.push(keys);
+        }
+        if rows == 0 || columns.is_empty() {
+            return None;
+        }
+        Some(Pinned {
+            key: Key {
+                service: executor.client.service_id(),
+                validity: executor.input_validity_mode(),
+                upload: executor.input_upload_mode(),
+                rows,
+                columns: Columns::Segments(parts),
+            },
+            arrays,
+        })
     }
 
     /// Key rows `start..start + rows` of the snapshot stream `stream`.

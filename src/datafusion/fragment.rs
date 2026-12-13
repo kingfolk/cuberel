@@ -592,6 +592,24 @@ impl Fragment {
             })
     }
 
+    /// Dictionary encodings use another identity and remain on the original
+    /// path. Primitive source columns are uploaded without a value conversion.
+    pub(crate) fn pin_input(
+        &self,
+        executor: &Executor,
+        batches: &[RecordBatch],
+    ) -> Option<super::input_cache::Pinned> {
+        if self.dictionaries.iter().any(Option::is_some) {
+            return None;
+        }
+        let columns = self
+            .device_indices()
+            .zip(self.input_schema.fields())
+            .map(|(i, field)| (i, field.name().clone()))
+            .collect::<Vec<_>>();
+        super::InputCache::segments(executor, batches, &columns)
+    }
+
     pub(crate) fn run(
         &self,
         executor: &Executor,
@@ -600,6 +618,7 @@ impl Fragment {
         lease: &mut super::resources::RequestLease,
         observation: &super::observation::Observation,
         late: Option<(SchemaRef, u32)>,
+        cached: Option<(super::InputCache, super::input_cache::Pinned)>,
     ) -> Result<RecordBatch> {
         let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
@@ -632,7 +651,7 @@ impl Fragment {
         drop(adapt_timer_trace);
         let preflight_timer_trace = crate::trace::scope!("资源预检");
         let preflight_timer = observation.resource_preflight.timer();
-        // Projection fragments never use fused integer kernels: no cache.
+        // Projection fragments do not use the fused integer-kernel cache.
         let plan = executor
             .prepare_pipeline_host(&self.pipeline, &host, &self.parameters, None)
             .map_err(super::exec::execution)?;
@@ -656,9 +675,28 @@ impl Fragment {
             "cuberel::Executor::execute_pipeline_host"
         );
         let submit_timer = observation.upload_submit.timer();
-        let result = executor
-            .execute_prepared_host(&self.pipeline, &host, &self.parameters, plan)
+        let mut cache = cached
+            .as_ref()
+            .map(|(cache, _)| super::input_cache::WindowCache::new(cache));
+        let result = if let (Some(cache), Some((_, pin))) = (cache.as_mut(), cached) {
+            let staged = if let Some(resident) = cache.cache().get(&pin.key) {
+                observation.add("input_cache_hits", 1);
+                cache.hit(pin.key);
+                executor.stage_prepared_resident(resident, plan)
+            } else {
+                observation.add("input_cache_misses", 1);
+                let staged = executor
+                    .stage_prepared_host(&host, plan)
+                    .map_err(super::exec::execution)?;
+                cache.miss(pin, staged.input().clone());
+                Ok(staged)
+            }
             .map_err(super::exec::execution)?;
+            executor.submit_staged_pipeline(&self.pipeline, staged, &self.parameters)
+        } else {
+            executor.execute_prepared_host(&self.pipeline, &host, &self.parameters, plan)
+        }
+        .map_err(super::exec::execution)?;
         drop(submit_timer);
         drop(submit_timer_trace);
         observation.fusion(result.graph(), input.num_rows());
@@ -732,6 +770,9 @@ impl Fragment {
             // (strings, decimals): own their buffers exactly.
             lease.own(result)?
         };
+        if let Some(cache) = cache {
+            cache.commit();
+        }
         drop(complete_timer);
         drop(complete_timer_trace);
         drop(_execute_timer);

@@ -542,6 +542,15 @@ impl CubeExec {
             held: None,
             late: late_schema.clone().map(|schema| (schema, 0)),
             sparse: None,
+            cache_inputs: self.input.fetch().is_none()
+                && self
+                    .input
+                    .downcast_ref::<::datafusion::datasource::source::DataSourceExec>()
+                    .is_some_and(|p| {
+                        p.data_source()
+                            .downcast_ref::<::datafusion::datasource::memory::MemorySourceConfig>()
+                            .is_some()
+                    }),
             snapshot_filter: self.fragment.filter_count == 1
                 && self.fragment.passthrough.iter().all(Option::is_some)
                 && self
@@ -572,7 +581,7 @@ impl CubeExec {
                 );
             }
             let result: Result<Option<arrow_array::RecordBatch>> = async {
-                let Some((batch, sources)) = state.next_request().await? else {
+                let Some((batch, sources, pin)) = state.next_request().await? else {
                     return Ok(None);
                 };
                 state.observation.input(batch.num_rows());
@@ -582,6 +591,7 @@ impl CubeExec {
                 let cancelled = state.cancellation.0.clone();
                 let worker_observation = state.observation.clone();
                 let late = state.late.clone();
+                let cached = state.engine.input_cache.clone().zip(pin);
                 if let Some((_, base)) = &mut state.late {
                     // The snapshot check bounded the entire partition by u32::MAX.
                     *base += batch.num_rows() as u32;
@@ -594,7 +604,15 @@ impl CubeExec {
                         cancelled,
                         Some(state.observation.clone()),
                         move |executor, batch, sources, lease| {
-                            fragment.run(executor, batch, sources, lease, &worker_observation, late)
+                            fragment.run(
+                                executor,
+                                batch,
+                                sources,
+                                lease,
+                                &worker_observation,
+                                late,
+                                cached,
+                            )
                         },
                     )
                     .await?;
@@ -660,6 +678,7 @@ struct StreamState {
     // the remainder of the partition. No source batch is split.
     sparse: Option<bool>,
     snapshot_filter: bool,
+    cache_inputs: bool,
 }
 
 /// Rows a pass-through fragment request gathers from its input batches.
@@ -713,6 +732,15 @@ mod gathered_tests {
 }
 
 impl StreamState {
+    fn pin_input(
+        &self,
+        batches: &[arrow_array::RecordBatch],
+    ) -> Option<super::input_cache::Pinned> {
+        if !self.cache_inputs || self.engine.input_cache.is_none() {
+            return None;
+        }
+        self.fragment.pin_input(&self.engine.executor, batches)
+    }
     /// The next request: one input batch, or for fragments with pass-through
     /// outputs (G1), consecutive input batches concatenated up to
     /// [`PASSTHROUGH_REQUEST_ROWS`] (and the batch policy's request ceiling).
@@ -720,7 +748,13 @@ impl StreamState {
     /// round trip dominates at the source's batch size.
     async fn next_request(
         &mut self,
-    ) -> Result<Option<(arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>)>> {
+    ) -> Result<
+        Option<(
+            arrow_array::RecordBatch,
+            Vec<arrow_array::RecordBatch>,
+            Option<super::input_cache::Pinned>,
+        )>,
+    > {
         let first = match self.held.take() {
             Some(batch) => batch,
             None => match self.input.try_next().await? {
@@ -729,7 +763,8 @@ impl StreamState {
             },
         };
         if !self.fragment.coalesces() {
-            return Ok(Some((first, Vec::new())));
+            let pin = self.pin_input(std::slice::from_ref(&first));
+            return Ok(Some((first, Vec::new(), pin)));
         }
         let sparse = self.snapshot_filter && self.sparse == Some(true);
         let requested = if sparse {
@@ -760,10 +795,13 @@ impl StreamState {
             rows += batch.num_rows();
             batches.push(batch);
         }
+        let pin = self.pin_input(&batches);
         if batches.len() == 1 {
-            return Ok(batches.pop().map(|batch| (batch, Vec::new())));
+            return Ok(batches.pop().map(|batch| (batch, Vec::new(), pin)));
         }
-        self.fragment.gather(batches, rows).map(Some)
+        self.fragment
+            .gather(batches, rows)
+            .map(|(batch, sources)| Some((batch, sources, pin)))
     }
 }
 

@@ -37,6 +37,10 @@ fn table(batches: usize, rows: usize, seed: i32) -> Vec<RecordBatch> {
 }
 
 async fn query(options: Option<AdapterOptions>, parts: &[RecordBatch]) -> String {
+    query_sql(options, parts, SQL).await
+}
+
+async fn query_sql(options: Option<AdapterOptions>, parts: &[RecordBatch], sql: &str) -> String {
     let config = SessionConfig::new()
         .with_target_partitions(1)
         .with_batch_size(parts[0].num_rows());
@@ -51,7 +55,7 @@ async fn query(options: Option<AdapterOptions>, parts: &[RecordBatch]) -> String
             Arc::new(MemTable::try_new(parts[0].schema(), vec![parts.to_vec()]).unwrap()),
         )
         .unwrap();
-    let out = context.sql(SQL).await.unwrap().collect().await.unwrap();
+    let out = context.sql(sql).await.unwrap().collect().await.unwrap();
     pretty_format_batches(&out).unwrap().to_string()
 }
 
@@ -182,6 +186,50 @@ async fn gathered_cases(executor: Executor) {
     assert_eq!(cache.stats().misses, 8);
     cache.clear();
     assert_eq!(cache.stats().bytes, 0);
+}
+
+async fn row_cases(executor: Executor) {
+    use crate::datafusion::Placement;
+    let parts = table(7, 4096, 0);
+    let sql = "SELECT x, y FROM t WHERE x < CAST(50 AS INT)";
+    let expected = query_sql(None, &parts, sql).await;
+    let cache = InputCache::new(64 << 20);
+    let opts = || options(&executor, &cache).with_row_fragment_placement(Placement::Device);
+    assert_eq!(query_sql(Some(opts()), &parts, sql).await, expected);
+    let initial = cache.stats();
+    assert!(initial.entries > 0);
+    let uploads = executor.stats().upload_calls;
+    assert_eq!(query_sql(Some(opts()), &parts, sql).await, expected);
+    assert_eq!(executor.stats().upload_calls, uploads);
+    assert_eq!(cache.stats().hits, initial.entries);
+    let other = table(7, 4096, 9);
+    assert_eq!(
+        query_sql(Some(opts()), &other, sql).await,
+        query_sql(None, &other, sql).await
+    );
+    assert_eq!(cache.stats().hits, initial.entries);
+    // Same buffers, different offsets form different upload inputs.
+    let slices: Vec<_> = parts.iter().map(|b| b.slice(1, 4000)).collect();
+    assert_eq!(
+        query_sql(Some(opts()), &slices, sql).await,
+        query_sql(None, &slices, sql).await
+    );
+    assert_eq!(cache.stats().hits, initial.entries);
+    cache.clear();
+    assert_eq!(cache.stats().bytes, 0);
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cpu_row_fragments_reuse_immutable_inputs() {
+    row_cases(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn metal_row_fragments_reuse_immutable_inputs() {
+    row_cases(Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap())
+        .await;
 }
 
 #[cfg(feature = "cpu")]
