@@ -547,7 +547,8 @@ impl CubeExec {
                     .downcast_ref::<::datafusion::datasource::source::DataSourceExec>()
                     .is_some_and(|p| {
                         p.data_source()
-                            .is::<::datafusion::datasource::memory::MemorySourceConfig>()
+                            .downcast_ref::<::datafusion::datasource::memory::MemorySourceConfig>()
+                            .is_some_and(|m| m.partitions().len() == 1)
                     }),
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
