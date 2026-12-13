@@ -338,7 +338,7 @@ impl AdapterOptions {
         }
         self
     }
-    /// Reuse uploaded aggregate inputs across queries through `cache`
+    /// Reuse uploaded snapshot inputs across queries through `cache`
     /// (default: none). Global aggregates consult it only under windowed
     /// completion ([`AggregateCompletionMode::Windowed`], set by
     /// [`Self::throughput`]). A request whose input columns are exactly the Arrow arrays
@@ -351,9 +351,11 @@ impl AdapterOptions {
     /// these options). Share one cache between adapters (and the sessions
     /// built from them) to keep it across queries.
     ///
-    /// Only aggregates whose input streams an immutable memory snapshot's own
-    /// arrays (through coalesces, round-robin repartitions and plain-column
-    /// projections) use it: any other input is new arrays on every query.
+    /// Aggregates require an immutable memory snapshot's own arrays
+    /// (through coalesces, round-robin repartitions and plain-column projections).
+    /// Row fragments over a direct immutable memory source also cache primitive
+    /// inputs, keyed by the original ordered source slices before gathering.
+    /// Row fragments using string dictionaries retain their original path.
     ///
     /// The cache holds up to its capacity of device memory outside the shared
     /// limits, which still admit each request with its full estimate, and
