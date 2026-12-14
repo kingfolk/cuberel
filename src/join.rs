@@ -430,6 +430,13 @@ fn nonempty(words: &[u32]) -> &[u32] {
 }
 
 impl DeviceJoinTable {
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        self.keys.iter().map(Handle::size_in_used).sum::<u64>()
+            + self.slots.size_in_used()
+            + self.next.size_in_used()
+    }
+
     /// Build rows, including rows with a NULL key.
     pub fn build_rows(&self) -> u32 {
         self.rows

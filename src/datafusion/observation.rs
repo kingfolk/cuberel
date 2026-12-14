@@ -125,6 +125,8 @@ impl Observation {
             "filter_reuse_rows",
             "join_pairs",
             "join_shared_builds",
+            "join_build_cache_hits",
+            "join_build_cache_misses",
             "selected_join_requests",
             "selected_join_aggregate_requests",
             "join_lookups",

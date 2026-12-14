@@ -75,7 +75,9 @@ use tokio::sync::OnceCell;
 
 #[path = "join/chain.rs"]
 mod chain;
+mod resident;
 mod shared;
+pub use resident::{JoinBuildCache, JoinBuildCacheStats};
 pub(crate) use shared::BuildCache;
 mod late;
 mod reuse;
@@ -239,7 +241,7 @@ pub(crate) struct Build {
     /// Joins that mark build rows on the device: the collected build
     /// batches, all columns, for the rows emitted at the end.
     segments: Option<Vec<RecordBatch>>,
-    pub(crate) table: DeviceJoinTable,
+    pub(crate) table: Arc<DeviceJoinTable>,
     /// Left semi/anti joins without a filter, or with a [`DeviceFilter`]:
     /// the build rows some probe row matched (with a passing pair), marked
     /// on the device.
@@ -509,6 +511,37 @@ impl CubeHashJoinExec {
             }
         };
         let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
+        if cancel.load(Ordering::Acquire) {
+            return Err(execution("cancelled before build lookup"));
+        }
+        let cache_key = engine
+            .resident_build_cache
+            .as_ref()
+            .and_then(|cache| cache.key(join, &engine));
+        if let (Some(cache), Some(key)) = (&engine.resident_build_cache, &cache_key) {
+            if let Some(cached) = cache.get(key) {
+                let mut lease = engine.resources.stream(1)?;
+                lease.device(cached.device_bytes)?;
+                let batch = lease.own(cached.batch)?;
+                lease.finish(false);
+                if let Some(o) = &observation {
+                    o.add("join_build_cache_hits", 1);
+                }
+                return Ok(Arc::new(Build {
+                    batch,
+                    segments: None,
+                    table: cached.table,
+                    visited: None,
+                    filter: None,
+                    host_visited: None,
+                    unfinished: AtomicUsize::new(0),
+                    _lease: Mutex::new(lease),
+                }));
+            }
+            if let Some(o) = &observation {
+                o.add("join_build_cache_misses", 1);
+            }
+        }
         let left = join.left().clone();
         let start = std::time::Instant::now();
         let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
@@ -543,27 +576,47 @@ impl CubeHashJoinExec {
         } else {
             join.right().output_partitioning().partition_count()
         };
-        let (table, visited, filter, lease) = device_table(
+        let (table, visited, filter, mut lease) = device_table(
             &engine,
             join,
             batch.clone(),
             exprs,
             filter.map(|f| (f, filter_build)),
             marks,
-            cancel,
+            cancel.clone(),
         )
         .await?;
         timed("join_build_table_ns", start);
-        Ok(Arc::new(Build {
+        let cached_batch = cache_key.as_ref().map(|_| batch.clone());
+        let batch = if cache_key.is_some() {
+            let actual = table.retained_bytes();
+            if actual > lease.device_bytes() {
+                lease.device(actual - lease.device_bytes())?;
+            }
+            lease.own(batch)?
+        } else {
+            batch
+        };
+        let build = Arc::new(Build {
             batch,
             segments,
-            table,
+            table: Arc::new(table),
             visited,
             filter,
             host_visited,
             unfinished: AtomicUsize::new(probe_streams),
             _lease: Mutex::new(lease),
-        }))
+        });
+        if !cancel.load(Ordering::Acquire) {
+            if let (Some(cache), Some(key)) = (&engine.resident_build_cache, cache_key) {
+                cache.insert(
+                    key,
+                    &build,
+                    cached_batch.expect("cache key pins raw payload"),
+                );
+            }
+        }
+        Ok(build)
     }
 
     /// `side`'s rows where `keep`, as the join's (projected) output; for
