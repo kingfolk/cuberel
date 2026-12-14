@@ -2089,6 +2089,20 @@ impl GlobalPlan {
         }
         Ok(values)
     }
+    pub(crate) fn selected_specs(&self) -> Option<Vec<(String, crate::Aggregate)>> {
+        if !self.keys.is_empty()
+            || !self.pipeline.filter_programs().is_empty()
+            || !self.stored.is_empty()
+        {
+            return None;
+        }
+        let specs = self.pipeline.aggregate_specs();
+        if specs.is_empty() {
+            return None;
+        }
+        Some(specs)
+    }
+
     fn output(&self, states: Vec<AggregateValue>) -> Result<RecordBatch> {
         let arrays = self
             .outputs
@@ -2565,7 +2579,7 @@ impl ExecutionPlan for CubeAggregateExec {
         if partition != 0 {
             return Err(execution("global aggregate requires partition 0"));
         }
-        let mut input = self.plan.input.execute(0, context)?;
+        let mut input = self.plan.input.execute(0, context.clone())?;
         let plan = self.plan.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
@@ -2630,7 +2644,18 @@ impl ExecutionPlan for CubeAggregateExec {
                         _ => AggregateValue::I32(None),
                     })
                     .collect::<Vec<_>>();
-                if engine.aggregate_completion == super::AggregateCompletionMode::Windowed
+                let selected = super::join::selected::aggregate(
+                    plan.clone(),
+                    engine.clone(),
+                    context.clone(),
+                    cancellation.0.clone(),
+                    stream_observation.clone(),
+                    &mut states,
+                )
+                .await?;
+                if selected {
+                    drop(input);
+                } else if engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device
                 {
                     window::consume_with_ranges(

@@ -381,10 +381,62 @@ impl Executor {
         Ok(selection)
     }
 
+    pub(crate) fn selected_pair_estimate(
+        &self,
+        parent: &DeviceSelection,
+        table: u64,
+    ) -> Result<crate::ResourceEstimate, ExecutionError> {
+        let plan = SelectionPlan::new(&self.client, parent.capacity, self.cube_size())?;
+        let rows = u64::from(plan.rows);
+        let input = parent
+            .source
+            .input_bytes
+            .checked_add(parent.residency().total_bytes())
+            .and_then(|n| n.checked_add(table))
+            .and_then(|n| n.checked_add(rows * 8 + 4096))
+            .ok_or(ExecutionError::InvalidJoin {
+                reason: "selected pair extent overflow",
+            })?;
+        let mut estimate = self.select_estimate(plan.rows, input, None, plan.stats)?;
+        estimate.device_bytes =
+            estimate
+                .device_bytes
+                .checked_add(rows * 8)
+                .ok_or(ExecutionError::InvalidJoin {
+                    reason: "selected pair extent overflow",
+                })?;
+        estimate.partial_bytes =
+            estimate
+                .partial_bytes
+                .checked_add(rows * 16)
+                .ok_or(ExecutionError::InvalidJoin {
+                    reason: "selected pair extent overflow",
+                })?;
+        estimate.stages += 2; // match mask and final pair gather
+        Ok(estimate)
+    }
+
+    pub(crate) fn compact_join_slots(
+        &self,
+        parent: &DeviceSelection,
+        first: Option<Handle>,
+    ) -> Result<DeviceSelection, ExecutionError> {
+        self.compact_join(parent, first, false)
+    }
+
     pub(crate) fn compact_join_matches(
         &self,
         parent: &DeviceSelection,
         first: Option<Handle>,
+    ) -> Result<DeviceSelection, ExecutionError> {
+        self.compact_join(parent, first, true)
+    }
+
+    fn compact_join(
+        &self,
+        parent: &DeviceSelection,
+        first: Option<Handle>,
+        original_rows: bool,
     ) -> Result<DeviceSelection, ExecutionError> {
         let plan = SelectionPlan::new(&self.client, parent.capacity, self.cube_size())?;
         if plan.rows != 0 && self.client.properties().hardware.max_bindings < 7 {
@@ -436,8 +488,17 @@ impl Executor {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(mask)
         };
-        let mut selected = self.submit_selection(plan, mask, None, Some(parent))?;
-        selected.source = parent.source.clone();
+        let mut selected =
+            self.submit_selection(plan, mask, None, original_rows.then_some(parent))?;
+        if original_rows {
+            selected.source = parent.source.clone();
+        } else {
+            // Slot IDs are internal, while the original predicate/error checks
+            // still precede every exported result.
+            let mut checks = parent.checks.as_ref().clone();
+            checks.extend(selected.checks.iter().cloned());
+            selected.checks = Arc::new(checks);
+        }
         Ok(selected)
     }
 

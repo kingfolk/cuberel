@@ -401,6 +401,8 @@ pub(crate) enum JoinStage {
     /// payload column (out values, out validity). Scalars: rows, capacity
     /// (unused).
     Gather,
+    // Append new stages to preserve the identities of existing join kernels.
+    SelectedPairs,
 }
 
 /// A join filter evaluated per (probe row, build row) pair: `program` reads
@@ -526,6 +528,7 @@ impl CubeKernel for JoinKernel {
             JoinStage::Probe => "cuberel_join_probe",
             JoinStage::SelectedProbe => "cuberel_join_selected_probe",
             JoinStage::MatchMask => "cuberel_join_match_mask",
+            JoinStage::SelectedPairs => "cuberel_join_selected_pairs",
             JoinStage::Compact => "cuberel_join_compact",
             JoinStage::ExpandRows => "cuberel_join_expand_rows",
             JoinStage::Mark => "cuberel_join_mark",
@@ -644,6 +647,29 @@ impl CubeKernel for JoinKernel {
                     store(s, first, i, f);
                 });
                 finish(s, "selected join probe")
+            }
+            JoinStage::SelectedPairs => {
+                let ids = builder.buffer(ty);
+                let first = builder.buffer(ty);
+                let slots = builder.buffer(ty);
+                let count = builder.buffer(ty);
+                let probe_out = builder.buffer(ty);
+                let build_out = builder.buffer(ty);
+                let (rows, capacity) = scalars(&mut builder);
+                let s = &builder.scope;
+                let _ = read_scalars(s, rows, capacity);
+                let i = builtin(s, Builtin::AbsolutePos);
+                let zero = uint(s, 0);
+                let n = load(s, count, zero);
+                let inside = lt(s, i, n);
+                branch(s, inside, |s| {
+                    let slot = load(s, slots, i);
+                    let row = load(s, ids, slot);
+                    let build = load(s, first, slot);
+                    store(s, probe_out, i, row);
+                    store(s, build_out, i, build);
+                });
+                finish(s, "selected join pairs")
             }
             JoinStage::MatchMask => {
                 let first = builder.buffer(ty);
