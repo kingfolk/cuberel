@@ -79,6 +79,10 @@ pub(crate) struct Engine {
     pub(crate) join_build_cache: Arc<super::join::BuildCache>,
     pub(crate) resident_build_cache: Option<super::JoinBuildCache>,
     pub(crate) result_cache: Option<super::JoinResultCache>,
+    /// Push semi joins to where their key enters the plan (G25).
+    pub(crate) semi_pushdown: bool,
+    /// Stream aggregates over clustered memory snapshots (G25).
+    pub(crate) clustered_aggregates: bool,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -124,6 +128,8 @@ impl Engine {
             join_build_cache: Default::default(),
             resident_build_cache: None,
             result_cache: None,
+            semi_pushdown: false,
+            clustered_aggregates: false,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -378,6 +384,8 @@ impl fmt::Debug for Engine {
             .field("input_cache", &self.input_cache)
             .field("join_build_cache", &self.resident_build_cache)
             .field("join_result_cache", &self.result_cache)
+            .field("semi_join_pushdown", &self.semi_pushdown)
+            .field("clustered_aggregates", &self.clustered_aggregates)
             .finish()
     }
 }
@@ -815,12 +823,23 @@ pub(crate) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
 ) -> Result<Arc<dyn ExecutionPlan>> {
+    let plan = if engine.semi_pushdown {
+        super::semi_pushdown::rewrite(plan)?
+    } else {
+        plan
+    };
     let plan = if engine.joins == super::Placement::Device {
         super::semijoin::rewrite(plan)?
     } else {
         plan
     };
     let plan = rewrite_at(plan, engine, "root")?;
+    // After placement: only aggregates left on CPU are streamed.
+    let plan = if engine.clustered_aggregates {
+        super::clustered::rewrite(plan)?
+    } else {
+        plan
+    };
     match &engine.result_cache {
         Some(cache) => super::result_cache::wrap(plan, cache),
         None => Ok(plan),

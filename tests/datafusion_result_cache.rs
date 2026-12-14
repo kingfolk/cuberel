@@ -203,6 +203,11 @@ const QUERIES: &[&str] = &[
     "SELECT d_key, f_val FROM dim LEFT JOIN fact ON f_key = d_key AND f_val > 990",
     "SELECT d_nation, sum(f_val) FROM fact JOIN dim ON f_key = d_key \
      WHERE CAST(f_val AS BIGINT) + f_qty > 500 GROUP BY d_nation",
+    // G25: an aggregate inside the join (TPC-H Q18's set).
+    "SELECT d_key, d_name FROM dim WHERE d_key IN \
+     (SELECT f_key FROM fact GROUP BY f_key HAVING sum(f_qty) > 60)",
+    "SELECT d_nation, c, m FROM dim JOIN (SELECT f_key, count(DISTINCT f_val) AS c, \
+     max(f_qty) AS m FROM fact WHERE f_val > 10 GROUP BY f_key) t ON f_key = d_key",
 ];
 
 async fn semantics(executor: Executor) {
@@ -328,14 +333,18 @@ async fn boundaries(executor: Executor) {
     register_data(&ctx, &d, 4);
     let cpu = SessionContext::new_with_config(config(4, false));
     register_data(&cpu, &d, 4);
-    // A limit and a volatile filter inside the join are boundaries.
+    // A limit, a volatile filter and an order-sensitive aggregate inside the
+    // join are boundaries (array_agg element order is not compared).
     for sql in [
         "SELECT f_val, d_name FROM (SELECT * FROM fact LIMIT 100) JOIN dim ON f_key = d_key",
         "SELECT f_val, d_name FROM fact JOIN dim ON f_key = d_key WHERE random() < 2.0",
+        // An order-sensitive aggregate inside the join.
+        "SELECT d_key, a FROM dim JOIN (SELECT f_key, array_agg(f_val) AS a FROM fact \
+         GROUP BY f_key) t ON f_key = d_key",
     ] {
         let (plan, got) = run(&ctx, sql).await;
         assert_eq!(find::<CachedJoinResultExec>(&plan), 0, "{sql}");
-        if !sql.contains("LIMIT") {
+        if !sql.contains("LIMIT") && !sql.contains("array_agg") {
             assert_eq!(got, run(&cpu, sql).await.1);
         }
     }

@@ -6,6 +6,7 @@
 mod batch_policy;
 mod capability;
 mod capture;
+mod clustered;
 mod completion_mode;
 mod diagnostics;
 mod dictionary;
@@ -23,6 +24,7 @@ mod resources;
 mod result_cache;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel};
+mod semi_pushdown;
 mod semijoin;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
@@ -390,6 +392,33 @@ impl AdapterOptions {
     pub fn with_join_result_cache(mut self, cache: JoinResultCache) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).result_cache = Some(cache);
+        }
+        self
+    }
+    /// Evaluate a semi join on one plain-column key where that key enters
+    /// the plan (default: off): `LeftSemi(Inner(A, B), S) ON k = s` becomes
+    /// `Inner(RightSemi(S, A), B)` when `k` comes from `A`, descending
+    /// through inner joins, filters, projections and repartitions, so the
+    /// joins above see only matching rows (TPC-H Q18). Plans whose schema,
+    /// partitioning or ordering would change are left unchanged. See
+    /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
+    pub fn with_semi_join_pushdown(mut self, push: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).semi_pushdown = push;
+        }
+        self
+    }
+    /// Stream CPU aggregates grouped by one integer column of a memory
+    /// snapshot whose partitions hold it non-NULL and sorted (default: off):
+    /// the scan declares the order, and when the partitions' key ranges are
+    /// disjoint a two-phase aggregate below a `CoalescePartitionsExec`
+    /// becomes one per-partition aggregate (TPC-H Q18's lineitem GROUP BY
+    /// l_orderkey). The proof is scanned from the snapshot and cached by
+    /// array identity; unclustered data keeps its plan. See
+    /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
+    pub fn with_clustered_aggregates(mut self, stream: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).clustered_aggregates = stream;
         }
         self
     }

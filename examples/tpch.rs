@@ -67,6 +67,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let metrics = args.iter().any(|a| a == "--metrics");
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
     let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
+    let semi_pushdown = !args.iter().any(|a| a == "--no-semi-pushdown");
+    let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
     let profiling = match (
         args.iter().any(|a| a == "--profiling-host"),
         args.iter().any(|a| a == "--profiling-device"),
@@ -83,7 +85,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
                 .into(),
         ),
     };
@@ -127,6 +129,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             Placement::Device
         })
+        .with_semi_join_pushdown(semi_pushdown)
+        .with_clustered_aggregates(clustered)
         .with_profiling_mode(profiling);
     let cache = match env::var("TPCH_INPUT_CACHE_MIB") {
         Ok(mib) => Some(cuberel::datafusion::InputCache::new(
