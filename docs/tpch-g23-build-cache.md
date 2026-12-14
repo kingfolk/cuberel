@@ -22,4 +22,6 @@ SF1、Metal、4 分区，父版为 G22 合并 4927b5e，双方开启 512 MiB Inp
 
 当前只接入 collect_build 的流式 build 路径，G9 的整条 row-id chain 直接构建设备表，不经过此缓存。包含其他 join、聚合或未知算子的 build 来源也不缓存。小维表复用只能去掉部分固定成本，不能消除 Q3/Q7 的主要探测扫描、请求拼接和最终收集开销。下一阶段 G24 处理有界、经过验证的 join 结果复用，并单列首次执行和命中代价。
 
+合并前补齐零行 table 的 8 B 键 padding 与 4 B next 最小保留。CPU/Metal 生命周期两项再次通过，分别验证 19 B 共享设备额度在设备分配前拒绝、20 B 准确记账和释放；最终示例重新构建通过。66 条计时样本使用此前的 candidate；该修正不改变非空 build 的预留、请求或工作，未重跑 SF1 延迟。
+
 临时原始日志、脚本、成功/失败测试及固定二进制保留在 /private/tmp/cuberel-g23。示例可用 TPCH_BUILD_CACHE_MIB 配置独立 host/device 缓存额度，默认关闭。数据与 metadata 为逻辑容量估算，不是对进程或后端分配器 RSS 的约束。

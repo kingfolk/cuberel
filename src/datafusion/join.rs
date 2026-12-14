@@ -725,10 +725,15 @@ async fn device_table(
         .iter()
         .map(|(l, _)| {
             let ty = l.data_type(&left).expect("checked key type");
-            u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
+            if rows == 0 {
+                8
+            } else {
+                u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
+            }
         })
         .sum();
-    let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows;
+    // Empty key uploads are padded to 8 bytes; next still allocates one word.
+    let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows.max(1);
     let mut lease = engine.resources.stream(1)?;
     lease.device(table_bytes)?;
     if marks {

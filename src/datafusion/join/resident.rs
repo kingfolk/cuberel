@@ -631,6 +631,44 @@ mod tests {
             resources.clone(),
         ));
         let j = cube_exec.hash_join();
+        // Empty tables retain 8-byte key padding + 8-byte slots + 4-byte next.
+        // Reject before device work at 19 B, and account exactly at 20 B.
+        for limit in [19, 20] {
+            let pool = SharedResources::new(SharedLimits {
+                max_device_bytes: limit,
+                ..Default::default()
+            });
+            let engine = Arc::new(Engine::with_resources(
+                cube_exec.engine.executor.clone(),
+                pool.clone(),
+            ));
+            let before = engine.executor.stats().allocation_calls;
+            let result = super::super::device_table(
+                &engine,
+                j,
+                RecordBatch::new_empty(j.left().schema()),
+                j.on().iter().map(|(l, _)| l.clone()).collect(),
+                None,
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+            if limit == 19 {
+                assert!(result.is_err());
+                assert_eq!(engine.executor.stats().allocation_calls, before);
+            } else {
+                let (table, _, _, lease) = result.unwrap();
+                assert_eq!(table.retained_bytes(), 20);
+                assert_eq!(pool.snapshot().device_bytes, 20);
+                drop(table);
+                drop(lease);
+            }
+            assert_eq!(
+                (pool.snapshot().device_bytes, pool.snapshot().active_streams),
+                (0, 0)
+            );
+        }
+
         let limited: Arc<dyn ExecutionPlan> =
             Arc::new(CoalescePartitionsExec::new(j.left().clone()).with_fetch(Some(1)));
         assert!(source(&limited, &cube_exec.engine, &mut vec![]).is_none());
