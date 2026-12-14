@@ -210,6 +210,7 @@ fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
 }
 
 struct Builder {
+    prepared: bool,
     parts: Vec<Part>,
 }
 
@@ -311,8 +312,33 @@ impl Builder {
     /// Returns whether every partition's batch sequence is deterministic.
     /// A row's output partition must never depend on batch timing, so a
     /// round-robin repartition needs a deterministic input sequence.
+    #[allow(deprecated)]
     fn walk(&mut self, plan: &Arc<dyn ExecutionPlan>) -> Option<bool> {
         // Wrappers that return their input's result unchanged.
+        if self.prepared {
+            use datafusion::physical_plan::{
+                coalesce_batches::CoalesceBatchesExec,
+                sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
+            };
+            let sort = if let Some(s) = plan.downcast_ref::<SortExec>() {
+                Some(s.expr())
+            } else {
+                plan.downcast_ref::<SortPreservingMergeExec>()
+                    .map(|s| s.expr())
+            };
+            if let Some(sort) = sort {
+                self.exprs(sort.iter().map(|e| &e.expr))?;
+                return self.walk(plan.children()[0]);
+            }
+            if plan.is::<CoalesceBatchesExec>()
+                || plan
+                    .downcast_ref::<RepartitionExec>()
+                    .is_some_and(|r| matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)))
+            {
+                self.walk(plan.children()[0])?;
+                return Some(false);
+            }
+        }
         if let Some(s) = plan.downcast_ref::<SharedSubplanExec>() {
             return self.walk(s.input());
         }
@@ -443,12 +469,24 @@ pub(crate) fn key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
 
 /// The key of any subtree of supported operators over memory snapshots.
 pub(crate) fn subtree_key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
-    let mut builder = Builder { parts: vec![] };
+    let mut builder = Builder {
+        prepared: false,
+        parts: vec![],
+    };
     builder.walk(plan)?;
     Some(Key {
         parts: builder.parts,
         partitions: plan.output_partitioning().partition_count(),
     })
+}
+
+pub(super) fn reusable(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    Builder {
+        prepared: true,
+        parts: vec![],
+    }
+    .walk(plan)
+    .is_some()
 }
 
 /// Wrap the topmost cacheable join of every subtree. A device join's direct
