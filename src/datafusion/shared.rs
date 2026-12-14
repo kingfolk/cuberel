@@ -54,6 +54,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 use futures::{StreamExt, lock::Mutex as AsyncMutex};
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Mutex, Weak},
 };
@@ -430,38 +431,53 @@ pub(super) fn widen(
 struct Group {
     key: result_cache::Key,
     ordering: String,
-    members: usize,
+    members: Vec<Arc<dyn ExecutionPlan>>,
 }
 
-fn group_of(groups: &[Group], key: &result_cache::Key, ordering: &str) -> Option<usize> {
-    groups
-        .iter()
-        .position(|g| g.key.same(key) && g.ordering == ordering)
-}
-
-fn ordering(plan: &Arc<dyn ExecutionPlan>) -> String {
-    format!("{:?}", plan.output_ordering())
-}
-
-/// Count every occurrence of every expensive subtree within the byte bound.
-fn collect(plan: &Arc<dyn ExecutionPlan>, groups: &mut Vec<Group>, max_bytes: u64) {
-    if expensive(plan)
-        && let Some(key) = result_cache::subtree_key(plan)
-    {
-        let o = ordering(plan);
-        match group_of(groups, &key, &o) {
-            Some(g) => groups[g].members += 1,
-            None if bound_bytes(plan).is_some_and(|b| b <= max_bytes) => groups.push(Group {
+/// A structural key always includes the output schema. Most join trees
+/// have no repeated schemas, so avoid walking all their snapshot arrays
+/// (once per ancestor) until at least two operators could possibly match.
+fn groups(plan: &Arc<dyn ExecutionPlan>, max_bytes: u64) -> Result<Vec<Group>> {
+    let mut counts = HashMap::new();
+    let mut candidates = vec![];
+    plan.apply(|p| {
+        if expensive(p) {
+            let schema = p.schema();
+            if schema
+                .fields()
+                .iter()
+                .all(|f| f.data_type().primitive_width().is_some())
+            {
+                *counts.entry(schema).or_insert(0usize) += 1;
+                candidates.push(p.clone());
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    let mut groups: Vec<Group> = vec![];
+    for candidate in candidates {
+        if counts[&candidate.schema()] < 2 {
+            continue;
+        }
+        let Some(key) = result_cache::subtree_key(&candidate) else {
+            continue;
+        };
+        let ordering = format!("{:?}", candidate.output_ordering());
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|g| g.ordering == ordering && g.key.same(&key))
+        {
+            g.members.push(candidate);
+        } else if bound_bytes(&candidate).is_some_and(|b| b <= max_bytes) {
+            groups.push(Group {
                 key,
-                ordering: o,
-                members: 1,
-            }),
-            None => {}
+                ordering,
+                members: vec![candidate],
+            });
         }
     }
-    for c in plan.children() {
-        collect(c, groups, max_bytes);
-    }
+    groups.retain(|g| g.members.len() > 1);
+    Ok(groups)
 }
 
 fn wrap(
@@ -470,10 +486,12 @@ fn wrap(
     states: &[Arc<Shared>],
     next_slot: &mut [usize],
 ) -> Result<Arc<dyn ExecutionPlan>> {
+    // We visit the original nodes before rebuilding their parents. Use
+    // the identities already verified above, including repeated DAG edges.
     if expensive(&plan)
-        && let Some(key) = result_cache::subtree_key(&plan)
-        && let Some(g) = group_of(groups, &key, &ordering(&plan))
-        && groups[g].members >= 2
+        && let Some(g) = groups
+            .iter()
+            .position(|g| g.members.iter().any(|m| Arc::ptr_eq(m, &plan)))
     {
         let slot = next_slot[g];
         next_slot[g] += 1;
@@ -529,15 +547,14 @@ pub(super) fn share(
     plan: Arc<dyn ExecutionPlan>,
     max_bytes: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let mut groups = vec![];
-    collect(&plan, &mut groups, max_bytes);
-    if groups.iter().all(|g| g.members < 2) {
+    let groups = groups(&plan, max_bytes)?;
+    if groups.is_empty() {
         return Ok(plan);
     }
     let states: Vec<_> = groups
         .iter()
         .enumerate()
-        .map(|(id, g)| Arc::new(Shared::new(id, g.members, max_bytes)))
+        .map(|(id, g)| Arc::new(Shared::new(id, g.members.len(), max_bytes)))
         .collect();
     let mut next = vec![0; groups.len()];
     let plan = wrap(plan, &groups, &states, &mut next)?;
