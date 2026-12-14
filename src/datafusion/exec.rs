@@ -293,18 +293,16 @@ impl Engine {
     /// Requests are admitted before they are retained while polling the child.
     /// The worker owns every lease and one device permit through drain,
     /// including when its awaiting stream is dropped.
-    pub(crate) async fn run_window<T, F>(
+    pub(crate) async fn run_window<T, F, B: Send + 'static>(
         self: &Arc<Self>,
-        mut requests: Vec<(arrow_array::RecordBatch, RequestLease)>,
+        mut requests: Vec<(B, RequestLease)>,
         canceled: Arc<AtomicBool>,
         observation: Arc<Observation>,
         work: F,
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Executor, &mut [(arrow_array::RecordBatch, RequestLease)]) -> Result<T>
-            + Send
-            + 'static,
+        F: FnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T> + Send + 'static,
     {
         debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {

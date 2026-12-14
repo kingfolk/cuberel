@@ -2616,30 +2616,12 @@ impl ExecutionPlan for CubeAggregateExec {
             let gather_batches =
                 request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none());
             move || -> Result<SendableRecordBatchStream> {
-                if !snapshot_ranges {
-                    let input = plan.input.execute(0, context)?;
-                    return Ok(if gather_batches {
-                        gather(input, plan, request_rows, observation)
-                    } else {
-                        input
-                    });
-                }
-                let snapshot = plan.snapshot.as_ref().unwrap().clone();
-                let request_plan = plan.clone();
-                let schema = plan.device_schema.clone();
-                let stream = futures::stream::try_unfold(0usize, move |start| {
-                    let snapshot = snapshot.clone();
-                    let plan = request_plan.clone();
-                    async move {
-                        if start >= snapshot.rows {
-                            return Ok(None);
-                        }
-                        let len = request_rows.min(snapshot.rows - start);
-                        let batch = plan.snapshot_request(&snapshot, start, len)?;
-                        Ok(Some((batch, start + len)))
-                    }
-                });
-                Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
+                let input = plan.input.execute(0, context)?;
+                Ok(if gather_batches {
+                    gather(input, plan, request_rows, observation)
+                } else {
+                    input
+                })
             }
         };
         let stream_observation = observation.clone();
@@ -2674,16 +2656,19 @@ impl ExecutionPlan for CubeAggregateExec {
                     && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device
                 {
-                    let mut input = open_input()?;
+                    let input = if snapshot_ranges {
+                        window::Source::Ranges(request_rows)
+                    } else {
+                        window::Source::Stream(open_input()?)
+                    };
                     window::consume_with_ranges(
-                        &mut input,
+                        input,
                         plan.clone(),
                         engine.clone(),
                         stream_observation.clone(),
                         cancellation.0.clone(),
                         &fragment_id,
                         &mut states,
-                        snapshot_ranges,
                     )
                     .await?;
                 } else if !selected {

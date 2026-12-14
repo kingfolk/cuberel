@@ -14,6 +14,13 @@ use ::datafusion::{
     common::{Result, tree_node::TreeNodeRecursion},
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::TaskContext,
+    functions_aggregate::{
+        average::Avg,
+        bool_and_or::{BoolAnd, BoolOr},
+        count::Count,
+        min_max::{Max, Min},
+        sum::Sum,
+    },
     logical_expr::Volatility,
     physical_expr::{
         PhysicalExpr, ScalarFunctionExpr,
@@ -156,10 +163,6 @@ impl Key {
 }
 
 const MAX_PARTS: usize = 1 << 22;
-/// Aggregate functions whose result does not depend on input order (up to
-/// floating-point rounding, which any execution may show).
-const AGGREGATES: &[&str] = &["count", "sum", "min", "max", "avg", "bool_and", "bool_or"];
-
 /// Expressions whose value depends only on their input row.
 fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
     let known = expr.is::<Column>()
@@ -222,7 +225,18 @@ impl Builder {
         self.push(Part::Num(a.aggr_expr().len() as u64))?;
         for f in a.aggr_expr() {
             let name = f.fun().name();
-            if !AGGREGATES.contains(&name) || !f.order_bys().is_empty() {
+            // A session can register a custom aggregate under a built-in
+            // name. Its behavior and state are not covered by the key.
+            let implementation = f.fun().inner();
+            if !(implementation.is::<Count>()
+                || implementation.is::<Sum>()
+                || implementation.is::<Min>()
+                || implementation.is::<Max>()
+                || implementation.is::<Avg>()
+                || implementation.is::<BoolAnd>()
+                || implementation.is::<BoolOr>())
+                || !f.order_bys().is_empty()
+            {
                 return None;
             }
             self.push(Part::Text(format!(
@@ -696,7 +710,9 @@ impl CachedJoinResultExec {
     /// context), so a replayed partition never meets a live one.
     fn decide(&self, partition: usize, task: &Arc<TaskContext>) -> Run {
         let mut rounds = self.rounds.lock().unwrap();
-        rounds.retain(|r| r.task.strong_count() > 0);
+        // A live round must retain its hit/miss decision until every
+        // partition starts, even when many task contexts interleave.
+        rounds.retain(|r| r.task.strong_count() > 0 && !matches!(r.decision, Decision::Started));
         if let Some(r) = rounds
             .iter_mut()
             .find(|r| r.task.as_ptr() == Arc::as_ptr(task) && !r.executed[partition])
@@ -714,9 +730,6 @@ impl CachedJoinResultExec {
         }
         // A repeated partition starts a new execution of this task.
         rounds.retain(|r| r.task.as_ptr() != Arc::as_ptr(task));
-        if rounds.len() >= 64 {
-            rounds.remove(0);
-        }
         let n = self.key.partitions;
         let mut executed = vec![false; n];
         executed[partition] = true;
@@ -915,6 +928,39 @@ mod tests {
         join(&plan).unwrap()
     }
     const SQL: &str = "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.k > 1";
+
+    #[tokio::test]
+    async fn custom_sum_is_not_a_builtin() {
+        use ::datafusion::logical_expr::create_udaf;
+        use arrow_schema::DataType;
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+        ctx.register_batch("t", table(vec![1, 2])).unwrap();
+        let sql = "select sum(k) from t";
+        let builtin = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        assert!(subtree_key(&builtin).is_some());
+        ctx.register_udaf(create_udaf(
+            "sum",
+            vec![DataType::Int64],
+            Arc::new(DataType::Int64),
+            Volatility::Immutable,
+            Arc::new(|_| unreachable!("planning only")),
+            Arc::new(vec![DataType::Int64]),
+        ));
+        let custom = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        assert!(subtree_key(&custom).is_none());
+    }
 
     #[tokio::test]
     async fn keys_track_structure_values_and_release() {

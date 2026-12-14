@@ -357,6 +357,14 @@ impl SharedResources {
         for source in sources {
             add_buffers(&mut buffers, source);
         }
+        self.request_buffers(buffers, scratch)
+    }
+    /// A resident request holds no Arrow input. Reserve its slot and all
+    /// workspace as usual; device bytes are admitted at staging.
+    pub(crate) fn resident_request(&self, scratch: u64) -> Result<RequestLease> {
+        self.request_buffers(BTreeMap::new(), scratch)
+    }
+    fn request_buffers(&self, buffers: BTreeMap<usize, u64>, scratch: u64) -> Result<RequestLease> {
         let host = self.reserve(&buffers, scratch, false)?;
         Ok(RequestLease {
             resources: self.clone(),
