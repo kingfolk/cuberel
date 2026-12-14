@@ -148,6 +148,7 @@ fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<RepartitionExec>()
         || plan.is::<CoalescePartitionsExec>()
         || plan.is::<super::CachedJoinResultExec>()
+        || plan.is::<super::SharedSubplanExec>()
 }
 
 /// Per-column intervals of `plan`'s output; `None` is unknown.

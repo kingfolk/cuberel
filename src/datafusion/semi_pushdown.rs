@@ -201,7 +201,7 @@ fn leaf(
 }
 
 /// `new` has `old`'s schema and keeps its partitioning promise.
-fn same_shape(new: &Arc<dyn ExecutionPlan>, old: &Arc<dyn ExecutionPlan>) -> bool {
+pub(super) fn same_shape(new: &Arc<dyn ExecutionPlan>, old: &Arc<dyn ExecutionPlan>) -> bool {
     new.schema() == old.schema() && covers(new.output_partitioning(), old.output_partitioning())
 }
 

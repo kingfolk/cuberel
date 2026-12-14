@@ -300,6 +300,7 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
         || plan.is::<CoalescePartitionsExec>()
         || plan.is::<CubeExec>()
         || plan.is::<super::CachedJoinResultExec>()
+        || plan.is::<super::SharedSubplanExec>()
     {
         return row_bound(plan.children()[0], depth + 1);
     }
