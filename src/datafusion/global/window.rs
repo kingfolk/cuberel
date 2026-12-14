@@ -3,12 +3,13 @@
 use super::{GlobalPlan, merge};
 use crate::datafusion::{
     exec::{Engine, execution},
-    input_cache::{InputCache, StreamKey, WindowCache},
+    input_cache::{InputCache, Key, Pinned, StreamKey, WindowCache},
     observation::Observation,
     resources::RequestLease,
 };
 use crate::{
-    AggregateValue, DevicePipeline, Executor, arrow::ArrowBatch, pipeline::StagedPipeline,
+    AggregateValue, DeviceBatch, DevicePipeline, Executor, arrow::ArrowBatch,
+    pipeline::StagedPipeline,
 };
 use ::datafusion::{common::Result, physical_plan::SendableRecordBatchStream};
 use arrow_array::RecordBatch;
@@ -18,10 +19,71 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) enum Source {
+    Stream(SendableRecordBatchStream),
+    Ranges(usize),
+}
+
+enum Batch {
+    Host(RecordBatch, Option<Pinned>),
+    Resident(DeviceBatch, Key),
+}
+
+impl Batch {
+    fn num_rows(&self) -> usize {
+        match self {
+            Self::Host(batch, _) => batch.num_rows(),
+            Self::Resident(batch, _) => batch.row_count() as usize,
+        }
+    }
+}
+
+impl Source {
+    async fn next(
+        &mut self,
+        plan: &GlobalPlan,
+        engine: &Engine,
+        stream: Option<&Arc<StreamKey>>,
+        start: usize,
+    ) -> Result<Option<Batch>> {
+        let request_rows = match self {
+            Self::Ranges(rows) => *rows,
+            Self::Stream(input) => {
+                return Ok(input.try_next().await?.map(|b| Batch::Host(b, None)));
+            }
+        };
+        let snapshot = plan.snapshot.as_ref().expect("snapshot range");
+        if start >= snapshot.rows {
+            return Ok(None);
+        }
+        let len = request_rows.min(snapshot.rows - start);
+        let pin = InputCache::range(&engine.executor, stream.expect("snapshot key"), start, len);
+        let cache = engine.input_cache.as_ref().expect("snapshot cache");
+        // Keep this exact upload alive across admission and queueing, even
+        // if another request evicts the entry before the worker starts.
+        if let Some(device) = cache.get(&pin.key) {
+            return Ok(Some(Batch::Resident(device, pin.key)));
+        }
+        Ok(Some(Batch::Host(
+            plan.snapshot_request(snapshot, start, len)?,
+            Some(pin),
+        )))
+    }
+}
+
 impl GlobalPlan {
     /// Host-only device estimate for one admitted batch, as staging computes it.
     /// Allocation-free; used only to decide whether a window may grow.
-    fn window_device_estimate(&self, executor: &Executor, batch: &RecordBatch) -> Option<u64> {
+    fn window_device_estimate(&self, executor: &Executor, batch: &Batch) -> Option<u64> {
+        let batch = match batch {
+            Batch::Resident(device, _) => {
+                return executor
+                    .estimate_pipeline(&self.pipeline, device, &self.parameters)
+                    .ok()
+                    .map(|e| e.device_bytes);
+            }
+            Batch::Host(batch, _) => batch,
+        };
         let input = self.input_batch(batch).ok()?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
@@ -42,14 +104,40 @@ impl GlobalPlan {
     fn stage_window_batch(
         &self,
         executor: &Executor,
-        batch: &RecordBatch,
+        batch: &mut Batch,
         lease: &mut RequestLease,
         observation: &Observation,
         cache: Option<&mut WindowCache>,
-        range: Option<(&Arc<StreamKey>, usize)>,
     ) -> Result<StagedPipeline> {
         let _prepare_trace = crate::trace::scope!("窗口批次准备");
         let prepare = observation.prepare.timer();
+        let (batch, range) = match batch {
+            Batch::Resident(device, key) => {
+                let _trace = crate::trace::scope!("窗口输入缓存命中");
+                let preflight = observation.resource_preflight.timer();
+                let plan = executor
+                    .prepare_pipeline_resident(
+                        &self.pipeline,
+                        device,
+                        &self.parameters,
+                        &self.cache,
+                    )
+                    .map_err(execution)?;
+                let estimate = plan.estimate();
+                observation.estimate(&estimate);
+                executor.budget().check(&estimate).map_err(execution)?;
+                lease.device(estimate.device_bytes)?;
+                drop(preflight);
+                drop(prepare);
+                let _execute = observation.execute_export.timer();
+                observation.add("input_cache_hits", 1);
+                cache.expect("snapshot cache").hit(key.clone());
+                return executor
+                    .stage_prepared_resident(device.clone(), plan)
+                    .map_err(execution);
+            }
+            Batch::Host(batch, range) => (batch, range.take()),
+        };
         let adapt = observation.arrow_adapt.timer();
         let input = self.input_batch(batch)?;
         let arrow = ArrowBatch::try_new_with_mode(
@@ -71,9 +159,9 @@ impl GlobalPlan {
         drop(preflight);
         drop(prepare);
         let _execute = observation.execute_export.timer();
+        let range_miss = range.is_some();
         let pinned = cache.as_ref().and_then(|_| {
             range
-                .map(|(stream, start)| InputCache::range(executor, stream, start, batch.num_rows()))
                 .or_else(|| InputCache::pin(executor, &input, host.columns().map(|(name, _)| name)))
         });
         let (Some(cache), Some(pinned)) = (cache, pinned) else {
@@ -81,7 +169,7 @@ impl GlobalPlan {
             let _upload = observation.upload_submit.timer();
             return executor.stage_prepared_host(&host, plan).map_err(execution);
         };
-        if let Some(resident) = cache.cache().get(&pinned.key) {
+        if !range_miss && let Some(resident) = cache.cache().get(&pinned.key) {
             let _hit_trace = crate::trace::scope!("窗口输入缓存命中");
             observation.add("input_cache_hits", 1);
             cache.hit(pinned.key);
@@ -120,12 +208,11 @@ impl GlobalPlan {
     fn run_window(
         &self,
         engine: &Engine,
-        requests: &mut [(RecordBatch, RequestLease)],
+        requests: &mut [(Batch, RequestLease)],
         observation: &Observation,
         canceled: &AtomicBool,
         ordinal: usize,
         fragment: &str,
-        range_start: Option<usize>,
     ) -> Result<Vec<Vec<AggregateValue>>> {
         let context = |error, offset| {
             ::datafusion::common::DataFusionError::Context(
@@ -159,8 +246,6 @@ impl GlobalPlan {
         let mut pending = Vec::with_capacity(requests.len());
         let mut staged = Vec::with_capacity(requests.len());
         let mut deferred = None;
-        let stream_key = range_start.and_then(|_| StreamKey::new(self));
-        let mut range_at = range_start.unwrap_or(0);
         for (offset, (batch, lease)) in requests.iter_mut().enumerate() {
             if canceled.load(Ordering::Acquire) {
                 deferred = Some(context(
@@ -175,7 +260,6 @@ impl GlobalPlan {
                 lease,
                 observation,
                 cache.as_mut(),
-                stream_key.as_ref().map(|key| (key, range_at)),
             ) {
                 Ok(request) => request,
                 Err(error) => {
@@ -183,7 +267,6 @@ impl GlobalPlan {
                     break;
                 }
             };
-            range_at += batch.num_rows();
             if !staged.is_empty() || !request.is_resident() {
                 staged.push((offset, request, batch.num_rows()));
                 continue;
@@ -249,7 +332,7 @@ const HIT_COMMIT_STRIDE: usize = 4;
 
 #[cfg(test)]
 pub(super) async fn consume(
-    input: &mut SendableRecordBatchStream,
+    input: SendableRecordBatchStream,
     plan: Arc<GlobalPlan>,
     engine: Arc<Engine>,
     observation: Arc<Observation>,
@@ -258,28 +341,29 @@ pub(super) async fn consume(
     states: &mut [AggregateValue],
 ) -> Result<()> {
     consume_with_ranges(
-        input,
+        Source::Stream(input),
         plan,
         engine,
         observation,
         canceled,
         fragment,
         states,
-        false,
     )
     .await
 }
 
 pub(super) async fn consume_with_ranges(
-    input: &mut SendableRecordBatchStream,
+    mut input: Source,
     plan: Arc<GlobalPlan>,
     engine: Arc<Engine>,
     observation: Arc<Observation>,
     canceled: Arc<AtomicBool>,
     fragment: &str,
     states: &mut [AggregateValue],
-    snapshot_ranges: bool,
 ) -> Result<()> {
+    let stream_key = matches!(input, Source::Ranges(_))
+        .then(|| StreamKey::new(&plan))
+        .flatten();
     let mut seen = 0u64;
     let mut ordinal = 0;
     let mut eof = false;
@@ -288,8 +372,7 @@ pub(super) async fn consume_with_ranges(
     let mut max_request_host = 0u64;
     let mut first_device = None;
     while !eof {
-        let window_start = seen as usize;
-        let mut requests: Vec<(RecordBatch, RequestLease)> = Vec::with_capacity(2);
+        let mut requests: Vec<(Batch, RequestLease)> = Vec::with_capacity(2);
         let mut deferred = None;
         // Admit each original batch before retaining it across another child
         // poll. No device permit or blocking worker exists during these polls.
@@ -310,7 +393,10 @@ pub(super) async fn consume_with_ranges(
             if canceled.load(Ordering::Acquire) {
                 return Err(execution("cancelled while staging window"));
             }
-            let batch = match input.try_next().await {
+            let batch = match input
+                .next(&plan, &engine, stream_key.as_ref(), seen as usize)
+                .await
+            {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
                     eof = true;
@@ -340,7 +426,10 @@ pub(super) async fn consume_with_ranges(
                     plan.kinds.len(),
                 )?;
                 observation.workspace(scratch);
-                engine.resources.request(&batch, scratch)
+                match &batch {
+                    Batch::Host(host, _) => engine.resources.request(host, scratch),
+                    Batch::Resident(_, _) => engine.resources.resident_request(scratch),
+                }
             })();
             match admit {
                 Ok(lease) => {
@@ -373,7 +462,6 @@ pub(super) async fn consume_with_ranges(
                             &worker_cancel,
                             ordinal,
                             &worker_fragment,
-                            snapshot_ranges.then_some(window_start),
                         )
                     },
                 )

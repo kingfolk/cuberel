@@ -383,6 +383,21 @@ impl Executor {
             rows: descriptor.row_count(),
         })
     }
+    /// Validate the cached upload against the current pipeline and parameters.
+    /// Repeat budget checks even though the original host arrays are not needed.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn prepare_pipeline_resident(
+        &self,
+        pipeline: &Pipeline,
+        batch: &DeviceBatch,
+        parameters: &Parameters,
+        cache: &PipelineCache,
+    ) -> Result<HostPlan, ExecutionError> {
+        Ok(HostPlan {
+            plan: self.prepare_pipeline(pipeline, batch, parameters, Some(cache))?,
+            rows: batch.row_count(),
+        })
+    }
     /// Enforce, upload and launch a plan from [`Self::prepare_pipeline_host`]
     /// for the same pipeline, host batch and parameters.
     pub(crate) fn execute_prepared_host(
@@ -419,7 +434,7 @@ impl Executor {
         })
     }
     /// Budget-check a request whose input is already resident: `resident`
-    /// must be an upload of exactly the host batch `plan` was prepared from,
+    /// must match the input (host or resident) used to prepare `plan`,
     /// by this executor. Nothing is uploaded; the request launches on
     /// `resident` and is reported as a resident input, not an upload.
     #[cfg(feature = "datafusion")]

@@ -172,18 +172,40 @@ async fn gathered_cases(executor: Executor) {
     let parts = table(7, 4096, 0);
     let expected = query(None, &parts).await;
     let cache = InputCache::new(64 << 20);
-    let opts = || options(&executor, &cache).with_aggregate_request_rows(8192);
-    assert_eq!(query(Some(opts()), &parts).await, expected);
+    let make_options = |resources| {
+        AdapterOptions::throughput_with_resources(executor.clone(), resources)
+            .with_min_device_rows(0)
+            .with_aggregate_request_rows(8192)
+            .with_input_cache(cache.clone())
+    };
+    let cold = SharedResources::default();
+    let warm = SharedResources::default();
+    let opts = || make_options(warm.clone());
+    assert_eq!(
+        query(Some(make_options(cold.clone())), &parts).await,
+        expected
+    );
     assert_eq!(cache.stats().entries, 4);
     assert_eq!(cache.stats().misses, 4);
     let uploads = executor.stats().upload_calls;
     assert_eq!(query(Some(opts()), &parts).await, expected);
     assert_eq!(cache.stats().hits, 4);
     assert_eq!(executor.stats().upload_calls, uploads);
+    // Hits retain their workspace but no gathered Arrow buffers.
+    assert!(warm.snapshot().peak_host_bytes < cold.snapshot().peak_host_bytes);
+    assert!(warm.snapshot().peak_device_bytes > 0);
+    assert_eq!(warm.snapshot().active_requests, 0);
+    assert_eq!(warm.snapshot().active_streams, 0);
     let other = table(7, 4096, 7);
     assert_eq!(query(Some(opts()), &other).await, query(None, &other).await);
     assert_eq!(cache.stats().hits, 4);
     assert_eq!(cache.stats().misses, 8);
+    // The cached upload is reusable, the previous filter result is not.
+    let changed = SQL.replace("CAST(50", "CAST(25");
+    let reference = query_sql(None, &parts, &changed).await;
+    assert_ne!(reference, expected);
+    assert_eq!(query_sql(Some(opts()), &parts, &changed).await, reference);
+    assert_eq!(cache.stats().hits, 8);
     cache.clear();
     assert_eq!(cache.stats().bytes, 0);
 }

@@ -156,9 +156,6 @@ fn cover(
     if depth > 64 {
         return None;
     }
-    if Arc::ptr_eq(x, y) {
-        return Some(all(x.schema().fields().len()));
-    }
     if x.fetch().is_some()
         || y.fetch().is_some()
         || x.output_partitioning().partition_count() != y.output_partitioning().partition_count()
@@ -233,6 +230,16 @@ fn cover(
         x.downcast_ref::<ProjectionExec>(),
         y.downcast_ref::<ProjectionExec>(),
     ) {
+        // Extra computed columns can fail or have side effects before
+        // either side is filtered. Only widen plain column projections.
+        if !xp
+            .expr()
+            .iter()
+            .chain(yp.expr().iter())
+            .all(|e| e.expr.is::<Column>())
+        {
+            return None;
+        }
         let m = child(0)?;
         let schema = xp.input().schema();
         yp.expr()
@@ -397,6 +404,11 @@ pub(super) fn widen(
                 }
                 let found = [(a, b), (b, a)].into_iter().find_map(|(x, y)| {
                     let map = cover(x, y, 0)?;
+                    // Widening runs before sharing. Enforce the same
+                    // determinism and fetch boundaries even if placement
+                    // subsequently prevents a shared execution.
+                    result_cache::subtree_key(x)?;
+                    result_cache::subtree_key(y)?;
                     let new = replacement(x, y, &map)?;
                     (bound_bytes(x)? <= max_bytes).then(|| (y.clone(), new))
                 });
@@ -584,7 +596,7 @@ struct Round {
 }
 
 enum Driver {
-    Pending(Arc<dyn ExecutionPlan>, Arc<TaskContext>),
+    Pending(Arc<dyn ExecutionPlan>),
     Live(SendableRecordBatchStream),
     Done,
 }
@@ -650,7 +662,7 @@ impl Part {
     }
     /// The next item for the consumer at `index`, driving the one execution
     /// of this partition when nothing buffered is ready.
-    async fn next(&self, index: usize) -> Option<Result<RecordBatch>> {
+    async fn next(&self, index: usize, task: &Arc<TaskContext>) -> Option<Result<RecordBatch>> {
         loop {
             if let Some(r) = self.ready(index) {
                 return match r {
@@ -663,7 +675,7 @@ impl Part {
             if self.ready(index).is_some() {
                 continue;
             }
-            if let Driver::Pending(plan, task) = &*driver {
+            if let Driver::Pending(plan) = &*driver {
                 match plan.execute(self.partition, task.clone()) {
                     Ok(s) => *driver = Driver::Live(s),
                     Err(e) => {
@@ -698,6 +710,9 @@ impl Part {
 
 /// Closes its part when the consumer drops the stream.
 struct Consumer {
+    // Only an actual reader keeps its context alive. Unopened partitions
+    // must not prevent removal of abandoned rounds on the next execution.
+    task: Arc<TaskContext>,
     part: Arc<Part>,
 }
 
@@ -750,7 +765,11 @@ impl Shared {
         let slots = self.slots.max(slot + 1);
         let partitions = plan.output_partitioning().partition_count();
         let mut rounds = self.rounds.lock().unwrap();
-        rounds.retain(|r| r.task.strong_count() > 0);
+        // Never evict a live, partially opened round. A later partition
+        // must not be read from another execution of a repartitioned input.
+        rounds.retain(|r| {
+            r.task.strong_count() > 0 && !r.executed.iter().flatten().all(|open| *open)
+        });
         if let Some(r) = rounds.iter_mut().find(|r| {
             r.task.as_ptr() == Arc::as_ptr(task)
                 && r.executed.get(slot).is_some_and(|e| !e[partition])
@@ -760,15 +779,12 @@ impl Shared {
         }
         // A repeated partition starts a new execution of this task.
         rounds.retain(|r| r.task.as_ptr() != Arc::as_ptr(task));
-        if rounds.len() >= 8 {
-            rounds.remove(0);
-        }
         let plan = self.driver(plan);
         let parts: Vec<_> = (0..partitions)
             .map(|p| {
                 Arc::new(Part {
                     partition: p,
-                    driver: AsyncMutex::new(Driver::Pending(plan.clone(), task.clone())),
+                    driver: AsyncMutex::new(Driver::Pending(plan.clone())),
                     buffer: Mutex::new(Buffer {
                         batches: vec![],
                         done: false,
@@ -891,9 +907,17 @@ impl ExecutionPlan for SharedSubplanExec {
         let rows = MetricBuilder::new(&self.metrics).output_rows(partition);
         // Ends after the first error.
         let stream = futures::stream::unfold(
-            (Some(Consumer { part }), 0usize, rows),
+            (
+                Some(Consumer {
+                    part,
+                    task: context,
+                }),
+                0usize,
+                rows,
+            ),
             |(consumer, index, rows)| async move {
-                let item = consumer.as_ref()?.part.next(index).await?;
+                let reader = consumer.as_ref()?;
+                let item = reader.part.next(index, &reader.task).await?;
                 let consumer = match &item {
                     Ok(batch) => {
                         rows.add(batch.num_rows());
@@ -1044,6 +1068,31 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 2, "order {order}");
             assert_eq!(task.memory_pool().reserved(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn interleaved_tasks_keep_their_own_execution() {
+        let ctx = SessionContext::new();
+        let (plan, calls) = input(false);
+        let [a, b] = consumers(&plan);
+        let tasks: Vec<_> = (0..10).map(|_| ctx.task_ctx()).collect();
+        for task in &tasks {
+            assert_eq!(
+                drain(a.execute(0, task.clone()).unwrap()).await.unwrap(),
+                expected(0)
+            );
+        }
+        for task in &tasks {
+            assert_eq!(
+                drain(b.execute(0, task.clone()).unwrap()).await.unwrap(),
+                expected(0)
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), tasks.len());
+        // The other partition was never opened.
+        let weak = Arc::downgrade(&tasks[0]);
+        drop(tasks);
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]

@@ -141,10 +141,10 @@ async fn child_error_cases(executor: crate::Executor) {
         0,
         "window-child-error",
     );
-    let (mut input, polls) = child_then_error(valid_batch.clone(), &engine, &resources);
+    let (input, polls) = child_then_error(valid_batch.clone(), &engine, &resources);
     let mut states = [AggregateValue::I32(None)];
     let result = consume(
-        &mut input,
+        input,
         plan,
         engine.clone(),
         observation.clone(),
@@ -185,10 +185,10 @@ async fn child_error_cases(executor: crate::Executor) {
         0,
         "window-child-overflow",
     );
-    let (mut input, polls) = child_then_error(overflow_batch, &engine, &resources);
+    let (input, polls) = child_then_error(overflow_batch, &engine, &resources);
     let mut states = [AggregateValue::I32(None)];
     let result = consume(
-        &mut input,
+        input,
         plan,
         engine.clone(),
         observation,
@@ -302,10 +302,10 @@ async fn run_extended(
         0,
         "window-extended",
     );
-    let (mut input, held) = recorded_child(batches, &engine, &resources);
+    let (input, held) = recorded_child(batches, &engine, &resources);
     let mut states = [AggregateValue::I32(None)];
     let result = consume(
-        &mut input,
+        input,
         plan,
         engine.clone(),
         observation,
@@ -467,11 +467,10 @@ async fn run_with_newcomer(
         }
         Poll::Ready(source.next().map(Ok))
     });
-    let mut input: SendableRecordBatchStream =
-        Box::pin(RecordBatchStreamAdapter::new(schema, stream));
+    let input: SendableRecordBatchStream = Box::pin(RecordBatchStreamAdapter::new(schema, stream));
     let mut states = [AggregateValue::I32(None)];
     consume(
-        &mut input,
+        input,
         plan,
         engine,
         observation,
@@ -728,10 +727,10 @@ async fn run_cached_plan(
         0,
         "window-cache",
     );
-    let (mut input, _) = recorded_child(batches.into_iter().map(Ok).collect(), &engine, &resources);
+    let (input, _) = recorded_child(batches.into_iter().map(Ok).collect(), &engine, &resources);
     let mut states = [AggregateValue::I32(None)];
     let result = consume(
-        &mut input,
+        input,
         plan,
         engine,
         observation,
