@@ -142,7 +142,9 @@ fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>
 
 /// Plans whose output rows are input rows with the same columns.
 fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>()
+    plan.is::<RepartitionExec>()
+        || plan.is::<CoalescePartitionsExec>()
+        || plan.is::<super::CachedJoinResultExec>()
 }
 
 /// Per-column intervals of `plan`'s output; `None` is unknown.

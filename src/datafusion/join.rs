@@ -77,6 +77,7 @@ use tokio::sync::OnceCell;
 mod chain;
 mod resident;
 mod shared;
+pub(crate) use resident::detached;
 pub use resident::{JoinBuildCache, JoinBuildCacheStats};
 pub(crate) use shared::BuildCache;
 mod late;

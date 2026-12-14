@@ -299,7 +299,7 @@ fn detached_data(data: ArrayData) -> Option<ArrayData> {
         .build()
         .ok()
 }
-fn detached(batch: &RecordBatch) -> Option<RecordBatch> {
+pub(crate) fn detached(batch: &RecordBatch) -> Option<RecordBatch> {
     let columns = batch
         .columns()
         .iter()

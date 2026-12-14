@@ -500,7 +500,10 @@ pub(crate) fn snapshot_arrays(
                 .map(|batch| (column < batch.num_columns()).then(|| batch.column(column).clone()))
                 .collect();
         }
-        if plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>() {
+        if plan.is::<RepartitionExec>()
+            || plan.is::<CoalescePartitionsExec>()
+            || plan.is::<super::CachedJoinResultExec>()
+        {
             plan = plan.children()[0].clone();
             continue;
         }
