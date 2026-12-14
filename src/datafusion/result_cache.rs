@@ -554,9 +554,9 @@ impl JoinResultCache {
     /// Store eligible Decimal128 columns as Decimal64 and byte views as
     /// offset arrays. Replay restores the original types and allocates
     /// expanded values per batch, outside the retained cache byte limit.
-    /// A device group directly consuming such a join can retain its
-    /// encoded input requests instead. This private layout cannot serve
-    /// ordinary SQL readers. Use new() for plain join replay.
+    /// An eligible device group directly consuming a join can retain its
+    /// encoded input requests instead, including non-decimal inputs.
+    /// This private layout cannot serve ordinary SQL readers. Use new() for plain join replay.
     pub fn new_compact(max_host_bytes: u64, max_entries: usize) -> Self {
         Self::create(max_host_bytes, max_entries, true)
     }
