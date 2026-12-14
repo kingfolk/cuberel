@@ -8,7 +8,7 @@
 use super::{
     CubeExec, clustered::ClusteredAggregateExec, global::CubeAggregateExec,
     group::CubeGroupAggregateExec, join::CubeHashJoinExec, join::detached,
-    resources::batch_buffers,
+    resources::batch_buffers, shared::SharedSubplanExec,
 };
 use ::datafusion::{
     common::{Result, tree_node::TreeNodeRecursion},
@@ -132,7 +132,7 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         self.partitions == other.partitions
             && self.parts.len() == other.parts.len()
             && self.parts.iter().zip(&other.parts).all(|(a, b)| a.same(b))
@@ -272,6 +272,13 @@ impl Builder {
     /// A row's output partition must never depend on batch timing, so a
     /// round-robin repartition needs a deterministic input sequence.
     fn walk(&mut self, plan: &Arc<dyn ExecutionPlan>) -> Option<bool> {
+        // Wrappers that return their input's result unchanged.
+        if let Some(s) = plan.downcast_ref::<SharedSubplanExec>() {
+            return self.walk(s.input());
+        }
+        if let Some(c) = plan.downcast_ref::<CachedJoinResultExec>() {
+            return self.walk(c.input());
+        }
         if plan.fetch().is_some() {
             return None;
         }
@@ -384,9 +391,18 @@ impl Builder {
 
 /// The key of `plan`, if it is a cacheable join subtree.
 pub(crate) fn key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
-    if !(plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>()) {
+    let mut root = plan;
+    while let Some(s) = root.downcast_ref::<SharedSubplanExec>() {
+        root = s.input();
+    }
+    if !(root.is::<HashJoinExec>() || root.is::<CubeHashJoinExec>()) {
         return None;
     }
+    subtree_key(plan)
+}
+
+/// The key of any subtree of supported operators over memory snapshots.
+pub(crate) fn subtree_key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
     let mut builder = Builder { parts: vec![] };
     builder.walk(plan)?;
     Some(Key {

@@ -503,6 +503,7 @@ pub(crate) fn snapshot_arrays(
         if plan.is::<RepartitionExec>()
             || plan.is::<CoalescePartitionsExec>()
             || plan.is::<super::CachedJoinResultExec>()
+            || plan.is::<super::SharedSubplanExec>()
         {
             plan = plan.children()[0].clone();
             continue;

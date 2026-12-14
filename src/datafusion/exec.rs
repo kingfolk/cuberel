@@ -83,6 +83,8 @@ pub(crate) struct Engine {
     pub(crate) semi_pushdown: bool,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
+    /// Bytes one shared subplan may buffer; zero disables sharing.
+    pub(crate) shared_subplans: u64,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -130,6 +132,7 @@ impl Engine {
             result_cache: None,
             semi_pushdown: false,
             clustered_aggregates: false,
+            shared_subplans: 0,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -386,6 +389,7 @@ impl fmt::Debug for Engine {
             .field("join_result_cache", &self.result_cache)
             .field("semi_join_pushdown", &self.semi_pushdown)
             .field("clustered_aggregates", &self.clustered_aggregates)
+            .field("shared_subplans", &self.shared_subplans)
             .finish()
     }
 }
@@ -828,6 +832,11 @@ pub(crate) fn rewrite(
     } else {
         plan
     };
+    let plan = if engine.shared_subplans > 0 {
+        super::shared::widen(plan, engine.shared_subplans)?
+    } else {
+        plan
+    };
     let plan = if engine.joins == super::Placement::Device {
         super::semijoin::rewrite(plan)?
     } else {
@@ -837,6 +846,12 @@ pub(crate) fn rewrite(
     // After placement: only aggregates left on CPU are streamed.
     let plan = if engine.clustered_aggregates {
         super::clustered::rewrite(plan)?
+    } else {
+        plan
+    };
+    // Before the result cache, which then wraps each shared join.
+    let plan = if engine.shared_subplans > 0 {
+        super::shared::share(plan, engine.shared_subplans)?
     } else {
         plan
     };

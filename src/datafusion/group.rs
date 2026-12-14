@@ -414,6 +414,12 @@ fn lookup_plan(plan: &GlobalPlan) -> Option<LookupPlan> {
         match origins[c] {
             super::lineage::Origin::Right(i) => probe.push((field.name().clone(), i)),
             super::lineage::Origin::Left(i) => {
+                // Build payloads are gathered in their input type; a column
+                // the plan narrows (an Int64 proven to fit Int32) is bound
+                // narrower than the payload.
+                if plan.device_schema.field(pos).data_type() != field.data_type() {
+                    return None;
+                }
                 let ty = super::capability::device_type(field.data_type()).ok()?;
                 build.push((field.name().clone(), i, ty, field.is_nullable()));
             }

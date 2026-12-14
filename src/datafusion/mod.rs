@@ -26,6 +26,7 @@ mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel};
 mod semi_pushdown;
 mod semijoin;
+mod shared;
 pub use crate::profiling::ProfilingMode;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
@@ -43,6 +44,7 @@ pub use join::CubeHashJoinExec;
 pub use join::{JoinBuildCache, JoinBuildCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use result_cache::{CachedJoinResultExec, JoinResultCache, JoinResultCacheStats};
+pub use shared::SharedSubplanExec;
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
 use std::sync::Arc;
@@ -419,6 +421,22 @@ impl AdapterOptions {
     pub fn with_clustered_aggregates(mut self, stream: bool) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).clustered_aggregates = stream;
+        }
+        self
+    }
+    /// Run repeated join and aggregate subtrees of one query once (default:
+    /// 0, off). A hash join subtree that reads a subset of another's columns
+    /// becomes a projection of it (TPC-H Q11's two partsupp joins); after
+    /// placement, equal subtrees over the same memory snapshots read one
+    /// execution through [`SharedSubplanExec`] (Q15's two revenue
+    /// aggregates). A subtree is shared only when a proven row bound times
+    /// its row width is at most `max_bytes`; its buffered batches are
+    /// reserved in the query's memory pool and released when every consumer
+    /// finished. See `docs/tpch-g26-shared-subplans.md`. Rebuild queries to
+    /// apply it.
+    pub fn with_shared_subplans(mut self, max_bytes: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).shared_subplans = max_bytes;
         }
         self
     }
