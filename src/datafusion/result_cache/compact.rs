@@ -1,7 +1,9 @@
-//! Lossless cache storage for narrow decimals. Only detached batches
-//! enter this module, so keeping their validity buffers cannot pin leases.
-use ::datafusion::common::Result;
-use arrow_array::{Array, Decimal64Array, Decimal128Array, RecordBatch};
+//! Lossless private cache storage for decimals and byte views.
+//! The caller detaches packed batches before retaining them.
+use ::datafusion::{arrow::compute::cast, common::Result};
+use arrow_array::{
+    Array, BinaryViewArray, Decimal64Array, Decimal128Array, RecordBatch, StringViewArray,
+};
 use arrow_schema::{DataType, Schema, SchemaRef};
 use std::sync::Arc;
 
@@ -17,6 +19,15 @@ pub(super) fn schema(input: &SchemaRef) -> Option<SchemaRef> {
                 changed = true;
                 Arc::new(f.as_ref().clone().with_data_type(DataType::Decimal64(p, s)))
             }
+            DataType::Utf8View | DataType::BinaryView => {
+                changed = true;
+                let ty = if f.data_type() == &DataType::Utf8View {
+                    DataType::Utf8
+                } else {
+                    DataType::Binary
+                };
+                Arc::new(f.as_ref().clone().with_data_type(ty))
+            }
             _ => f.clone(),
         })
         .collect::<Vec<_>>();
@@ -30,6 +41,32 @@ pub(super) fn pack(batch: RecordBatch, storage: Option<&SchemaRef>) -> RecordBat
     let packed = || -> Option<RecordBatch> {
         let mut columns = batch.columns().to_vec();
         for (col, field) in columns.iter_mut().zip(storage.fields()) {
+            if matches!(col.data_type(), DataType::Utf8View | DataType::BinaryView) {
+                // Views can share one very long value across many rows. Avoid
+                // expanding those references into a large contiguous payload.
+                let payload = if let Some(a) = col.as_any().downcast_ref::<StringViewArray>() {
+                    a.iter()
+                        .flatten()
+                        .try_fold(0usize, |n, v| n.checked_add(v.len()))?
+                } else if let Some(a) = col.as_any().downcast_ref::<BinaryViewArray>() {
+                    a.iter()
+                        .flatten()
+                        .try_fold(0usize, |n, v| n.checked_add(v.len()))?
+                } else {
+                    return None;
+                };
+                let offsets = col.len().checked_add(1)?.checked_mul(4)?;
+                let nulls = if col.nulls().is_some() {
+                    col.len().div_ceil(8)
+                } else {
+                    0
+                };
+                if payload.checked_add(offsets)?.checked_add(nulls)? > col.get_buffer_memory_size()
+                {
+                    return None;
+                }
+                *col = cast(col, field.data_type()).ok()?;
+            }
             if let DataType::Decimal64(p, s) = *field.data_type()
                 && let Some(a) = col.as_any().downcast_ref::<Decimal128Array>()
             {
@@ -57,6 +94,11 @@ pub(super) fn replay(batch: RecordBatch, output: &SchemaRef) -> Result<RecordBat
     }
     let (_, mut columns, _) = batch.into_parts();
     for (col, field) in columns.iter_mut().zip(output.fields()) {
+        if matches!(field.data_type(), DataType::Utf8View | DataType::BinaryView)
+            && col.data_type() != field.data_type()
+        {
+            *col = cast(col, field.data_type())?;
+        }
         if let DataType::Decimal128(p, s) = *field.data_type()
             && let Some(a) = col.as_any().downcast_ref::<Decimal64Array>()
         {
@@ -78,6 +120,63 @@ pub(super) fn replay(batch: RecordBatch, output: &SchemaRef) -> Result<RecordBat
 mod tests {
     use super::*;
     use arrow_array::ArrayRef;
+
+    #[test]
+    fn repeated_long_views_keep_the_original_representation() {
+        use arrow_array::UInt32Array;
+        use datafusion::arrow::compute::take;
+        let long = "x".repeat(16384);
+        let one = StringViewArray::from(vec![long.as_str()]);
+        let indices = UInt32Array::from_iter_values(std::iter::repeat_n(0u32, 10000));
+        let values = take(&one, &indices, None).unwrap();
+        let batch = RecordBatch::try_from_iter([("s", values)]).unwrap();
+        let storage = schema(batch.schema_ref()).unwrap();
+        let packed = pack(batch.clone(), Some(&storage));
+        assert_eq!(packed.schema(), batch.schema());
+        assert!(Arc::ptr_eq(packed.column(0), batch.column(0)));
+        assert_eq!(packed.num_rows(), 10000);
+    }
+
+    #[test]
+    fn byte_views_pack_and_restore_sliced_values_and_nulls() {
+        use arrow_array::{BinaryViewArray, StringViewArray};
+        let s: ArrayRef = Arc::new(
+            StringViewArray::from(vec![
+                Some("unused"),
+                Some("a long string beyond inline storage"),
+                None,
+                Some("短字符"),
+                Some(""),
+            ])
+            .slice(1, 4),
+        );
+        let b: ArrayRef = Arc::new(
+            BinaryViewArray::from(vec![
+                Some(&b"unused"[..]),
+                Some(&[255u8; 32][..]),
+                None,
+                Some(&[0, 255][..]),
+                Some(&b""[..]),
+            ])
+            .slice(1, 4),
+        );
+        let weak = Arc::downgrade(&s);
+        let original = RecordBatch::try_from_iter([("s", s), ("b", b)]).unwrap();
+        let output = original.schema();
+        let storage = schema(&output).unwrap();
+        assert_eq!(storage.field(0).data_type(), &DataType::Utf8);
+        assert_eq!(storage.field(1).data_type(), &DataType::Binary);
+        let packed = pack(original.clone(), Some(&storage));
+        let restored = replay(packed.clone(), &output).unwrap();
+        assert_eq!(restored.schema(), original.schema());
+        for (a, b) in restored.columns().iter().zip(original.columns()) {
+            assert_eq!(a.to_data(), b.to_data());
+        }
+        drop(original);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(packed.column(0).null_count(), 1);
+        assert_eq!(restored.num_rows(), 4);
+    }
 
     #[test]
     fn slices_signs_nulls_and_mixed_widths_round_trip() {

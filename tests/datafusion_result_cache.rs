@@ -1,6 +1,6 @@
 //! G24: cross-query join result cache against DataFusion's own results.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
-use arrow_array::{Int32Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor,
@@ -475,6 +475,83 @@ async fn lru(executor: Executor) {
     assert_eq!(s.hits, 0, "{s:?}");
 }
 
+async fn compact_strings(executor: Executor) {
+    let resources = SharedResources::default();
+    let cache = JoinResultCache::new_compact(1 << 20, 8);
+    let ctx = device(
+        &executor,
+        &resources,
+        &cache,
+        1,
+        false,
+        false,
+        Placement::Device,
+    );
+    let mut state = ctx.state();
+    state
+        .config_mut()
+        .options_mut()
+        .optimizer
+        .enable_join_dynamic_filter_pushdown = false;
+    let ctx = SessionContext::new_with_state(state);
+    let strings = StringViewArray::from(vec![
+        Some("unused"),
+        Some("a long string beyond inline storage"),
+        None,
+        Some("短字符"),
+        Some("inline"),
+    ])
+    .slice(1, 4);
+    let input = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from(vec![1, 1, 2, 3])) as arrow_array::ArrayRef,
+        ),
+        ("s", Arc::new(strings) as arrow_array::ArrayRef),
+    ])
+    .unwrap();
+    let dim = RecordBatch::try_from_iter([(
+        "id",
+        Arc::new(Int64Array::from(vec![1, 1, 2])) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    ctx.register_table(
+        "x",
+        Arc::new(MemTable::try_new(input.schema(), vec![vec![input]]).unwrap()),
+    )
+    .unwrap();
+    ctx.register_table(
+        "y",
+        Arc::new(MemTable::try_new(dim.schema(), vec![vec![dim]]).unwrap()),
+    )
+    .unwrap();
+    let sql = "SELECT x.id, x.s FROM x JOIN y ON x.id=y.id";
+    let expected = vec![
+        "1|NULL",
+        "1|NULL",
+        "1|a long string beyond inline storage",
+        "1|a long string beyond inline storage",
+        "2|短字符",
+    ];
+    for hits in 0..3 {
+        let (plan, values) = run(&ctx, sql).await;
+        assert_eq!(values, expected);
+        assert_eq!(
+            find::<CachedJoinResultExec>(&plan),
+            1,
+            "{}",
+            displayable(plan.as_ref()).indent(true)
+        );
+        assert_eq!(cache.stats().hits, hits);
+        assert_eq!(cache.stats().entries, 1);
+    }
+    cache.clear();
+    assert_eq!(run(&ctx, sql).await.1, expected);
+    assert_eq!(cache.stats().misses, 2);
+    assert_eq!(run(&ctx, sql).await.1, expected);
+    assert_eq!(cache.stats().hits, 3);
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -497,4 +574,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, invalidation, boundaries, lru);
+backends!(semantics, invalidation, boundaries, lru, compact_strings);

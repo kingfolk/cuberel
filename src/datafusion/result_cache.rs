@@ -551,7 +551,8 @@ impl JoinResultCache {
         Self::create(max_host_bytes, max_entries, false)
     }
 
-    /// Store eligible Decimal128 columns as Decimal64. Replay allocates
+    /// Store eligible Decimal128 columns as Decimal64 and byte views as
+    /// offset arrays. Replay restores the original types and allocates
     /// expanded values per batch, outside the retained cache byte limit.
     /// A device group directly consuming such a join can retain its
     /// encoded input requests instead. This private layout cannot serve
@@ -875,7 +876,8 @@ impl futures::Stream for Tee {
         match &item {
             Some(Ok(batch)) => {
                 if let Some(c) = &this.collector {
-                    let copy = detached(batch).map(|b| compact::pack(b, c.storage.as_ref()));
+                    let packed = compact::pack(batch.clone(), c.storage.as_ref());
+                    let copy = detached(&packed);
                     match copy {
                         Some(copy)
                             if c.reserve(batch_buffers(&copy).values().sum::<u64>() + 256) =>
