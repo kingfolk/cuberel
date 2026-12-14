@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
                 .into(),
         ),
     };
@@ -151,6 +151,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let options = match &build_cache {
         Some(cache) => options.with_join_build_cache(cache.clone()),
+        None => options,
+    };
+
+    let result_cache = match env::var("TPCH_RESULT_CACHE_MIB") {
+        Ok(mib) => {
+            let bytes = mib
+                .parse::<u64>()?
+                .checked_mul(1 << 20)
+                .ok_or("result cache capacity overflow")?;
+            Some(cuberel::datafusion::JoinResultCache::new(bytes, 64))
+        }
+        Err(_) => None,
+    };
+    let options = match &result_cache {
+        Some(cache) => options.with_join_result_cache(cache.clone()),
         None => options,
     };
 
@@ -295,6 +310,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             );
             if let Some(cache) = &build_cache {
                 eprintln!("build cache {:?}", cache.stats());
+            }
+            if let Some(cache) = &result_cache {
+                eprintln!("result cache {:?}", cache.stats());
             }
             eprintln!(
                 "Q{n} metrics:\n{}",

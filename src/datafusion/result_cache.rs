@@ -1,0 +1,913 @@
+//! G24: opt-in cross-query reuse of immutable join results.
+//!
+//! A [`CachedJoinResultExec`] wraps the topmost join of a subtree built only
+//! from immutable memory snapshots and deterministic operators. The first
+//! complete execution copies every output partition into the cache; later
+//! executions whose subtree has the same structure, expressions and source
+//! arrays replay the copied partitions instead of running the subtree.
+use super::{CubeExec, join::CubeHashJoinExec, join::detached, resources::batch_buffers};
+use ::datafusion::{
+    common::{Result, tree_node::TreeNodeRecursion},
+    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    execution::TaskContext,
+    logical_expr::Volatility,
+    physical_expr::{
+        PhysicalExpr, ScalarFunctionExpr,
+        expressions::{
+            BinaryExpr, CaseExpr, CastExpr, Column, InListExpr, IsNotNullExpr, IsNullExpr,
+            LikeExpr, Literal, NegativeExpr, NotExpr, TryCastExpr,
+        },
+    },
+    physical_plan::{
+        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
+        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
+        SendableRecordBatchStream,
+        coalesce_partitions::CoalescePartitionsExec,
+        filter::FilterExec,
+        joins::HashJoinExec,
+        metrics::{ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
+        projection::ProjectionExec,
+        repartition::RepartitionExec,
+        stream::RecordBatchStreamAdapter,
+    },
+};
+use arrow_array::{Array, RecordBatch};
+use arrow_schema::SchemaRef;
+use futures::StreamExt;
+use std::{
+    fmt,
+    sync::{Arc, Mutex, Weak},
+};
+
+/// Bounded cross-query cache of complete join results, shared by clones.
+///
+/// Only subtrees of immutable memory snapshots under filters, projections,
+/// coalesces, hash repartitions, device fragments and hash joins qualify;
+/// fetch/limit, round-robin repartition, volatile or unknown expressions and
+/// every other operator are boundaries. A key compares node kinds, schemas,
+/// partition counts, every expression and the identity of every source
+/// array, held as weak references: an entry whose source array is released
+/// (a dropped or replaced table) can no longer match and is removed. Arrow
+/// arrays are immutable, so identity implies the same values.
+///
+/// The byte quota is **additional to SharedResources**, like InputCache:
+/// it counts copied result buffers plus metadata. A hit allocates nothing
+/// and replays shared buffers; eviction or clear does not invalidate an
+/// active reader. A result is published only after every partition of one
+/// execution completed without error; larger results are dropped while
+/// copying and counted as refused.
+#[derive(Clone)]
+pub struct JoinResultCache(Arc<Mutex<State>>);
+
+/// Cumulative counters and current occupancy (logical bytes, not RSS).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinResultCacheStats {
+    pub max_host_bytes: u64,
+    pub max_entries: usize,
+    pub host_bytes: u64,
+    pub entries: usize,
+    /// Executions served from the cache.
+    pub hits: u64,
+    /// Executions that ran their subtree.
+    pub misses: u64,
+    pub inserts: u64,
+    pub evictions: u64,
+    /// Entries removed because a source array was released.
+    pub stale: u64,
+    /// Results over the quota.
+    pub refused: u64,
+}
+
+struct State {
+    stats: JoinResultCacheStats,
+    /// Least recently used first.
+    entries: Vec<Arc<Entry>>,
+}
+
+struct Entry {
+    key: Arc<Key>,
+    partitions: Vec<Vec<RecordBatch>>,
+    host: u64,
+}
+
+#[derive(Clone)]
+enum Part {
+    Tag(&'static str),
+    Num(u64),
+    Text(String),
+    Schema(SchemaRef),
+    Expr(Arc<dyn PhysicalExpr>),
+    Array(Weak<dyn Array>),
+}
+
+impl Part {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tag(a), Self::Tag(b)) => a == b,
+            (Self::Num(a), Self::Num(b)) => a == b,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Schema(a), Self::Schema(b)) => a == b,
+            (Self::Expr(a), Self::Expr(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => Weak::ptr_eq(a, b) && a.strong_count() > 0,
+            _ => false,
+        }
+    }
+    fn alive(&self) -> bool {
+        match self {
+            Self::Array(a) => a.strong_count() > 0,
+            _ => true,
+        }
+    }
+}
+
+/// The structural fingerprint of one cacheable subtree.
+pub(crate) struct Key {
+    parts: Vec<Part>,
+    partitions: usize,
+}
+
+impl Key {
+    fn same(&self, other: &Self) -> bool {
+        self.partitions == other.partitions
+            && self.parts.len() == other.parts.len()
+            && self.parts.iter().zip(&other.parts).all(|(a, b)| a.same(b))
+    }
+    fn alive(&self) -> bool {
+        self.parts.iter().all(Part::alive)
+    }
+    /// Retained key metadata: a weak array handle keeps its small Arc block.
+    fn bytes(&self) -> u64 {
+        self.parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => 64 + t.len() as u64,
+                Part::Schema(s) => 64 + format!("{s:?}").len() as u64,
+                Part::Expr(_) => 512,
+                _ => 64,
+            })
+            .sum::<u64>()
+            + 4096
+    }
+}
+
+const MAX_PARTS: usize = 1 << 22;
+
+/// Expressions whose value depends only on their input row.
+fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    let known = expr.is::<Column>()
+        || expr.is::<Literal>()
+        || expr.is::<BinaryExpr>()
+        || expr.is::<InListExpr>()
+        || expr.is::<CastExpr>()
+        || expr.is::<TryCastExpr>()
+        || expr.is::<IsNullExpr>()
+        || expr.is::<IsNotNullExpr>()
+        || expr.is::<NotExpr>()
+        || expr.is::<NegativeExpr>()
+        || expr.is::<LikeExpr>()
+        || expr.is::<CaseExpr>()
+        || expr
+            .downcast_ref::<ScalarFunctionExpr>()
+            .is_some_and(|f| f.fun().signature().volatility == Volatility::Immutable);
+    known && expr.children().into_iter().all(pure)
+}
+
+struct Builder {
+    parts: Vec<Part>,
+}
+
+impl Builder {
+    fn push(&mut self, part: Part) -> Option<()> {
+        if self.parts.len() >= MAX_PARTS {
+            return None;
+        }
+        if let Part::Expr(e) = &part
+            && !pure(e)
+        {
+            return None;
+        }
+        self.parts.push(part);
+        Some(())
+    }
+    fn exprs<'a>(
+        &mut self,
+        exprs: impl IntoIterator<Item = &'a Arc<dyn PhysicalExpr>>,
+    ) -> Option<()> {
+        let exprs: Vec<_> = exprs.into_iter().collect();
+        self.push(Part::Num(exprs.len() as u64))?;
+        for e in exprs {
+            self.push(Part::Expr(e.clone()))?;
+        }
+        Some(())
+    }
+    fn join(&mut self, j: &HashJoinExec) -> Option<()> {
+        self.push(Part::Text(format!(
+            "{:?}|{:?}|{:?}|{}|{:?}",
+            j.join_type(),
+            j.partition_mode(),
+            j.null_equality(),
+            j.null_aware,
+            j.projection
+        )))?;
+        self.push(Part::Num(j.on().len() as u64))?;
+        for (l, r) in j.on() {
+            self.push(Part::Expr(l.clone()))?;
+            self.push(Part::Expr(r.clone()))?;
+        }
+        match j.filter() {
+            Some(f) => {
+                self.push(Part::Tag("join_filter"))?;
+                self.push(Part::Expr(f.expression().clone()))?;
+                self.push(Part::Text(format!("{:?}", f.column_indices())))?;
+                self.push(Part::Schema(f.schema().clone()))
+            }
+            None => self.push(Part::Tag("no_join_filter")),
+        }
+    }
+    /// Returns whether every partition's batch sequence is deterministic.
+    /// A row's output partition must never depend on batch timing, so a
+    /// round-robin repartition needs a deterministic input sequence.
+    fn walk(&mut self, plan: &Arc<dyn ExecutionPlan>) -> Option<bool> {
+        if plan.fetch().is_some() {
+            return None;
+        }
+        self.push(Part::Schema(plan.schema()))?;
+        self.push(Part::Num(
+            plan.output_partitioning().partition_count() as u64
+        ))?;
+        let single_input = plan
+            .children()
+            .first()
+            .is_some_and(|c| c.output_partitioning().partition_count() == 1);
+        let ordered = if let Some(j) = plan.downcast_ref::<CubeHashJoinExec>() {
+            self.push(Part::Tag("cube_join"))?;
+            self.join(j.hash_join())?;
+            false
+        } else if let Some(j) = plan.downcast_ref::<HashJoinExec>() {
+            self.push(Part::Tag("hash_join"))?;
+            self.join(j)?;
+            false
+        } else if let Some(c) = plan.downcast_ref::<CubeExec>() {
+            self.push(Part::Tag("cube"))?;
+            self.push(Part::Num(c.fragment_filters() as u64))?;
+            self.exprs(&c.fragment.roots)?;
+            // The fragment replaced a region over this input.
+            self.push(Part::Num(1))?;
+            return self.walk(&c.input);
+        } else if let Some(f) = plan.downcast_ref::<FilterExec>() {
+            self.push(Part::Tag("filter"))?;
+            self.push(Part::Expr(f.predicate().clone()))?;
+            self.push(Part::Text(format!("{:?}", f.projection())))?;
+            true
+        } else if let Some(p) = plan.downcast_ref::<ProjectionExec>() {
+            self.push(Part::Tag("projection"))?;
+            self.exprs(p.expr().iter().map(|e| &e.expr))?;
+            true
+        } else if plan.is::<CoalescePartitionsExec>() {
+            self.push(Part::Tag("coalesce"))?;
+            single_input
+        } else if let Some(r) = plan.downcast_ref::<RepartitionExec>() {
+            self.push(Part::Num(r.preserve_order() as u64))?;
+            match r.partitioning() {
+                Partitioning::Hash(exprs, n) => {
+                    self.push(Part::Tag("hash_repartition"))?;
+                    self.push(Part::Num(*n as u64))?;
+                    self.exprs(exprs)?;
+                }
+                Partitioning::RoundRobinBatch(n) => {
+                    self.push(Part::Tag("round_robin"))?;
+                    self.push(Part::Num(*n as u64))?;
+                    let input = r.input();
+                    if !(single_input && self.walk(input)?) {
+                        return None;
+                    }
+                    return Some(false);
+                }
+                _ => return None,
+            }
+            single_input
+        } else {
+            let data = plan.downcast_ref::<DataSourceExec>()?;
+            let memory = data.data_source().downcast_ref::<MemorySourceConfig>()?;
+            self.push(Part::Tag("memory"))?;
+            self.push(Part::Text(format!("{:?}", memory.projection())))?;
+            self.push(Part::Num(memory.partitions().len() as u64))?;
+            for partition in memory.partitions() {
+                self.push(Part::Num(partition.len() as u64))?;
+                for batch in partition {
+                    self.push(Part::Num(batch.num_rows() as u64))?;
+                    let columns: Vec<_> = match memory.projection() {
+                        Some(p) => p
+                            .iter()
+                            .map(|&i| batch.columns().get(i))
+                            .collect::<Option<_>>()?,
+                        None => batch.columns().iter().collect(),
+                    };
+                    self.push(Part::Num(columns.len() as u64))?;
+                    for c in columns {
+                        self.push(Part::Array(Arc::downgrade(c)))?;
+                    }
+                }
+            }
+            return Some(true);
+        };
+        let children = plan.children();
+        self.push(Part::Num(children.len() as u64))?;
+        let mut all = true;
+        for child in children {
+            all &= self.walk(child)?;
+        }
+        Some(ordered && all)
+    }
+}
+
+/// The key of `plan`, if it is a cacheable join subtree.
+pub(crate) fn key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
+    if !(plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>()) {
+        return None;
+    }
+    let mut builder = Builder { parts: vec![] };
+    builder.walk(plan)?;
+    Some(Key {
+        parts: builder.parts,
+        partitions: plan.output_partitioning().partition_count(),
+    })
+}
+
+/// Wrap the topmost cacheable join of every subtree. A device join's direct
+/// join input stays unwrapped, so join chains are evaluated as before.
+pub(crate) fn wrap(
+    plan: Arc<dyn ExecutionPlan>,
+    cache: &JoinResultCache,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    wrap_at(plan, cache, false)
+}
+
+fn wrap_at(
+    plan: Arc<dyn ExecutionPlan>,
+    cache: &JoinResultCache,
+    under_device_join: bool,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    if plan.is::<CachedJoinResultExec>() {
+        return Ok(plan);
+    }
+    let join = plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>();
+    if join
+        && !under_device_join
+        && cache.enabled()
+        && let Some(key) = key(&plan)
+    {
+        return Ok(Arc::new(CachedJoinResultExec::new(
+            plan,
+            cache.clone(),
+            key,
+        )));
+    }
+    let device_join = plan.is::<CubeHashJoinExec>();
+    let originals: Vec<_> = plan.children().into_iter().cloned().collect();
+    if originals.is_empty() {
+        return Ok(plan);
+    }
+    let children = originals
+        .iter()
+        .map(|c| wrap_at(c.clone(), cache, device_join))
+        .collect::<Result<Vec<_>>>()?;
+    if children
+        .iter()
+        .zip(&originals)
+        .all(|(a, b)| Arc::ptr_eq(a, b))
+    {
+        return Ok(plan);
+    }
+    // A device parent re-validates its input; one that cannot read through
+    // the wrapper keeps its original, uncached subtree.
+    Ok(plan
+        .clone()
+        .replace_children(
+            children,
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        )
+        .unwrap_or(plan))
+}
+
+impl JoinResultCache {
+    /// Entry count is capped at 1024; zero in either quota disables retention.
+    pub fn new(max_host_bytes: u64, max_entries: usize) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            stats: JoinResultCacheStats {
+                max_host_bytes,
+                max_entries: max_entries.min(1024),
+                ..Default::default()
+            },
+            entries: vec![],
+        })))
+    }
+    pub fn stats(&self) -> JoinResultCacheStats {
+        self.0.lock().unwrap().stats
+    }
+    /// Remove every idle entry. Active readers keep their own references.
+    pub fn clear(&self) {
+        let entries = {
+            let mut state = self.0.lock().unwrap();
+            state.stats.host_bytes = 0;
+            state.stats.entries = 0;
+            std::mem::take(&mut state.entries)
+        };
+        drop(entries);
+    }
+    fn enabled(&self) -> bool {
+        let s = self.stats();
+        s.max_host_bytes != 0 && s.max_entries != 0
+    }
+    fn max_bytes(&self) -> u64 {
+        self.0.lock().unwrap().stats.max_host_bytes
+    }
+    fn purge(state: &mut State) -> Vec<Arc<Entry>> {
+        let mut removed = vec![];
+        let mut i = 0;
+        while i < state.entries.len() {
+            if state.entries[i].key.alive() {
+                i += 1;
+            } else {
+                let e = state.entries.remove(i);
+                state.stats.host_bytes -= e.host;
+                state.stats.stale += 1;
+                removed.push(e);
+            }
+        }
+        state.stats.entries = state.entries.len();
+        removed
+    }
+    fn get(&self, key: &Key) -> Option<Arc<Entry>> {
+        let mut state = self.0.lock().unwrap();
+        let stale = Self::purge(&mut state);
+        let found = state.entries.iter().position(|e| e.key.same(key));
+        let result = found.map(|i| {
+            let entry = state.entries.remove(i);
+            state.entries.push(entry.clone());
+            entry
+        });
+        if result.is_some() {
+            state.stats.hits += 1;
+        } else {
+            state.stats.misses += 1;
+        }
+        drop(state);
+        drop(stale);
+        result
+    }
+    fn refuse(&self) {
+        self.0.lock().unwrap().stats.refused += 1;
+    }
+    fn insert(&self, key: Arc<Key>, partitions: Vec<Vec<RecordBatch>>, payload: u64) {
+        let host = payload.saturating_add(key.bytes());
+        let mut removed;
+        {
+            let mut state = self.0.lock().unwrap();
+            removed = Self::purge(&mut state);
+            if host > state.stats.max_host_bytes || state.stats.max_entries == 0 {
+                state.stats.refused += 1;
+                return;
+            }
+            if !key.alive() || state.entries.iter().any(|e| e.key.same(&key)) {
+                return;
+            }
+            while state.stats.host_bytes > state.stats.max_host_bytes - host
+                || state.entries.len() >= state.stats.max_entries
+            {
+                let old = state.entries.remove(0);
+                state.stats.host_bytes -= old.host;
+                state.stats.evictions += 1;
+                removed.push(old);
+            }
+            state.entries.push(Arc::new(Entry {
+                key,
+                partitions,
+                host,
+            }));
+            state.stats.host_bytes += host;
+            state.stats.entries = state.entries.len();
+            state.stats.inserts += 1;
+        }
+        drop(removed);
+    }
+}
+
+impl fmt::Debug for JoinResultCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("JoinResultCache")
+            .field(&self.stats())
+            .finish()
+    }
+}
+
+/// Copies of one execution's partitions until every one completed.
+struct Collector {
+    cache: JoinResultCache,
+    key: Arc<Key>,
+    max_bytes: u64,
+    state: Mutex<Collecting>,
+}
+
+struct Collecting {
+    slots: Vec<Option<Vec<RecordBatch>>>,
+    bytes: u64,
+    abandoned: bool,
+}
+
+impl Collector {
+    /// Reserve `bytes` of the quota for one copied batch.
+    fn reserve(&self, bytes: u64) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.abandoned {
+            return false;
+        }
+        match s.bytes.checked_add(bytes) {
+            Some(total) if total <= self.max_bytes => {
+                s.bytes = total;
+                true
+            }
+            _ => {
+                s.abandoned = true;
+                s.slots.iter_mut().for_each(|slot| *slot = None);
+                drop(s);
+                self.cache.refuse();
+                false
+            }
+        }
+    }
+    fn abandon(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.abandoned = true;
+        s.slots.iter_mut().for_each(|slot| *slot = None);
+    }
+    fn finish(&self, partition: usize, batches: Vec<RecordBatch>) {
+        let ready = {
+            let mut s = self.state.lock().unwrap();
+            if s.abandoned || s.slots[partition].is_some() {
+                return;
+            }
+            s.slots[partition] = Some(batches);
+            if s.slots.iter().all(Option::is_some) {
+                s.abandoned = true;
+                let slots = std::mem::take(&mut s.slots);
+                Some((slots.into_iter().map(Option::unwrap).collect(), s.bytes))
+            } else {
+                None
+            }
+        };
+        if let Some((partitions, bytes)) = ready {
+            self.cache.insert(self.key.clone(), partitions, bytes);
+        }
+    }
+}
+
+/// Strong while some partition of the execution has not started: a
+/// partition can finish and drop its stream before another one starts.
+enum Decision {
+    Hit(Arc<Entry>),
+    Collect(Arc<Collector>),
+    /// Every partition started; streams own the collector.
+    Started,
+}
+
+enum Run {
+    Hit(Arc<Entry>),
+    Collect(Arc<Collector>),
+    /// Not part of a tracked execution: run without copying.
+    Plain,
+}
+
+/// One execution: each partition is executed once per task context.
+struct Round {
+    task: Weak<TaskContext>,
+    executed: Vec<bool>,
+    decision: Decision,
+}
+
+/// Replays a cached join result, or runs and collects its input.
+pub struct CachedJoinResultExec {
+    input: Arc<dyn ExecutionPlan>,
+    cache: JoinResultCache,
+    key: Arc<Key>,
+    rounds: Mutex<Vec<Round>>,
+    metrics: ExecutionPlanMetricsSet,
+}
+
+impl fmt::Debug for CachedJoinResultExec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CachedJoinResultExec")
+            .field("input", &self.input.name())
+            .finish()
+    }
+}
+
+impl CachedJoinResultExec {
+    fn new(input: Arc<dyn ExecutionPlan>, cache: JoinResultCache, key: Key) -> Self {
+        Self {
+            input,
+            cache,
+            key: Arc::new(key),
+            rounds: Mutex::new(vec![]),
+            metrics: ExecutionPlanMetricsSet::new(),
+        }
+    }
+    pub fn input(&self) -> &Arc<dyn ExecutionPlan> {
+        &self.input
+    }
+    /// The same decision for every partition of one execution (task
+    /// context), so a replayed partition never meets a live one.
+    fn decide(&self, partition: usize, task: &Arc<TaskContext>) -> Run {
+        let mut rounds = self.rounds.lock().unwrap();
+        rounds.retain(|r| r.task.strong_count() > 0);
+        if let Some(r) = rounds
+            .iter_mut()
+            .find(|r| r.task.as_ptr() == Arc::as_ptr(task) && !r.executed[partition])
+        {
+            r.executed[partition] = true;
+            let run = match &r.decision {
+                Decision::Hit(e) => Run::Hit(e.clone()),
+                Decision::Collect(c) => Run::Collect(c.clone()),
+                Decision::Started => Run::Plain,
+            };
+            if r.executed.iter().all(|&e| e) {
+                r.decision = Decision::Started;
+            }
+            return run;
+        }
+        // A repeated partition starts a new execution of this task.
+        rounds.retain(|r| r.task.as_ptr() != Arc::as_ptr(task));
+        if rounds.len() >= 64 {
+            rounds.remove(0);
+        }
+        let n = self.key.partitions;
+        let mut executed = vec![false; n];
+        executed[partition] = true;
+        let (decision, run) = match self.cache.get(&self.key) {
+            Some(entry) if entry.partitions.len() == n => {
+                (Decision::Hit(entry.clone()), Run::Hit(entry))
+            }
+            _ => {
+                let c = Arc::new(Collector {
+                    cache: self.cache.clone(),
+                    key: self.key.clone(),
+                    max_bytes: self.cache.max_bytes(),
+                    state: Mutex::new(Collecting {
+                        slots: vec![None; n],
+                        bytes: 0,
+                        abandoned: false,
+                    }),
+                });
+                (Decision::Collect(c.clone()), Run::Collect(c))
+            }
+        };
+        let decision = if n == 1 { Decision::Started } else { decision };
+        rounds.push(Round {
+            task: Arc::downgrade(task),
+            executed,
+            decision,
+        });
+        run
+    }
+}
+
+/// Copies each batch of one live partition; publishes on success only.
+struct Tee {
+    input: SendableRecordBatchStream,
+    collector: Option<Arc<Collector>>,
+    partition: usize,
+    copies: Vec<RecordBatch>,
+}
+
+impl futures::Stream for Tee {
+    type Item = Result<RecordBatch>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        let item = futures::ready!(this.input.poll_next_unpin(cx));
+        match &item {
+            Some(Ok(batch)) => {
+                if let Some(c) = &this.collector {
+                    let copy = detached(batch);
+                    match copy {
+                        Some(copy)
+                            if c.reserve(batch_buffers(&copy).values().sum::<u64>() + 256) =>
+                        {
+                            this.copies.push(copy)
+                        }
+                        _ => {
+                            c.abandon();
+                            this.collector = None;
+                            this.copies = vec![];
+                        }
+                    }
+                }
+            }
+            Some(Err(_)) => {
+                if let Some(c) = this.collector.take() {
+                    c.abandon();
+                }
+                this.copies = vec![];
+            }
+            None => {
+                if let Some(c) = this.collector.take() {
+                    c.finish(this.partition, std::mem::take(&mut this.copies));
+                }
+            }
+        }
+        std::task::Poll::Ready(item)
+    }
+}
+
+impl DisplayAs for CachedJoinResultExec {
+    fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CachedJoinResultExec")
+    }
+}
+
+impl ExecutionPlan for CachedJoinResultExec {
+    fn name(&self) -> &'static str {
+        "CachedJoinResultExec"
+    }
+    fn properties(&self) -> &Arc<PlanProperties> {
+        self.input.properties()
+    }
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.input]
+    }
+    fn maintains_input_order(&self) -> Vec<bool> {
+        vec![true]
+    }
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+    fn with_new_children(
+        self: Arc<Self>,
+        mut children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        if children.len() != 1 {
+            return Err(super::exec::execution(
+                "CachedJoinResultExec needs one child",
+            ));
+        }
+        let input = children.remove(0);
+        Ok(match key(&input) {
+            Some(k) => Arc::new(Self::new(input, self.cache.clone(), k)),
+            None => input,
+        })
+    }
+    fn metrics(&self) -> Option<MetricsSet> {
+        Some(self.metrics.clone_inner())
+    }
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let schema = self.schema();
+        let collector = match self.decide(partition, &context) {
+            Run::Hit(entry) => {
+                let batches = entry.partitions[partition].clone();
+                drop(entry);
+                MetricBuilder::new(&self.metrics)
+                    .counter("result_cache_hit_partitions", partition)
+                    .add(1);
+                MetricBuilder::new(&self.metrics)
+                    .counter("result_cache_rows", partition)
+                    .add(batches.iter().map(RecordBatch::num_rows).sum());
+                return Ok(Box::pin(RecordBatchStreamAdapter::new(
+                    schema,
+                    futures::stream::iter(batches.into_iter().map(Ok)),
+                )));
+            }
+            Run::Collect(c) => Some(c),
+            Run::Plain => None,
+        };
+        let input = self.input.execute(partition, context)?;
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            schema,
+            Tee {
+                input,
+                collector,
+                partition,
+                copies: vec![],
+            },
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::{
+        datasource::MemTable,
+        prelude::{SessionConfig, SessionContext},
+    };
+    use arrow_array::{ArrayRef, Int64Array};
+
+    fn table(values: Vec<i64>) -> RecordBatch {
+        RecordBatch::try_from_iter([("k", Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap()
+    }
+    async fn plan(a: &RecordBatch, b: &RecordBatch, sql: &str) -> Arc<dyn ExecutionPlan> {
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(2));
+        for (name, batch) in [("a", a), ("b", b)] {
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch.clone()]]).unwrap()),
+            )
+            .unwrap();
+        }
+        let plan = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        fn join(p: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+            if p.is::<HashJoinExec>() {
+                return Some(p.clone());
+            }
+            p.children().into_iter().find_map(join)
+        }
+        join(&plan).unwrap()
+    }
+    const SQL: &str = "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.k > 1";
+
+    #[tokio::test]
+    async fn keys_track_structure_values_and_release() {
+        let a = table(vec![1, 2, 3]);
+        let b = table(vec![2, 3, 4]);
+        let p = plan(&a, &b, SQL).await;
+        let k1 = key(&p).unwrap();
+        // Same arrays and plan: same key; another literal or array: different.
+        assert!(k1.same(&key(&plan(&a, &b, SQL).await).unwrap()));
+        let other = plan(
+            &a,
+            &b,
+            "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.k > 2",
+        )
+        .await;
+        assert!(!k1.same(&key(&other).unwrap()));
+        let copy = table(vec![1, 2, 3]);
+        assert!(!k1.same(&key(&plan(&copy, &b, SQL).await).unwrap()));
+        let sliced = a.slice(0, 3);
+        assert!(!k1.same(&key(&plan(&sliced, &b, SQL).await).unwrap()));
+        // Volatile expressions and limits are boundaries.
+        assert!(
+            key(&plan(
+                &a,
+                &b,
+                "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE random() < 2"
+            )
+            .await)
+            .is_none()
+        );
+
+        let cache = JoinResultCache::new(1 << 20, 4);
+        let k1 = Arc::new(k1);
+        cache.insert(k1.clone(), vec![vec![table(vec![2])], vec![]], 64);
+        assert_eq!(cache.stats().entries, 1);
+        assert!(cache.get(&key(&p).unwrap()).is_some());
+        // Releasing every owner of a source array makes the entry stale.
+        drop((p, other, a));
+        let probe = plan(&copy, &b, SQL).await;
+        assert!(cache.get(&key(&probe).unwrap()).is_none());
+        let s = cache.stats();
+        assert_eq!((s.entries, s.stale, s.host_bytes), (0, 1, 0), "{s:?}");
+        // A stale key is never inserted.
+        cache.insert(k1, vec![vec![], vec![]], 64);
+        assert_eq!(cache.stats().entries, 0);
+    }
+
+    #[tokio::test]
+    async fn quota_and_lru() {
+        let b = table(vec![2, 3, 4]);
+        let sources: Vec<_> = (0..4).map(|i| table(vec![i, i + 1])).collect();
+        let mut keys = vec![];
+        for a in &sources {
+            keys.push(Arc::new(key(&plan(a, &b, SQL).await).unwrap()));
+        }
+        let one = keys[0].bytes() + 1000;
+        let cache = JoinResultCache::new(one * 2, 8);
+        for k in &keys[..3] {
+            cache.insert(k.clone(), vec![vec![], vec![]], 1000);
+        }
+        let s = cache.stats();
+        assert_eq!((s.entries, s.evictions), (2, 1), "{s:?}");
+        assert!(s.host_bytes <= s.max_host_bytes);
+        assert!(cache.get(&keys[0]).is_none());
+        assert!(cache.get(&keys[1]).is_some());
+        // Over the whole quota: refused, nothing evicted.
+        cache.insert(keys[3].clone(), vec![vec![], vec![]], one * 3);
+        let s = cache.stats();
+        assert_eq!((s.entries, s.refused, s.evictions), (2, 1, 1), "{s:?}");
+        cache.clear();
+        assert_eq!((cache.stats().entries, cache.stats().host_bytes), (0, 0));
+    }
+}

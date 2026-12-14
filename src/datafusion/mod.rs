@@ -20,6 +20,7 @@ mod observation;
 mod query_cost;
 mod range;
 mod resources;
+mod result_cache;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel};
 mod semijoin;
@@ -39,6 +40,7 @@ pub use input_cache::{InputCache, InputCacheStats};
 pub use join::CubeHashJoinExec;
 pub use join::{JoinBuildCache, JoinBuildCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
+pub use result_cache::{CachedJoinResultExec, JoinResultCache, JoinResultCacheStats};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
 use std::sync::Arc;
@@ -374,6 +376,20 @@ impl AdapterOptions {
     pub fn with_join_build_cache(mut self, cache: JoinBuildCache) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).resident_build_cache = Some(cache);
+        }
+        self
+    }
+    /// Reuse complete results of immutable join subtrees across queries
+    /// (default: none). The topmost join of a subtree of memory snapshots,
+    /// filters, projections, coalesces, hash repartitions, device fragments
+    /// and hash joins is wrapped in a [`CachedJoinResultExec`]; a later
+    /// execution with the same structure, expressions and source arrays
+    /// replays the copied output partitions instead of running the joins.
+    /// The cache quota is additional to SharedResources. See
+    /// [`JoinResultCache`]. Rebuild queries to apply it.
+    pub fn with_join_result_cache(mut self, cache: JoinResultCache) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).result_cache = Some(cache);
         }
         self
     }

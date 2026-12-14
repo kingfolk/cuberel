@@ -78,6 +78,7 @@ pub(crate) struct Engine {
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
     pub(crate) join_build_cache: Arc<super::join::BuildCache>,
     pub(crate) resident_build_cache: Option<super::JoinBuildCache>,
+    pub(crate) result_cache: Option<super::JoinResultCache>,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -122,6 +123,7 @@ impl Engine {
             dictionaries: Default::default(),
             join_build_cache: Default::default(),
             resident_build_cache: None,
+            result_cache: None,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -375,6 +377,7 @@ impl fmt::Debug for Engine {
             .field("host_timeline", &self.trace.is_some())
             .field("input_cache", &self.input_cache)
             .field("join_build_cache", &self.resident_build_cache)
+            .field("join_result_cache", &self.result_cache)
             .finish()
     }
 }
@@ -817,7 +820,11 @@ pub(crate) fn rewrite(
     } else {
         plan
     };
-    rewrite_at(plan, engine, "root")
+    let plan = rewrite_at(plan, engine, "root")?;
+    match &engine.result_cache {
+        Some(cache) => super::result_cache::wrap(plan, cache),
+        None => Ok(plan),
+    }
 }
 fn rewrite_at(
     plan: Arc<dyn ExecutionPlan>,
