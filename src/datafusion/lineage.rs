@@ -305,10 +305,11 @@ const RANGE_CACHE_ENTRIES: usize = 256;
 
 /// [`super::range::column_range`] of column `c` of `batches`, cached.
 fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
-    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
-    let key: Vec<usize> = arrays
+    // The batches keep the source arrays alive during lookup. Pin them
+    // only when inserting a new proof, not on every placement attempt.
+    let key: Vec<usize> = batches
         .iter()
-        .map(|a| Arc::as_ptr(a) as *const () as usize)
+        .map(|b| Arc::as_ptr(b.column(c)) as *const () as usize)
         .collect();
     if let Some((range, _)) = RANGE_CACHE
         .lock()
@@ -318,6 +319,7 @@ fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
     {
         return *range;
     }
+    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
     let range = super::range::column_range(arrays.iter().map(|a| a.as_ref()));
     let mut cache = RANGE_CACHE.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
@@ -338,13 +340,12 @@ const UNIQUE_CACHE_ENTRIES: usize = 256;
 
 /// Scan `cols` of `batches` for two valid rows with equal values.
 fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
-    let arrays: Vec<ArrayRef> = batches
+    let key: Vec<usize> = batches
         .iter()
-        .flat_map(|b| cols.iter().map(|&c| b.column(c).clone()))
-        .collect();
-    let key: Vec<usize> = arrays
-        .iter()
-        .map(|a| Arc::as_ptr(a) as *const () as usize)
+        .flat_map(|b| {
+            cols.iter()
+                .map(|&c| Arc::as_ptr(b.column(c)) as *const () as usize)
+        })
         .chain([cols.len()])
         .collect();
     if let Some((unique, _)) = UNIQUE_CACHE
@@ -356,6 +357,10 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
         return *unique;
     }
     let unique = scan_unique(batches, cols);
+    let arrays: Vec<ArrayRef> = batches
+        .iter()
+        .flat_map(|b| cols.iter().map(|&c| b.column(c).clone()))
+        .collect();
     let mut cache = UNIQUE_CACHE.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() >= UNIQUE_CACHE_ENTRIES {
@@ -365,7 +370,67 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     unique
 }
 
+/// An increasing primary key closes each run permanently. For a two-column
+/// key the secondary values need only be distinct within that run. Carry the
+/// open run across batch and partition boundaries. Disorder or a long run
+/// gives no proof and sends the entire input to the general check.
+fn ordered_unique(
+    batches: &[&RecordBatch],
+    primary: usize,
+    secondary: Option<usize>,
+) -> Option<bool> {
+    use arrow_array::Int64Array;
+    let mut last = None;
+    let mut run = [0i64; 16];
+    let mut len = 0;
+    for batch in batches {
+        let keys = batch
+            .column(primary)
+            .as_any()
+            .downcast_ref::<Int64Array>()?;
+        let values = match secondary {
+            Some(i) => Some(batch.column(i).as_any().downcast_ref::<Int64Array>()?),
+            None => None,
+        };
+        for (i, key) in keys.iter().enumerate() {
+            let Some(key) = key else { continue };
+            if values.is_some_and(|v| v.is_null(i)) {
+                continue;
+            }
+            if last.is_some_and(|prev| key < prev) {
+                return None;
+            }
+            if last != Some(key) {
+                last = Some(key);
+                len = 0;
+            } else if values.is_none() {
+                return Some(false);
+            }
+            if let Some(values) = values {
+                let v = values.value(i);
+                if run[..len].contains(&v) {
+                    return Some(false);
+                }
+                *run.get_mut(len)? = v;
+                len += 1;
+            }
+        }
+    }
+    Some(true)
+}
+
 fn scan_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+    let ordered = match cols {
+        [c] => ordered_unique(batches, *c, None),
+        [a, b] => {
+            ordered_unique(batches, *a, Some(*b)).or_else(|| ordered_unique(batches, *b, Some(*a)))
+        }
+        _ => None,
+    };
+    ordered.unwrap_or_else(|| hash_unique(batches, cols))
+}
+
+fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     if let [c] = cols {
         let integral = |b: &RecordBatch| -> Option<Vec<Option<i64>>> {
@@ -511,4 +576,67 @@ pub(crate) fn aggregate_bound(
         b.checked_mul(sets)
             .ok_or_else(|| reject("unknown_aggregate_bound", "aggregate row bound overflow"))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hash_unique, ordered_unique, scan_unique};
+    use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+    use std::sync::Arc;
+
+    fn batch(a: Vec<Option<i64>>, b: Vec<Option<i64>>) -> RecordBatch {
+        RecordBatch::try_from_iter([
+            ("a", Arc::new(Int64Array::from(a)) as ArrayRef),
+            ("b", Arc::new(Int64Array::from(b)) as ArrayRef),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn ordered_proofs_match_hashing_across_nulls_and_batch_boundaries() {
+        // Exhaust four rows of two columns over three values. Include an
+        // empty batch and nonzero slice offsets. Skip a key if any part is NULL.
+        for mut n in 0..3usize.pow(8) {
+            let mut next = || {
+                let v = [None, Some(i64::MIN), Some(i64::MAX)][n % 3];
+                n /= 3;
+                v
+            };
+            let input = batch(
+                (0..4).map(|_| next()).collect(),
+                (0..4).map(|_| next()).collect(),
+            );
+            let pieces = [input.slice(0, 2), input.slice(2, 0), input.slice(2, 2)];
+            let refs = pieces.each_ref();
+            for cols in [&[0][..], &[0, 1], &[1, 0]] {
+                assert_eq!(
+                    scan_unique(&refs, cols),
+                    hash_unique(&refs, cols),
+                    "{input:?} {cols:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_runs_and_disorder_fall_back_without_losing_prior_keys() {
+        let a = batch(vec![Some(3); 32], (0..32).rev().map(Some).collect());
+        let b = batch(vec![Some(3)], vec![Some(31)]);
+        assert_eq!(ordered_unique(&[&a], 0, Some(1)), None);
+        assert!(scan_unique(&[&a], &[0, 1]));
+        assert!(!scan_unique(&[&a, &b], &[0, 1]));
+        let c = batch(
+            vec![Some(2), Some(1), Some(2)],
+            vec![Some(7), Some(9), Some(7)],
+        );
+        assert_eq!(ordered_unique(&[&c], 0, None), None);
+        assert!(!scan_unique(&[&c], &[0]));
+        assert!(!scan_unique(&[&c], &[0, 1]));
+        let d = batch(
+            vec![Some(2), Some(1), Some(2)],
+            vec![Some(7), Some(7), Some(8)],
+        );
+        assert_eq!(ordered_unique(&[&d], 1, Some(0)), Some(true));
+        assert!(scan_unique(&[&d], &[0, 1]));
+    }
 }

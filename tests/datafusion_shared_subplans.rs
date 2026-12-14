@@ -209,6 +209,14 @@ const QUERIES: &[(&str, bool)] = &[
          WHERE o_price > 900",
         true,
     ),
+    // All three joins have equal output schemas. Only the two identical
+    // predicates can share, even with an unrelated branch between them.
+    (
+        "SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 900 \
+         UNION ALL SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 901 \
+         UNION ALL SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 900",
+        true,
+    ),
     // Different filters: nothing to share.
     (
         "SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 900 \
