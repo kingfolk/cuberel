@@ -23,7 +23,11 @@ def duck(mode, database, queries):
         # completed samples and continues with the other groups.
         signal.alarm(int(os.getenv("GPUDB_TIMEOUT_SECONDS", "180")))
         import gpudb
-        con = gpudb.connect(database, read_only=True, residency="eager")
+        # Optional for isolated diagnostics only. Do not silently mix
+        # separately capped runs into the standard comparison.
+        limit = os.getenv("GPUDB_DUCKDB_MEMORY_LIMIT")
+        config = {"memory_limit": limit} if limit else None
+        con = gpudb.connect(database, read_only=True, residency="eager", config=config)
         info = con.execute("SELECT gpu_build_info()").fetchone()[0]
         print(importlib.metadata.version("duckdb-gpudb"), info, flush=True)
         if "runtime=metal" not in info:
@@ -54,6 +58,7 @@ def duck(mode, database, queries):
 
 def run_all(binary, destination, db1, db10):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TPCH_")}
+    env.pop("GPUDB_DUCKDB_MEMORY_LIMIT", None)
     for sf, db in [(1, db1), (10, db10)]:
         for group, queries in enumerate(GROUPS[sf]):
             for mode in ["duckdb", "gpudb", "adapter"]:
