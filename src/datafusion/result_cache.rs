@@ -5,6 +5,7 @@
 //! complete execution copies every output partition into the cache; later
 //! executions whose subtree has the same structure, expressions and source
 //! arrays replay the copied partitions instead of running the subtree.
+mod compact;
 use super::{
     CubeExec, clustered::ClusteredAggregateExec, global::CubeAggregateExec,
     group::CubeGroupAggregateExec, join::CubeHashJoinExec, join::detached,
@@ -63,13 +64,17 @@ use std::{
 /// arrays are immutable, so identity implies the same values.
 ///
 /// The byte quota is **additional to SharedResources**, like InputCache:
-/// it counts copied result buffers plus metadata. A hit allocates nothing
-/// and replays shared buffers; eviction or clear does not invalidate an
+/// it counts copied result buffers plus metadata. By default hits replay
+/// shared buffers. Compact caches expand packed decimals on demand;
+/// eviction or clear does not invalidate an
 /// active reader. A result is published only after every partition of one
 /// execution completed without error; larger results are dropped while
 /// copying and counted as refused.
 #[derive(Clone)]
-pub struct JoinResultCache(Arc<Mutex<State>>);
+pub struct JoinResultCache {
+    state: Arc<Mutex<State>>,
+    compact: bool,
+}
 
 /// Cumulative counters and current occupancy (logical bytes, not RSS).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -499,22 +504,36 @@ fn wrap_at(
 impl JoinResultCache {
     /// Entry count is capped at 1024; zero in either quota disables retention.
     pub fn new(max_host_bytes: u64, max_entries: usize) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            stats: JoinResultCacheStats {
-                max_host_bytes,
-                max_entries: max_entries.min(1024),
-                ..Default::default()
-            },
-            entries: vec![],
-        })))
+        Self::create(max_host_bytes, max_entries, false)
+    }
+
+    /// Store eligible Decimal128 columns as Decimal64. Replay allocates
+    /// expanded values per batch, outside the retained cache byte limit.
+    /// Use new() for zero-copy replay.
+    pub fn new_compact(max_host_bytes: u64, max_entries: usize) -> Self {
+        Self::create(max_host_bytes, max_entries, true)
+    }
+
+    fn create(max_host_bytes: u64, max_entries: usize, compact: bool) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                stats: JoinResultCacheStats {
+                    max_host_bytes,
+                    max_entries: max_entries.min(1024),
+                    ..Default::default()
+                },
+                entries: vec![],
+            })),
+            compact,
+        }
     }
     pub fn stats(&self) -> JoinResultCacheStats {
-        self.0.lock().unwrap().stats
+        self.state.lock().unwrap().stats
     }
     /// Remove every idle entry. Active readers keep their own references.
     pub fn clear(&self) {
         let entries = {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             state.stats.host_bytes = 0;
             state.stats.entries = 0;
             std::mem::take(&mut state.entries)
@@ -526,7 +545,7 @@ impl JoinResultCache {
         s.max_host_bytes != 0 && s.max_entries != 0
     }
     fn max_bytes(&self) -> u64 {
-        self.0.lock().unwrap().stats.max_host_bytes
+        self.state.lock().unwrap().stats.max_host_bytes
     }
     fn purge(state: &mut State) -> Vec<Arc<Entry>> {
         let mut removed = vec![];
@@ -545,7 +564,7 @@ impl JoinResultCache {
         removed
     }
     fn get(&self, key: &Key) -> Option<Arc<Entry>> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let stale = Self::purge(&mut state);
         let found = state.entries.iter().position(|e| e.key.same(key));
         let result = found.map(|i| {
@@ -563,13 +582,13 @@ impl JoinResultCache {
         result
     }
     fn refuse(&self) {
-        self.0.lock().unwrap().stats.refused += 1;
+        self.state.lock().unwrap().stats.refused += 1;
     }
     fn insert(&self, key: Arc<Key>, partitions: Vec<Vec<RecordBatch>>, payload: u64) {
         let host = payload.saturating_add(key.bytes());
         let mut removed;
         {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             removed = Self::purge(&mut state);
             if host > state.stats.max_host_bytes || state.stats.max_entries == 0 {
                 state.stats.refused += 1;
@@ -609,6 +628,7 @@ impl fmt::Debug for JoinResultCache {
 
 /// Copies of one execution's partitions until every one completed.
 struct Collector {
+    storage: Option<SchemaRef>,
     cache: JoinResultCache,
     key: Arc<Key>,
     max_bytes: u64,
@@ -760,13 +780,20 @@ impl CachedJoinResultExec {
                 (Decision::Bypass, Run::Plain)
             }
             _ => {
+                let storage = if self.cache.compact {
+                    compact::schema(&self.schema())
+                } else {
+                    None
+                };
+                let metadata = storage.as_ref().map_or(0, |s| 128 + s.fields.size() as u64);
                 let c = Arc::new(Collector {
+                    storage,
                     cache: self.cache.clone(),
                     key: self.key.clone(),
                     max_bytes: self.cache.max_bytes().saturating_sub(self.key_bytes),
                     state: Mutex::new(Collecting {
                         slots: vec![None; n],
-                        bytes: 0,
+                        bytes: metadata,
                         abandoned: false,
                     }),
                 });
@@ -802,7 +829,7 @@ impl futures::Stream for Tee {
         match &item {
             Some(Ok(batch)) => {
                 if let Some(c) = &this.collector {
-                    let copy = detached(batch);
+                    let copy = detached(batch).map(|b| compact::pack(b, c.storage.as_ref()));
                     match copy {
                         Some(copy)
                             if c.reserve(batch_buffers(&copy).values().sum::<u64>() + 256) =>
@@ -893,8 +920,12 @@ impl ExecutionPlan for CachedJoinResultExec {
                     .counter("result_cache_rows", partition)
                     .add(batches.iter().map(RecordBatch::num_rows).sum());
                 return Ok(Box::pin(RecordBatchStreamAdapter::new(
-                    schema,
-                    futures::stream::iter(batches.into_iter().map(Ok)),
+                    schema.clone(),
+                    futures::stream::iter(
+                        batches
+                            .into_iter()
+                            .map(move |b| compact::replay(b, &schema)),
+                    ),
                 )));
             }
             Run::Collect(c) => Some(c),
@@ -950,6 +981,47 @@ mod tests {
         join(&plan).unwrap()
     }
     const SQL: &str = "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.k > 1";
+
+    #[tokio::test]
+    async fn replay_fits_only_with_compaction() {
+        use ::datafusion::{physical_plan::collect, prelude::SessionContext};
+        use arrow_array::Decimal128Array;
+        let ctx = SessionContext::new();
+        let keys = table((0..8192).collect());
+        let values: ArrayRef = Arc::new(
+            Decimal128Array::from_iter((0..8192).map(|i| (i % 7 != 0).then_some(i as i128 - 4096)))
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+        );
+        let a = RecordBatch::try_from_iter([("k", keys.column(0).clone()), ("d", values)]).unwrap();
+        let p = plan(&a, &keys, "select a.d from a join b on a.k=b.k").await;
+        let quota = 110 * 1024;
+        let plain = JoinResultCache::new(quota, 1);
+        let compact = JoinResultCache::new_compact(quota, 1);
+        let mut results = vec![];
+        for cache in [&plain, &compact, &compact] {
+            let node = wrap(p.clone(), cache).unwrap();
+            let batches = collect(node, ctx.task_ctx()).await.unwrap();
+            let mut rows = vec![];
+            for batch in batches {
+                assert_eq!(batch.schema(), p.schema());
+                let array = batch
+                    .columns()
+                    .iter()
+                    .find_map(|a| a.as_any().downcast_ref::<Decimal128Array>())
+                    .unwrap();
+                rows.extend(array.iter());
+            }
+            rows.sort_unstable();
+            assert_eq!(rows.len(), 8192);
+            results.push(rows);
+        }
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0], results[2]);
+        assert_eq!(plain.stats().refused, 1);
+        assert_eq!((compact.stats().inserts, compact.stats().hits), (1, 1));
+        assert!(compact.stats().host_bytes <= quota);
+    }
 
     #[tokio::test]
     async fn custom_sum_is_not_a_builtin() {

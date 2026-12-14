@@ -1,6 +1,6 @@
 # TPC-H 现状与剩余缺口（2026-12-09，D0–D4、B1/B2/B4、C1/C2 合并之后）
 
-> **2026-12-14 更新。** [G28 同源对照](tpch-g28.md) 和 [G29 复核](tpch-g29-resident.md) 已覆盖首次与重复成本。SF1 22 条重复中位数合计 Cuberel 193.5 ms、gpudb 219.4 ms；首次 Cuberel 3731.5 ms，慢于 DuckDB 551.1 ms。G28 SF10 可比的 21 条重复合计 3984.1 / 1552.7 ms。参见 [G30 超容量扫描和 Q21 补测](tpch-g30-scan.md)。以下历史数据不同期，不能直接合并。
+> **2026-12-14 更新。** [G28 同源对照](tpch-g28.md) 和 [G29 复核](tpch-g29-resident.md) 已覆盖首次与重复成本。SF1 22 条重复中位数合计 Cuberel 193.5 ms、gpudb 219.4 ms；首次 Cuberel 3731.5 ms，慢于 DuckDB 551.1 ms。G28 SF10 可比的 21 条重复合计 3984.1 / 1552.7 ms。参见 [G30 超容量扫描和 Q21 补测](tpch-g30-scan.md)。[G31 SF10 Q9](tpch-g31-q9.md) 在 256 MiB 下启用十进制压缩，重复中位数从 1162.91 降至 110.50 ms，首次从 7490.22 变为 7611.61 ms。以下历史数据不同期，不能直接合并。
 
 数据来自 `examples/tpch.rs`（Metal，SF 0.1 / 1，1 / 4 分区，所有放置选项打开）。`--plans` 现在会在每个计划后面逐个列出留在 CPU 的候选节点（`CPU <fragment_id> <code>: <node>: <detail>`）。
 

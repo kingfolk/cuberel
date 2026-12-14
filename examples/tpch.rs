@@ -93,7 +93,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -173,7 +173,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .parse::<u64>()?
                 .checked_mul(1 << 20)
                 .ok_or("result cache capacity overflow")?;
-            Some(cuberel::datafusion::JoinResultCache::new(bytes, 64))
+            Some(if env::var("TPCH_COMPACT_RESULTS").as_deref() == Ok("1") {
+                cuberel::datafusion::JoinResultCache::new_compact(bytes, 64)
+            } else {
+                cuberel::datafusion::JoinResultCache::new(bytes, 64)
+            })
         }
         Err(_) => None,
     };
