@@ -363,6 +363,85 @@ async fn joined_strings(executor: Executor) {
     .await;
 }
 
+async fn compact_group_replay(executor: Executor) {
+    use cuberel::datafusion::JoinResultCache;
+    fn requests(p: &Arc<dyn ExecutionPlan>) -> usize {
+        p.metrics()
+            .and_then(|m| m.sum_by_name("result_cache_group_requests"))
+            .map_or(0, |m| m.as_usize())
+            + p.children().into_iter().map(requests).sum::<usize>()
+    }
+    let cache = JoinResultCache::new_compact(4 << 20, 8);
+    let ctx = context_with(Some(
+        options(&executor).with_join_result_cache(cache.clone()),
+    ));
+    let oracle = context(None);
+    let sum = "SELECT name, sum(p) FROM w JOIN dim ON x=id GROUP BY name ORDER BY name";
+    let max = "SELECT name, max(p) FROM w JOIN dim ON x=id GROUP BY name ORDER BY name";
+    let raw = "SELECT name,p FROM w JOIN dim ON x=id ORDER BY name,p";
+    // Dropping an unopened consumer must not publish a partial entry.
+    let p = ctx
+        .sql(sum)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    drop(p.execute(0, ctx.task_ctx()).unwrap());
+    assert_eq!(cache.stats().entries, 0);
+    for (sql, hit) in [
+        (sum, false),
+        (sum, true),
+        (max, true),
+        (raw, false),
+        (sum, true),
+    ] {
+        let (_, expected) = run(&oracle, sql).await;
+        let (p, got) = run(&ctx, sql).await;
+        assert_eq!(got, expected, "{sql}");
+        assert_eq!(
+            requests(&p) > 0,
+            hit,
+            "{sql} {:?}\n{}",
+            cache.stats(),
+            displayable(p.as_ref()).indent(true)
+        );
+    }
+    // A fresh engine has different dictionary identities even when the
+    // source arrays, cache, SQL and physical layout are all shared.
+    let other = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features()
+                .with_config(SessionConfig::new().with_target_partitions(1)),
+            options(&executor).with_join_result_cache(cache.clone()),
+        )
+        .build(),
+    );
+    for name in ["w", "dim"] {
+        other
+            .register_table(name, ctx.table_provider(name).await.unwrap())
+            .unwrap();
+    }
+    let (_, expected) = run(&oracle, sum).await;
+    for hit in [false, true] {
+        let (p, got) = run(&other, sum).await;
+        assert_eq!(got, expected);
+        assert_eq!(requests(&p) > 0, hit);
+    }
+    cache.clear();
+    let (p, got) = run(&ctx, sum).await;
+    assert_eq!(got, expected);
+    assert_eq!(requests(&p), 0);
+    let tiny = JoinResultCache::new_compact(1, 1);
+    let small = context_with(Some(
+        options(&executor).with_join_result_cache(tiny.clone()),
+    ));
+    let (_, got) = run(&small, sum).await;
+    assert_eq!(got, expected);
+    assert_eq!(tiny.stats().entries, 0);
+    assert!(tiny.stats().refused > 0);
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -390,5 +469,6 @@ backends!(
     exact_sums,
     spilled_keys,
     cardinality,
-    joined_strings
+    joined_strings,
+    compact_group_replay
 );
