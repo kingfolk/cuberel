@@ -802,6 +802,211 @@ async fn partitioned(executor: Executor) {
 
 /// Composing the filter and join selections must preserve absolute offsets,
 /// duplicates, projection order and the physical scale of both decimals.
+async fn resident_builds(executor: Executor) {
+    use cuberel::datafusion::{JoinBuildCache, SharedResources};
+    use futures::TryStreamExt;
+    let ds = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, true),
+        Field::new("v", DataType::Int32, false),
+    ]));
+    let fs = Arc::new(Schema::new(vec![
+        Field::new("fk", DataType::Int64, true),
+        Field::new("x", DataType::Int32, false),
+    ]));
+    let keys: Vec<Option<i64>> = (0..2000).map(|i| (i != 13).then_some(i / 2)).collect();
+    let fkeys: Vec<Option<i64>> = (0..4000)
+        .map(|i| (i % 23 != 0).then_some(i % 1100))
+        .collect();
+    let batch = RecordBatch::try_new(
+        ds.clone(),
+        vec![
+            Arc::new(Int64Array::from(keys.clone())),
+            Arc::new(Int32Array::from_iter_values(0..2000)),
+        ],
+    )
+    .unwrap();
+    let fact = RecordBatch::try_new(
+        fs.clone(),
+        vec![
+            Arc::new(Int64Array::from(fkeys.clone())),
+            Arc::new(Int32Array::from_iter_values(0..4000)),
+        ],
+    )
+    .unwrap();
+    let expected = |threshold: i32, add: i32, sliced: bool| {
+        let mut rows = vec![];
+        for (i, k) in keys.iter().enumerate().skip(usize::from(sliced)) {
+            if (i as i32 + add) < threshold {
+                continue;
+            }
+            for (j, f) in fkeys.iter().enumerate() {
+                if k.is_some() && k == f {
+                    rows.push(format!("{}|{}", i as i32 + add, j));
+                }
+            }
+        }
+        rows.sort();
+        rows
+    };
+    for partitions in [1, 4] {
+        let mut config = SessionConfig::new().with_target_partitions(partitions);
+        config.options_mut().optimizer.join_reordering = false;
+        let cpu = SessionContext::new_with_config(config.clone());
+        let resources = SharedResources::default();
+        let cache = JoinBuildCache::new(64 << 20, 8 << 20, 1);
+        let options =
+            AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
+                .with_min_device_rows(0)
+                .with_join_placement(Placement::Device)
+                .with_row_fragment_placement(Placement::Device)
+                .with_join_chains(false)
+                .with_join_build_cache(cache.clone());
+        let ctx = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                options,
+            )
+            .build(),
+        );
+        for c in [&cpu, &ctx] {
+            c.register_table(
+                "d",
+                Arc::new(MemTable::try_new(ds.clone(), vec![vec![batch.clone()]]).unwrap()),
+            )
+            .unwrap();
+            let mut parts = vec![vec![]; partitions];
+            for (i, start) in (0..4000).step_by(251).enumerate() {
+                parts[i % partitions].push(fact.slice(start, 251.min(4000 - start)));
+            }
+            c.register_table("f", Arc::new(MemTable::try_new(fs.clone(), parts).unwrap()))
+                .unwrap();
+        }
+        let sql = |threshold| {
+            format!("SELECT d.v, f.x FROM d JOIN f ON d.k=f.fk WHERE d.v >= {threshold}")
+        };
+        for threshold in [5, 5, 6, 5] {
+            let before = cache.stats();
+            let (plan, got) = run(&ctx, &sql(threshold)).await;
+            assert!(find::<CubeHashJoinExec>(&plan) > 0);
+            assert_eq!(got, expected(threshold, 0, false));
+            assert_eq!(got, run(&cpu, &sql(threshold)).await.1);
+            let after = cache.stats();
+            if threshold == 5 && before.inserts == 1 {
+                assert!(after.hits > before.hits, "{after:?}");
+            } else {
+                assert!(after.misses > before.misses, "{before:?} -> {after:?}");
+            }
+            assert!(
+                after.host_bytes <= after.max_host_bytes
+                    && after.device_bytes <= after.max_device_bytes
+                    && after.entries <= 1
+            );
+            drop(plan);
+            let snap = resources.snapshot();
+            assert_eq!(
+                (
+                    snap.active_streams,
+                    snap.active_requests,
+                    snap.device_bytes,
+                    snap.host_bytes
+                ),
+                (0, 0, 0, 0),
+                "{snap:?}"
+            );
+        }
+        assert!(cache.stats().evictions >= 2);
+        // A replay remains valid when its cache entry is cleared mid-stream.
+        let plan = ctx
+            .sql(&sql(5))
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let mut stream = plan.execute(0, ctx.task_ctx()).unwrap();
+        let first = stream.try_next().await.unwrap().unwrap();
+        cache.clear();
+        assert_eq!(cache.stats().entries, 0);
+        let rest: Vec<RecordBatch> = stream.try_collect().await.unwrap();
+        assert!(first.num_rows() + rest.iter().map(RecordBatch::num_rows).sum::<usize>() > 0);
+        drop(first);
+        drop(rest);
+        drop(plan);
+        assert_eq!(resources.snapshot().device_bytes, 0);
+        // Changed source values and slices are distinct, even with reused key buffers.
+        let changed = RecordBatch::try_new(
+            ds.clone(),
+            vec![
+                batch.column(0).clone(),
+                Arc::new(Int32Array::from_iter_values(100..2100)),
+            ],
+        )
+        .unwrap();
+        for sliced in [false, true] {
+            let changed = if sliced {
+                changed.slice(1, 1999)
+            } else {
+                changed.clone()
+            };
+            ctx.deregister_table("d").unwrap();
+            ctx.register_table(
+                "d",
+                Arc::new(MemTable::try_new(ds.clone(), vec![vec![changed]]).unwrap()),
+            )
+            .unwrap();
+            let before = cache.stats();
+            assert_eq!(run(&ctx, &sql(5)).await.1, expected(5, 100, sliced));
+            assert!(cache.stats().misses > before.misses);
+        }
+        // A stateful join never uses the cached immutable inner-build object.
+        let hits = cache.stats().hits;
+        run(&ctx, "SELECT d.v FROM d LEFT ANTI JOIN f ON d.k=f.fk").await;
+        assert_eq!(cache.stats().hits, hits);
+        cache.clear();
+        assert_eq!(
+            (
+                resources.snapshot().host_bytes,
+                resources.snapshot().device_bytes,
+                resources.snapshot().active_streams
+            ),
+            (0, 0, 0)
+        );
+        drop(ctx);
+        assert_eq!(cache.stats().entries, 0);
+    }
+    // Oversized entries fail open: normal queries still complete correctly.
+    for (host, device) in [(1, 8 << 20), (64 << 20, 1)] {
+        let cache = JoinBuildCache::new(host, device, 1);
+        let resources = SharedResources::default();
+        let mut config = SessionConfig::new().with_target_partitions(1);
+        config.options_mut().optimizer.join_reordering = false;
+        let ctx = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
+                    .with_min_device_rows(0)
+                    .with_join_placement(Placement::Device)
+                    .with_row_fragment_placement(Placement::Device)
+                    .with_join_build_cache(cache.clone()),
+            )
+            .build(),
+        );
+        for (name, b) in [("d", batch.clone()), ("f", fact.clone())] {
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(b.schema(), vec![vec![b]]).unwrap()),
+            )
+            .unwrap();
+        }
+        let sql = "SELECT d.v, f.x FROM d JOIN f ON d.k=f.fk WHERE d.v>=5";
+        assert_eq!(run(&ctx, sql).await.1, expected(5, 0, false));
+        assert_eq!(run(&ctx, sql).await.1, expected(5, 0, false));
+        assert_eq!(cache.stats().entries, 0);
+        assert!(cache.stats().refused >= 2);
+        assert_eq!(resources.snapshot().active_streams, 0);
+    }
+}
+
 async fn selected_filter_probe(executor: Executor) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, false),
@@ -1410,6 +1615,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    resident_builds,
     selected_filter_probe,
     semijoin_boundaries,
     shared_builds,

@@ -37,6 +37,7 @@ pub use global::{CubeAggregateExec, GlobalAggregateInspection, inspect_global_ag
 pub use group::{CubeGroupAggregateExec, GroupAggregateInspection};
 pub use input_cache::{InputCache, InputCacheStats};
 pub use join::CubeHashJoinExec;
+pub use join::{JoinBuildCache, JoinBuildCacheStats};
 pub use resources::{ResourceSnapshot, SharedLimits, SharedResourceError, SharedResources};
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
@@ -364,6 +365,15 @@ impl AdapterOptions {
     pub fn with_input_cache(mut self, cache: InputCache) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).input_cache = Some(cache);
+        }
+        self
+    }
+    /// Reuse completed immutable inner-join builds across queries.
+    /// Cache host/device quotas are additional to SharedResources; each hit
+    /// still admits its full active table and payload. See [`JoinBuildCache`].
+    pub fn with_join_build_cache(mut self, cache: JoinBuildCache) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).resident_build_cache = Some(cache);
         }
         self
     }

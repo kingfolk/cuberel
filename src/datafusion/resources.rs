@@ -458,6 +458,9 @@ pub(crate) struct StreamLease {
     failed: bool,
 }
 impl StreamLease {
+    pub(crate) fn device_bytes(&self) -> u64 {
+        self.device
+    }
     /// Hold `bytes` more device memory until the stream ends.
     pub(crate) fn device(&mut self, bytes: u64) -> Result<()> {
         let mut state = self.resources.0.state.lock().unwrap();
@@ -646,7 +649,7 @@ impl Drop for OutputLease {
     }
 }
 
-fn batch_buffers(batch: &RecordBatch) -> BTreeMap<usize, u64> {
+pub(crate) fn batch_buffers(batch: &RecordBatch) -> BTreeMap<usize, u64> {
     let mut buffers = BTreeMap::new();
     add_buffers(&mut buffers, batch);
     buffers

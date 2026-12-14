@@ -139,6 +139,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => options,
     };
 
+    let build_cache = match env::var("TPCH_BUILD_CACHE_MIB") {
+        Ok(mib) => {
+            let bytes = mib
+                .parse::<u64>()?
+                .checked_mul(1 << 20)
+                .ok_or("build cache capacity overflow")?;
+            Some(cuberel::datafusion::JoinBuildCache::new(bytes, bytes, 64))
+        }
+        Err(_) => None,
+    };
+    let options = match &build_cache {
+        Some(cache) => options.with_join_build_cache(cache.clone()),
+        None => options,
+    };
+
     let cost_model = cuberel::datafusion::QueryCostModel::new(32);
     let options = if measured_placement {
         options.with_query_cost_model(cost_model.clone())
@@ -278,6 +293,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "process peak_host_bytes={}",
                 resources.snapshot().peak_host_bytes
             );
+            if let Some(cache) = &build_cache {
+                eprintln!("build cache {:?}", cache.stats());
+            }
             eprintln!(
                 "Q{n} metrics:\n{}",
                 ::datafusion::physical_plan::display::DisplayableExecutionPlan::with_metrics(

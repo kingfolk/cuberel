@@ -77,6 +77,7 @@ pub(crate) struct Engine {
     /// this engine places.
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
     pub(crate) join_build_cache: Arc<super::join::BuildCache>,
+    pub(crate) resident_build_cache: Option<super::JoinBuildCache>,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -120,6 +121,7 @@ impl Engine {
             input_cache: None,
             dictionaries: Default::default(),
             join_build_cache: Default::default(),
+            resident_build_cache: None,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -372,6 +374,7 @@ impl fmt::Debug for Engine {
             .field("shared_resources", &self.resources)
             .field("host_timeline", &self.trace.is_some())
             .field("input_cache", &self.input_cache)
+            .field("join_build_cache", &self.resident_build_cache)
             .finish()
     }
 }
