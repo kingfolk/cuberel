@@ -151,6 +151,29 @@ async fn cases(executor: Executor) {
     assert_eq!(stats.inserts - stats.evictions, 2);
     assert!(stats.evictions > 0);
 
+    // Only the first pass churns. Both retained ranges survive until
+    // the second and third scans reach them.
+    assert_eq!(stats.hits, 4, "{stats:?}");
+    assert_eq!(stats.evictions, 4, "{stats:?}");
+    // The suffix belongs to this snapshot only. A different snapshot
+    // must still be able to displace it and benefit on the next pass.
+    let fresh = table(6, 4096, 19);
+    let reference = query(None, &fresh).await;
+    for hits in [4, 6] {
+        assert_eq!(
+            query(Some(options(&executor, &small)), &fresh).await,
+            reference
+        );
+        assert_eq!(small.stats().hits, hits);
+        assert!(small.stats().bytes <= small.stats().capacity_bytes);
+    }
+    // A different range width is its own scan, even on the same arrays.
+    let narrower = || options(&executor, &small).with_aggregate_request_rows(2048);
+    assert_eq!(query(Some(narrower()), &fresh).await, reference);
+    assert_eq!(small.stats().hits, 6);
+    assert_eq!(query(Some(narrower()), &fresh).await, reference);
+    assert!(small.stats().hits > 6);
+
     // An upload larger than the capacity is not retained.
     let tiny = InputCache::new(1);
     assert_eq!(

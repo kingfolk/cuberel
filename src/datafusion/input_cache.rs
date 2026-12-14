@@ -47,8 +47,9 @@
 //! - Host: each entry keeps its source arrays (and the buffers they slice)
 //!   alive until it is evicted or [`InputCache::clear`] is called, even after
 //!   the table that produced them is dropped.
-//! - Least recently used entries are evicted to make room. An upload larger
-//!   than the capacity is not retained.
+//! - Evict least recently used entries, except when admitting a range
+//!   would evict a later range of the same scan before it can be read.
+//!   Skip admission in that case. Never retain an oversized upload.
 //! - An entry is inserted only after its whole window completed successfully.
 //!   Any window error or panic removes every entry that window used or was
 //!   about to insert, before later requests can see it.
@@ -125,11 +126,36 @@ enum Columns {
     Buffers(Vec<ColumnKey>),
     /// Device input columns in each source batch, before gathering copies.
     Segments(Vec<Vec<ColumnKey>>),
-    /// Rows `start..start + rows` of one snapshot stream (a GROUP BY request).
+    /// Rows `start..start + rows` of one aggregate snapshot stream.
     Range {
         stream: Arc<StreamKey>,
         start: usize,
     },
+}
+
+impl Key {
+    /// A forward scan larger than the cache would otherwise evict its
+    /// entire resident suffix on every pass. Only bypass admission if
+    /// the LRU victim is ahead in this same scan. Different snapshots,
+    /// encodings and request widths may replace one another as usual.
+    fn precedes(&self, victim: &Self) -> bool {
+        let (
+            Columns::Range { stream, start },
+            Columns::Range {
+                stream: other,
+                start: later,
+            },
+        ) = (&self.columns, &victim.columns)
+        else {
+            return false;
+        };
+        start < later
+            && self.rows == victim.rows
+            && self.service == victim.service
+            && self.validity == victim.validity
+            && self.upload == victim.upload
+            && stream == other
+    }
 }
 
 /// What a device GROUP BY request over a memory snapshot is uploaded from,
@@ -434,13 +460,16 @@ impl InputCache {
             state.stats.oversized += 1;
             return;
         }
-        while state.bytes + bytes > self.inner.capacity {
+        while bytes > self.inner.capacity - state.bytes {
             let oldest = state
                 .entries
                 .iter()
                 .min_by_key(|(_, e)| e.last_use)
                 .map(|(k, _)| k.clone())
                 .expect("bytes over zero imply an entry");
+            if pinned.key.precedes(&oldest) {
+                return;
+            }
             let entry = state.entries.remove(&oldest).expect("present");
             state.bytes -= entry.bytes;
             state.stats.evictions += 1;

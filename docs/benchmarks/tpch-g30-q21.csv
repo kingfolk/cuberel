@@ -1,0 +1,5 @@
+sf,q,run,memory_limit,ms,route,reason,rows,resident,allocated,same_as_duck
+10,21,1,4GB,12117.152875,CPU,threshold,100,0,819200,True
+10,21,2,4GB,433.655042,CPU,threshold,100,0,819200,True
+10,21,3,4GB,764.379209,CPU,threshold,100,0,819200,True
+10,21,4,4GB,414.077958,CPU,threshold,100,0,819200,True

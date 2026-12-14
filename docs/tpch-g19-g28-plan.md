@@ -41,4 +41,4 @@ G22 已合并 #182（main `4927b5e`）；实现说明见 [G22 Filter→Join 路�
 
 ## G28 后续复核
 
-见 [G29 全局聚合输入复用与缓存隔离](tpch-g29-resident.md)。
+[G29 已合入 #189](tpch-g29-resident.md)。[G30 超容量扫描](tpch-g30-scan.md) 补充 SF10 Q6 和 Q21 的结果。
