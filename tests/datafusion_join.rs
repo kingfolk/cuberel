@@ -802,6 +802,174 @@ async fn partitioned(executor: Executor) {
 
 /// Composing the filter and join selections must preserve absolute offsets,
 /// duplicates, projection order and the physical scale of both decimals.
+async fn selected_filter_probe(executor: Executor) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, false),
+        Field::new("day", DataType::Date32, false),
+        Field::new("amount", DataType::Decimal128(16, 2), false),
+        Field::new("qty", DataType::Int32, false),
+    ]));
+    let n = 9001;
+    let batch = RecordBatch::try_new(
+        Arc::new(schema.project(&[0, 1, 2]).unwrap()),
+        vec![
+            Arc::new(Int64Array::from_iter_values((0..n).map(|i| i as i64 % 17))),
+            Arc::new(Date32Array::from_iter_values((0..n).map(|i| i as i32 % 3))),
+            Arc::new(
+                Decimal128Array::from_iter_values((0..n).map(|i| i as i128 * 7 - 500))
+                    .with_precision_and_scale(16, 2)
+                    .unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+    let batch = RecordBatch::try_new(schema.clone(), {
+        let mut cols = batch.columns().to_vec();
+        cols.push(Arc::new(Int32Array::from_iter_values(
+            (0..n).map(|i| i as i32 % 11 - 5),
+        )));
+        cols
+    })
+    .unwrap();
+    let facts = vec![
+        RecordBatch::new_empty(schema.clone()),
+        batch.slice(1, 4096),
+        RecordBatch::new_empty(schema.clone()),
+        batch.slice(4097, n - 4097),
+    ];
+    for partitions in [1, 4] {
+        for duplicate in [false, true] {
+            let config = || {
+                let mut c = SessionConfig::new().with_target_partitions(partitions);
+                c.options_mut().optimizer.join_reordering = false;
+                c
+            };
+            let cpu = SessionContext::new_with_config(config());
+            let resources = cuberel::datafusion::SharedResources::default();
+            let device = SessionContext::new_with_state(
+                register(
+                    SessionStateBuilder::new_with_default_features().with_config(config()),
+                    AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
+                        .with_min_device_rows(0)
+                        .with_join_placement(Placement::Device)
+                        .with_row_fragment_placement(Placement::Device)
+                        .with_join_chains(false),
+                )
+                .build(),
+            );
+            let keys = if duplicate {
+                vec![7, 7, 9, 11]
+            } else {
+                vec![7, 9, 11]
+            };
+            let dim = RecordBatch::try_from_iter([
+                (
+                    "dk",
+                    Arc::new(Int64Array::from(keys.clone())) as arrow_array::ArrayRef,
+                ),
+                (
+                    "v",
+                    Arc::new(Int64Array::from(
+                        keys.iter().map(|k| k * 10).collect::<Vec<_>>(),
+                    )),
+                ),
+            ])
+            .unwrap();
+            let mut parts = vec![Vec::new(); partitions];
+            for (i, b) in facts.iter().enumerate() {
+                parts[i % partitions].push(b.clone());
+            }
+            for ctx in [&cpu, &device] {
+                ctx.register_table(
+                    "f",
+                    Arc::new(MemTable::try_new(schema.clone(), parts.clone()).unwrap()),
+                )
+                .unwrap();
+                ctx.register_batch("d", dim.clone()).unwrap();
+            }
+            let sql = "SELECT f.k, f.amount, d.v FROM d JOIN f ON d.dk=f.k WHERE f.day>=DATE '1970-01-02'";
+            let (_, oracle) = run(&cpu, sql).await;
+            let (plan, actual) = run(&device, sql).await;
+            let mut expected = Vec::new();
+            for i in 1..n {
+                let k = i as i64 % 17;
+                if i % 3 == 0 {
+                    continue;
+                }
+                for _ in keys.iter().filter(|&&key| key == k) {
+                    let cents = i as i64 * 7 - 500;
+                    let sign = if cents < 0 { "-" } else { "" };
+                    let a = cents.abs();
+                    expected.push(format!("{k}|{sign}{}.{:02}|{}", a / 100, a % 100, k * 10));
+                }
+            }
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+            assert_eq!(actual, oracle);
+            let hits = metric(&plan, "selected_join_requests");
+            assert_eq!(
+                hits > 0,
+                !duplicate,
+                "{}",
+                displayable(plan.as_ref()).indent(true)
+            );
+            drop(plan);
+            let sql_qty =
+                "SELECT f.k, f.qty, d.v FROM d JOIN f ON d.dk=f.k WHERE f.day>=DATE '1970-01-02'";
+            let (_, oracle_qty) = run(&cpu, sql_qty).await;
+            let (plan_qty, actual_qty) = run(&device, sql_qty).await;
+            let mut expected_qty = Vec::new();
+            for i in 1..n {
+                let k = i as i64 % 17;
+                if i % 3 == 0 {
+                    continue;
+                }
+                for _ in keys.iter().filter(|&&key| key == k) {
+                    expected_qty.push(format!("{k}|{}|{}", i as i32 % 11 - 5, k * 10));
+                }
+            }
+            expected_qty.sort_unstable();
+            assert_eq!(actual_qty, expected_qty);
+            assert_eq!(actual_qty, oracle_qty);
+            assert_eq!(metric(&plan_qty, "selected_join_requests") > 0, !duplicate);
+            drop(plan_qty);
+            let scalar = "SELECT count(*), sum(f.qty), min(f.qty), max(f.qty) FROM d JOIN f ON d.dk=f.k WHERE f.day>=DATE '1970-01-02'";
+            let (_, oracle_scalar) = run(&cpu, scalar).await;
+            let (scalar_plan, actual_scalar) = run(&device, scalar).await;
+            let mut quantities = Vec::new();
+            for i in 1..n {
+                if i % 3 == 0 {
+                    continue;
+                }
+                for _ in keys.iter().filter(|&&key| key == i as i64 % 17) {
+                    quantities.push(i as i64 % 11 - 5);
+                }
+            }
+            let expected_scalar = vec![format!(
+                "{}|{}|{}|{}",
+                quantities.len(),
+                quantities.iter().sum::<i64>(),
+                quantities.iter().min().unwrap(),
+                quantities.iter().max().unwrap()
+            )];
+            assert_eq!(actual_scalar, expected_scalar);
+            assert_eq!(actual_scalar, oracle_scalar);
+            assert_eq!(
+                metric(&scalar_plan, "selected_join_aggregate_requests") > 0,
+                !duplicate,
+                "{}",
+                displayable(scalar_plan.as_ref()).indent(true)
+            );
+            drop(scalar_plan);
+            let empty = "SELECT count(*), sum(f.qty) FROM d JOIN f ON d.dk=f.k WHERE f.day<DATE '1970-01-01'";
+            let (_, empty_scalar) = run(&device, empty).await;
+            assert_eq!(empty_scalar, vec!["0|NULL"]);
+            assert_eq!(resources.snapshot().host_bytes, 0);
+            assert_eq!(resources.snapshot().device_bytes, 0);
+        }
+    }
+}
+
 async fn semijoin_boundaries(executor: Executor) {
     for partitions in [1, 4] {
         let cpu = SessionContext::new_with_config(
@@ -1242,6 +1410,7 @@ macro_rules! backends {
     };
 }
 backends!(
+    selected_filter_probe,
     semijoin_boundaries,
     shared_builds,
     late_payload,

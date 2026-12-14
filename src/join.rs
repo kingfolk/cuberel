@@ -199,6 +199,7 @@ pub struct SelectedJoinProbe {
     executor: Executor,
     selection: crate::DeviceSelection,
     first: Option<Handle>,
+    table_bytes: u64,
 }
 impl SelectedJoinProbe {
     /// Keep matching probe rows as a device selection in original source
@@ -206,6 +207,63 @@ impl SelectedJoinProbe {
     pub fn matched_selection(&self) -> Result<crate::DeviceSelection, ExecutionError> {
         self.executor
             .compact_join_matches(&self.selection, self.first.clone())
+    }
+
+    /// Compact successful pairs on the device and read only that prefix.
+    /// Original probe coordinates and all predicate errors are preserved.
+    pub fn materialize_compact(&self) -> Result<JoinMatches, ExecutionError> {
+        let rows = self.selection.capacity();
+        if rows == 0 {
+            self.selection.selected_count()?;
+            return Ok(JoinMatches::default());
+        }
+        if self.executor.client.properties().hardware.max_bindings < 7 {
+            return Err(ExecutionError::UnsupportedDevice {
+                reason: "selected pairs need 7 bindings",
+            });
+        }
+        let e = &self.executor;
+        e.enforce(e.selected_pair_estimate(&self.selection, self.table_bytes)?)?;
+        let slots = e.compact_join_slots(&self.selection, self.first.clone())?;
+        let probe = e.allocate(rows as usize * 4);
+        let build = e.allocate(rows as usize * 4);
+        let buffers = [
+            (self.selection.indices_handle(), BufferIOAttr::ReadOnly),
+            (
+                self.first.clone().expect("nonempty probe"),
+                BufferIOAttr::ReadOnly,
+            ),
+            (slots.indices_handle(), BufferIOAttr::ReadOnly),
+            (slots.count_handle(), BufferIOAttr::ReadOnly),
+            (probe.clone(), BufferIOAttr::WriteOnly),
+            (build.clone(), BufferIOAttr::WriteOnly),
+        ];
+        e.join_kernel(
+            JoinStage::SelectedPairs,
+            &JoinKeyLayout { widths: vec![] },
+            false,
+        )
+        .launch(&buffers, rows, 0);
+        e.counters.launches.fetch_add(1, Ordering::Relaxed);
+        let count = slots.selected_count()?;
+        if count == 0 {
+            return Ok(JoinMatches::default());
+        }
+        let bytes = u64::from(count) * 4;
+        let probe_unused = probe.size_in_used() - bytes;
+        let build_unused = build.size_in_used() - bytes;
+        Ok(JoinMatches {
+            probe: words(&e.counters.read(
+                &e.client,
+                probe.offset_end(probe_unused),
+                bytes as usize,
+            )?),
+            build: words(&e.counters.read(
+                &e.client,
+                build.offset_end(build_unused),
+                bytes as usize,
+            )?),
+        })
     }
 
     pub fn materialize(&self) -> Result<JoinMatches, ExecutionError> {
@@ -480,6 +538,7 @@ impl DeviceJoinTable {
                 executor: self.executor.clone(),
                 selection: selection.clone(),
                 first: None,
+                table_bytes: 0,
             });
         }
         let e = &self.executor;
@@ -514,6 +573,7 @@ impl DeviceJoinTable {
             executor: e.clone(),
             selection: selection.clone(),
             first: Some(first),
+            table_bytes,
         })
     }
 

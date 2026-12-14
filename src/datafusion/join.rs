@@ -935,7 +935,10 @@ impl DisplayAs for CubeHashJoinExec {
     }
 }
 
+pub(crate) mod selected;
+
 struct ProbeState {
+    selected: Option<selected::Input>,
     late: Option<late::Payload>,
     input: SendableRecordBatchStream,
     shared: SharedBuild,
@@ -985,6 +988,14 @@ impl ProbeState {
             })
             .await?
             .clone();
+        if let Some(mut selected) = self.selected.take() {
+            if build.table.unique() {
+                let result = selected.step(self, &build).await;
+                self.selected = Some(selected);
+                return result;
+            }
+            // A duplicate build needs the original many-match implementation.
+        }
         let input_start = std::time::Instant::now();
         let mut pending = Vec::new();
         let mut rows = 0;
@@ -1418,7 +1429,9 @@ impl ExecutionPlan for CubeHashJoinExec {
         } else {
             (join.right().execute(partition, context.clone())?, None)
         };
+        let selected = selected::Input::try_new(join, partition, context.clone())?;
         let state = ProbeState {
+            selected,
             late,
             input,
             shared,

@@ -125,6 +125,8 @@ impl Observation {
             "filter_reuse_rows",
             "join_pairs",
             "join_shared_builds",
+            "selected_join_requests",
+            "selected_join_aggregate_requests",
             "join_lookups",
             // Join phases in nanoseconds (G8): building collects the build
             // side, concatenates it (prepare) and builds the device table;

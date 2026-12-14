@@ -34,6 +34,9 @@ impl Pipeline {
     pub(crate) fn filter_programs(&self) -> Vec<KernelProgram> {
         self.filters.clone()
     }
+    pub(crate) fn aggregate_specs(&self) -> Vec<(String, Aggregate)> {
+        self.aggregates.clone()
+    }
     pub fn filter(mut self, predicate: KernelProgram) -> Self {
         self.filters.push(predicate);
         self

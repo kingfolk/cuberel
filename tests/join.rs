@@ -322,6 +322,16 @@ fn resident_selection(executor: Executor) {
                     .collect::<Vec<_>>(),
                 expected
             );
+            let compact = pending.materialize_compact().unwrap();
+            assert_eq!(
+                compact
+                    .probe
+                    .iter()
+                    .copied()
+                    .zip(compact.build.iter().copied())
+                    .collect::<Vec<_>>(),
+                expected
+            );
         }
         let foreign = executor.compact_mask(&vec![1; n]).unwrap();
         let before = executor.stats().allocation_calls;
@@ -552,6 +562,11 @@ fn resident_selection_errors(executor: Executor) {
         "checked predicate failure must survive join submission"
     );
     assert!(
+        pending.materialize_compact().is_err(),
+        "compacted pairs preserve predicate errors"
+    );
+
+    assert!(
         pending
             .matched_selection()
             .unwrap()
@@ -559,6 +574,37 @@ fn resident_selection_errors(executor: Executor) {
             .is_err(),
         "predicate failure must survive device match compaction"
     );
+    let compact_limited = executor.clone().with_budget(ResourceBudget {
+        max_device_bytes: 2048,
+        max_output_rows: 1,
+        max_stages: 64,
+    });
+    let compact_table = compact_limited
+        .join_table(&JoinKeys::new(vec![JoinKeyColumn::I64(&[7])], None))
+        .unwrap();
+    let compact_source = compact_limited
+        .upload(
+            &Batch::new(1)
+                .with_column("k", ColumnData::I64(&[7]))
+                .unwrap()
+                .with_column("flag", ColumnData::I32(&[0]))
+                .unwrap(),
+        )
+        .unwrap();
+    let compact_selection = compact_limited
+        .select_resident(&overflow, &compact_source, &params)
+        .unwrap();
+    let compact_pending = compact_table
+        .submit_selected_probe(&compact_source, &["k"], &compact_selection)
+        .unwrap();
+    let before_compact = compact_limited.stats().allocation_calls;
+    assert!(
+        compact_pending.materialize_compact().is_err(),
+        "pair compaction must preflight its additional workspace"
+    );
+    assert_eq!(compact_limited.stats().allocation_calls, before_compact);
+    assert_eq!(compact_pending.materialize().unwrap().probe, vec![0]);
+
     let tiny = executor.clone().with_budget(ResourceBudget {
         max_device_bytes: 4096,
         max_output_rows: 1,

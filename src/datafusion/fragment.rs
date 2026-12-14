@@ -18,7 +18,7 @@ use ::datafusion::{
 use arrow_array::{
     Array, ArrayRef, PrimitiveArray, RecordBatch, RecordBatchOptions,
     cast::AsArray,
-    types::{ArrowPrimitiveType, Date32Type, Decimal128Type, Int64Type},
+    types::{ArrowPrimitiveType, Date32Type, Decimal128Type, Int32Type, Int64Type},
 };
 use arrow_schema::{DataType, Schema as ArrowSchema, SchemaRef};
 
@@ -270,6 +270,11 @@ pub(crate) struct Fragment {
     /// The region input schema plus the code columns, when there are any.
     coded_schema: Option<SchemaRef>,
 }
+pub(crate) enum SelectedOutput {
+    Rows(RecordBatch, Vec<u32>),
+    Aggregates(Vec<crate::AggregateValue>),
+}
+
 impl Fragment {
     fn compile(
         region: &Region,
@@ -592,6 +597,292 @@ impl Fragment {
             })
     }
 
+    fn selected_columns(&self) -> Option<Vec<usize>> {
+        self.passthrough
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                c.or_else(|| {
+                    self.roots[self.filter_count + i]
+                        .downcast_ref::<Column>()
+                        .map(Column::index)
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn selected_probe_supported(&self, source: &SchemaRef, key: usize) -> bool {
+        let Some(columns) = self.selected_columns() else {
+            return false;
+        };
+        self.filter_count == 1
+            && self.pipeline.filter_programs().len() == 1
+            && self.dictionaries.iter().all(Option::is_none)
+            && columns.iter().all(|&i| {
+                let f = source.field(i);
+                !f.is_nullable()
+                    && matches!(
+                        f.data_type(),
+                        DataType::Int32
+                            | DataType::Int64
+                            | DataType::Date32
+                            | DataType::Decimal128(..)
+                    )
+            })
+            && columns
+                .get(key)
+                .is_some_and(|&i| source.field(i).data_type() == &DataType::Int64)
+    }
+
+    pub(crate) fn selected_workspace(
+        &self,
+        rows: usize,
+        extra: usize,
+        row_output: bool,
+    ) -> Result<u64> {
+        // Each predicate column gets 64 B/row for concat, checked decimal
+        // narrowing, validity expansion and staging. 32 B/row covers the
+        // extra I64 key plus compact pair export. A row payload is at most
+        // 16 B/column, covered by the existing 32 B/column output allowance.
+        let inputs = self
+            .input_columns
+            .len()
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_add(extra))
+            .ok_or_else(|| super::exec::execution("selected workspace extent overflow"))?;
+        super::resources::workspace(rows, inputs, if row_output { self.outputs() } else { 0 })
+    }
+
+    pub(crate) fn selected_column(&self, output: usize) -> Option<usize> {
+        self.selected_columns()?.get(output).copied()
+    }
+
+    pub(crate) fn selected_probe(
+        &self,
+        executor: &Executor,
+        sources: &[RecordBatch],
+        key: usize,
+        table: &crate::DeviceJoinTable,
+        lease: &mut super::resources::RequestLease,
+        observation: &super::observation::Observation,
+        input_cache: Option<&super::InputCache>,
+    ) -> Result<(RecordBatch, Vec<u32>)> {
+        match self.selected_run(
+            executor,
+            sources,
+            key,
+            table,
+            lease,
+            observation,
+            input_cache,
+            &[],
+            None,
+        )? {
+            SelectedOutput::Rows(batch, ids) => Ok((batch, ids)),
+            SelectedOutput::Aggregates(_) => unreachable!("row probe"),
+        }
+    }
+
+    /// Filter and probe one raw request before exporting any selected row IDs.
+    pub(crate) fn selected_run(
+        &self,
+        executor: &Executor,
+        sources: &[RecordBatch],
+        key: usize,
+        table: &crate::DeviceJoinTable,
+        lease: &mut super::resources::RequestLease,
+        observation: &super::observation::Observation,
+        input_cache: Option<&super::InputCache>,
+        extra: &[(usize, String)],
+        aggregates: Option<(&[(String, crate::Aggregate)], &Parameters)>,
+    ) -> Result<SelectedOutput> {
+        use crate::{ColumnData, DeviceBatch};
+        use ::datafusion::arrow::compute::concat;
+        const KEY: &str = "__cuberel_probe_key";
+        let rows = sources.iter().map(RecordBatch::num_rows).sum();
+        let values = self
+            .device_indices()
+            .map(|i| {
+                concat(
+                    &sources
+                        .iter()
+                        .map(|b| b.column(i).as_ref())
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(super::exec::execution)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let renamed = RecordBatch::try_new_with_options(
+            self.input_schema.clone(),
+            values,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(super::exec::execution)?;
+        let source_columns = self.selected_columns().expect("checked columns");
+        let key_source = source_columns[key];
+        let key_array = concat(
+            &sources
+                .iter()
+                .map(|b| b.column(key_source).as_ref())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(super::exec::execution)?;
+        let keys = key_array.as_primitive::<Int64Type>().values();
+        let extra_arrays = extra
+            .iter()
+            .map(|(i, _)| {
+                concat(
+                    &sources
+                        .iter()
+                        .map(|b| b.column(*i).as_ref())
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(super::exec::execution)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let adapter = ArrowBatch::try_new_with_mode(
+            &self.input_program,
+            &renamed,
+            executor.input_validity_mode(),
+        )
+        .map_err(super::exec::execution)?;
+        let mut host = adapter
+            .as_batch()
+            .map_err(super::exec::execution)?
+            .with_column(KEY, ColumnData::I64(keys))
+            .map_err(super::exec::execution)?;
+        for ((_, name), array) in extra.iter().zip(&extra_arrays) {
+            let values: &[i32] = match array.data_type() {
+                DataType::Int32 => array.as_primitive::<Int32Type>().values(),
+                DataType::Date32 => array.as_primitive::<Date32Type>().values(),
+                _ => {
+                    return Err(super::exec::execution(
+                        "unsupported selected aggregate input",
+                    ));
+                }
+            };
+            host = host
+                .with_column(name, ColumnData::I32(values))
+                .map_err(super::exec::execution)?;
+        }
+        let device_window = crate::profiling::DeviceWindow::begin(&executor.client, rows != 0);
+        let descriptor = DeviceBatch::describe(executor, &host).map_err(super::exec::execution)?;
+        let estimate = executor
+            .estimate_pipeline(&self.pipeline, &descriptor, &self.parameters)
+            .map_err(super::exec::execution)?;
+        // Additional resident key, first-match plane and export working planes.
+        let bytes = estimate
+            .device_bytes
+            .checked_add(
+                (rows as u64)
+                    .checked_mul(40 + extra.len() as u64 * 8)
+                    .and_then(|n| n.checked_add(4096))
+                    .ok_or_else(|| super::exec::execution("selected probe extent overflow"))?,
+            )
+            .ok_or_else(|| super::exec::execution("selected probe extent overflow"))?;
+        lease.device(bytes)?;
+        let mut columns = self
+            .device_indices()
+            .zip(self.input_schema.fields())
+            .map(|(i, f)| (i, f.name().clone()))
+            .collect::<Vec<_>>();
+        columns.push((key_source, KEY.to_owned()));
+        columns.extend(extra.iter().cloned());
+        let pin =
+            input_cache.and_then(|_| super::InputCache::segments(executor, sources, &columns));
+        let mut cache = input_cache.map(super::input_cache::WindowCache::new);
+        let resident = match (cache.as_mut(), pin) {
+            (Some(cache), Some(pin)) => {
+                if let Some(resident) = cache.cache().get(&pin.key) {
+                    cache.hit(pin.key);
+                    observation.add("input_cache_hits", 1);
+                    resident
+                } else {
+                    observation.add("input_cache_misses", 1);
+                    let resident = executor.upload(&host).map_err(super::exec::execution)?;
+                    cache.miss(pin, resident.clone());
+                    resident
+                }
+            }
+            _ => executor.upload(&host).map_err(super::exec::execution)?,
+        };
+        let predicate = &self.pipeline.filter_programs()[0];
+        let selected = executor
+            .select_resident(predicate, &resident, &self.parameters)
+            .map_err(super::exec::execution)?;
+        let pending = table
+            .submit_selected_probe(&resident, &[KEY], &selected)
+            .map_err(super::exec::execution)?;
+        if let Some((aggregates, parameters)) = aggregates {
+            let matched = pending
+                .matched_selection()
+                .map_err(super::exec::execution)?;
+            let specs = aggregates
+                .iter()
+                .map(|(name, a)| (name.as_str(), a.clone()))
+                .collect::<Vec<_>>();
+            let reduction = executor
+                .preflight_aggregates(&resident, true, &specs, parameters)
+                .map_err(super::exec::execution)?;
+            let mut account = crate::budget::Account::new(
+                rows as u64,
+                crate::budget::inputs(&resident, Some(&matched)).map_err(super::exec::execution)?,
+                1,
+            );
+            account
+                .aggregates(&specs, &reduction)
+                .map_err(super::exec::execution)?;
+            let mut estimate = account.finish().map_err(super::exec::execution)?;
+            // Parent selection, first-match plane and in-flight compaction workspace
+            // may remain live beyond the matched selection's retained handles.
+            estimate.device_bytes = estimate
+                .device_bytes
+                .checked_add(rows as u64 * 32 + 4096)
+                .ok_or_else(|| super::exec::execution("selected aggregate extent overflow"))?;
+            executor
+                .budget()
+                .check(&estimate)
+                .map_err(super::exec::execution)?;
+            lease.device(bytes.max(estimate.device_bytes))?;
+            let values = executor
+                .aggregate_selected(&resident, &matched, &specs, parameters)
+                .and_then(|a| a.materialize())
+                .map_err(super::exec::execution)?
+                .into_iter()
+                .map(|a| a.value)
+                .collect();
+            if let Some(cache) = cache {
+                cache.commit();
+            }
+            if let Some(window) = device_window {
+                window.finish();
+            }
+            return Ok(SelectedOutput::Aggregates(values));
+        }
+        let matches = pending
+            .materialize_compact()
+            .map_err(super::exec::execution)?;
+        let values = source_columns
+            .iter()
+            .map(|&c| take_segments(sources, c, &matches.probe))
+            .collect::<Result<Vec<_>>>()?;
+        let batch = RecordBatch::try_new_with_options(
+            self.output_schema.clone(),
+            values,
+            &RecordBatchOptions::new().with_row_count(Some(matches.probe.len())),
+        )
+        .map_err(super::exec::execution)?;
+        let batch = lease.output(batch)?;
+        if let Some(cache) = cache {
+            cache.commit();
+        }
+        if let Some(window) = device_window {
+            window.finish();
+        }
+        Ok(SelectedOutput::Rows(batch, matches.build))
+    }
+
     /// Dictionary encodings use another identity and remain on the original
     /// path. Primitive source columns are uploaded without a value conversion.
     pub(crate) fn pin_input(
@@ -816,6 +1107,7 @@ fn take_segments(sources: &[RecordBatch], column: usize, ids: &[u32]) -> Result<
         ))
     }
     match sources[0].column(column).data_type() {
+        DataType::Int32 => gather::<Int32Type>(sources, column, ids),
         DataType::Int64 => gather::<Int64Type>(sources, column, ids),
         DataType::Date32 => gather::<Date32Type>(sources, column, ids),
         DataType::Decimal128(..) => gather::<Decimal128Type>(sources, column, ids),

@@ -163,7 +163,7 @@ impl Engine {
         .await
     }
 
-    async fn run_retained<T, F>(
+    pub(crate) async fn run_retained<T, F>(
         self: &Arc<Self>,
         (batch, sources): (arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>),
         scratch: u64,
