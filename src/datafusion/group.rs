@@ -1119,9 +1119,27 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             return Err(execution("grouped aggregate requires partition 0"));
         }
         let batch_size = context.session_config().batch_size().max(1);
+        // Slices keep every request within the table's cap, and leave
+        // the initial table room for `REQUEST_SLACK` groups already
+        // held, so low and mid cardinalities never grow it. A cap that
+        // holds every proven group needs no slicing.
+        let slice = if self.plan.claim_bound() <= u64::from(self.max_groups) {
+            REQUEST_ROWS - REQUEST_SLACK
+        } else {
+            (self.max_groups as usize)
+                .saturating_sub(2)
+                .clamp(1, REQUEST_ROWS - REQUEST_SLACK)
+        };
+        let mut writer = None;
+        let mut replay = false;
         // A fused lookup reads the join's probe side after its build.
         let input = match self.lookup {
-            None => Some(self.plan.input.execute(0, context.clone())?),
+            None => {
+                let input = super::result_cache::grouped::open(&self.plan, slice, context.clone())?;
+                writer = input.writer;
+                replay = input.replay;
+                Some(input.stream)
+            }
             Some(_) => None,
         };
         let task = context;
@@ -1207,17 +1225,6 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     uploaded: None,
                     deferred: VecDeque::new(),
                 }));
-                // Slices keep every request within the table's cap, and leave
-                // the initial table room for `REQUEST_SLACK` groups already
-                // held, so low and mid cardinalities never grow it. A cap that
-                // holds every proven group needs no slicing.
-                let slice = if exec.plan.claim_bound() <= u64::from(exec.max_groups) {
-                    REQUEST_ROWS - REQUEST_SLACK
-                } else {
-                    (exec.max_groups as usize)
-                        .saturating_sub(2)
-                        .clamp(1, REQUEST_ROWS - REQUEST_SLACK)
-                };
                 let misses = exec.plan.dictionary_misses();
                 let mut seen = 0_u64;
                 // At most one request is in flight: the next one is gathered
@@ -1369,7 +1376,9 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                     // the snapshot arrays the codes are
                                     // cached for. A fused lookup reads raw
                                     // probe rows instead.
-                                    pending.push(if runtime.is_some() {
+                                    // A compact hit already has dictionary codes
+                                    // and the device storage for every column.
+                                    pending.push(if replay || runtime.is_some() {
                                         batch.clone()
                                     } else {
                                         exec.plan.input_batch(batch)?
@@ -1411,7 +1420,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                             // Gather the request (host-side; an error surfaces
                             // only after the request in flight).
                             let built = match &request[..] {
-                                [one] => Ok(one.clone()),
+                                [one] if writer.is_none() => Ok(one.clone()),
                                 _ if runtime.is_some() => {
                                     ::datafusion::arrow::compute::concat_batches(
                                         &input_schema,
@@ -1429,6 +1438,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 }
                             };
                             inflight.wait().await?;
+                            // A refusal consumes the entire partial collection.
+                            writer = writer.and_then(|w| w.append(&part));
                             inflight.0 = Some(spawn(part, Source::Host { retain: false }, len)?);
                         }
                         if !more {
@@ -1467,6 +1478,9 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     lease.workspace(batch.get_array_memory_size() as u64)?;
                     batches.push(lease.output(batch)?);
                     start = end;
+                }
+                if let Some(writer) = writer.take() {
+                    writer.commit();
                 }
                 Ok(batches)
             }

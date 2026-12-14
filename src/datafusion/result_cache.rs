@@ -6,6 +6,7 @@
 //! executions whose subtree has the same structure, expressions and source
 //! arrays replay the copied partitions instead of running the subtree.
 mod compact;
+pub(super) mod grouped;
 use super::{
     CubeExec, clustered::ClusteredAggregateExec, global::CubeAggregateExec,
     group::CubeGroupAggregateExec, join::CubeHashJoinExec, join::detached,
@@ -114,6 +115,7 @@ enum Part {
     Text(String),
     Schema(SchemaRef),
     Expr(Arc<dyn PhysicalExpr>),
+    Dictionary(Weak<super::dictionary::Dictionary>),
     Array(Weak<dyn Array>),
 }
 
@@ -125,12 +127,16 @@ impl Part {
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::Schema(a), Self::Schema(b)) => a == b,
             (Self::Expr(a), Self::Expr(b)) => a == b,
+            (Self::Dictionary(a), Self::Dictionary(b)) => {
+                Weak::ptr_eq(a, b) && a.strong_count() > 0
+            }
             (Self::Array(a), Self::Array(b)) => Weak::ptr_eq(a, b) && a.strong_count() > 0,
             _ => false,
         }
     }
     fn alive(&self) -> bool {
         match self {
+            Self::Dictionary(a) => a.strong_count() > 0,
             Self::Array(a) => a.strong_count() > 0,
             _ => true,
         }
@@ -509,7 +515,9 @@ impl JoinResultCache {
 
     /// Store eligible Decimal128 columns as Decimal64. Replay allocates
     /// expanded values per batch, outside the retained cache byte limit.
-    /// Use new() for zero-copy replay.
+    /// A device group directly consuming such a join can retain its
+    /// encoded input requests instead. This private layout cannot serve
+    /// ordinary SQL readers. Use new() for plain join replay.
     pub fn new_compact(max_host_bytes: u64, max_entries: usize) -> Self {
         Self::create(max_host_bytes, max_entries, true)
     }

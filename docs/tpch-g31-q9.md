@@ -2,6 +2,8 @@
 
 [此前诊断](tpch-g29-resident.md) 中，Q9 最外层连接的缓存条目约 278.8 MB，超过 256 MiB 的上限约 9.9 MiB。每次重复都要重做连接。四个 Decimal128(15, 2) 列分别是 l_quantity、l_extendedprice、l_discount 和 ps_supplycost。每列约 326 万行，按值宽计算约 52 MB。用 64 位表示带符号的未缩放整数后，每列约 26 MB，四列合计节省约 104 MB。以上为按行数估算的值缓冲，不含有效位、列名、其他列及缓存键。
 
+后续 [G32](tpch-g32-q9.md) 在分组直接读取可缓存连接时保留已经准备好的输入，其他读者继续采用下述格式。
+
 ## 使用与边界
 
 - 通过 `JoinResultCache::new_compact(max_host_bytes, max_entries)` 启用。TPC-H 示例在设置 `TPCH_RESULT_CACHE_MIB` 的同时设置 `TPCH_COMPACT_RESULTS=1`。保留原构造函数的回放行为，适合希望避免解码分配的调用者。
