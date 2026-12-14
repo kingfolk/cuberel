@@ -136,6 +136,9 @@ fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>
     if let Some(group) = plan.downcast_ref::<super::CubeGroupAggregateExec>() {
         return Some(group.source_plan());
     }
+    if let Some(clustered) = plan.downcast_ref::<super::clustered::ClusteredAggregateExec>() {
+        return Some(clustered.source_plan());
+    }
     plan.downcast_ref::<super::CubeAggregateExec>()
         .map(super::CubeAggregateExec::source_plan)
 }

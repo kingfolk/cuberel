@@ -5,7 +5,11 @@
 //! complete execution copies every output partition into the cache; later
 //! executions whose subtree has the same structure, expressions and source
 //! arrays replay the copied partitions instead of running the subtree.
-use super::{CubeExec, join::CubeHashJoinExec, join::detached, resources::batch_buffers};
+use super::{
+    CubeExec, clustered::ClusteredAggregateExec, global::CubeAggregateExec,
+    group::CubeGroupAggregateExec, join::CubeHashJoinExec, join::detached,
+    resources::batch_buffers,
+};
 use ::datafusion::{
     common::{Result, tree_node::TreeNodeRecursion},
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
@@ -22,6 +26,7 @@ use ::datafusion::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
         SendableRecordBatchStream,
+        aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
         joins::HashJoinExec,
@@ -151,6 +156,9 @@ impl Key {
 }
 
 const MAX_PARTS: usize = 1 << 22;
+/// Aggregate functions whose result does not depend on input order (up to
+/// floating-point rounding, which any execution may show).
+const AGGREGATES: &[&str] = &["count", "sum", "min", "max", "avg", "bool_and", "bool_or"];
 
 /// Expressions whose value depends only on their input row.
 fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
@@ -200,6 +208,42 @@ impl Builder {
         }
         Some(())
     }
+    /// A hash aggregate of allowlisted, order-insensitive functions without
+    /// a limit or dynamic filter. Its output order is not deterministic.
+    fn aggregate(&mut self, a: &AggregateExec) -> Option<()> {
+        if a.limit_options().is_some() || !a.dynamic_expressions_produced().is_empty() {
+            return None;
+        }
+        self.push(Part::Tag("aggregate"))?;
+        let group = a.group_expr();
+        self.push(Part::Text(format!("{:?}|{:?}", a.mode(), group.groups())))?;
+        self.exprs(group.expr().iter().map(|(e, _)| e))?;
+        self.exprs(group.null_expr().iter().map(|(e, _)| e))?;
+        self.push(Part::Num(a.aggr_expr().len() as u64))?;
+        for f in a.aggr_expr() {
+            let name = f.fun().name();
+            if !AGGREGATES.contains(&name) || !f.order_bys().is_empty() {
+                return None;
+            }
+            self.push(Part::Text(format!(
+                "{name}|{}|{}|{:?}",
+                f.is_distinct(),
+                f.ignore_nulls(),
+                f.field()
+            )))?;
+            let args = f.expressions();
+            self.push(Part::Num(args.len() as u64))?;
+            self.exprs(&args)?;
+        }
+        for filter in a.filter_expr() {
+            match filter {
+                Some(e) => self.exprs([e])?,
+                None => self.push(Part::Tag("no_filter"))?,
+            }
+        }
+        Some(())
+    }
+
     fn join(&mut self, j: &HashJoinExec) -> Option<()> {
         self.push(Part::Text(format!(
             "{:?}|{:?}|{:?}|{}|{:?}",
@@ -263,6 +307,23 @@ impl Builder {
             self.push(Part::Tag("projection"))?;
             self.exprs(p.expr().iter().map(|e| &e.expr))?;
             true
+        } else if let Some(a) = plan.downcast_ref::<AggregateExec>() {
+            self.aggregate(a)?;
+            false
+        } else if let Some(g) = plan.downcast_ref::<CubeGroupAggregateExec>() {
+            // The device region computes its DataFusion source's result.
+            self.push(Part::Tag("cube_group_aggregate"))?;
+            self.walk(&g.source_plan())?;
+            return Some(false);
+        } else if let Some(c) = plan.downcast_ref::<ClusteredAggregateExec>() {
+            // Runs this aggregate over the same input.
+            self.push(Part::Tag("clustered_aggregate"))?;
+            self.walk(&c.source_plan())?;
+            return Some(false);
+        } else if let Some(g) = plan.downcast_ref::<CubeAggregateExec>() {
+            self.push(Part::Tag("cube_aggregate"))?;
+            self.walk(&g.source_plan())?;
+            return Some(false);
         } else if plan.is::<CoalescePartitionsExec>() {
             self.push(Part::Tag("coalesce"))?;
             single_input

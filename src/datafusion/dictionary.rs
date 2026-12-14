@@ -553,6 +553,9 @@ fn pass_through(
     if let Some(group) = plan.downcast_ref::<CubeGroupAggregateExec>() {
         return Some((group.source_plan(), index));
     }
+    if let Some(clustered) = plan.downcast_ref::<super::clustered::ClusteredAggregateExec>() {
+        return Some((clustered.source_plan(), index));
+    }
     let join = plan
         .downcast_ref::<CubeHashJoinExec>()
         .map(CubeHashJoinExec::source_plan)
