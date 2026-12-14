@@ -17,7 +17,9 @@ use ::datafusion::{
         joins::HashJoinExec, projection::ProjectionExec,
     },
 };
-use arrow_array::{Array, RecordBatch, RecordBatchOptions, make_array};
+use arrow_array::{
+    Array, BinaryViewArray, RecordBatch, RecordBatchOptions, StringViewArray, make_array,
+};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow_schema::SchemaRef;
 use std::{
@@ -303,7 +305,29 @@ pub(crate) fn detached(batch: &RecordBatch) -> Option<RecordBatch> {
     let columns = batch
         .columns()
         .iter()
-        .map(|a| detached_data(a.to_data()).map(make_array))
+        .map(|a| {
+            // Take only live view payloads when the source retains much more.
+            // Repeated references can be cheaper than a compact copy, so never
+            // expand them just to remove a small unused tail.
+            macro_rules! compact_view {
+                ($ty:ty) => {
+                    if let Some(v) = a.as_any().downcast_ref::<$ty>() {
+                        let allocated = v.data_buffers().iter().map(|b| b.len()).sum::<usize>();
+                        let live = v
+                            .iter()
+                            .flatten()
+                            .filter(|v| v.len() > 12)
+                            .fold(0usize, |n, v| n.saturating_add(v.len()));
+                        if live.saturating_mul(2) < allocated {
+                            return detached_data(v.gc().to_data()).map(make_array);
+                        }
+                    }
+                };
+            }
+            compact_view!(StringViewArray);
+            compact_view!(BinaryViewArray);
+            detached_data(a.to_data()).map(make_array)
+        })
         .collect::<Option<Vec<_>>>()?;
     RecordBatch::try_new_with_options(
         batch.schema(),
@@ -523,6 +547,191 @@ mod tests {
             [Some(1), None]
         );
     }
+    #[test]
+    fn detached_compacts_sparse_string_view_buffers_before_copying() {
+        use arrow_array::{ArrayRef, StringViewArray, builder::StringViewBuilder};
+
+        let unused = "u".repeat(64 * 1024);
+        let live = "selected-value-longer-than-inline".to_owned();
+        let mut builder = StringViewBuilder::new();
+        builder.append_value(&unused);
+        builder.append_value(&live);
+        builder.append_null();
+        builder.append_value("inline");
+        let full = builder.finish();
+        let selected = full.slice(1, 3);
+        let source_bytes = selected
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        let referenced = selected
+            .iter()
+            .flatten()
+            .filter(|value| value.len() > 12)
+            .map(str::len)
+            .sum::<usize>();
+        assert_eq!(selected.views().as_ptr(), full.views()[1..].as_ptr());
+        assert!(
+            referenced < source_bytes,
+            "referenced={referenced}, source={source_bytes}"
+        );
+
+        let batch =
+            RecordBatch::try_from_iter([("view", Arc::new(selected.clone()) as ArrayRef)]).unwrap();
+        let copied = detached(&batch).unwrap();
+        assert_eq!(copied.schema(), batch.schema());
+        assert_eq!(copied.num_rows(), 3);
+
+        let output = copied
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(output.offset(), 0);
+        assert_eq!(output.null_count(), 1);
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            [Some(live.as_str()), None, Some("inline")]
+        );
+        let compacted_bytes = output
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        assert!(
+            compacted_bytes <= live.len() + 64,
+            "compacted={compacted_bytes}"
+        );
+        let source_ptrs = selected
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.as_ptr())
+            .collect::<Vec<_>>();
+        assert!(
+            output
+                .data_buffers()
+                .iter()
+                .all(|buffer| !source_ptrs.contains(&buffer.as_ptr()))
+        );
+    }
+
+    #[test]
+    fn detached_does_not_gc_repeated_long_view_references() {
+        use arrow_array::{ArrayRef, StringViewArray, builder::StringViewBuilder};
+
+        let value = "the-same-referenced-long-value".to_owned();
+        let mut builder = StringViewBuilder::new().with_deduplicate_strings();
+        for _ in 0..4 {
+            builder.append_value(&value);
+        }
+        let source = builder.finish();
+        let backing_bytes = source
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        let referenced_bytes = source.iter().flatten().map(str::len).sum::<usize>();
+        assert!(referenced_bytes > backing_bytes);
+
+        let batch =
+            RecordBatch::try_from_iter([("view", Arc::new(source.clone()) as ArrayRef)]).unwrap();
+        let copied = detached(&batch).unwrap();
+        let output = copied
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(output.len(), 4);
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            vec![Some(value.as_str()); 4]
+        );
+        let output_bytes = output
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        assert_eq!(
+            output_bytes, backing_bytes,
+            "do not expand deduplicated backing data"
+        );
+        assert_ne!(
+            output.data_buffers()[0].as_ptr(),
+            source.data_buffers()[0].as_ptr(),
+            "detached payload still owns an independent copy"
+        );
+    }
+
+    #[test]
+    fn detached_compacts_sparse_binary_view_buffers_before_copying() {
+        use arrow_array::{ArrayRef, BinaryViewArray, builder::BinaryViewBuilder};
+
+        let unused = vec![0x7f; 64 * 1024];
+        let live: Vec<u8> = (0..96).map(|i| (i * 37) as u8).collect();
+        let mut builder = BinaryViewBuilder::new();
+        builder.append_value(unused.as_slice());
+        builder.append_value(live.as_slice());
+        builder.append_null();
+        builder.append_value(b"inline");
+        let full = builder.finish();
+        let selected = full.slice(1, 3);
+        let source_bytes = selected
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        let referenced = selected
+            .iter()
+            .flatten()
+            .filter(|value| value.len() > 12)
+            .map(|value| value.len())
+            .sum::<usize>();
+        assert_eq!(selected.views().as_ptr(), full.views()[1..].as_ptr());
+        assert!(
+            referenced.saturating_mul(2) < source_bytes,
+            "referenced={referenced}, source={source_bytes}"
+        );
+
+        let batch =
+            RecordBatch::try_from_iter([("view", Arc::new(selected.clone()) as ArrayRef)]).unwrap();
+        let copied = detached(&batch).unwrap();
+        assert_eq!(copied.schema(), batch.schema());
+        assert_eq!(copied.num_rows(), 3);
+
+        let output = copied
+            .column(0)
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap();
+        assert_eq!(output.offset(), 0);
+        assert_eq!(output.null_count(), 1);
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            [Some(live.as_slice()), None, Some(b"inline".as_slice())]
+        );
+        let compacted_bytes = output
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>();
+        assert!(
+            compacted_bytes <= live.len() + 64,
+            "compacted={compacted_bytes}"
+        );
+        let source_ptrs = selected
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.as_ptr())
+            .collect::<Vec<_>>();
+        assert!(
+            output
+                .data_buffers()
+                .iter()
+                .all(|buffer| !source_ptrs.contains(&buffer.as_ptr()))
+        );
+    }
+
     async fn lifecycle(executor: Executor) {
         let resources = SharedResources::new(SharedLimits {
             max_device_bytes: 1 << 20,
