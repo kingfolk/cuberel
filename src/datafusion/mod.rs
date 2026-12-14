@@ -429,10 +429,11 @@ impl AdapterOptions {
     /// becomes a projection of it (TPC-H Q11's two partsupp joins); after
     /// placement, equal subtrees over the same memory snapshots read one
     /// execution through [`SharedSubplanExec`] (Q15's two revenue
-    /// aggregates). A subtree is shared only when a proven row bound times
-    /// its row width is at most `max_bytes`; its buffered batches are
-    /// reserved in the query's memory pool and released when every consumer
-    /// finished. See `docs/tpch-g26-shared-subplans.md`. Rebuild queries to
+    /// aggregates). Only fixed-width output whose row bound fits the budget
+    /// qualifies. Buffered batches share a per-group, per-execution limit
+    /// across partitions. Larger backing allocations can exhaust the limit
+    /// at runtime. Reservations are released when the last reader closes.
+    /// See `docs/tpch-g26-shared-subplans.md`. Rebuild queries to
     /// apply it.
     pub fn with_shared_subplans(mut self, max_bytes: u64) -> Self {
         if let Some(engine) = &mut self.engine {

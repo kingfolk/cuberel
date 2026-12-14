@@ -7,6 +7,7 @@ Q18 在 G24 之前约 229 ms（SF1、Metal、4 分区），与 DataFusion 持平
 `LeftSemi(Inner(A, B), S) ON k = s` 只保留 `k` 等于某个非 NULL `s` 的内连接行。若 `k` 是从 `A` 一路传上来的普通列，先过滤 `A` 得到完全相同的行与重数：`Inner(RightSemi(S, A) ON s = k, B)`。规则（`src/datafusion/semi_pushdown.rs`，放置之前运行）沿 key 的来源穿过内连接、过滤、投影、重分区与 coalesce，在能到达的最深输入上放一个 `CollectLeft` 的 `RightSemi`；`S` 成为只读一次的建表侧，上面所有连接只看到匹配行。`RightSemi(S, Inner(A, B))` 同样处理。
 
 - 适用：单个普通列等值键、无连接过滤、`NullEqualsNothing`、非 null-aware、无 fetch。外层投影合并进改写后的内连接（或在重分区之上加投影）。
+- 为保留表达式错误，过滤、投影及连接条件必须通过 G14 的安全检查，哈希重分区键必须为普通列。例如下推不得让原本触发除零的行在计算前被过滤掉。
 - 停止条件：内连接的另一侧含过滤、limit 或半/反连接时不越过它——那个连接本身可能丢掉 key 一侧的大部分行，半连接留在上面探测的行更少（Q20 的 supplier⋈过滤后的 nation 因此保持不变）；叶子必须至少位于一层内连接之下，否则只是交换建表侧，不改写。
 - 形状不变：每个重建节点必须保持 schema 与分区承诺；外层替换必须保持 schema、分区与排序。`UnknownPartitioning(n)` 和投影掉键列后的 `Hash(UnKnownColumn)` 只承诺分区数（DataFusion 自身的 `Partitioning` 相等对二者永远为假）；`CollectLeft` 半连接保留建表侧时报告探测侧分区数，改写后分区数不同则补一个 RoundRobin。
 
@@ -14,7 +15,7 @@ Q18 在 G24 之前约 229 ms（SF1、Metal、4 分区），与 DataFusion 持平
 
 ## 2. 聚分区流式聚合（`AdapterOptions::with_clustered_aggregates`，默认关）
 
-对内存快照上按单个整数列（Int32/Int64/Date32）分组的 CPU 聚合，从快照扫描证明该列在每个分区内非 NULL 且单调不减，并判断各分区的取值区间是否两两不相交；证明按数组身份缓存（`Weak`，不延长数据生命周期，地址不复用）。在放置之后运行（只影响留在 CPU 的聚合）：
+对内存快照上按单个整数列（Int32/Int64/Date32）分组的 CPU 聚合，从快照扫描证明该列在每个分区内非 NULL 且单调不减，并判断各分区的取值区间是否两两不相交；证明按每个分区的批次数与数组身份缓存（`Weak`，不延长数据生命周期，地址不复用）。在放置之后运行（只影响留在 CPU 的聚合）：
 
 - **有序**：扫描声明 `key ASC` 顺序，直接位于其上的 Partial/Single/SinglePartitioned 聚合由 DataFusion 改为有序流式模式，只保留当前组。
 - **折叠**：区间还不相交时每个组只在一个分区出现，`CoalescePartitionsExec` 之下（可经过 Filter/Projection）的 `Final(Repartition(Partial(scan)))` 换成 `ClusteredAggregateExec`：对每个扫描分区运行 `SinglePartitioned` 有序聚合，不再重分区，也不建 150 万组的最终哈希表。DataFusion 的 `SinglePartitioned` 要求输入按 key 哈希分区，而范围分区的快照不能如实这样声明；包装节点不要求输入分布，并如实报告扫描的未知分区。项目在 CubeRule 之后再次运行的 `SanityCheckPlan` 因此仍然通过。lineage（行数界、值域、唯一性）、字典来源与结果缓存键都穿过包装节点读取内部聚合。

@@ -51,7 +51,7 @@ use ::datafusion::{
     },
 };
 use arrow_array::RecordBatch;
-use arrow_schema::{DataType, Schema};
+use arrow_schema::Schema;
 use futures::{StreamExt, lock::Mutex as AsyncMutex};
 use std::{
     fmt,
@@ -68,25 +68,13 @@ fn expensive(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<ClusteredAggregateExec>()
 }
 
-/// Upper bound of the bytes one complete output of `plan` holds, from a
-/// proven row bound. Variable-width values count 32 bytes each.
+/// Preflight only fixed-width output. Slices can pin larger allocations,
+/// so Part::push also checks the actual memory across all partitions.
 fn bound_bytes(plan: &Arc<dyn ExecutionPlan>) -> Option<u64> {
     let rows = super::global::row_bound(plan, 0).ok()?;
-    let width = plan
-        .schema()
-        .fields()
-        .iter()
-        .map(|f| match f.data_type() {
-            DataType::Utf8
-            | DataType::LargeUtf8
-            | DataType::Utf8View
-            | DataType::Binary
-            | DataType::LargeBinary
-            | DataType::BinaryView => 32,
-            other => other.primitive_width().map_or(32, |w| w as u64),
-        })
-        .sum::<u64>()
-        + 1;
+    let width = plan.schema().fields().iter().try_fold(1u64, |w, f| {
+        w.checked_add(f.data_type().primitive_width()? as u64)
+    })?;
     rows.checked_mul(width)
 }
 
@@ -549,7 +537,7 @@ pub(super) fn share(
     let states: Vec<_> = groups
         .iter()
         .enumerate()
-        .map(|(id, g)| Arc::new(Shared::new(id, g.members)))
+        .map(|(id, g)| Arc::new(Shared::new(id, g.members, max_bytes)))
         .collect();
     let mut next = vec![0; groups.len()];
     let plan = wrap(plan, &groups, &states, &mut next)?;
@@ -575,6 +563,7 @@ pub(super) fn share(
 
 /// The state of one group of equal subtrees, shared by its wrappers.
 struct Shared {
+    max_bytes: u64,
     id: usize,
     /// Consumer slots handed out; some may have been refused.
     slots: usize,
@@ -612,6 +601,7 @@ struct Buffer {
 
 /// One partition of one execution.
 struct Part {
+    remaining: Arc<Mutex<u64>>,
     partition: usize,
     driver: AsyncMutex<Driver>,
     buffer: Mutex<Buffer>,
@@ -621,6 +611,13 @@ enum Ready {
     Batch(RecordBatch),
     End,
     Error(Arc<DataFusionError>),
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        // An incomplete round can be discarded before every slot opens.
+        *self.remaining.lock().unwrap() += self.buffer.get_mut().unwrap().reservation.size() as u64;
+    }
 }
 
 impl Part {
@@ -641,7 +638,13 @@ impl Part {
     }
     fn push(&self, batch: RecordBatch) -> Result<()> {
         let mut b = self.buffer.lock().unwrap();
-        b.reservation.try_grow(batch.get_array_memory_size())?;
+        let bytes = batch.get_array_memory_size();
+        let mut remaining = self.remaining.lock().unwrap();
+        let after = remaining.checked_sub(bytes as u64).ok_or_else(|| {
+            DataFusionError::ResourcesExhausted("shared subplan exceeds its byte limit".into())
+        })?;
+        b.reservation.try_grow(bytes)?;
+        *remaining = after;
         b.batches.push(batch);
         Ok(())
     }
@@ -651,7 +654,7 @@ impl Part {
         b.open = b.open.saturating_sub(1);
         if b.open == 0 {
             b.batches = vec![];
-            b.reservation.free();
+            *self.remaining.lock().unwrap() += b.reservation.free() as u64;
             drop(b);
             // Nobody reads on: stop the execution now, not with the plan.
             // A driver holding the lock is a consumer that has not closed.
@@ -723,8 +726,9 @@ impl Drop for Consumer {
 }
 
 impl Shared {
-    fn new(id: usize, slots: usize) -> Self {
+    fn new(id: usize, slots: usize, max_bytes: u64) -> Self {
         Self {
+            max_bytes,
             id,
             slots,
             consumers: Mutex::new(slots),
@@ -780,9 +784,11 @@ impl Shared {
         // A repeated partition starts a new execution of this task.
         rounds.retain(|r| r.task.as_ptr() != Arc::as_ptr(task));
         let plan = self.driver(plan);
+        let remaining = Arc::new(Mutex::new(self.max_bytes));
         let parts: Vec<_> = (0..partitions)
             .map(|p| {
                 Arc::new(Part {
+                    remaining: remaining.clone(),
                     partition: p,
                     driver: AsyncMutex::new(Driver::Pending(plan.clone())),
                     buffer: Mutex::new(Buffer {
@@ -940,7 +946,7 @@ mod tests {
     use super::*;
     use ::datafusion::{physical_plan::stream::RecordBatchStreamAdapter, prelude::SessionContext};
     use arrow_array::Int64Array;
-    use arrow_schema::Field;
+    use arrow_schema::{DataType, Field};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Counts executions; optionally fails after the first batch.
@@ -1020,8 +1026,35 @@ mod tests {
     }
 
     fn consumers(plan: &Arc<dyn ExecutionPlan>) -> [SharedSubplanExec; 2] {
-        let shared = Arc::new(Shared::new(0, 2));
+        let shared = Arc::new(Shared::new(0, 2, u64::MAX));
         [0, 1].map(|slot| SharedSubplanExec::new(plan.clone(), shared.clone(), slot))
+    }
+
+    #[tokio::test]
+    async fn quota_is_shared_across_partitions_and_released() {
+        let (plan, _) = input(false);
+        let task = SessionContext::new().task_ctx();
+        let batch = RecordBatch::try_new(
+            plan.schema(),
+            vec![Arc::new(Int64Array::from(vec![1; 100]))],
+        )
+        .unwrap();
+        let bytes = batch.get_array_memory_size();
+        let shared = Shared::new(0, 2, bytes as u64);
+        let a = shared.part(0, 0, &plan, &task);
+        let b = shared.part(0, 1, &plan, &task);
+        a.push(batch.clone()).unwrap();
+        a.close();
+        assert!(matches!(
+            b.push(batch.clone()),
+            Err(DataFusionError::ResourcesExhausted(_))
+        ));
+        assert_eq!(task.memory_pool().reserved(), bytes);
+        a.close();
+        b.push(batch).unwrap();
+        b.close();
+        b.close();
+        assert_eq!(task.memory_pool().reserved(), 0);
     }
 
     async fn drain(mut s: SendableRecordBatchStream) -> Result<Vec<i64>> {

@@ -64,6 +64,7 @@ fn semi(join: &HashJoinExec) -> Option<(bool, usize, Arc<dyn PhysicalExpr>)> {
     }
     let (l, r) = &join.on()[0];
     let (kept, other) = if left_kept { (l, r) } else { (r, l) };
+    other.downcast_ref::<Column>()?;
     Some((
         left_kept,
         kept.downcast_ref::<Column>()?.index(),
@@ -112,7 +113,7 @@ fn descend(
     let below_join = below_join || plan.is::<HashJoinExec>();
     // (child index, column of that child)
     let target = if let Some(join) = plan.downcast_ref::<HashJoinExec>() {
-        if *join.join_type() != JoinType::Inner {
+        if !super::semijoin::safe_join(join) {
             return Ok(None);
         }
         let target = match join_origins(join).get(key) {
@@ -132,16 +133,32 @@ fn descend(
         }
         target
     } else if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        // Filtering earlier must not hide errors or skip observable work.
+        if !super::semijoin::pure(filter.predicate(), &filter.input().schema()) {
+            return Ok(None);
+        }
         match filter.projection() {
             Some(p) => (0, p[key]),
             None => (0, key),
         }
     } else if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        if !projection
+            .expr()
+            .iter()
+            .all(|e| super::semijoin::pure(&e.expr, &projection.input().schema()))
+        {
+            return Ok(None);
+        }
         match projection.expr()[key].expr.downcast_ref::<Column>() {
             Some(c) => (0, c.index()),
             None => return Ok(None),
         }
     } else if plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>() {
+        if let Partitioning::Hash(keys, _) = plan.output_partitioning()
+            && !keys.iter().all(|e| e.is::<Column>())
+        {
+            return Ok(None);
+        }
         (0, key)
     } else {
         return Ok(None);
