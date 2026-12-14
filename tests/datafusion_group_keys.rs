@@ -2,8 +2,8 @@
 //! comes from a snapshot column through joins and filters (TPC-H G2).
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
-    ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray,
-    StringViewArray,
+    Array, ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch,
+    StringArray, StringViewArray,
 };
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
@@ -154,6 +154,49 @@ async fn run(ctx: &SessionContext, sql: &str) -> (Arc<dyn ExecutionPlan>, String
         .unwrap();
     let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
     (plan, pretty_format_batches(&batches).unwrap().to_string())
+}
+
+async fn run_string_case_rows(
+    ctx: &SessionContext,
+    sql: &str,
+) -> (
+    Arc<dyn ExecutionPlan>,
+    Vec<(Option<String>, Option<String>, i64)>,
+) {
+    let plan = ctx
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+    let mut rows = Vec::new();
+    for batch in batches {
+        let label = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let key = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let sum = batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        for i in 0..batch.num_rows() {
+            rows.push((
+                (!label.is_null(i)).then(|| label.value(i).to_owned()),
+                (!key.is_null(i)).then(|| key.value(i).to_owned()),
+                sum.value(i),
+            ));
+        }
+    }
+    (plan, rows)
 }
 
 /// Same sorted rows as DataFusion, with `device` GROUP BY regions on the
@@ -442,6 +485,154 @@ async fn compact_group_replay(executor: Executor) {
     assert!(tiny.stats().refused > 0);
 }
 
+async fn compact_group_case_sum(executor: Executor) {
+    use cuberel::datafusion::JoinResultCache;
+    fn case_config() -> SessionConfig {
+        let mut c = SessionConfig::new().with_target_partitions(1);
+        c.options_mut()
+            .optimizer
+            .enable_join_dynamic_filter_pushdown = false;
+        c
+    }
+    fn requests(p: &Arc<dyn ExecutionPlan>) -> usize {
+        p.metrics()
+            .and_then(|m| m.sum_by_name("result_cache_group_requests"))
+            .map_or(0, |m| m.as_usize())
+            + p.children().into_iter().map(requests).sum::<usize>()
+    }
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("s", DataType::Utf8, true),
+        Field::new("q", DataType::Int32, true),
+    ]));
+    let fact = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 1, 2, 3, 3, 4])),
+            Arc::new(StringArray::from(vec![
+                Some("a"),
+                Some("a"),
+                Some("b"),
+                None,
+                Some("b"),
+                Some("z"),
+            ])),
+            Arc::new(Int32Array::from(vec![
+                Some(-2),
+                None,
+                Some(4),
+                Some(-1),
+                Some(0),
+                Some(5),
+            ])),
+        ],
+    )
+    .unwrap();
+    let dim_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("label", DataType::Utf8, true),
+    ]));
+    let dimension = RecordBatch::try_new(
+        dim_schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3])),
+            Arc::new(StringArray::from(vec![Some("left"), None, Some("left")])),
+        ],
+    )
+    .unwrap();
+    let cache = JoinResultCache::new_compact(4 << 20, 8);
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(case_config()),
+            options(&executor).with_join_result_cache(cache.clone()),
+        )
+        .build(),
+    );
+    ctx.register_table(
+        "w",
+        Arc::new(MemTable::try_new(schema.clone(), vec![vec![fact.clone()]]).unwrap()),
+    )
+    .unwrap();
+    ctx.register_table(
+        "dim",
+        Arc::new(MemTable::try_new(dim_schema.clone(), vec![vec![dimension.clone()]]).unwrap()),
+    )
+    .unwrap();
+    let sql = "SELECT label, s, sum(CASE WHEN q IS NULL THEN 7 WHEN q < 0 THEN 3 ELSE 1 END) AS n \
+               FROM w JOIN dim ON w.id = dim.id GROUP BY label, s \
+               ORDER BY label NULLS FIRST, s NULLS FIRST";
+    let expected = vec![
+        (None, Some("b".into()), 1),
+        (Some("left".into()), None, 3),
+        (Some("left".into()), Some("a".into()), 10),
+        (Some("left".into()), Some("b".into()), 1),
+    ];
+    // Run the same SQL through ordinary DataFusion as the baseline.
+    let oracle = SessionContext::new_with_config(case_config());
+    let oracle_fact = fact;
+    let oracle_dimension = dimension;
+    oracle
+        .register_table(
+            "w",
+            Arc::new(MemTable::try_new(schema.clone(), vec![vec![oracle_fact]]).unwrap()),
+        )
+        .unwrap();
+    oracle
+        .register_table(
+            "dim",
+            Arc::new(MemTable::try_new(dim_schema.clone(), vec![vec![oracle_dimension]]).unwrap()),
+        )
+        .unwrap();
+    let (_, oracle_rows) = run_string_case_rows(&oracle, sql).await;
+    assert_eq!(oracle_rows, expected);
+
+    for (hit, requests_expected) in [(false, false), (true, true), (true, true)] {
+        let (plan, rows) = run_string_case_rows(&ctx, sql).await;
+        assert_eq!(rows, expected);
+        assert_eq!(count::<CubeGroupAggregateExec>(&plan), 1);
+        assert_eq!(count::<AggregateExec>(&plan), 0);
+        assert_eq!(
+            requests(&plan) > 0,
+            requests_expected,
+            "{hit:?} {:?}",
+            cache.stats()
+        );
+    }
+    // Share the same providers but build new dictionaries in another engine:
+    // its first request must miss and its repeat must hit its own entry.
+    let other = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(case_config()),
+            options(&executor).with_join_result_cache(cache.clone()),
+        )
+        .build(),
+    );
+    for name in ["w", "dim"] {
+        other
+            .register_table(name, ctx.table_provider(name).await.unwrap())
+            .unwrap();
+    }
+    for requests_expected in [false, true] {
+        let (plan, rows) = run_string_case_rows(&other, sql).await;
+        assert_eq!(rows, expected);
+        assert_eq!(count::<CubeGroupAggregateExec>(&plan), 1);
+        assert_eq!(count::<AggregateExec>(&plan), 0);
+        assert_eq!(
+            requests(&plan) > 0,
+            requests_expected,
+            "{:?}",
+            cache.stats()
+        );
+    }
+    cache.clear();
+    let (plan, rows) = run_string_case_rows(&ctx, sql).await;
+    assert_eq!(rows, expected);
+    assert_eq!(requests(&plan), 0, "{:?}", cache.stats());
+    let (plan, rows) = run_string_case_rows(&ctx, sql).await;
+    assert_eq!(rows, expected);
+    assert!(requests(&plan) > 0, "{:?}", cache.stats());
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -470,5 +661,6 @@ backends!(
     spilled_keys,
     cardinality,
     joined_strings,
-    compact_group_replay
+    compact_group_replay,
+    compact_group_case_sum
 );

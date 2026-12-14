@@ -13,7 +13,6 @@ use ::datafusion::{
     },
 };
 use arrow_array::RecordBatch;
-use arrow_schema::DataType;
 use std::sync::Arc;
 
 pub(crate) struct Input {
@@ -23,14 +22,7 @@ pub(crate) struct Input {
 }
 
 fn layout(plan: &GlobalPlan, rows: usize) -> Option<(&CachedJoinResultExec, Key)> {
-    if plan.snapshot.is_some()
-        || plan.input.fetch().is_some()
-        || !plan
-            .input_schema
-            .fields()
-            .iter()
-            .any(|f| matches!(f.data_type(), DataType::Decimal128(1..=18, _)))
-    {
+    if plan.snapshot.is_some() || plan.input.fetch().is_some() {
         return None;
     }
     let root = plan
