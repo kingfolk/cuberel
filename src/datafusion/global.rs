@@ -2584,7 +2584,6 @@ impl ExecutionPlan for CubeAggregateExec {
         if partition != 0 {
             return Err(execution("global aggregate requires partition 0"));
         }
-        let mut input = self.plan.input.execute(0, context.clone())?;
         let plan = self.plan.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
@@ -2607,29 +2606,42 @@ impl ExecutionPlan for CubeAggregateExec {
             && plan.snapshot.is_some()
             && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
             && engine.profiling_mode != super::ProfilingMode::Device;
-        if snapshot_ranges {
-            // Use deterministic snapshot row ranges so repartition scheduling
-            // cannot change which rows a cache key represents.
-            drop(input);
-            let snapshot = plan.snapshot.as_ref().unwrap().clone();
-            let request_plan = plan.clone();
-            let schema = plan.device_schema.clone();
-            let stream = futures::stream::try_unfold(0usize, move |start| {
-                let snapshot = snapshot.clone();
-                let plan = request_plan.clone();
-                async move {
-                    if start >= snapshot.rows {
-                        return Ok(None);
-                    }
-                    let len = request_rows.min(snapshot.rows - start);
-                    let batch = plan.snapshot_request(&snapshot, start, len)?;
-                    Ok(Some((batch, start + len)))
+        // CoalescePartitionsExec starts its producers in execute(). Opening
+        // the fallback before choosing a selected aggregate runs two joins
+        // and leaves cancelled workers draining after the scalar is returned.
+        let open_input = {
+            let plan = plan.clone();
+            let context = context.clone();
+            let observation = observation.clone();
+            let gather_batches =
+                request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none());
+            move || -> Result<SendableRecordBatchStream> {
+                if !snapshot_ranges {
+                    let input = plan.input.execute(0, context)?;
+                    return Ok(if gather_batches {
+                        gather(input, plan, request_rows, observation)
+                    } else {
+                        input
+                    });
                 }
-            });
-            input = Box::pin(RecordBatchStreamAdapter::new(schema, stream));
-        } else if request_rows > 1 && (engine.input_cache.is_none() || plan.snapshot.is_none()) {
-            input = gather(input, plan.clone(), request_rows, observation.clone());
-        }
+                let snapshot = plan.snapshot.as_ref().unwrap().clone();
+                let request_plan = plan.clone();
+                let schema = plan.device_schema.clone();
+                let stream = futures::stream::try_unfold(0usize, move |start| {
+                    let snapshot = snapshot.clone();
+                    let plan = request_plan.clone();
+                    async move {
+                        if start >= snapshot.rows {
+                            return Ok(None);
+                        }
+                        let len = request_rows.min(snapshot.rows - start);
+                        let batch = plan.snapshot_request(&snapshot, start, len)?;
+                        Ok(Some((batch, start + len)))
+                    }
+                });
+                Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
+            }
+        };
         let stream_observation = observation.clone();
         let fragment_id = self.id.clone();
         let stream = futures::stream::once(async move {
@@ -2658,11 +2670,11 @@ impl ExecutionPlan for CubeAggregateExec {
                     &mut states,
                 )
                 .await?;
-                if selected {
-                    drop(input);
-                } else if engine.aggregate_completion == super::AggregateCompletionMode::Windowed
+                if !selected
+                    && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device
                 {
+                    let mut input = open_input()?;
                     window::consume_with_ranges(
                         &mut input,
                         plan.clone(),
@@ -2674,7 +2686,8 @@ impl ExecutionPlan for CubeAggregateExec {
                         snapshot_ranges,
                     )
                     .await?;
-                } else {
+                } else if !selected {
+                    let mut input = open_input()?;
                     let mut seen = 0_u64;
                     let mut ordinal = 0;
                     while let Some(batch) = input.try_next().await? {

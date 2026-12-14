@@ -23,7 +23,7 @@ mod range;
 mod resources;
 mod result_cache;
 mod snapshot;
-pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel};
+pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 mod semi_pushdown;
 mod semijoin;
 mod shared;

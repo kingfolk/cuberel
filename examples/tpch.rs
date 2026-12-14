@@ -15,6 +15,9 @@
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
 //! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
 //! the adapter's fine-grained profile counters, which `--metrics` prints.
+//! `--sequence` removes both untimed warmups and emits one JSON measurement
+//! per execution on stderr. Repeat a query number to measure steady state.
+//! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -61,6 +64,9 @@ fn ms(start: Instant) -> f64 {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
+    let sequence = args.iter().any(|a| a == "--sequence");
+    let results_dir = env::var_os("TPCH_RESULTS_DIR").map(std::path::PathBuf::from);
+    let mut occurrences = BTreeMap::<usize, usize>::new();
     let measured_placement = args.iter().any(|a| a == "--measured-placement");
     let plans = args.iter().any(|a| a == "--plans");
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
@@ -175,12 +181,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => options,
     };
 
-    let cost_model = cuberel::datafusion::QueryCostModel::new(32);
-    let options = if measured_placement {
-        options.with_query_cost_model(cost_model.clone())
-    } else {
-        options
-    };
+    use cuberel::datafusion::QueryCostPhase;
+    let steady = cuberel::datafusion::QueryCostModel::new(64);
+    let first = steady.for_phase(QueryCostPhase::First);
     let mut calibration = std::collections::HashMap::<usize, (Vec<u64>, Vec<u64>)>::new();
     let start = Instant::now();
     let tables = tpch::generate(scale, partitions, 8192);
@@ -202,6 +205,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
     let mut failures = 0;
     for n in queries {
+        let ordinal = occurrences.entry(n).or_default();
+        *ordinal += 1;
+        let cold = sequence && *ordinal == 1;
+        let cost_model = if cold { &first } else { &steady };
+        let options = if measured_placement {
+            options.clone().with_query_cost_model(cost_model.clone())
+        } else {
+            options.clone()
+        };
         // TPCH_SQL_FILE replaces every selected query's SQL (one ad hoc
         // statement on the same data and options, still checked against
         // DataFusion); the row is labeled with the query number given.
@@ -209,7 +221,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // One untimed run each first: kernel compilation and first-touch
         // costs are not what this report measures.
         let cpu_ctx = context(&tables, partitions, None)?;
-        tpch::run(&cpu_ctx, sql).await?;
+        if !sequence {
+            tpch::run(&cpu_ctx, sql).await?;
+        }
         let start = Instant::now();
         let expected = tpch::run(&cpu_ctx, sql).await?;
         let cpu_ms = ms(start);
@@ -225,10 +239,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let cost_known = measured_placement && cost_model.choice(&cost_plan).is_some();
         let expected = tpch::canonical(&expected.plan, &expected.batches);
         let device_ctx = context(&tables, partitions, Some(options.clone()))?;
-        let _ = tpch::run(&device_ctx, sql).await;
+        if !sequence {
+            tpch::run(&device_ctx, sql).await?;
+        }
+        let counters = || {
+            let i = cache.as_ref().map(|c| c.stats()).unwrap_or_default();
+            let b = build_cache.as_ref().map(|c| c.stats()).unwrap_or_default();
+            let r = result_cache.as_ref().map(|c| c.stats()).unwrap_or_default();
+            (
+                [i.hits, b.hits, r.hits],
+                [i.misses, b.misses, r.misses],
+                [i.bytes, b.host_bytes, b.device_bytes, r.host_bytes],
+            )
+        };
+        let before = counters();
         let start = Instant::now();
         let actual = tpch::run(&device_ctx, sql).await;
         let device_ms = ms(start);
+        let after = counters();
         let actual = match actual {
             Ok(actual) => actual,
             Err(e) => {
@@ -251,7 +279,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "DIFF".into()
             }
         };
-        if measured_placement && !cost_known && result.starts_with("ok") {
+        if sequence {
+            let delta = |a: [u64; 3], b: [u64; 3]| std::array::from_fn::<_, 3, _>(|i| a[i] - b[i]);
+            let peak = resources.snapshot();
+            eprintln!(
+                "sample {}",
+                serde_json::json!({
+                    "q": n,"run": *ordinal,"cpu_ms":cpu_ms,"adapter_ms":device_ms,
+                    "hits":delta(after.0,before.0),"misses":delta(after.1,before.1),"cache_bytes":after.2,
+                    "peak_host":peak.peak_host_bytes,"peak_device":peak.peak_device_bytes,
+                    "phase":if cold {"first"}else{"repeat"},"ok":result.starts_with("ok"),
+                    "choice":if cost_known {cost_model.choice(&cost_plan).map(|c|format!("{:?}",c.placement))}else{None},
+                })
+            );
+        }
+        if let Some(dir) = &results_dir
+            && result.starts_with("ok")
+        {
+            let file = std::fs::File::create_new(dir.join(format!("q{n:02}-{}.json", *ordinal)))?;
+            serde_json::to_writer(file, &expected)?;
+        }
+        if measured_placement && !cost_known && result.starts_with("ok") && cold {
+            if let Some(key) = &cost_key {
+                cost_model.record_key(key, &[(cpu_ms * 1e6) as u64], &[(device_ms * 1e6) as u64]);
+            }
+        } else if measured_placement && !cost_known && result.starts_with("ok") {
             let (cpu, adapter) = calibration.entry(n).or_default();
             cpu.push((cpu_ms * 1e6) as u64);
             adapter.push((device_ms * 1e6) as u64);

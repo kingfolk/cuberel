@@ -6,9 +6,19 @@ use ::datafusion::{
 };
 use arrow_array::{Array, ArrayRef};
 use std::sync::{Arc, Mutex, Weak};
+/// Caller-selected execution conditions. "Cached" requires independent
+/// evidence that the relevant entries are resident. No cache is probed here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum QueryCostPhase {
+    First,
+    #[default]
+    Steady,
+    Cached,
+}
 #[derive(Clone, Debug)]
 pub struct QueryCostModel {
     capacity: usize,
+    phase: QueryCostPhase,
     entries: Arc<Mutex<Vec<Entry>>>,
     executions: Arc<Mutex<Vec<(Weak<dyn ExecutionPlan>, QueryCostChoice)>>>,
 }
@@ -27,15 +37,20 @@ pub struct QueryCostKey {
 }
 #[derive(Debug)]
 struct Entry {
+    phase: QueryCostPhase,
     plan: String,
     arrays: Vec<Weak<dyn Array>>,
     choice: QueryCostChoice,
 }
-fn arrays(p: &Arc<dyn ExecutionPlan>, out: &mut Vec<ArrayRef>) -> Option<()> {
+fn arrays<T>(
+    p: &Arc<dyn ExecutionPlan>,
+    out: &mut Vec<T>,
+    capture: fn(&ArrayRef) -> T,
+) -> Option<()> {
     if let Some(source) = p.downcast_ref::<DataSourceExec>() {
         let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
         for b in memory.partitions().iter().flatten() {
-            out.extend(b.columns().iter().cloned());
+            out.extend(b.columns().iter().map(capture));
         }
         return Some(());
     }
@@ -43,7 +58,7 @@ fn arrays(p: &Arc<dyn ExecutionPlan>, out: &mut Vec<ArrayRef>) -> Option<()> {
         return None;
     }
     for child in p.children() {
-        arrays(child, out)?;
+        arrays(child, out, capture)?;
     }
     Some(())
 }
@@ -53,21 +68,31 @@ impl QueryCostModel {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            phase: QueryCostPhase::Steady,
             entries: Arc::new(Mutex::new(Vec::new())),
             executions: Default::default(),
+        }
+    }
+    /// Select a phase without changing other handles. The capacity is shared
+    /// across phases. Only record timings from the selected conditions.
+    pub fn for_phase(&self, phase: QueryCostPhase) -> Self {
+        Self {
+            phase,
+            executions: Default::default(),
+            ..self.clone()
         }
     }
     /// Capture the original CPU plan before executing it. Runtime dynamic
     /// filters may change its displayed state after execution.
     pub fn prepare(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostKey> {
         let mut source = Vec::new();
-        arrays(plan, &mut source)?;
+        arrays(plan, &mut source, Arc::downgrade)?;
         if source.is_empty() {
             return None;
         }
         Some(QueryCostKey {
             plan: displayable(plan.as_ref()).indent(true).to_string(),
-            arrays: source.iter().map(Arc::downgrade).collect(),
+            arrays: source,
         })
     }
     /// Convenience method for an unexecuted original CPU plan.
@@ -110,7 +135,8 @@ impl QueryCostModel {
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|e| e.arrays.iter().all(|a| a.strong_count() != 0));
         entries.retain(|e| {
-            !(e.plan == key.plan
+            !(e.phase == self.phase
+                && e.plan == key.plan
                 && e.arrays.len() == key.arrays.len()
                 && e.arrays
                     .iter()
@@ -121,6 +147,7 @@ impl QueryCostModel {
             entries.remove(0);
         }
         entries.push(Entry {
+            phase: self.phase,
             plan: key.plan.clone(),
             arrays: key.arrays.clone(),
             choice,
@@ -148,20 +175,32 @@ impl QueryCostModel {
             .or_else(|| self.choice(plan))
     }
     pub fn choice(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostChoice> {
+        if !self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.phase == self.phase)
+        {
+            return None;
+        }
+        // The borrowed plan owns the arrays throughout lookup. Weak keys
+        // prevent address reuse, so no per-array strong/weak clone is needed.
         let mut source = Vec::new();
-        arrays(plan, &mut source)?;
+        arrays(plan, &mut source, Arc::as_ptr)?;
         let text = displayable(plan.as_ref()).indent(true).to_string();
-        let mut entries = self.entries.lock().unwrap();
-        entries.retain(|e| e.arrays.iter().all(|a| a.strong_count() != 0));
-        entries
+        self.entries
+            .lock()
+            .unwrap()
             .iter()
             .find(|e| {
-                e.plan == text
+                e.phase == self.phase
+                    && e.plan == text
                     && e.arrays.len() == source.len()
                     && e.arrays
                         .iter()
                         .zip(&source)
-                        .all(|(a, b)| Weak::ptr_eq(a, &Arc::downgrade(b)))
+                        .all(|(a, b)| std::ptr::addr_eq(a.as_ptr(), *b))
             })
             .map(|e| e.choice)
     }
