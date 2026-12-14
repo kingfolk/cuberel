@@ -42,7 +42,21 @@ fn context(
     partitions: usize,
     options: Option<AdapterOptions>,
 ) -> Result<SessionContext, Box<dyn Error>> {
-    let config = SessionConfig::new().with_target_partitions(partitions);
+    let mut config = SessionConfig::new().with_target_partitions(partitions);
+    if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
+        config
+            .options_mut()
+            .optimizer
+            .enable_join_dynamic_filter_pushdown = false;
+        config
+            .options_mut()
+            .optimizer
+            .enable_topk_dynamic_filter_pushdown = false;
+        config
+            .options_mut()
+            .optimizer
+            .enable_aggregate_dynamic_filter_pushdown = false;
+    }
     let ctx = match options {
         Some(options) => SessionContext::new_with_state(
             register(
@@ -217,7 +231,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     eprintln!(
         "{} SF {scale} in {:.0} ms: {}",
-        if ipc.is_some() { "loaded IPC" } else { "generated" },
+        if ipc.is_some() {
+            "loaded IPC"
+        } else {
+            "generated"
+        },
         ms(start),
         tables
             .iter()
@@ -232,6 +250,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("|---|---|---|---|---|---|---|---|");
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
+    let mut prepared = BTreeMap::new();
     let mut failures = 0;
     for n in queries {
         let ordinal = occurrences.entry(n).or_default();
@@ -283,7 +302,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
         };
         let before = counters();
         let start = Instant::now();
-        let actual = tpch::run(&device_ctx, sql).await;
+        let actual = if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
+            if !prepared.contains_key(&n) {
+                prepared.insert(
+                    n,
+                    cuberel::datafusion::SnapshotQuery::prepare(&device_ctx, sql).await?,
+                );
+            }
+            if let Some(query) = prepared.get(&n).and_then(|q| q.as_ref()) {
+                let plan = query.execution_plan()?;
+                let batches =
+                    datafusion::physical_plan::collect(plan.clone(), query.task_context()).await?;
+                Ok(tpch::Run { plan, batches })
+            } else {
+                tpch::run(&device_ctx, sql).await
+            }
+        } else {
+            tpch::run(&device_ctx, sql).await
+        };
         let device_ms = ms(start);
         let after = counters();
         let actual = match actual {
@@ -315,6 +351,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "sample {}",
                 serde_json::json!({
                     "q": n,"run": *ordinal,"cpu_ms":cpu_ms,"adapter_ms":device_ms,
+                    "prepared": prepared.get(&n).is_some_and(|q| q.is_some()),
                     "hits":delta(after.0,before.0),"misses":delta(after.1,before.1),"cache_bytes":after.2,
                     "peak_host":peak.peak_host_bytes,"peak_device":peak.peak_device_bytes,
                     "phase":if cold {"first"}else{"repeat"},"ok":result.starts_with("ok"),

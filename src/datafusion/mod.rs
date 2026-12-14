@@ -18,6 +18,8 @@ mod input_cache;
 mod join;
 mod lineage;
 mod observation;
+mod prepared;
+pub use prepared::SnapshotQuery;
 mod query_cost;
 mod range;
 mod resources;

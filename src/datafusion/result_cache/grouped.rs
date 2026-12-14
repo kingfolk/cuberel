@@ -45,6 +45,7 @@ fn layout(plan: &GlobalPlan, rows: usize) -> Option<(&CachedJoinResultExec, Key)
     // omit storage offsets and dictionary code assignments. Weak identities
     // invalidate the entry when a dictionary is rebuilt or evicted.
     let mut b = Builder {
+        prepared: false,
         parts: join.key.parts.clone(),
     };
     b.push(Part::Tag("group_requests_v1"))?;
