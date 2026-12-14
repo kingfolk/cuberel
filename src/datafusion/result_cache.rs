@@ -154,12 +154,27 @@ impl Key {
             .map(|p| match p {
                 Part::Text(t) => 64 + t.len() as u64,
                 Part::Schema(s) => 64 + format!("{s:?}").len() as u64,
-                Part::Expr(_) => 512,
+                Part::Expr(e) => expression_bytes(e),
                 _ => 64,
             })
-            .sum::<u64>()
-            + 4096
+            .fold(4096, u64::saturating_add)
     }
+}
+
+// Charge every node and the variable payloads the expression owns.
+// IN lists may also hold a lookup copy of their literal values.
+fn expression_bytes(expr: &Arc<dyn PhysicalExpr>) -> u64 {
+    let extra = if let Some(c) = expr.downcast_ref::<Column>() {
+        c.name().len() as u64
+    } else if let Some(l) = expr.downcast_ref::<Literal>() {
+        (l.value().size() as u64).saturating_mul(2)
+    } else {
+        0
+    };
+    expr.children()
+        .into_iter()
+        .map(expression_bytes)
+        .fold(512u64.saturating_add(extra), u64::saturating_add)
 }
 
 const MAX_PARTS: usize = 1 << 22;
@@ -658,6 +673,7 @@ impl Collector {
 enum Decision {
     Hit(Arc<Entry>),
     Collect(Arc<Collector>),
+    Bypass,
     /// Every partition started; streams own the collector.
     Started,
 }
@@ -681,6 +697,7 @@ pub struct CachedJoinResultExec {
     input: Arc<dyn ExecutionPlan>,
     cache: JoinResultCache,
     key: Arc<Key>,
+    key_bytes: u64,
     rounds: Mutex<Vec<Round>>,
     metrics: ExecutionPlanMetricsSet,
 }
@@ -698,6 +715,7 @@ impl CachedJoinResultExec {
         Self {
             input,
             cache,
+            key_bytes: key.bytes(),
             key: Arc::new(key),
             rounds: Mutex::new(vec![]),
             metrics: ExecutionPlanMetricsSet::new(),
@@ -721,7 +739,7 @@ impl CachedJoinResultExec {
             let run = match &r.decision {
                 Decision::Hit(e) => Run::Hit(e.clone()),
                 Decision::Collect(c) => Run::Collect(c.clone()),
-                Decision::Started => Run::Plain,
+                Decision::Bypass | Decision::Started => Run::Plain,
             };
             if r.executed.iter().all(|&e| e) {
                 r.decision = Decision::Started;
@@ -737,11 +755,15 @@ impl CachedJoinResultExec {
             Some(entry) if entry.partitions.len() == n => {
                 (Decision::Hit(entry.clone()), Run::Hit(entry))
             }
+            _ if self.key_bytes >= self.cache.max_bytes() => {
+                self.cache.refuse();
+                (Decision::Bypass, Run::Plain)
+            }
             _ => {
                 let c = Arc::new(Collector {
                     cache: self.cache.clone(),
                     key: self.key.clone(),
-                    max_bytes: self.cache.max_bytes(),
+                    max_bytes: self.cache.max_bytes().saturating_sub(self.key_bytes),
                     state: Mutex::new(Collecting {
                         slots: vec![None; n],
                         bytes: 0,

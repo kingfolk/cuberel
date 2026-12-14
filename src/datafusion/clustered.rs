@@ -65,19 +65,21 @@ struct Clustering {
 /// handles keep each allocation's address from being reused while the entry
 /// lives, without keeping the data alive.
 struct Entry {
+    partition_lengths: Vec<usize>,
     arrays: Vec<Weak<dyn Array>>,
     clustering: Clustering,
 }
 static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 const CACHE_ENTRIES: usize = 64;
 
-fn cached(arrays: &[Arc<dyn Array>]) -> Option<Clustering> {
+fn cached(partition_lengths: &[usize], arrays: &[Arc<dyn Array>]) -> Option<Clustering> {
     let mut cache = CACHE.lock().unwrap();
     cache.retain(|e| e.arrays.iter().all(|w| w.strong_count() > 0));
     cache
         .iter()
         .find(|e| {
-            e.arrays.len() == arrays.len()
+            e.partition_lengths == partition_lengths
+                && e.arrays.len() == arrays.len()
                 && e.arrays
                     .iter()
                     .zip(arrays)
@@ -123,7 +125,10 @@ fn clustering(memory: &MemorySourceConfig, column: usize) -> Option<Clustering> 
         })
         .collect::<Option<_>>()?;
     let arrays: Vec<Arc<dyn Array>> = partitions.iter().flatten().cloned().collect();
-    if let Some(c) = cached(&arrays) {
+    // Moving a batch to the next partition can split a group even if the
+    // flattened sequence of arrays is unchanged.
+    let lengths: Vec<_> = partitions.iter().map(Vec::len).collect();
+    if let Some(c) = cached(&lengths, &arrays) {
         return Some(c);
     }
     let mut ranges = vec![];
@@ -156,6 +161,7 @@ fn clustering(memory: &MemorySourceConfig, column: usize) -> Option<Clustering> 
         cache.remove(0);
     }
     cache.push(Entry {
+        partition_lengths: lengths,
         arrays: arrays.iter().map(Arc::downgrade).collect(),
         clustering,
     });

@@ -9,7 +9,7 @@ use ::datafusion::{
     logical_expr::Operator,
     physical_expr::{
         PhysicalExpr,
-        expressions::{BinaryExpr, Column, InListExpr, Literal},
+        expressions::{BinaryExpr, CastExpr, Column, InListExpr, Literal},
     },
     physical_plan::{
         ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
@@ -18,13 +18,29 @@ use ::datafusion::{
     },
 };
 use arrow_array::{Array, RecordBatch};
+use arrow_schema::{DataType, Schema};
 use std::sync::Arc;
 const MAX_ROWS: usize = 4096;
-fn pure(e: &Arc<dyn PhysicalExpr>) -> bool {
+pub(super) fn pure(e: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
     if e.is::<Column>() || e.is::<Literal>() {
         return true;
     }
+    if let Some(c) = e.downcast_ref::<CastExpr>() {
+        // DataFusion coerces Int32 columns to Int64 for integer literals.
+        return c.cast_type() == &DataType::Int64
+            && matches!(c.expr().data_type(schema), Ok(DataType::Int32))
+            && pure(c.expr(), schema);
+    }
     e.downcast_ref::<BinaryExpr>().is_some_and(|b| {
+        // For an integer remainder a positive constant excludes both
+        // division by zero and the signed MIN % -1 overflow case.
+        if *b.op() == Operator::Modulo {
+            return b
+                .right()
+                .downcast_ref::<Literal>()
+                .is_some_and(|l| matches!(l.value(), ScalarValue::Int64(Some(v)) if *v > 0))
+                && pure(b.left(), schema);
+        }
         matches!(
             b.op(),
             Operator::Eq
@@ -35,8 +51,8 @@ fn pure(e: &Arc<dyn PhysicalExpr>) -> bool {
                 | Operator::GtEq
                 | Operator::And
                 | Operator::Or
-        ) && pure(b.left())
-            && pure(b.right())
+        ) && pure(b.left(), schema)
+            && pure(b.right(), schema)
     })
 }
 fn small(p: &Arc<dyn ExecutionPlan>) -> Option<Vec<RecordBatch>> {
@@ -64,7 +80,7 @@ fn small(p: &Arc<dyn ExecutionPlan>) -> Option<Vec<RecordBatch>> {
             .collect();
     }
     if let Some(f) = p.downcast_ref::<FilterExec>() {
-        if !pure(f.predicate()) {
+        if !pure(f.predicate(), &f.input().schema()) {
             return None;
         }
         return small(f.input())?
@@ -182,7 +198,7 @@ fn push(
         );
     }
     if let Some(f) = p.downcast_ref::<FilterExec>() {
-        if !pure(f.predicate()) {
+        if !pure(f.predicate(), &f.input().schema()) {
             return Ok(p);
         }
         let input_col = f.projection().as_ref().map_or(c, |cols| cols[c]);
@@ -216,14 +232,14 @@ fn push(
     )?);
     Ok(Arc::new(FilterExec::try_new(expr, p)?))
 }
-fn safe_join(j: &HashJoinExec) -> bool {
+pub(super) fn safe_join(j: &HashJoinExec) -> bool {
     j.fetch().is_none()
         && *j.join_type() == JoinType::Inner
         && j.null_equality() == NullEquality::NullEqualsNothing
         && j.on()
             .iter()
             .all(|(l, r)| l.is::<Column>() && r.is::<Column>())
-        && j.filter().is_none_or(|f| pure(f.expression()))
+        && j.filter().is_none_or(|f| pure(f.expression(), f.schema()))
 }
 
 /// Only inner joins can transmit a domain without preserving unmatched rows.
@@ -283,7 +299,7 @@ mod tests {
         logical_expr::Operator,
         physical_expr::{
             PhysicalExpr,
-            expressions::{BinaryExpr, Column, Literal},
+            expressions::{BinaryExpr, CastExpr, Column, Literal},
         },
         physical_plan::{
             ExecutionPlan,
@@ -294,7 +310,27 @@ mod tests {
         },
     };
     use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Schema};
     use std::sync::Arc;
+
+    #[test]
+    fn only_proven_safe_integer_remainders_can_move() {
+        let cast: Arc<dyn PhysicalExpr> = Arc::new(CastExpr::new(
+            Arc::new(Column::new("v", 0)),
+            DataType::Int64,
+            None,
+        ));
+        let schema = |ty| Schema::new(vec![arrow_schema::Field::new("v", ty, true)]);
+        assert!(!super::pure(&cast, &schema(DataType::Utf8)));
+        for divisor in [-1, 0, 50] {
+            let rem: Arc<dyn PhysicalExpr> = Arc::new(BinaryExpr::new(
+                cast.clone(),
+                Operator::Modulo,
+                Arc::new(Literal::new(ScalarValue::Int64(Some(divisor)))),
+            ));
+            assert_eq!(super::pure(&rem, &schema(DataType::Int32)), divisor > 0);
+        }
+    }
 
     #[test]
     fn fetch_is_a_pushdown_barrier() {

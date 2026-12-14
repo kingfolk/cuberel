@@ -33,22 +33,42 @@ pub struct QueryCostChoice {
 #[derive(Clone, Debug)]
 pub struct QueryCostKey {
     plan: String,
+    scans: Vec<Scan>,
     arrays: Vec<Weak<dyn Array>>,
 }
 #[derive(Debug)]
 struct Entry {
     phase: QueryCostPhase,
     plan: String,
+    scans: Vec<Scan>,
     arrays: Vec<Weak<dyn Array>>,
     choice: QueryCostChoice,
 }
+// DataSourceExec's display can omit the projection. Include partition
+// boundaries and the projected schema without retaining the source data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Scan {
+    projection: Option<Vec<usize>>,
+    schema: arrow_schema::SchemaRef,
+    batches: Vec<Vec<usize>>,
+}
 fn arrays<T>(
+    scans: &mut Vec<Scan>,
     p: &Arc<dyn ExecutionPlan>,
     out: &mut Vec<T>,
     capture: fn(&ArrayRef) -> T,
 ) -> Option<()> {
     if let Some(source) = p.downcast_ref::<DataSourceExec>() {
         let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
+        scans.push(Scan {
+            projection: memory.projection().clone(),
+            schema: p.schema(),
+            batches: memory
+                .partitions()
+                .iter()
+                .map(|part| part.iter().map(|b| b.num_rows()).collect())
+                .collect(),
+        });
         for b in memory.partitions().iter().flatten() {
             out.extend(b.columns().iter().map(capture));
         }
@@ -58,7 +78,7 @@ fn arrays<T>(
         return None;
     }
     for child in p.children() {
-        arrays(child, out, capture)?;
+        arrays(scans, child, out, capture)?;
     }
     Some(())
 }
@@ -86,12 +106,14 @@ impl QueryCostModel {
     /// filters may change its displayed state after execution.
     pub fn prepare(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostKey> {
         let mut source = Vec::new();
-        arrays(plan, &mut source, Arc::downgrade)?;
+        let mut scans = vec![];
+        arrays(&mut scans, plan, &mut source, Arc::downgrade)?;
         if source.is_empty() {
             return None;
         }
         Some(QueryCostKey {
             plan: displayable(plan.as_ref()).indent(true).to_string(),
+            scans,
             arrays: source,
         })
     }
@@ -137,6 +159,7 @@ impl QueryCostModel {
         entries.retain(|e| {
             !(e.phase == self.phase
                 && e.plan == key.plan
+                && e.scans == key.scans
                 && e.arrays.len() == key.arrays.len()
                 && e.arrays
                     .iter()
@@ -149,6 +172,7 @@ impl QueryCostModel {
         entries.push(Entry {
             phase: self.phase,
             plan: key.plan.clone(),
+            scans: key.scans.clone(),
             arrays: key.arrays.clone(),
             choice,
         });
@@ -187,7 +211,8 @@ impl QueryCostModel {
         // The borrowed plan owns the arrays throughout lookup. Weak keys
         // prevent address reuse, so no per-array strong/weak clone is needed.
         let mut source = Vec::new();
-        arrays(plan, &mut source, Arc::as_ptr)?;
+        let mut scans = vec![];
+        arrays(&mut scans, plan, &mut source, Arc::as_ptr)?;
         let text = displayable(plan.as_ref()).indent(true).to_string();
         self.entries
             .lock()
@@ -196,6 +221,7 @@ impl QueryCostModel {
             .find(|e| {
                 e.phase == self.phase
                     && e.plan == text
+                    && e.scans == scans
                     && e.arrays.len() == source.len()
                     && e.arrays
                         .iter()
