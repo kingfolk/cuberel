@@ -57,6 +57,26 @@ async fn exercise(executor: Executor) {
     assert_eq!(count(&before), 1);
     assert!(model.record(&original, &[10, 11, 12], &[50, 51, 52]));
     assert_eq!(model.choice(&original).unwrap().cpu_ns, 11);
+    use cuberel::datafusion::QueryCostPhase;
+    let first = model.for_phase(QueryCostPhase::First);
+    let cached = model.for_phase(QueryCostPhase::Cached);
+    assert!(first.choice(&original).is_none() && cached.choice(&original).is_none());
+    assert!(first.record(&original, &[12], &[80]));
+    assert!(cached.record(&original, &[12, 15, 20], &[5, 6, 8]));
+    assert_eq!(first.choice(&original).unwrap().placement, Placement::Cpu);
+    assert_eq!(
+        cached.choice(&original).unwrap().placement,
+        Placement::Device
+    );
+    assert_eq!(model.choice(&original).unwrap().cpu_ns, 11);
+    let bounded = QueryCostModel::new(1);
+    assert!(bounded.record(&original, &[12], &[15]));
+    assert!(
+        bounded
+            .for_phase(QueryCostPhase::First)
+            .record(&original, &[1], &[2])
+    );
+    assert!(bounded.choice(&original).is_none());
     let chosen = device
         .sql(sql)
         .await

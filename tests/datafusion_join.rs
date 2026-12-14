@@ -1165,6 +1165,14 @@ async fn selected_filter_probe(executor: Executor) {
                 "{}",
                 displayable(scalar_plan.as_ref()).indent(true)
             );
+            if !duplicate {
+                assert_eq!(
+                    metric(&scalar_plan, "selected_join_requests"),
+                    0,
+                    "the unused row join must never run beside the scalar path"
+                );
+                assert_eq!(resources.snapshot().canceled_streams, 0);
+            }
             drop(scalar_plan);
             let empty = "SELECT count(*), sum(f.qty) FROM d JOIN f ON d.dk=f.k WHERE f.day<DATE '1970-01-01'";
             let (_, empty_scalar) = run(&device, empty).await;
