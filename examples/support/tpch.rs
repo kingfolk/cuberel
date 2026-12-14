@@ -68,6 +68,7 @@ impl Table {
 }
 
 fn collect_parts<I>(
+    columns: Option<&BTreeSet<String>>,
     name: &'static str,
     schema: SchemaRef,
     parts: usize,
@@ -76,11 +77,24 @@ fn collect_parts<I>(
 where
     I: Iterator<Item = std::result::Result<RecordBatch, ArrowError>>,
 {
+    let indices: Vec<_> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| columns.is_none_or(|set| set.contains(field.name())))
+        .map(|(i, _)| i)
+        .collect();
+    let schema = Arc::new(schema.project(&indices).expect("valid input columns"));
     let parts = parts.max(1) as i32;
     let partitions = (1..=parts)
+        .filter(|_| !indices.is_empty())
         .map(|part| {
             make(part, parts)
-                .map(|b| b.expect("tpchgen batch"))
+                .map(|b| {
+                    b.expect("tpchgen batch")
+                        .project(&indices)
+                        .expect("input projection")
+                })
                 .collect()
         })
         .collect();
@@ -96,45 +110,71 @@ where
 /// tpchgen splits a table into parts deterministically, so the data does not
 /// depend on `partitions`.
 pub fn generate(scale: f64, partitions: usize, batch_rows: usize) -> Vec<Table> {
+    generate_columns(scale, partitions, batch_rows, None)
+}
+
+/// Keep only the requested source fields in memory during generation.
+/// For the fixed benchmark SQL with explicit column references only.
+pub fn generate_columns(
+    scale: f64,
+    partitions: usize,
+    batch_rows: usize,
+    columns: Option<&BTreeSet<String>>,
+) -> Vec<Table> {
     let b = batch_rows;
     vec![
-        collect_parts("nation", NationArrow::schema_ref(), 1, |_, _| {
+        collect_parts(columns, "nation", NationArrow::schema_ref(), 1, |_, _| {
             NationArrow::new(NationGenerator::new(scale, 1, 1)).with_batch_size(b)
         }),
-        collect_parts("region", RegionArrow::schema_ref(), 1, |_, _| {
+        collect_parts(columns, "region", RegionArrow::schema_ref(), 1, |_, _| {
             RegionArrow::new(RegionGenerator::new(scale, 1, 1)).with_batch_size(b)
         }),
-        collect_parts("part", PartArrow::schema_ref(), partitions, |p, n| {
-            PartArrow::new(PartGenerator::new(scale, p, n)).with_batch_size(b)
-        }),
         collect_parts(
+            columns,
+            "part",
+            PartArrow::schema_ref(),
+            partitions,
+            |p, n| PartArrow::new(PartGenerator::new(scale, p, n)).with_batch_size(b),
+        ),
+        collect_parts(
+            columns,
             "supplier",
             SupplierArrow::schema_ref(),
             partitions,
             |p, n| SupplierArrow::new(SupplierGenerator::new(scale, p, n)).with_batch_size(b),
         ),
         collect_parts(
+            columns,
             "partsupp",
             PartSuppArrow::schema_ref(),
             partitions,
             |p, n| PartSuppArrow::new(PartSuppGenerator::new(scale, p, n)).with_batch_size(b),
         ),
         collect_parts(
+            columns,
             "customer",
             CustomerArrow::schema_ref(),
             partitions,
             |p, n| CustomerArrow::new(CustomerGenerator::new(scale, p, n)).with_batch_size(b),
         ),
-        collect_parts("orders", OrderArrow::schema_ref(), partitions, |p, n| {
-            OrderArrow::new(OrderGenerator::new(scale, p, n)).with_batch_size(b)
-        }),
         collect_parts(
+            columns,
+            "orders",
+            OrderArrow::schema_ref(),
+            partitions,
+            |p, n| OrderArrow::new(OrderGenerator::new(scale, p, n)).with_batch_size(b),
+        ),
+        collect_parts(
+            columns,
             "lineitem",
             LineItemArrow::schema_ref(),
             partitions,
             |p, n| LineItemArrow::new(LineItemGenerator::new(scale, p, n)).with_batch_size(b),
         ),
     ]
+    .into_iter()
+    .filter(|table| !table.partitions.is_empty())
+    .collect()
 }
 
 /// Register every table as an immutable MemTable (the snapshot device
@@ -294,4 +334,80 @@ pub fn coverage(plan: &Arc<dyn ExecutionPlan>, options: &AdapterOptions) -> Resu
 
 pub fn indent(plan: &Arc<dyn ExecutionPlan>) -> String {
     displayable(plan.as_ref()).indent(true).to_string()
+}
+/// Read DuckDB's exported columns with the same logical types as tpchgen.
+/// Keep consecutive batches together so clustered inputs retain their order.
+pub fn load_ipc(
+    directory: &std::path::Path,
+    partitions: usize,
+    columns: Option<&BTreeSet<String>>,
+) -> Result<Vec<Table>> {
+    use datafusion::arrow::{
+        compute::{CastOptions, cast_with_options},
+        ipc::reader::FileReader,
+    };
+    let mut tables = Vec::new();
+    for (name, source) in [
+        ("nation", NationArrow::schema_ref()),
+        ("region", RegionArrow::schema_ref()),
+        ("supplier", SupplierArrow::schema_ref()),
+        ("partsupp", PartSuppArrow::schema_ref()),
+        ("part", PartArrow::schema_ref()),
+        ("customer", CustomerArrow::schema_ref()),
+        ("orders", OrderArrow::schema_ref()),
+        ("lineitem", LineItemArrow::schema_ref()),
+    ] {
+        let fields = source
+            .fields()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                columns
+                    .is_none_or(|set| set.contains(f.name()))
+                    .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        if fields.is_empty() {
+            continue;
+        }
+        let schema = Arc::new(source.project(&fields)?);
+        let file = std::fs::File::open(directory.join(format!("{name}.arrow")))?;
+        let reader = FileReader::try_new(file, None)?;
+        let indices = schema
+            .fields()
+            .iter()
+            .map(|f| reader.schema().index_of(f.name()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let count = if matches!(name, "nation" | "region") {
+            1
+        } else {
+            partitions.max(1)
+        };
+        let n = reader.num_batches().max(1);
+        let mut parts = vec![Vec::new(); count];
+        for (i, batch) in reader.enumerate() {
+            let batch = batch?;
+            let data = indices
+                .iter()
+                .zip(schema.fields())
+                .map(|(&index, field)| {
+                    cast_with_options(
+                        batch.column(index),
+                        field.data_type(),
+                        &CastOptions {
+                            safe: false,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            parts[i * count / n].push(RecordBatch::try_new(schema.clone(), data)?);
+        }
+        tables.push(Table {
+            name,
+            schema,
+            partitions: parts,
+        });
+    }
+    Ok(tables)
 }

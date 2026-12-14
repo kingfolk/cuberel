@@ -5,7 +5,7 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
@@ -64,6 +64,7 @@ fn ms(start: Instant) -> f64 {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
+    let projected = args.iter().any(|a| a == "--project-inputs");
     let sequence = args.iter().any(|a| a == "--sequence");
     let results_dir = env::var_os("TPCH_RESULTS_DIR").map(std::path::PathBuf::from);
     let mut occurrences = BTreeMap::<usize, usize>::new();
@@ -92,7 +93,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache)"
                 .into(),
         ),
     };
@@ -186,9 +187,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let first = steady.for_phase(QueryCostPhase::First);
     let mut calibration = std::collections::HashMap::<usize, (Vec<u64>, Vec<u64>)>::new();
     let start = Instant::now();
-    let tables = tpch::generate(scale, partitions, 8192);
+    if queries.iter().any(|q| !(1..=22).contains(q)) {
+        return Err("expected query numbers 1 through 22".into());
+    }
+    if projected && custom.is_some() {
+        return Err("--project-inputs requires the built-in TPC-H queries".into());
+    }
+    // All eight schemas use table-specific prefixes. A missing identifier
+    // fails during SQL planning. Extra words cannot remove needed fields.
+    let columns = projected.then(|| {
+        queries
+            .iter()
+            .flat_map(|q| {
+                tpch::QUERIES[*q - 1]
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .map(str::to_ascii_lowercase)
+            })
+            .collect::<BTreeSet<_>>()
+    });
+    let ipc = env::var_os("TPCH_IPC_DIR");
+    let tables = if let Some(dir) = ipc.as_ref() {
+        tpch::load_ipc(std::path::Path::new(&dir), partitions, columns.as_ref())?
+    } else {
+        tpch::generate_columns(scale, partitions, 8192, columns.as_ref())
+    };
     eprintln!(
-        "generated SF {scale} in {:.0} ms: {}",
+        "{} SF {scale} in {:.0} ms: {}",
+        if ipc.is_some() { "loaded IPC" } else { "generated" },
         ms(start),
         tables
             .iter()
