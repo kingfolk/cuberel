@@ -172,6 +172,8 @@ impl Key {
 /// [`GlobalPlan::snapshot_request`] builds for a range is the same.
 pub(crate) struct StreamKey {
     hash: u64,
+    // Device column and half-open bounds for a prefiltered source range.
+    pub(crate) date_range: Option<(usize, i32, i32)>,
     columns: Vec<(String, arrow_schema::DataType, usize, i32)>,
     arrays: Vec<usize>,
     _snapshot: Arc<Snapshot>,
@@ -181,6 +183,13 @@ pub(crate) struct StreamKey {
 impl StreamKey {
     /// The key of `plan`'s snapshot stream; `None` without a snapshot.
     pub(crate) fn new(plan: &GlobalPlan) -> Option<Arc<Self>> {
+        Self::with_date_range(plan, None)
+    }
+
+    pub(crate) fn with_date_range(
+        plan: &GlobalPlan,
+        date_range: Option<(usize, i32, i32)>,
+    ) -> Option<Arc<Self>> {
         let snapshot = plan.snapshot.clone()?;
         let columns: Vec<_> = plan
             .device_schema
@@ -214,8 +223,10 @@ impl StreamKey {
         let mut hasher = DefaultHasher::new();
         columns.hash(&mut hasher);
         arrays.hash(&mut hasher);
+        date_range.hash(&mut hasher);
         Some(Arc::new(Self {
             hash: hasher.finish(),
+            date_range,
             columns,
             arrays,
             _dictionaries: plan.dictionaries.values().cloned().collect(),
@@ -225,7 +236,10 @@ impl StreamKey {
 }
 impl PartialEq for StreamKey {
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.columns == other.columns && self.arrays == other.arrays
+        self.hash == other.hash
+            && self.date_range == other.date_range
+            && self.columns == other.columns
+            && self.arrays == other.arrays
     }
 }
 impl Eq for StreamKey {}
