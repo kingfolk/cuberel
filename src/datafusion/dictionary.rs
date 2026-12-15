@@ -146,6 +146,9 @@ impl ArrayKey {
 struct Encoded {
     key: ArrayKey,
     codes: Int32Array,
+    // Largest row-buffer end through this entry in base-address order.
+    // Slices of one backing allocation may overlap or share their base.
+    prefix_end: usize,
     /// Keeps the keyed buffers alive and immutable.
     _pin: ArrayRef,
 }
@@ -249,7 +252,7 @@ impl Dictionary {
             ArrowType::LargeUtf8 => Arc::new(LargeStringArray::from_iter_values(text)),
             _ => Arc::new(StringViewArray::from_iter_values(text)),
         };
-        let encoded = all
+        let mut encoded: Vec<Encoded> = all
             .iter()
             .zip(arrays)
             .map(|(strings, array)| {
@@ -268,11 +271,19 @@ impl Dictionary {
                     .collect();
                 Encoded {
                     key: ArrayKey::new(array.as_ref()).expect("string array"),
+                    prefix_end: 0,
                     codes: Int32Array::new(codes.into(), array.nulls().cloned()),
                     _pin: array.clone(),
                 }
             })
             .collect();
+        encoded.sort_unstable_by_key(|e| e.key.rows.0);
+        let mut end = 0;
+        for e in &mut encoded {
+            let (base, width) = e.key.rows;
+            end = end.max(base.saturating_add(width.saturating_mul(e.key.len)));
+            e.prefix_end = end;
+        }
         Ok(Self {
             data_type,
             values,
@@ -302,27 +313,36 @@ impl Dictionary {
         let (address, elem) = strings.rows_buffer();
         let values = strings.value_buffers();
         let nulls = nulls_at(array);
-        self.encoded.iter().find_map(|e| {
-            let (base, size) = e.key.rows;
-            let start = address.checked_sub(base)?;
-            if size != elem
-                || start % elem != 0
-                || e.key.data_type != *array.data_type()
-                || e.key.values != values
-            {
-                return None;
-            }
-            let start = start / elem;
-            if start + array.len() > e.key.len {
-                return None;
-            }
-            let same_nulls = match (e.key.nulls, nulls) {
-                (None, None) => true,
-                (Some((buffer, offset)), Some(at)) => at == (buffer, offset + start),
-                _ => false,
-            };
-            same_nulls.then(|| e.codes.slice(start, array.len()))
-        })
+        // Only entries starting no later than this slice can contain it.
+        // Check earlier overlapping ranges until even their furthest end
+        // cannot cover the slice. Keep exact identity checks below.
+        let end = address.checked_add(array.len().checked_mul(elem)?)?;
+        let upper = self.encoded.partition_point(|e| e.key.rows.0 <= address);
+        self.encoded[..upper]
+            .iter()
+            .rev()
+            .take_while(|e| e.prefix_end >= end)
+            .find_map(|e| {
+                let (base, size) = e.key.rows;
+                let start = address.checked_sub(base)?;
+                if size != elem
+                    || start % elem != 0
+                    || e.key.data_type != *array.data_type()
+                    || e.key.values != values
+                {
+                    return None;
+                }
+                let start = start / elem;
+                if start + array.len() > e.key.len {
+                    return None;
+                }
+                let same_nulls = match (e.key.nulls, nulls) {
+                    (None, None) => true,
+                    (Some((buffer, offset)), Some(at)) => at == (buffer, offset + start),
+                    _ => false,
+                };
+                same_nulls.then(|| e.codes.slice(start, array.len()))
+            })
     }
 
     /// The code of one value, if it is in the dictionary.
@@ -783,6 +803,56 @@ mod tests {
             let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
             assert_eq!(d.decode(&[Some(code)]).unwrap().as_ref(), late.as_ref());
         }
+    }
+
+    #[test]
+    fn index_finds_an_earlier_overlapping_slice_and_checks_identity() {
+        let base: ArrayRef = Arc::new(StringArray::from(vec!["ab", "cd", "ef", "gh", "ij", "kl"]));
+        let d = Dictionary::build(
+            &ArrowType::Utf8,
+            &[
+                base.slice(2, 1),
+                base.clone(),
+                base.slice(1, 2),
+                base.slice(0, 2),
+            ],
+        )
+        .unwrap();
+        let long = base.slice(2, 4);
+        let actual = d.encode(&long).unwrap();
+        assert_eq!(
+            actual
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[2, 3, 4, 5]
+        );
+        assert_eq!(d.misses(), 0);
+        let source = base.as_string::<i32>();
+        let changed: ArrayRef = Arc::new(StringArray::new(
+            source.offsets().clone(),
+            source.values().clone(),
+            Some(arrow_buffer::NullBuffer::new_null(6)),
+        ));
+        assert_eq!(d.encode(&changed).unwrap().null_count(), 6);
+        assert_eq!(d.misses(), 1);
+        let other: ArrayRef = Arc::new(StringArray::new(
+            source.offsets().clone(),
+            arrow_buffer::Buffer::from_slice_ref(b"klijghefcdab"),
+            None,
+        ));
+        assert_eq!(
+            d.encode(&other)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0),
+            5
+        );
+        assert_eq!(d.misses(), 2);
     }
 
     #[test]
