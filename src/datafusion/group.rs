@@ -511,8 +511,17 @@ impl CubeGroupAggregateExec {
             budget.max_output_rows,
         )
     }
-    pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
-        let plan = GlobalPlan::compile_with(root, true, Some(engine.dictionaries.as_ref()))?;
+    pub(crate) fn try_new(
+        root: Arc<dyn ExecutionPlan>,
+        engine: Arc<Engine>,
+        max_device_groups: u64,
+    ) -> Placement<Self> {
+        let plan = GlobalPlan::compile_with_limit(
+            root,
+            true,
+            Some(engine.dictionaries.as_ref()),
+            max_device_groups,
+        )?;
         let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
         let schema = plan.nodes[0].schema();
         let properties = Arc::new(PlanProperties::new(
@@ -1103,7 +1112,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
-        let mut rebuilt = Self::try_new(root, self.engine.clone()).map_err(execution)?;
+        let mut rebuilt = Self::try_new(root, self.engine.clone(), 0).map_err(execution)?;
         rebuilt.id = self.id.clone();
         Ok(Arc::new(rebuilt))
     }
