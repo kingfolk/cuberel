@@ -863,12 +863,18 @@ fn rewrite_at(
     engine: &Arc<Engine>,
     id: &str,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    if plan.is::<CubeExec>()
+    if plan.is::<super::CachedJoinResultExec>()
+        || plan.is::<CubeExec>()
         || plan.is::<super::global::CubeAggregateExec>()
         || plan.is::<super::group::CubeGroupAggregateExec>()
         || plan.is::<super::join::CubeHashJoinExec>()
     {
         return Ok(plan);
+    }
+    if let Some(cache) = &engine.result_cache
+        && let Some(cached) = super::result_cache::cached_scalar(&plan, cache)
+    {
+        return Ok(cached);
     }
     if engine.group_aggregates == super::Placement::Device
         && let Ok(mut exec) =
