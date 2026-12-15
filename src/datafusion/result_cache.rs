@@ -23,7 +23,7 @@ use ::datafusion::{
         min_max::{Max, Min},
         sum::Sum,
     },
-    logical_expr::Volatility,
+    logical_expr::{JoinType, Volatility},
     physical_expr::{
         PhysicalExpr, ScalarFunctionExpr,
         expressions::{
@@ -38,7 +38,7 @@ use ::datafusion::{
         aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
-        joins::HashJoinExec,
+        joins::{HashJoinExec, NestedLoopJoinExec},
         metrics::{ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
         projection::ProjectionExec,
         repartition::RepartitionExec,
@@ -46,7 +46,7 @@ use ::datafusion::{
     },
 };
 use arrow_array::{Array, RecordBatch};
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType, SchemaRef};
 use futures::StreamExt;
 use std::{
     fmt,
@@ -56,7 +56,8 @@ use std::{
 /// Bounded cross-query cache of complete join results, shared by clones.
 ///
 /// Only subtrees of immutable memory snapshots under filters, projections,
-/// coalesces, hash repartitions, device fragments and hash joins qualify;
+/// coalesces, hash repartitions, device fragments, hash joins and inner nested
+/// loop joins with a structurally scalar non-floating input qualify;
 /// fetch/limit, round-robin repartition, volatile or unknown expressions and
 /// every other operator are boundaries. A key compares node kinds, schemas,
 /// partition counts, every expression and the identity of every source
@@ -207,6 +208,48 @@ fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
             .downcast_ref::<ScalarFunctionExpr>()
             .is_some_and(|f| f.fun().signature().volatility == Volatility::Immutable);
     known && expr.children().into_iter().all(pure)
+}
+
+/// A structural upper bound, never an estimated row count. Floating scalar
+/// states are excluded because parallel reduction can move a comparison
+/// threshold between runs. The ordinary key builder validates all expressions
+/// and sources after this proof, including the scalar producer's full input.
+// None means no scalar proof. Some(false) identifies a floating scalar,
+// including one hidden by a decimal cast. Both join inputs are checked.
+fn scalar_input(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<bool> {
+    if depth >= 128 || plan.output_partitioning().partition_count() != 1 {
+        return None;
+    }
+    let exact = !plan.schema().fields().iter().any(|f| {
+        matches!(
+            f.data_type(),
+            DataType::Float16 | DataType::Float32 | DataType::Float64
+        )
+    });
+    if let Some(a) = plan.downcast_ref::<AggregateExec>() {
+        return (a.group_expr().is_true_no_grouping() && !a.aggr_expr().is_empty())
+            .then_some(exact);
+    }
+    let input = if let Some(p) = plan.downcast_ref::<ProjectionExec>() {
+        Some(p.input().clone())
+    } else if let Some(p) = plan.downcast_ref::<CoalescePartitionsExec>() {
+        Some(p.input().clone())
+    } else {
+        plan.downcast_ref::<CubeAggregateExec>()
+            .map(|g| g.source_plan())
+    }?;
+    scalar_input(&input, depth + 1).map(|input_exact| exact && input_exact)
+}
+
+fn scalar_join(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.downcast_ref::<NestedLoopJoinExec>().is_some_and(|j| {
+        if *j.join_type() != JoinType::Inner {
+            return false;
+        }
+        let left = scalar_input(j.left(), 0);
+        let right = scalar_input(j.right(), 0);
+        left != Some(false) && right != Some(false) && (left == Some(true) || right == Some(true))
+    })
 }
 
 struct Builder {
@@ -364,6 +407,25 @@ impl Builder {
             self.push(Part::Tag("hash_join"))?;
             self.join(j)?;
             false
+        } else if let Some(j) = plan.downcast_ref::<NestedLoopJoinExec>() {
+            if !scalar_join(plan) {
+                return None;
+            }
+            self.push(Part::Tag("scalar_nested_join"))?;
+            self.push(Part::Text(format!(
+                "{:?}|{:?}",
+                j.join_type(),
+                j.projection()
+            )))?;
+            match j.filter() {
+                Some(f) => {
+                    self.push(Part::Expr(f.expression().clone()))?;
+                    self.push(Part::Text(format!("{:?}", f.column_indices())))?;
+                    self.push(Part::Schema(f.schema().clone()))?;
+                }
+                None => self.push(Part::Tag("no_join_filter"))?,
+            }
+            false
         } else if let Some(c) = plan.downcast_ref::<CubeExec>() {
             self.push(Part::Tag("cube"))?;
             self.push(Part::Num(c.fragment_filters() as u64))?;
@@ -461,10 +523,35 @@ pub(crate) fn key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
     while let Some(s) = root.downcast_ref::<SharedSubplanExec>() {
         root = s.input();
     }
-    if !(root.is::<HashJoinExec>() || root.is::<CubeHashJoinExec>()) {
+    if !(root.is::<HashJoinExec>() || root.is::<CubeHashJoinExec>() || scalar_join(root)) {
         return None;
     }
     subtree_key(plan)
+}
+
+/// A completed native scalar join can be replayed before expensive device
+/// candidate compilation. This is only a hint: no entry is pinned, no LRU or
+/// counters change, and execute still decides once for every partition. If
+/// clear/eviction wins the race, the current native subtree runs normally.
+pub(super) fn cached_scalar(
+    plan: &Arc<dyn ExecutionPlan>,
+    cache: &JoinResultCache,
+) -> Option<Arc<dyn ExecutionPlan>> {
+    if !scalar_join(plan) || cache.stats().entries == 0 {
+        return None;
+    }
+    let key = key(plan)?;
+    let present = cache
+        .state
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.key.same(&key));
+    present.then(|| {
+        Arc::new(CachedJoinResultExec::new(plan.clone(), cache.clone(), key))
+            as Arc<dyn ExecutionPlan>
+    })
 }
 
 /// The key of any subtree of supported operators over memory snapshots.
@@ -506,7 +593,7 @@ fn wrap_at(
     if plan.is::<CachedJoinResultExec>() {
         return Ok(plan);
     }
-    let join = plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>();
+    let join = plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>() || scalar_join(&plan);
     if join
         && !under_device_join
         && cache.enabled()
@@ -587,7 +674,7 @@ impl JoinResultCache {
         };
         drop(entries);
     }
-    fn enabled(&self) -> bool {
+    pub(super) fn enabled(&self) -> bool {
         let s = self.stats();
         s.max_host_bytes != 0 && s.max_entries != 0
     }

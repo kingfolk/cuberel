@@ -27,6 +27,7 @@ mod resources;
 mod result_cache;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
+mod scalar;
 mod semi_pushdown;
 mod semijoin;
 mod shared;
@@ -69,6 +70,7 @@ pub struct AdapterOptions {
     pub(crate) placement_mode: PlacementMode,
     pub(crate) query_cost_model: Option<QueryCostModel>,
     pub(crate) native_grouped_distinct: bool,
+    pub(crate) scalar_subquery_joins: bool,
 }
 
 impl AdapterOptions {
@@ -82,6 +84,7 @@ impl AdapterOptions {
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
             native_grouped_distinct: false,
+            scalar_subquery_joins: false,
         }
     }
 
@@ -144,6 +147,7 @@ impl AdapterOptions {
             .with_input_upload_mode(upload);
         Self::with_resources(executor, resources)
             .with_native_grouped_distinct(true)
+            .with_scalar_subquery_joins(true)
             .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
@@ -163,6 +167,7 @@ impl AdapterOptions {
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
             native_grouped_distinct: false,
+            scalar_subquery_joins: false,
         }
     }
     /// Keep a native grouped COUNT(DISTINCT Int32/Int64) with string keys.
@@ -170,6 +175,17 @@ impl AdapterOptions {
     /// the throughput preset. Other aggregates retain the caller's rules.
     pub fn with_native_grouped_distinct(mut self, enabled: bool) -> Self {
         self.native_grouped_distinct = enabled;
+        self
+    }
+
+    /// Plan proven single-row immutable built-in AVG scalar subqueries with
+    /// DataFusion's relational join rule when a nonzero cache is configured. This lets a cached
+    /// join include both the scalar producer and its consumers in its key.
+    /// Other aggregate shapes retain the caller's rules. Enabled by the
+    /// throughput preset. Set false to preserve the caller's
+    /// scalar-subquery planning configuration. Rebuild queries after changing it.
+    pub fn with_scalar_subquery_joins(mut self, enabled: bool) -> Self {
+        self.scalar_subquery_joins = enabled;
         self
     }
 
@@ -495,6 +511,15 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
     }
+    if options.scalar_subquery_joins
+        && options
+            .engine
+            .as_ref()
+            .and_then(|e| e.result_cache.as_ref())
+            .is_some_and(|c| c.enabled())
+    {
+        builder = scalar::install(builder);
+    }
     if let Some(policy) = options.batch_policy {
         let config = builder.config().take().unwrap_or_default();
         builder = builder.with_config(config.with_batch_size(policy.source_rows()));
@@ -555,7 +580,19 @@ mod preset_tests {
         let options = AdapterOptions::throughput(executor);
         assert!(options.enabled);
         assert!(options.native_grouped_distinct);
-        assert!(!options.clone().with_native_grouped_distinct(false).native_grouped_distinct);
+        assert!(options.scalar_subquery_joins);
+        assert!(
+            !options
+                .clone()
+                .with_scalar_subquery_joins(false)
+                .scalar_subquery_joins
+        );
+        assert!(
+            !options
+                .clone()
+                .with_native_grouped_distinct(false)
+                .native_grouped_distinct
+        );
         let engine = options.engine.as_ref().expect("engine");
         let e = &engine.executor;
         assert_eq!(

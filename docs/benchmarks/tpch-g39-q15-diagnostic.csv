@@ -1,0 +1,5 @@
+variant,run,cpu_ms,adapter_ms,same_as_g28
+parent,1,189.533292,747.218125,True
+parent,2,155.326292,66.421041,True
+final,1,200.32929199999998,706.335125,True
+final,2,140.574375,72.41275,True

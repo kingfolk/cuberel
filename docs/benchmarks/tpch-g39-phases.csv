@@ -1,0 +1,5 @@
+run,engine,sql_ms,physical_ms,collect_ms,placement_ms,adapter_rewrite_ms
+1,DataFusion,4.443125,8.277790999999999,62.843875,,
+1,Cuberel-prototype,0.513083,624.390167,86.492709,620.857084,621.3194579999999
+2,DataFusion,0.512875,1.94625,64.741416,,
+2,Cuberel-prototype,0.5116670000000001,89.044083,0.992209,86.071,86.37575

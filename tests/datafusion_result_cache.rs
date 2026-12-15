@@ -1,6 +1,9 @@
 //! G24: cross-query join result cache against DataFusion's own results.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
-use arrow_array::{Int32Array, Int64Array, RecordBatch, StringArray, StringViewArray};
+use arrow_array::{
+    Decimal128Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    StringViewArray,
+};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor,
@@ -552,6 +555,357 @@ async fn compact_strings(executor: Executor) {
     assert_eq!(cache.stats().hits, 3);
 }
 
+fn scalar_table(ctx: &SessionContext, name: &str, values: Vec<Option<i128>>) {
+    ctx.deregister_table(name).unwrap();
+    let a = Decimal128Array::from(values)
+        .with_precision_and_scale(12, 2)
+        .unwrap();
+    let batch = RecordBatch::try_from_iter(vec![("balance", Arc::new(a) as _)]).unwrap();
+    ctx.register_table(
+        name,
+        Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap()),
+    )
+    .unwrap();
+}
+fn scalar_data(ctx: &SessionContext) {
+    scalar_data_partitioned(ctx, 1);
+}
+fn scalar_data_partitioned(ctx: &SessionContext, partitions: usize) {
+    fn split(batch: &RecordBatch, n: usize) -> Vec<Vec<RecordBatch>> {
+        let mut parts = vec![vec![]; n];
+        for i in 0..batch.num_rows() {
+            parts[i % n].push(batch.slice(i, 1));
+        }
+        parts
+    }
+    let batch = RecordBatch::try_from_iter(vec![
+        (
+            "id",
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])) as _,
+        ),
+        (
+            "region",
+            Arc::new(StringArray::from(vec!["a", "a", "b", "b", "c", "c"])) as _,
+        ),
+        (
+            "balance",
+            Arc::new(
+                Decimal128Array::from(vec![
+                    Some(10000),
+                    Some(20000),
+                    Some(30000),
+                    Some(40000),
+                    None,
+                    Some(60000),
+                ])
+                .with_precision_and_scale(12, 2)
+                .unwrap(),
+            ) as _,
+        ),
+    ])
+    .unwrap();
+    ctx.register_table(
+        "customer",
+        Arc::new(MemTable::try_new(batch.schema(), split(&batch, partitions)).unwrap()),
+    )
+    .unwrap();
+    let batch =
+        RecordBatch::try_from_iter(vec![("id", Arc::new(Int64Array::from(vec![3])) as _)]).unwrap();
+    ctx.register_table(
+        "orders",
+        Arc::new(MemTable::try_new(batch.schema(), split(&batch, partitions)).unwrap()),
+    )
+    .unwrap();
+    scalar_table(ctx, "threshold", vec![Some(10000), Some(30000), None]);
+}
+const SCALAR_SQL: &str = "SELECT region, count(*), sum(balance) FROM customer c WHERE balance > (SELECT avg(balance) FROM threshold) AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=c.id) GROUP BY region";
+
+fn scalar_wrappers(p: &Arc<dyn ExecutionPlan>) -> usize {
+    usize::from(p.downcast_ref::<CachedJoinResultExec>().is_some_and(|c| {
+        c.input()
+            .is::<datafusion::physical_plan::joins::NestedLoopJoinExec>()
+    })) + p.children().into_iter().map(scalar_wrappers).sum::<usize>()
+}
+
+async fn scalar_cache(executor: Executor) {
+    for partitions in [1, 4] {
+        let cache = JoinResultCache::new_compact(8 << 20, 8);
+        let ctx = device(
+            &executor,
+            &SharedResources::default(),
+            &cache,
+            partitions,
+            partitions > 1,
+            true,
+            Placement::Cpu,
+        );
+        let cpu = SessionContext::new_with_config(config(partitions, partitions > 1));
+        scalar_data_partitioned(&ctx, partitions);
+        scalar_data_partitioned(&cpu, partitions);
+        let expected = vec!["b|1|400.00".to_string(), "c|1|600.00".to_string()];
+        assert_eq!(run(&cpu, SCALAR_SQL).await.1, expected);
+        for hit in 0..3 {
+            let (plan, got) = run(&ctx, SCALAR_SQL).await;
+            assert_eq!(got, expected);
+            assert_eq!(
+                find::<CachedJoinResultExec>(&plan),
+                1,
+                "{}",
+                displayable(plan.as_ref()).indent(true)
+            );
+            let text = displayable(plan.as_ref()).indent(true).to_string();
+            assert_eq!(scalar_wrappers(&plan), 1, "{text}");
+            assert_eq!(cache.stats().hits, hit);
+            assert_eq!(cache.stats().entries, 1);
+        }
+        // A different scalar expression over the same arrays has a new key.
+        let changed = SCALAR_SQL.replace("avg(balance)", "avg(balance+CAST(300 AS DECIMAL(12,2)))");
+        let before = cache.stats();
+        let (changed_plan, changed_rows) = run(&ctx, &changed).await;
+        assert_eq!(changed_rows, vec!["c|1|600.00"]);
+        assert_eq!(
+            cache.stats().misses,
+            before.misses + 1,
+            "{}",
+            displayable(changed_plan.as_ref()).indent(true)
+        );
+        // Retain the main tables and replace only the scalar producer.
+        scalar_table(&ctx, "threshold", vec![Some(30000), Some(50000)]);
+        scalar_table(&cpu, "threshold", vec![Some(30000), Some(50000)]);
+        let before = cache.stats();
+        assert_eq!(run(&ctx, SCALAR_SQL).await.1, vec!["c|1|600.00"]);
+        assert_eq!(run(&ctx, SCALAR_SQL).await.1, run(&cpu, SCALAR_SQL).await.1);
+        assert_eq!(cache.stats().misses, before.misses + 1);
+        assert_eq!(cache.stats().hits, before.hits + 1);
+        // NULL and empty global AVG must keep SQL's unknown comparison.
+        for values in [vec![None, None], vec![]] {
+            scalar_table(&ctx, "threshold", values.clone());
+            scalar_table(&cpu, "threshold", values);
+            assert_eq!(run(&ctx, SCALAR_SQL).await.1, run(&cpu, SCALAR_SQL).await.1);
+            assert!(run(&ctx, SCALAR_SQL).await.1.is_empty());
+        }
+        scalar_table(&ctx, "threshold", vec![Some(10000), Some(30000), None]);
+        cache.clear();
+        assert_eq!(run(&ctx, SCALAR_SQL).await.1, expected);
+        let before = cache.stats();
+        assert_eq!(run(&ctx, SCALAR_SQL).await.1, expected);
+        assert_eq!(cache.stats().hits, before.hits + 1);
+    }
+    // Unordered join output under round-robin stays outside the scalar cache.
+    let cache = JoinResultCache::new_compact(8 << 20, 8);
+    let ctx = device(
+        &executor,
+        &SharedResources::default(),
+        &cache,
+        4,
+        false,
+        true,
+        Placement::Cpu,
+    );
+    scalar_data(&ctx);
+    let (plan, got) = run(&ctx, SCALAR_SQL).await;
+    assert_eq!(got, vec!["b|1|400.00", "c|1|600.00"]);
+    assert_eq!(
+        scalar_wrappers(&plan),
+        0,
+        "{}",
+        displayable(plan.as_ref()).indent(true)
+    );
+}
+
+async fn scalar_boundaries(executor: Executor) {
+    let cache = JoinResultCache::new_compact(8 << 20, 8);
+    let ctx = device(
+        &executor,
+        &SharedResources::default(),
+        &cache,
+        4,
+        false,
+        true,
+        Placement::Cpu,
+    );
+    let cpu = SessionContext::new_with_config(config(4, false));
+    scalar_data(&ctx);
+    scalar_data(&cpu);
+    for ctx in [&ctx, &cpu] {
+        let batch = RecordBatch::try_from_iter(vec![(
+            "v",
+            Arc::new(Float64Array::from(vec![100.0, 300.0])) as _,
+        )])
+        .unwrap();
+        ctx.register_table(
+            "floats",
+            Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap()),
+        )
+        .unwrap();
+    }
+    for sql in [
+        "SELECT c.id FROM customer c JOIN threshold t ON c.balance > t.balance",
+        "SELECT id FROM customer WHERE balance > (SELECT max(balance) FROM threshold)",
+        "SELECT id FROM customer WHERE balance > (SELECT sum(balance) FROM threshold)",
+        "SELECT id FROM customer WHERE CAST(balance AS DOUBLE) > (SELECT avg(v) FROM floats)",
+        "SELECT n FROM (SELECT count(*) AS n FROM customer) c WHERE n > (SELECT avg(v) FROM floats)",
+        "SELECT id FROM customer WHERE balance > (SELECT CAST(avg(v) AS DECIMAL(12,2)) FROM floats)",
+        "SELECT id FROM customer WHERE balance > (SELECT CAST(max(random()) AS DECIMAL(12,2)) FROM threshold)",
+        "SELECT c.id FROM customer c JOIN (SELECT sum(balance) AS v FROM threshold GROUP BY GROUPING SETS ((),())) t ON c.balance > t.v",
+    ] {
+        let (plan, got) = run(&ctx, sql).await;
+        assert_eq!(
+            find::<CachedJoinResultExec>(&plan),
+            0,
+            "{sql}\n{}",
+            displayable(plan.as_ref()).indent(true)
+        );
+        if sql.contains("SELECT max(balance)") || sql.contains("SELECT sum(balance)") {
+            // The vendor may fold a scalar from exact statistics. Compare
+            // the caller's optimized logical shape instead of requiring an
+            // operator that its original rules can legitimately remove.
+            let baseline = cpu.sql(sql).await.unwrap().into_optimized_plan().unwrap();
+            let candidate = ctx.sql(sql).await.unwrap().into_optimized_plan().unwrap();
+            assert_eq!(
+                candidate.display_indent().to_string(),
+                baseline.display_indent().to_string(),
+                "{sql}"
+            );
+        }
+        if sql.contains("random()") {
+            assert!(
+                displayable(plan.as_ref())
+                    .indent(true)
+                    .to_string()
+                    .contains("ScalarSubqueryExec")
+            );
+        }
+        if !sql.contains("random()") {
+            assert_eq!(got, run(&cpu, sql).await.1, "{sql}");
+        }
+    }
+    assert_eq!(cache.stats().entries, 0);
+    // A multi-row scalar query must still error, on every attempt.
+    for bad in [
+        "SELECT id FROM customer WHERE balance > (SELECT balance FROM threshold)",
+        "SELECT (SELECT avg(balance) FROM threshold), (SELECT balance FROM threshold) FROM customer",
+        "SELECT id FROM customer WHERE balance > (SELECT avg(balance / CAST(0 AS DECIMAL(12,2))) FROM threshold)",
+    ] {
+        for _ in 0..2 {
+            let result = ctx.sql(bad).await.unwrap().collect().await;
+            assert!(result.is_err(), "{bad}");
+        }
+    }
+    assert_eq!(cache.stats().entries, 0);
+}
+
+async fn scalar_early_probe(executor: Executor) {
+    let cache = JoinResultCache::new_compact(8 << 20, 8);
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config(4, true)),
+            AdapterOptions::throughput(executor)
+                .with_min_device_rows(u64::MAX)
+                .with_group_aggregate_placement(Placement::Cpu)
+                .with_join_placement(Placement::Cpu)
+                .with_join_result_cache(cache.clone()),
+        )
+        .build(),
+    );
+    scalar_data_partitioned(&ctx, 4);
+    let expected = vec!["b|1|400.00".to_string(), "c|1|600.00".to_string()];
+    assert_eq!(run(&ctx, SCALAR_SQL).await.1, expected);
+    assert_eq!(run(&ctx, SCALAR_SQL).await.1, expected);
+    assert_eq!(cache.stats().hits, 1);
+    let before = cache.stats();
+    let plan = ctx
+        .sql(SCALAR_SQL)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    assert_eq!(scalar_wrappers(&plan), 1);
+    // Planning does not pin a cache entry, touch the LRU or count a hit.
+    assert_eq!(cache.stats(), before);
+    cache.clear();
+    // Eviction after the planning hint must execute the native fallback.
+    assert_eq!(
+        rows(&collect(plan, ctx.task_ctx()).await.unwrap()),
+        expected
+    );
+    assert_eq!(cache.stats().misses, before.misses + 1);
+    assert_eq!(cache.stats().hits, before.hits);
+    assert_eq!(run(&ctx, SCALAR_SQL).await.1, expected);
+    assert_eq!(cache.stats().hits, before.hits + 1);
+}
+
+async fn scalar_options(executor: Executor) {
+    for (enabled, quota, policy, expected) in [
+        (true, None, true, true),
+        (true, Some(0), true, true),
+        (true, Some(1024), false, true),
+        (true, Some(1024), true, true),
+        (false, Some(1024), true, true),
+    ] {
+        let mut options =
+            AdapterOptions::throughput(executor.clone()).with_scalar_subquery_joins(policy);
+        options.enabled = enabled;
+        if let Some(quota) = quota {
+            options = options.with_join_result_cache(JoinResultCache::new(quota, 1));
+        }
+        let mut config = SessionConfig::new().with_target_partitions(3);
+        config = config.with_batch_size(1234);
+        let ctx = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                options,
+            )
+            .build(),
+        );
+        assert_eq!(
+            ctx.state()
+                .config_options()
+                .optimizer
+                .enable_physical_uncorrelated_scalar_subquery,
+            expected
+        );
+        assert_eq!(
+            ctx.state()
+                .optimizers()
+                .iter()
+                .any(|r| r.name() == "cuberel_scalar_aggregate_joins"),
+            enabled && policy && quota.is_some_and(|q| q > 0)
+        );
+        assert_eq!(ctx.state().config().batch_size(), 1234);
+        assert_eq!(ctx.state().config_options().execution.target_partitions, 3);
+    }
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_optimizer_rules(vec![]),
+            AdapterOptions::throughput(executor.clone())
+                .with_join_result_cache(JoinResultCache::new(1024, 1)),
+        )
+        .build(),
+    );
+    assert!(ctx.state().optimizers().is_empty());
+    // An explicit caller policy survives the option being disabled.
+    let mut config = SessionConfig::new();
+    config
+        .options_mut()
+        .optimizer
+        .enable_physical_uncorrelated_scalar_subquery = false;
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config),
+            AdapterOptions::throughput(executor.clone()).with_scalar_subquery_joins(false),
+        )
+        .build(),
+    );
+    assert!(
+        !ctx.state()
+            .config_options()
+            .optimizer
+            .enable_physical_uncorrelated_scalar_subquery
+    );
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -574,4 +928,14 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, invalidation, boundaries, lru, compact_strings);
+backends!(
+    semantics,
+    invalidation,
+    boundaries,
+    lru,
+    compact_strings,
+    scalar_cache,
+    scalar_boundaries,
+    scalar_options,
+    scalar_early_probe
+);

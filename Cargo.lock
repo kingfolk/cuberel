@@ -1549,6 +1549,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-schema",
  "bytes",
+ "chrono",
  "cubecl",
  "cubecl-common",
  "cubecl-environment",
