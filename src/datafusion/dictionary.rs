@@ -146,6 +146,9 @@ impl ArrayKey {
 struct Encoded {
     key: ArrayKey,
     codes: Int32Array,
+    // Largest row-buffer end through this entry in base-address order.
+    // Slices of one backing allocation may overlap or share their base.
+    prefix_end: usize,
     /// Keeps the keyed buffers alive and immutable.
     _pin: ArrayRef,
 }
@@ -177,6 +180,23 @@ impl std::fmt::Debug for Dictionary {
     }
 }
 
+// For single-byte strings the entire domain fits in a small direct map.
+// Keep a borrowed representative per byte so the normal Arrow dictionary
+// and decoder are identical. A late non-byte value rejects the whole path.
+fn byte_domain<'a>(all: &[Strings<'a>], arrays: &[ArrayRef]) -> Option<Vec<&'a [u8]>> {
+    let mut values = [None; 256];
+    for (strings, array) in all.iter().zip(arrays) {
+        for row in 0..array.len() {
+            if array.is_valid(row) {
+                let value = strings.value(row);
+                let [byte] = value else { return None };
+                values[*byte as usize] = Some(value);
+            }
+        }
+    }
+    Some(values.into_iter().flatten().collect())
+}
+
 impl Dictionary {
     /// Encode every array of one snapshot column, or refuse a non-string
     /// column or one with more than [`MAX_DICTIONARY_VALUES`] values.
@@ -195,24 +215,35 @@ impl Dictionary {
             })
             .collect::<Result<_, _>>()?;
         let mut distinct: HashMap<&[u8], i32> = HashMap::new();
-        for (strings, array) in all.iter().zip(arrays) {
-            for row in 0..array.len() {
-                if array.is_valid(row) {
-                    distinct.entry(strings.value(row)).or_insert(0);
-                    if distinct.len() > MAX_DICTIONARY_VALUES {
-                        return Err(reject(
-                            "dictionary_limit",
-                            "string column has more than 2^24 distinct values",
-                        ));
+        let short = byte_domain(&all, arrays);
+        let byte_codes = short.is_some();
+        let mut direct = [0i32; 256];
+        let sorted = if let Some(values) = short {
+            for (code, value) in values.iter().enumerate() {
+                direct[value[0] as usize] = code as i32;
+            }
+            values
+        } else {
+            for (strings, array) in all.iter().zip(arrays) {
+                for row in 0..array.len() {
+                    if array.is_valid(row) {
+                        distinct.entry(strings.value(row)).or_insert(0);
+                        if distinct.len() > MAX_DICTIONARY_VALUES {
+                            return Err(reject(
+                                "dictionary_limit",
+                                "string column has more than 2^24 distinct values",
+                            ));
+                        }
                     }
                 }
             }
-        }
-        let mut sorted: Vec<&[u8]> = distinct.keys().copied().collect();
-        sorted.sort_unstable();
-        for (code, value) in sorted.iter().enumerate() {
-            *distinct.get_mut(value).expect("distinct value") = code as i32;
-        }
+            let mut sorted: Vec<&[u8]> = distinct.keys().copied().collect();
+            sorted.sort_unstable();
+            for (code, value) in sorted.iter().enumerate() {
+                *distinct.get_mut(value).expect("distinct value") = code as i32;
+            }
+            sorted
+        };
         let text = sorted
             .iter()
             .map(|v| std::str::from_utf8(v).expect("validated string array"));
@@ -221,14 +252,18 @@ impl Dictionary {
             ArrowType::LargeUtf8 => Arc::new(LargeStringArray::from_iter_values(text)),
             _ => Arc::new(StringViewArray::from_iter_values(text)),
         };
-        let encoded = all
+        let mut encoded: Vec<Encoded> = all
             .iter()
             .zip(arrays)
             .map(|(strings, array)| {
                 let codes: Vec<i32> = (0..array.len())
                     .map(|row| {
                         if array.is_valid(row) {
-                            distinct[strings.value(row)]
+                            if byte_codes {
+                                direct[strings.value(row)[0] as usize]
+                            } else {
+                                distinct[strings.value(row)]
+                            }
                         } else {
                             0
                         }
@@ -236,11 +271,19 @@ impl Dictionary {
                     .collect();
                 Encoded {
                     key: ArrayKey::new(array.as_ref()).expect("string array"),
+                    prefix_end: 0,
                     codes: Int32Array::new(codes.into(), array.nulls().cloned()),
                     _pin: array.clone(),
                 }
             })
             .collect();
+        encoded.sort_unstable_by_key(|e| e.key.rows.0);
+        let mut end = 0;
+        for e in &mut encoded {
+            let (base, width) = e.key.rows;
+            end = end.max(base.saturating_add(width.saturating_mul(e.key.len)));
+            e.prefix_end = end;
+        }
         Ok(Self {
             data_type,
             values,
@@ -270,27 +313,36 @@ impl Dictionary {
         let (address, elem) = strings.rows_buffer();
         let values = strings.value_buffers();
         let nulls = nulls_at(array);
-        self.encoded.iter().find_map(|e| {
-            let (base, size) = e.key.rows;
-            let start = address.checked_sub(base)?;
-            if size != elem
-                || start % elem != 0
-                || e.key.data_type != *array.data_type()
-                || e.key.values != values
-            {
-                return None;
-            }
-            let start = start / elem;
-            if start + array.len() > e.key.len {
-                return None;
-            }
-            let same_nulls = match (e.key.nulls, nulls) {
-                (None, None) => true,
-                (Some((buffer, offset)), Some(at)) => at == (buffer, offset + start),
-                _ => false,
-            };
-            same_nulls.then(|| e.codes.slice(start, array.len()))
-        })
+        // Only entries starting no later than this slice can contain it.
+        // Check earlier overlapping ranges until even their furthest end
+        // cannot cover the slice. Keep exact identity checks below.
+        let end = address.checked_add(array.len().checked_mul(elem)?)?;
+        let upper = self.encoded.partition_point(|e| e.key.rows.0 <= address);
+        self.encoded[..upper]
+            .iter()
+            .rev()
+            .take_while(|e| e.prefix_end >= end)
+            .find_map(|e| {
+                let (base, size) = e.key.rows;
+                let start = address.checked_sub(base)?;
+                if size != elem
+                    || start % elem != 0
+                    || e.key.data_type != *array.data_type()
+                    || e.key.values != values
+                {
+                    return None;
+                }
+                let start = start / elem;
+                if start + array.len() > e.key.len {
+                    return None;
+                }
+                let same_nulls = match (e.key.nulls, nulls) {
+                    (None, None) => true,
+                    (Some((buffer, offset)), Some(at)) => at == (buffer, offset + start),
+                    _ => false,
+                };
+                same_nulls.then(|| e.codes.slice(start, array.len()))
+            })
     }
 
     /// The code of one value, if it is in the dictionary.
@@ -720,6 +772,87 @@ mod tests {
             decoded.as_string::<i32>().iter().collect::<Vec<_>>(),
             [Some("c"), None, Some("A")]
         );
+    }
+
+    #[test]
+    fn byte_domain_preserves_nulls_and_falls_back_on_a_late_long_value() {
+        let a: ArrayRef = Arc::new(LargeStringArray::from(vec![
+            Some("z"),
+            None,
+            Some("\0"),
+            Some("A"),
+        ]));
+        let arrays = [a.clone()];
+        let d = Dictionary::build(&ArrowType::LargeUtf8, &arrays).unwrap();
+        assert_eq!(d.len(), 3);
+        let encoded = d.encode(&a).unwrap();
+        assert_eq!(
+            encoded
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(2), None, Some(0), Some(1)]
+        );
+        for value in ["", "é", "ab"] {
+            let late: ArrayRef = Arc::new(LargeStringArray::from(vec![value]));
+            let d = Dictionary::build(&ArrowType::LargeUtf8, &[a.clone(), late.clone()]).unwrap();
+            assert_eq!(d.len(), 4);
+            let code = d.encode(&late).unwrap();
+            let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
+            assert_eq!(d.decode(&[Some(code)]).unwrap().as_ref(), late.as_ref());
+        }
+    }
+
+    #[test]
+    fn index_finds_an_earlier_overlapping_slice_and_checks_identity() {
+        let base: ArrayRef = Arc::new(StringArray::from(vec!["ab", "cd", "ef", "gh", "ij", "kl"]));
+        let d = Dictionary::build(
+            &ArrowType::Utf8,
+            &[
+                base.slice(2, 1),
+                base.clone(),
+                base.slice(1, 2),
+                base.slice(0, 2),
+            ],
+        )
+        .unwrap();
+        let long = base.slice(2, 4);
+        let actual = d.encode(&long).unwrap();
+        assert_eq!(
+            actual
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[2, 3, 4, 5]
+        );
+        assert_eq!(d.misses(), 0);
+        let source = base.as_string::<i32>();
+        let changed: ArrayRef = Arc::new(StringArray::new(
+            source.offsets().clone(),
+            source.values().clone(),
+            Some(arrow_buffer::NullBuffer::new_null(6)),
+        ));
+        assert_eq!(d.encode(&changed).unwrap().null_count(), 6);
+        assert_eq!(d.misses(), 1);
+        let other: ArrayRef = Arc::new(StringArray::new(
+            source.offsets().clone(),
+            arrow_buffer::Buffer::from_slice_ref(b"klijghefcdab"),
+            None,
+        ));
+        assert_eq!(
+            d.encode(&other)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0),
+            5
+        );
+        assert_eq!(d.misses(), 2);
     }
 
     #[test]
