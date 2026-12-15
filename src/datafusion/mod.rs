@@ -420,6 +420,8 @@ impl AdapterOptions {
     /// and hash joins is wrapped in a [`CachedJoinResultExec`]; a later
     /// execution with the same structure, expressions and source arrays
     /// replays the copied output partitions instead of running the joins.
+    /// Compact mode may replay native partial decimal sums grouped by
+    /// multiple string keys directly over a join. Final aggregation still runs.
     /// The cache quota is additional to SharedResources. See
     /// [`JoinResultCache`]. Rebuild queries to apply it.
     pub fn with_join_result_cache(mut self, cache: JoinResultCache) -> Self {

@@ -35,7 +35,7 @@ use ::datafusion::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
         SendableRecordBatchStream,
-        aggregates::AggregateExec,
+        aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
         joins::{HashJoinExec, NestedLoopJoinExec},
@@ -579,6 +579,47 @@ pub(super) fn cached_scalar(
     })
 }
 
+// For a wide native GROUP BY over a join, keep the per-partition
+// aggregate states instead of expanding and regrouping the join on each
+// replay. Final aggregation and any downstream operators always run.
+// Restrict this to exact SUMs and direct grouping columns. The normal
+// builder still checks expressions, sources, limits and dynamic filters.
+fn replay_key(plan: &Arc<dyn ExecutionPlan>, cache: &JoinResultCache) -> Option<Key> {
+    if !cache.compact || !plan.is::<AggregateExec>() {
+        return key(plan);
+    }
+    let a = plan.downcast_ref::<AggregateExec>()?;
+    let group = a.group_expr();
+    if *a.mode() != AggregateMode::Partial
+        || !(a.input().is::<HashJoinExec>() || a.input().is::<CubeHashJoinExec>())
+        || group.groups().len() != 1
+        || !group.null_expr().is_empty()
+        || !group.expr().iter().all(|(expr, _)| expr.is::<Column>())
+        || a.schema()
+            .fields()
+            .iter()
+            .take(group.expr().len())
+            .filter(|f| {
+                matches!(
+                    f.data_type(),
+                    DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8
+                )
+            })
+            .count()
+            < 2
+        || a.aggr_expr().is_empty()
+        || a.aggr_expr().iter().any(|agg| {
+            !agg.fun().inner().is::<Sum>()
+                || agg.is_distinct()
+                || !matches!(agg.field().data_type(), DataType::Decimal128(..))
+        })
+        || !exact_reductions(plan, 0)
+    {
+        return None;
+    }
+    subtree_key(plan)
+}
+
 /// The key of any subtree of supported operators over memory snapshots.
 pub(crate) fn subtree_key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
     let mut builder = Builder {
@@ -618,11 +659,12 @@ fn wrap_at(
     if plan.is::<CachedJoinResultExec>() {
         return Ok(plan);
     }
-    let join = plan.is::<HashJoinExec>() || plan.is::<CubeHashJoinExec>() || scalar_join(&plan);
-    if join
-        && !under_device_join
+    // Shared subplans manage their own lifetime. Keep the wrapper on
+    // their actual join child, as for ordinary join replay.
+    if !under_device_join
+        && !plan.is::<SharedSubplanExec>()
         && cache.enabled()
-        && let Some(key) = key(&plan)
+        && let Some(key) = replay_key(&plan, cache)
     {
         return Ok(Arc::new(CachedJoinResultExec::new(
             plan,
@@ -668,6 +710,8 @@ impl JoinResultCache {
     /// expanded values per batch, outside the retained cache byte limit.
     /// An eligible device group directly consuming a join can retain its
     /// encoded input requests instead, including non-decimal inputs.
+    /// A native partial aggregate over a hash join with multiple string keys
+    /// and exact decimal sums may retain its intermediate states instead.
     /// This private layout cannot serve ordinary SQL readers. Use new() for plain join replay.
     pub fn new_compact(max_host_bytes: u64, max_entries: usize) -> Self {
         Self::create(max_host_bytes, max_entries, true)
@@ -899,7 +943,8 @@ struct Round {
     decision: Decision,
 }
 
-/// Replays a cached join result, or runs and collects its input.
+/// Replays a cached join result or its eligible partial aggregate states.
+/// On a miss, runs and collects its input.
 pub struct CachedJoinResultExec {
     input: Arc<dyn ExecutionPlan>,
     cache: JoinResultCache,
@@ -1077,7 +1122,7 @@ impl ExecutionPlan for CachedJoinResultExec {
             ));
         }
         let input = children.remove(0);
-        Ok(match key(&input) {
+        Ok(match replay_key(&input, &self.cache) {
             Some(k) => Arc::new(Self::new(input, self.cache.clone(), k)),
             None => input,
         })
@@ -1163,6 +1208,115 @@ mod tests {
         join(&plan).unwrap()
     }
     const SQL: &str = "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.k > 1";
+
+    #[tokio::test]
+    async fn compact_partial_sum_tracks_groups_and_replays_all_partitions() {
+        use arrow_array::{Decimal128Array, StringViewArray};
+        use datafusion::physical_plan::{collect, displayable};
+        let mut config = SessionConfig::new().with_target_partitions(2);
+        config
+            .options_mut()
+            .optimizer
+            .enable_join_dynamic_filter_pushdown = false;
+        let ctx = SessionContext::new_with_config(config);
+        let left = table(vec![1, 2, 2]);
+        let right = RecordBatch::try_from_iter([
+            (
+                "k",
+                Arc::new(Int64Array::from(vec![1, 2, 2, 3])) as ArrayRef,
+            ),
+            (
+                "s",
+                Arc::new(StringViewArray::from(vec![
+                    Some("a"),
+                    None,
+                    None,
+                    Some("unused"),
+                ])) as ArrayRef,
+            ),
+            (
+                "t",
+                Arc::new(StringViewArray::from(vec![
+                    "短",
+                    "a long second grouping key",
+                    "a long second grouping key",
+                    "b",
+                ])) as ArrayRef,
+            ),
+            (
+                "x",
+                Arc::new(
+                    Decimal128Array::from(vec![None, Some(20), Some(30), Some(40)])
+                        .with_precision_and_scale(12, 2)
+                        .unwrap(),
+                ) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        for (name, b) in [("a", left), ("b", right)] {
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(b.schema(), vec![vec![b.clone()], vec![b]]).unwrap()),
+            )
+            .unwrap();
+        }
+        let cache = JoinResultCache::new_compact(1 << 20, 8);
+        fn partial(plan: &Arc<dyn ExecutionPlan>) -> bool {
+            if let Some(wrapper) = plan.downcast_ref::<CachedJoinResultExec>() {
+                return wrapper
+                    .input()
+                    .downcast_ref::<AggregateExec>()
+                    .is_some_and(|a| *a.mode() == AggregateMode::Partial);
+            }
+            plan.children().into_iter().any(partial)
+        }
+        for (expr, eligible) in [
+            ("sum(x)", true),
+            ("sum(x + cast(1 as decimal(12,2)))", true),
+            ("sum(x + 1.00)", false),
+            ("sum(cast(x as double))", false),
+            ("sum(distinct x)", false),
+        ] {
+            let sql = format!(
+                "select s,t,{expr} as amount from a join b on a.k=b.k group by s,t order by s,t"
+            );
+            let reference = ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+            let expected = datafusion::arrow::util::pretty::pretty_format_batches(&reference)
+                .unwrap()
+                .to_string();
+            let hits = cache.stats().hits;
+            for _ in 0..2 {
+                let plan = ctx
+                    .sql(&sql)
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap();
+                let plain = wrap(plan.clone(), &JoinResultCache::new(1 << 20, 8)).unwrap();
+                assert!(!partial(&plain));
+                let adapted = wrap(plan, &cache).unwrap();
+                assert_eq!(
+                    partial(&adapted),
+                    eligible,
+                    "{sql}: {}",
+                    displayable(adapted.as_ref()).indent(true)
+                );
+                let rows = collect(adapted, ctx.task_ctx()).await.unwrap();
+                assert_eq!(
+                    datafusion::arrow::util::pretty::pretty_format_batches(&rows)
+                        .unwrap()
+                        .to_string(),
+                    expected
+                );
+            }
+            if eligible {
+                assert_eq!(cache.stats().hits, hits + 1);
+            }
+        }
+        cache.clear();
+        assert_eq!(cache.stats().host_bytes, 0);
+    }
 
     #[tokio::test]
     async fn replay_fits_only_with_compaction() {
