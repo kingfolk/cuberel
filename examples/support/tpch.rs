@@ -193,12 +193,20 @@ pub fn register_tables(ctx: &SessionContext, tables: &[Table]) -> Result<()> {
 pub struct Run {
     pub plan: Arc<dyn ExecutionPlan>,
     pub batches: Vec<RecordBatch>,
+    /// SQL parsing through physical optimization (adapter rewrite included).
+    pub plan_ms: f64,
 }
 
 pub async fn run(ctx: &SessionContext, sql: &str) -> Result<Run> {
+    let start = std::time::Instant::now();
     let plan = ctx.sql(sql).await?.create_physical_plan().await?;
+    let plan_ms = start.elapsed().as_secs_f64() * 1e3;
     let batches = collect(plan.clone(), ctx.task_ctx()).await?;
-    Ok(Run { plan, batches })
+    Ok(Run {
+        plan,
+        batches,
+        plan_ms,
+    })
 }
 
 /// Output schema (names and types, no metadata) and rows as display strings,

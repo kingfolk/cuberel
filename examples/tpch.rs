@@ -275,6 +275,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let expected = tpch::run(&cpu_ctx, sql).await?;
         let cpu_ms = ms(start);
+        let cpu_plan_ms = expected.plan_ms;
         // Capture an unexecuted plan before dynamic filter state can change.
         let cost_plan = if measured_placement {
             // Match the logical rewrites and batch policy seen by CubeRule.
@@ -324,9 +325,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             if let Some(query) = prepared.get(&n).and_then(|q| q.as_ref()) {
                 let plan = query.execution_plan()?;
+                let plan_ms = ms(start);
                 let batches =
                     datafusion::physical_plan::collect(plan.clone(), query.task_context()).await?;
-                Ok(tpch::Run { plan, batches })
+                Ok(tpch::Run {
+                    plan,
+                    batches,
+                    plan_ms,
+                })
             } else {
                 tpch::run(&device_ctx, sql).await
             }
@@ -364,6 +370,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "sample {}",
                 serde_json::json!({
                     "q": n,"run": *ordinal,"cpu_ms":cpu_ms,"adapter_ms":device_ms,
+                    "cpu_plan_ms":cpu_plan_ms,"adapter_plan_ms":actual.plan_ms,
                     "prepared": prepared.get(&n).is_some_and(|q| q.is_some()),
                     "hits":delta(after.0,before.0),"misses":delta(after.1,before.1),"cache_bytes":after.2,
                     "peak_host":peak.peak_host_bytes,"peak_device":peak.peak_device_bytes,
