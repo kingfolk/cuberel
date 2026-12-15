@@ -64,14 +64,113 @@ impl Source {
         if let Some(device) = cache.get(&pin.key) {
             return Ok(Some(Batch::Resident(device, pin.key)));
         }
-        Ok(Some(Batch::Host(
-            plan.snapshot_request(snapshot, start, len)?,
-            Some(pin),
-        )))
+        let batch = match stream.unwrap().date_range {
+            Some(range) => plan.filtered_request(snapshot, start, len, range)?,
+            None => plan.snapshot_request(snapshot, start, len)?,
+        };
+        Ok(Some(Batch::Host(batch, Some(pin))))
     }
 }
 
 impl GlobalPlan {
+    // Only prune a necessary date conjunct on oversubscribed immutable
+    // streams. The complete original filter remains in the device pipeline.
+    fn date_range(&self, capacity: u64) -> Option<(usize, i32, i32)> {
+        use datafusion::{
+            common::ScalarValue,
+            logical_expr::Operator,
+            physical_expr::{
+                expressions::{BinaryExpr, Column, Literal},
+                split_conjunction,
+            },
+        };
+        let snapshot = self.snapshot.as_ref()?;
+        if capacity == 0
+            || self.inspection.filters != 1
+            || !self.dictionaries.is_empty()
+            || (snapshot.rows as u64).saturating_mul(self.columns.len() as u64 * 4) <= capacity
+        {
+            return None;
+        }
+        let mut lower = None;
+        let mut upper = None;
+        for expr in split_conjunction(self.roots.first()?) {
+            let binary = expr.downcast_ref::<BinaryExpr>()?;
+            let column = binary.left().downcast_ref::<Column>()?.index();
+            let literal = binary.right().downcast_ref::<Literal>()?;
+            if let ScalarValue::Date32(Some(day)) = literal.value() {
+                match binary.op() {
+                    Operator::GtEq => lower = Some((column, *day)),
+                    Operator::Lt => upper = Some((column, *day)),
+                    _ => (),
+                }
+            }
+        }
+        let (col, lo) = lower?;
+        let (other, hi) = upper?;
+        if col != other || lo >= hi {
+            return None;
+        }
+        let device = self.columns.iter().position(|&c| c == col)?;
+        // Sampling only gates the optimization, never selects the actual rows.
+        let mut count = 0;
+        let mut kept = 0;
+        for batch in snapshot
+            .batches
+            .iter()
+            .step_by((snapshot.batches.len() / 8).max(1))
+            .take(8)
+        {
+            let dates = batch
+                .column(snapshot.columns[col])
+                .as_any()
+                .downcast_ref::<arrow_array::Date32Array>()?;
+            for date in dates.iter().take(1024) {
+                count += 1;
+                kept += usize::from(date.is_some_and(|v| (lo..hi).contains(&v)));
+            }
+        }
+        (kept * 4 < count).then_some((device, lo, hi))
+    }
+
+    fn filtered_request(
+        &self,
+        snapshot: &super::Snapshot,
+        start: usize,
+        len: usize,
+        (column, lo, hi): (usize, i32, i32),
+    ) -> Result<RecordBatch> {
+        use arrow_array::{Array, BooleanArray, Date32Array};
+        use datafusion::arrow::compute::filter_record_batch;
+        let mut selected = Vec::new();
+        for (rows, arrays) in snapshot.parts(start, len) {
+            let input = self.input_arrays(&arrays, rows)?;
+            let dates = input
+                .column(column)
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .ok_or_else(|| execution("invalid date range column"))?;
+            let mask = BooleanArray::from_iter(
+                dates
+                    .iter()
+                    .map(|v| Some(v.is_some_and(|d| (lo..hi).contains(&d)))),
+            );
+            if mask.true_count() > 0 {
+                selected.push(filter_record_batch(&input, &mask)?);
+            }
+        }
+        // Preserve one nonmatching row for an empty range. This keeps the
+        // nonempty device request contract and charges a bounded cache entry.
+        if selected.is_empty() {
+            let (_, arrays) = snapshot
+                .parts(start, 1)
+                .pop()
+                .ok_or_else(|| execution("missing snapshot row"))?;
+            selected.push(self.input_arrays(&arrays, 1)?);
+        }
+        self.concat_input(&selected)
+    }
+
     /// Host-only device estimate for one admitted batch, as staging computes it.
     /// Allocation-free; used only to decide whether a window may grow.
     fn window_device_estimate(&self, executor: &Executor, batch: &Batch) -> Option<u64> {
@@ -362,7 +461,10 @@ pub(super) async fn consume_with_ranges(
     states: &mut [AggregateValue],
 ) -> Result<()> {
     let stream_key = matches!(input, Source::Ranges(_))
-        .then(|| StreamKey::new(&plan))
+        .then(|| {
+            let date_range = plan.date_range(engine.input_cache.as_ref()?.stats().capacity_bytes);
+            StreamKey::with_date_range(&plan, date_range)
+        })
         .flatten();
     let mut seen = 0u64;
     let mut ordinal = 0;
@@ -407,16 +509,24 @@ pub(super) async fn consume_with_ranges(
                     break;
                 }
             };
-            observation.input(batch.num_rows());
+            // Range keys and the next cursor use source cardinality even
+            // when the resident batch contains only the selected rows.
+            let scanned = match input {
+                Source::Ranges(rows) => {
+                    rows.min(plan.snapshot.as_ref().unwrap().rows - seen as usize)
+                }
+                Source::Stream(_) => batch.num_rows(),
+            };
+            observation.input(scanned);
             let admit = (|| {
                 seen = seen
-                    .checked_add(batch.num_rows() as u64)
+                    .checked_add(scanned as u64)
                     .ok_or_else(|| execution("input count overflow"))?;
                 if seen > plan.inspection.input_upper_bound {
                     return Err(execution("input violated proven aggregate row bound"));
                 }
                 if let Some(policy) = engine.batch_policy {
-                    policy.check(batch.num_rows()).map_err(|e| {
+                    policy.check(scanned).map_err(|e| {
                         ::datafusion::common::DataFusionError::External(Box::new(e))
                     })?;
                 }

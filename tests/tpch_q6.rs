@@ -314,6 +314,36 @@ async fn unproven(executor: Executor) {
     }
 }
 
+async fn selective_residency(scale: Scale, executor: Executor) {
+    use cuberel::datafusion::InputCache;
+    let rows: usize = lineitem(scale).1.iter().map(RecordBatch::num_rows).sum();
+    let cache = InputCache::new(rows as u64 * 10);
+    let options = AdapterOptions::throughput(executor)
+        .with_min_device_rows(0)
+        .with_aggregate_request_rows(2048)
+        .with_input_cache(cache.clone());
+    let cpu = context(scale, 4, None);
+    let ctx = context(scale, 4, Some(options));
+    for year in ["1994", "1995", "2004"] {
+        let sql = Q6.replace("1994", year);
+        let expected = cpu.sql(&sql).await.unwrap().collect().await.unwrap();
+        for repeat in [false, true] {
+            let before = cache.stats();
+            let actual = ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+            assert_eq!(actual, expected, "{year}");
+            let after = cache.stats();
+            assert!(after.bytes <= after.capacity_bytes);
+            if repeat {
+                assert!(after.hits > before.hits, "{year}: {after:?}");
+                assert_eq!(after.misses, before.misses);
+            } else {
+                assert_eq!(after.hits, before.hits);
+                assert!(after.misses > before.misses, "{year}: {after:?}");
+            }
+        }
+    }
+}
+
 /// Global aggregates gather source batches into larger requests, narrowing
 /// decimals to I64 as they concatenate: NULL decimals, an empty batch, and
 /// requests that end mid-input and at a remainder all match DataFusion. The
@@ -445,6 +475,10 @@ mod cpu {
         super::unproven(executor()).await;
     }
     #[tokio::test(flavor = "multi_thread")]
+    async fn selective_residency() {
+        super::selective_residency(SCALE, executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
     async fn gathered() {
         super::gathered(executor()).await;
     }
@@ -471,6 +505,10 @@ mod metal {
     #[tokio::test(flavor = "multi_thread")]
     async fn unproven() {
         super::unproven(executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn selective_residency() {
+        super::selective_residency(SCALE, executor()).await;
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn gathered() {
