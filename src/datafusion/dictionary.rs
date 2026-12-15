@@ -177,6 +177,23 @@ impl std::fmt::Debug for Dictionary {
     }
 }
 
+// For single-byte strings the entire domain fits in a small direct map.
+// Keep a borrowed representative per byte so the normal Arrow dictionary
+// and decoder are identical. A late non-byte value rejects the whole path.
+fn byte_domain<'a>(all: &[Strings<'a>], arrays: &[ArrayRef]) -> Option<Vec<&'a [u8]>> {
+    let mut values = [None; 256];
+    for (strings, array) in all.iter().zip(arrays) {
+        for row in 0..array.len() {
+            if array.is_valid(row) {
+                let value = strings.value(row);
+                let [byte] = value else { return None };
+                values[*byte as usize] = Some(value);
+            }
+        }
+    }
+    Some(values.into_iter().flatten().collect())
+}
+
 impl Dictionary {
     /// Encode every array of one snapshot column, or refuse a non-string
     /// column or one with more than [`MAX_DICTIONARY_VALUES`] values.
@@ -195,24 +212,35 @@ impl Dictionary {
             })
             .collect::<Result<_, _>>()?;
         let mut distinct: HashMap<&[u8], i32> = HashMap::new();
-        for (strings, array) in all.iter().zip(arrays) {
-            for row in 0..array.len() {
-                if array.is_valid(row) {
-                    distinct.entry(strings.value(row)).or_insert(0);
-                    if distinct.len() > MAX_DICTIONARY_VALUES {
-                        return Err(reject(
-                            "dictionary_limit",
-                            "string column has more than 2^24 distinct values",
-                        ));
+        let short = byte_domain(&all, arrays);
+        let byte_codes = short.is_some();
+        let mut direct = [0i32; 256];
+        let sorted = if let Some(values) = short {
+            for (code, value) in values.iter().enumerate() {
+                direct[value[0] as usize] = code as i32;
+            }
+            values
+        } else {
+            for (strings, array) in all.iter().zip(arrays) {
+                for row in 0..array.len() {
+                    if array.is_valid(row) {
+                        distinct.entry(strings.value(row)).or_insert(0);
+                        if distinct.len() > MAX_DICTIONARY_VALUES {
+                            return Err(reject(
+                                "dictionary_limit",
+                                "string column has more than 2^24 distinct values",
+                            ));
+                        }
                     }
                 }
             }
-        }
-        let mut sorted: Vec<&[u8]> = distinct.keys().copied().collect();
-        sorted.sort_unstable();
-        for (code, value) in sorted.iter().enumerate() {
-            *distinct.get_mut(value).expect("distinct value") = code as i32;
-        }
+            let mut sorted: Vec<&[u8]> = distinct.keys().copied().collect();
+            sorted.sort_unstable();
+            for (code, value) in sorted.iter().enumerate() {
+                *distinct.get_mut(value).expect("distinct value") = code as i32;
+            }
+            sorted
+        };
         let text = sorted
             .iter()
             .map(|v| std::str::from_utf8(v).expect("validated string array"));
@@ -228,7 +256,11 @@ impl Dictionary {
                 let codes: Vec<i32> = (0..array.len())
                     .map(|row| {
                         if array.is_valid(row) {
-                            distinct[strings.value(row)]
+                            if byte_codes {
+                                direct[strings.value(row)[0] as usize]
+                            } else {
+                                distinct[strings.value(row)]
+                            }
                         } else {
                             0
                         }
@@ -720,6 +752,37 @@ mod tests {
             decoded.as_string::<i32>().iter().collect::<Vec<_>>(),
             [Some("c"), None, Some("A")]
         );
+    }
+
+    #[test]
+    fn byte_domain_preserves_nulls_and_falls_back_on_a_late_long_value() {
+        let a: ArrayRef = Arc::new(LargeStringArray::from(vec![
+            Some("z"),
+            None,
+            Some("\0"),
+            Some("A"),
+        ]));
+        let arrays = [a.clone()];
+        let d = Dictionary::build(&ArrowType::LargeUtf8, &arrays).unwrap();
+        assert_eq!(d.len(), 3);
+        let encoded = d.encode(&a).unwrap();
+        assert_eq!(
+            encoded
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(2), None, Some(0), Some(1)]
+        );
+        for value in ["", "é", "ab"] {
+            let late: ArrayRef = Arc::new(LargeStringArray::from(vec![value]));
+            let d = Dictionary::build(&ArrowType::LargeUtf8, &[a.clone(), late.clone()]).unwrap();
+            assert_eq!(d.len(), 4);
+            let code = d.encode(&late).unwrap();
+            let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
+            assert_eq!(d.decode(&[Some(code)]).unwrap().as_ref(), late.as_ref());
+        }
     }
 
     #[test]
