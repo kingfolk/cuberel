@@ -18,6 +18,9 @@
 //! `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
+//! A query given as `N.K` (K > 0) runs `$TPCH_VARIANT_DIR/qNN-K.sql`, the same
+//! template with other substitution parameters; first/repeat and result files
+//! are tracked per variant.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -81,7 +84,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let projected = args.iter().any(|a| a == "--project-inputs");
     let sequence = args.iter().any(|a| a == "--sequence");
     let results_dir = env::var_os("TPCH_RESULTS_DIR").map(std::path::PathBuf::from);
-    let mut occurrences = BTreeMap::<usize, usize>::new();
+    let mut occurrences = BTreeMap::<(usize, usize), usize>::new();
     let measured_placement = args.iter().any(|a| a == "--measured-placement");
     let plans = args.iter().any(|a| a == "--plans");
     let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
@@ -113,13 +116,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let scale: f64 = args.get(1).map_or(Ok(0.1), |s| s.parse())?;
     let partitions: usize = args.get(2).map_or(Ok(1), |s| s.parse())?;
-    let queries: Vec<usize> = match args.get(3) {
+    let selected: Vec<(usize, usize)> = match args.get(3) {
         Some(list) => list
             .split(',')
-            .map(|q| q.trim().trim_start_matches(['q', 'Q']).parse())
+            .map(|q| {
+                let q = q.trim().trim_start_matches(['q', 'Q']);
+                let (n, variant) = q.split_once('.').unwrap_or((q, "0"));
+                Ok::<_, Box<dyn Error>>((n.parse()?, variant.parse()?))
+            })
             .collect::<Result<_, _>>()?,
-        None => (1..=22).collect(),
+        None => (1..=22).map(|n| (n, 0)).collect(),
     };
+    let queries: Vec<usize> = selected.iter().map(|&(n, _)| n).collect();
+    let variant_dir = env::var_os("TPCH_VARIANT_DIR").map(std::path::PathBuf::from);
+    let mut variant_sql = BTreeMap::<(usize, usize), String>::new();
+    for &(n, variant) in selected.iter().filter(|&&(_, v)| v > 0) {
+        let dir = variant_dir
+            .as_ref()
+            .ok_or("query variants require TPCH_VARIANT_DIR")?;
+        let path = dir.join(format!("q{n:02}-{variant}.sql"));
+        variant_sql.insert((n, variant), std::fs::read_to_string(path)?);
+    }
     let custom = env::var("TPCH_SQL_FILE")
         .ok()
         .map(std::fs::read_to_string)
@@ -203,12 +220,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     use cuberel::datafusion::QueryCostPhase;
     let steady = cuberel::datafusion::QueryCostModel::new(64);
     let first = steady.for_phase(QueryCostPhase::First);
-    let mut calibration = std::collections::HashMap::<usize, (Vec<u64>, Vec<u64>)>::new();
+    let mut calibration = std::collections::HashMap::<(usize, usize), (Vec<u64>, Vec<u64>)>::new();
     let start = Instant::now();
     if queries.iter().any(|q| !(1..=22).contains(q)) {
         return Err("expected query numbers 1 through 22".into());
     }
-    if projected && custom.is_some() {
+    if (projected || !variant_sql.is_empty()) && custom.is_some() {
         return Err("--project-inputs requires the built-in TPC-H queries".into());
     }
     // All eight schemas use table-specific prefixes. A missing identifier
@@ -221,6 +238,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .map(str::to_ascii_lowercase)
             })
+            .chain(variant_sql.values().flat_map(|sql| {
+                sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .map(str::to_ascii_lowercase)
+            }))
             .collect::<BTreeSet<_>>()
     });
     let ipc = env::var_os("TPCH_IPC_DIR");
@@ -252,8 +273,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
     let mut prepared = BTreeMap::new();
     let mut failures = 0;
-    for n in queries {
-        let ordinal = occurrences.entry(n).or_default();
+    for &(n, variant) in &selected {
+        let key = (n, variant);
+        let ordinal = occurrences.entry(key).or_default();
         *ordinal += 1;
         let cold = sequence && *ordinal == 1;
         let cost_model = if cold { &first } else { &steady };
@@ -265,7 +287,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // TPCH_SQL_FILE replaces every selected query's SQL (one ad hoc
         // statement on the same data and options, still checked against
         // DataFusion); the row is labeled with the query number given.
-        let sql = custom.as_deref().unwrap_or(tpch::QUERIES[n - 1]);
+        let sql = match variant_sql.get(&key) {
+            Some(sql) => sql.as_str(),
+            None => custom.as_deref().unwrap_or(tpch::QUERIES[n - 1]),
+        };
         // One untimed run each first: kernel compilation and first-touch
         // costs are not what this report measures.
         let cpu_ctx = context(&tables, partitions, None)?;
@@ -315,15 +340,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let actual = if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
             // Replan when moving from first to steady or after calibration.
             if measured_placement && *ordinal == 2 {
-                prepared.remove(&n);
+                prepared.remove(&key);
             }
-            if !prepared.contains_key(&n) {
+            if !prepared.contains_key(&key) {
                 prepared.insert(
-                    n,
+                    key,
                     cuberel::datafusion::SnapshotQuery::prepare(&device_ctx, sql).await?,
                 );
             }
-            if let Some(query) = prepared.get(&n).and_then(|q| q.as_ref()) {
+            if let Some(query) = prepared.get(&key).and_then(|q| q.as_ref()) {
                 let plan = query.execution_plan()?;
                 let plan_ms = ms(start);
                 let batches =
@@ -369,13 +394,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             eprintln!(
                 "sample {}",
                 serde_json::json!({
-                    "q": n,"run": *ordinal,"cpu_ms":cpu_ms,"adapter_ms":device_ms,
+                    "q": n,"variant": variant,"run": *ordinal,"cpu_ms":cpu_ms,"adapter_ms":device_ms,
                     "cpu_plan_ms":cpu_plan_ms,"adapter_plan_ms":actual.plan_ms,
-                    "prepared": prepared.get(&n).is_some_and(|q| q.is_some()),
+                    "prepared": prepared.get(&key).is_some_and(|q| q.is_some()),
                     "hits":delta(after.0,before.0),"misses":delta(after.1,before.1),"cache_bytes":after.2,
                     "peak_host":peak.peak_host_bytes,"peak_device":peak.peak_device_bytes,
                     "phase":if cold {"first"}else{"repeat"},"ok":result.starts_with("ok"),
-                    "choice":prepared.get(&n).and_then(Option::as_ref)
+                    "choice":prepared.get(&key).and_then(Option::as_ref)
                         .and_then(|query| query.applied_choice(cost_model))
                         .or_else(|| cost_model.applied_choice(&actual.plan))
                         .map(|c| format!("{:?}", c.placement)),
@@ -385,7 +410,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if let Some(dir) = &results_dir
             && result.starts_with("ok")
         {
-            let file = std::fs::File::create_new(dir.join(format!("q{n:02}-{}.json", *ordinal)))?;
+            let name = if variant == 0 {
+                format!("q{n:02}-{}.json", *ordinal)
+            } else {
+                format!("q{n:02}v{variant}-{}.json", *ordinal)
+            };
+            let file = std::fs::File::create_new(dir.join(name))?;
             serde_json::to_writer(file, &expected)?;
         }
         if measured_placement && !cost_known && result.starts_with("ok") && cold {
@@ -393,7 +423,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 cost_model.record_key(key, &[(cpu_ms * 1e6) as u64], &[(device_ms * 1e6) as u64]);
             }
         } else if measured_placement && !cost_known && result.starts_with("ok") {
-            let (cpu, adapter) = calibration.entry(n).or_default();
+            let (cpu, adapter) = calibration.entry(key).or_default();
             cpu.push((cpu_ms * 1e6) as u64);
             adapter.push((device_ms * 1e6) as u64);
             if cpu.len() == 3
@@ -401,7 +431,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .as_ref()
                     .is_some_and(|key| cost_model.record_key(key, cpu, adapter))
             {
-                prepared.remove(&n);
+                prepared.remove(&key);
                 eprintln!(
                     "Q{n} measured placement {:?}",
                     cost_model.choice(&cost_plan).unwrap()
