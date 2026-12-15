@@ -361,6 +361,7 @@ pub struct CubeHashJoinExec {
     observations: super::observation::ObservationCache,
     /// One build per build partition: a single one in `CollectLeft` mode.
     builds: Mutex<Vec<Weak<BuildState>>>,
+    exchange: std::sync::OnceLock<Option<late::Exchange>>,
 }
 
 impl fmt::Debug for Build {
@@ -424,6 +425,7 @@ impl CubeHashJoinExec {
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
             builds: Mutex::new(Vec::new()),
+            exchange: Default::default(),
         })
     }
 
@@ -1478,7 +1480,10 @@ impl ExecutionPlan for CubeHashJoinExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
-        let (input, late) = if late::streaming(join) {
+        let exchange = self.exchange.get_or_init(|| late::Exchange::prepare(join));
+        let (input, late) = if let Some(exchange) = exchange {
+            exchange.input(partition, context.clone(), observation.clone())?
+        } else if late::streaming(join) {
             late::input(
                 join.right(),
                 partition,
