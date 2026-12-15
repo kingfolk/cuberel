@@ -1,6 +1,7 @@
 //! Private join inputs can carry a selection instead of gathering wide
 //! payloads twice. Only a direct in-memory scan establishes the precise
 //! per-partition row order and owns the backing arrays for the whole join.
+mod exchange;
 use super::{CubeHashJoinExec, execution};
 use crate::datafusion::{CubeExec, observation::Observation};
 use ::datafusion::{
@@ -19,20 +20,25 @@ use arrow_array::{
     types::{Decimal128Type, UInt32Type},
 };
 use arrow_schema::{DataType, Schema, SchemaRef};
+pub(super) use exchange::Exchange;
 use std::sync::Arc;
 
 pub(super) struct Payload {
-    // One entry per output column. None keeps the normal Arrow column.
-    columns: Vec<Option<Vec<Decimal128Array>>>,
-    ends: Vec<usize>,
+    values: Arc<Values>,
     observation: Arc<Observation>,
 }
 
-impl Payload {
-    fn prepare(
+#[derive(Debug)]
+struct Values {
+    // One entry per output column. None keeps the normal Arrow column.
+    columns: Vec<Option<Arc<Vec<Decimal128Array>>>>,
+    ends: Vec<usize>,
+}
+
+impl Values {
+    fn prepare<'a>(
         exec: &CubeExec,
-        partition: usize,
-        observation: Arc<Observation>,
+        batches: impl Iterator<Item = &'a arrow_array::RecordBatch> + Clone,
     ) -> Option<(Self, SchemaRef)> {
         let schema = exec.schema();
         if exec.fragment_filters() == 0
@@ -49,15 +55,14 @@ impl Payload {
             .downcast_ref::<DataSourceExec>()?
             .data_source()
             .downcast_ref::<MemorySourceConfig>()?;
-        let batches = memory.partitions().get(partition)?;
-        if batches.is_empty() {
-            return None;
-        }
-        let mut ends = Vec::with_capacity(batches.len());
+        let mut ends = Vec::with_capacity(batches.size_hint().0);
         let mut rows = 0u32;
-        for b in batches {
+        for b in batches.clone() {
             rows = rows.checked_add(u32::try_from(b.num_rows()).ok()?)?;
             ends.push(rows as usize);
+        }
+        if ends.is_empty() {
+            return None;
         }
         let mut fields = schema.fields().to_vec();
         let mut columns = vec![None; fields.len()];
@@ -70,42 +75,48 @@ impl Payload {
                 Some(p) => *p.get(source)?,
                 None => source,
             };
-            let mut arrays = Vec::with_capacity(batches.len());
-            for b in batches {
+            let mut arrays = Vec::with_capacity(ends.len());
+            for b in batches.clone() {
                 let array = b.columns().get(c)?;
                 if array.null_count() != 0 || array.data_type() != field.data_type() {
                     return None;
                 }
                 arrays.push(array.as_primitive::<Decimal128Type>().clone());
             }
-            columns[i] = Some(arrays);
+            columns[i] = Some(Arc::new(arrays));
             *field = Arc::new(field.as_ref().clone().with_data_type(DataType::UInt32));
         }
-        Some((
-            Self {
-                columns,
-                ends,
-                observation,
-            },
-            Arc::new(Schema::new(fields)),
-        ))
+        Some((Self { columns, ends }, Arc::new(Schema::new(fields))))
     }
+}
 
+impl Payload {
     /// Resolve only after the join's own gather. IDs may repeat or be in
     /// any order. Batch ends handle slices, empty and uneven source batches.
     pub(super) fn resolve(&self, c: usize, array: ArrayRef) -> Result<ArrayRef> {
-        let Some(values) = &self.columns[c] else {
+        let Some(values) = &self.values.columns[c] else {
             return Ok(array);
         };
         let ids = array.as_primitive::<UInt32Type>();
         let mut out = Vec::with_capacity(ids.len());
+        let ends = &self.values.ends;
+        let width = ends[0].max(1);
         for &id in ids.values() {
             let id = id as usize;
-            let b = self.ends.partition_point(|&end| end <= id);
+            // The usual IPC batches have a constant width. Verify both
+            // bounds before trusting the guess, including for empty slices.
+            let guess = id / width;
+            let b = if ends.get(guess).is_some_and(|&end| id < end)
+                && (guess == 0 || id >= ends[guess - 1])
+            {
+                guess
+            } else {
+                ends.partition_point(|&end| end <= id)
+            };
             let a = values
                 .get(b)
                 .ok_or_else(|| execution("join selection exceeds snapshot"))?;
-            out.push(a.value(id - (self.ends[b] - a.len())));
+            out.push(a.value(id - (ends[b] - a.len())));
         }
         self.observation
             .add("late_decimal_values", out.len() as u64);
@@ -142,9 +153,18 @@ pub(super) fn input(
     observation: Arc<Observation>,
 ) -> Result<(SendableRecordBatchStream, Option<Payload>)> {
     if let Some(exec) = plan.downcast_ref::<CubeExec>()
-        && let Some((payload, schema)) = Payload::prepare(exec, partition, observation)
+        && let Some(memory) = exec
+            .input
+            .downcast_ref::<DataSourceExec>()
+            .and_then(|s| s.data_source().downcast_ref::<MemorySourceConfig>())
+        && let Some(batches) = memory.partitions().get(partition)
+        && let Some((values, schema)) = Values::prepare(exec, batches.iter())
     {
-        let stream = exec.execute_stream(partition, context, Some(schema))?;
+        let payload = Payload {
+            values: Arc::new(values),
+            observation,
+        };
+        let stream = exec.execute_stream(partition, context, Some((schema, 0)))?;
         return Ok((stream, Some(payload)));
     }
     Ok((plan.execute(partition, context)?, None))

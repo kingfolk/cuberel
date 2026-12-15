@@ -1250,6 +1250,136 @@ async fn semijoin_boundaries(executor: Executor) {
     }
 }
 
+async fn late_partitioned_exchange(executor: Executor) {
+    use arrow_array::ArrayRef;
+    use cuberel::datafusion::SharedResources;
+    let pool = SharedResources::default();
+    let mut config = SessionConfig::new().with_target_partitions(3);
+    let opt = &mut config.options_mut().optimizer;
+    opt.join_reordering = false;
+    opt.hash_join_single_partition_threshold_rows = 16;
+    opt.hash_join_single_partition_threshold = 128;
+    let cpu = SessionContext::new_with_config(config.clone());
+    let device = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config),
+            AdapterOptions::with_resources(executor, pool.clone())
+                .with_join_placement(Placement::Device)
+                .with_partitioned_joins(false)
+                .with_join_chains(false),
+        )
+        .build(),
+    );
+    let ints = |v: Vec<i64>| Arc::new(Int64Array::from(v)) as ArrayRef;
+    let money = |v: Vec<Option<i128>>, scale| {
+        Arc::new(
+            Decimal128Array::from(v)
+                .with_precision_and_scale(16, scale)
+                .unwrap(),
+        ) as ArrayRef
+    };
+    for ctx in [&cpu, &device] {
+        let register = |name, batch| ctx.register_batch(name, batch).unwrap();
+        register(
+            "tiny",
+            RecordBatch::try_from_iter([("n", ints(vec![0, 0, 1]))]).unwrap(),
+        );
+        register(
+            "orders",
+            RecordBatch::try_from_iter([
+                ("id", ints((0..512).collect())),
+                ("buyer", ints((0..512).map(|i| i % 128).collect())),
+            ])
+            .unwrap(),
+        );
+        register(
+            "buyers",
+            RecordBatch::try_from_iter([
+                ("id", ints((0..256).collect())),
+                ("nation", ints((0..256).map(|i| i % 5).collect())),
+                (
+                    "balance",
+                    money((0..256).map(|i| Some(i * 13)).collect(), 1),
+                ),
+            ])
+            .unwrap(),
+        );
+        for (name, nullable) in [("items", false), ("nullable_items", true)] {
+            let n = 8192;
+            let batch = RecordBatch::try_from_iter([
+                ("unused", ints((0..n).collect())),
+                ("k", ints((0..n).map(|i| i % 1024).collect())),
+                (
+                    "price",
+                    money((0..n).map(|i| Some(i as i128 * 23 - 15)).collect(), 2),
+                ),
+                (
+                    "flag",
+                    Arc::new(Int32Array::from_iter_values((0..n).map(|i| (i % 3) as i32)))
+                        as ArrayRef,
+                ),
+                (
+                    "discount",
+                    money(
+                        (0..n)
+                            .map(|i| (!(nullable && i == 1025)).then_some(i as i128 * 7))
+                            .collect(),
+                        4,
+                    ),
+                ),
+            ])
+            .unwrap();
+            // Uneven slices, an empty batch and distinct values at equal
+            // partition-local positions expose incorrect ID rebasing.
+            let parts = vec![
+                vec![
+                    batch.slice(5, 997),
+                    batch.slice(1002, 0),
+                    batch.slice(1002, 1013),
+                ],
+                vec![batch.slice(2015, 3000)],
+                vec![batch.slice(5015, 3177)],
+            ];
+            ctx.register_table(
+                name,
+                Arc::new(MemTable::try_new(batch.schema(), parts).unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    for name in ["items", "nullable_items"] {
+        let sql = format!(
+            "SELECT x.discount, x.balance, x.price, x.id FROM tiny t JOIN
+             (SELECT f.discount,b.balance,f.price,o.id,b.nation FROM orders o JOIN buyers b
+              ON o.buyer=b.id JOIN {name} f ON o.id=f.k WHERE f.flag>0) x ON t.n=x.nation"
+        );
+        let (_, expected) = run(&cpu, &sql).await;
+        let (plan, actual) = run(&device, &sql).await;
+        let show = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(!actual.is_empty());
+        assert_eq!(actual, expected, "{show}");
+        let candidates = metric(&plan, "late_decimal_candidates");
+        let values = metric(&plan, "late_decimal_values");
+        assert_eq!(
+            actual.iter().any(|r| r.contains("NULL")),
+            name == "nullable_items"
+        );
+        if name == "items" {
+            assert!(
+                candidates > values && values == 2 * actual.len(),
+                "{candidates} / {values}\n{show}"
+            );
+        } else {
+            assert_eq!((candidates, values), (0, 0), "{show}");
+        }
+        let stats = pool.snapshot();
+        assert_eq!(
+            (stats.host_bytes, stats.device_bytes, stats.active_streams),
+            (0, 0, 0)
+        );
+    }
+}
+
 async fn late_payload(executor: Executor) {
     use cuberel::datafusion::SharedResources;
     let pool = SharedResources::default();
@@ -1628,6 +1758,7 @@ backends!(
     semijoin_boundaries,
     shared_builds,
     late_payload,
+    late_partitioned_exchange,
     filtered_snapshot,
     semantics,
     placement,

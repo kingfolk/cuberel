@@ -530,7 +530,7 @@ impl CubeExec {
         &self,
         partition: usize,
         context: Arc<TaskContext>,
-        late_schema: Option<arrow_schema::SchemaRef>,
+        late: Option<(arrow_schema::SchemaRef, u32)>,
     ) -> Result<SendableRecordBatchStream> {
         let reuse = context
             .session_config()
@@ -556,7 +556,7 @@ impl CubeExec {
             observation: observation.clone(),
             lease: None,
             held: None,
-            late: late_schema.clone().map(|schema| (schema, 0)),
+            late: late.clone(),
             sparse: None,
             cache_inputs: self.input.fetch().is_none()
                 && self
@@ -661,7 +661,7 @@ impl CubeExec {
             }
         });
         let stream = Box::pin(RecordBatchStreamAdapter::new(
-            late_schema.unwrap_or_else(|| self.schema()),
+            late.map_or_else(|| self.schema(), |(schema, _)| schema),
             stream,
         ));
         let stream = match reuse {
