@@ -155,6 +155,27 @@ async fn cases(executor: Executor) {
     // the second and third scans reach them.
     assert_eq!(stats.hits, 4, "{stats:?}");
     assert_eq!(stats.evictions, 4, "{stats:?}");
+    // A new scan of this prefix should retain only its invalidation
+    // key. Use an earlier upload of the same snapshot as the miss.
+    {
+        let (pin, batch) = {
+            let state = small.lock();
+            let key = state.oldest().unwrap();
+            let super::Columns::Range { stream, start } = &key.columns else {
+                panic!("expected a range key");
+            };
+            assert!(*start > 0);
+            let pin = InputCache::range(&executor, stream, 0, key.rows);
+            let batch = cache.get(&pin.key).expect("first range in full cache");
+            (pin, batch)
+        };
+        let mut pending = super::WindowCache::new(&small);
+        pending.miss(pin, batch);
+        assert!(pending.pending.is_empty());
+        assert_eq!(pending.used.len(), 1);
+        drop(pending);
+        assert_eq!(small.stats(), stats);
+    }
     // The suffix belongs to this snapshot only. A different snapshot
     // must still be able to displace it and benefit on the next pass.
     let fresh = table(6, 4096, 19);
