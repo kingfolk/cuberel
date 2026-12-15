@@ -877,8 +877,11 @@ fn rewrite_at(
         return Ok(cached);
     }
     if engine.group_aggregates == super::Placement::Device
-        && let Ok(mut exec) =
-            super::group::CubeGroupAggregateExec::try_new(plan.clone(), engine.clone())
+        && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
+            plan.clone(),
+            engine.clone(),
+            engine.max_device_groups,
+        )
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
         && !engine.too_many_groups(exec.plan.groups_upper_bound)
     {

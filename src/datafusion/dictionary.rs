@@ -736,6 +736,52 @@ impl DictionaryCache {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn group_bound_can_skip_a_later_dictionary_only_during_placement() {
+        use crate::datafusion::global::GlobalPlan;
+        use ::datafusion::{
+            physical_plan::aggregates::AggregateExec,
+            prelude::{SessionConfig, SessionContext},
+        };
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+        let input = RecordBatch::try_from_iter([
+            (
+                "k",
+                Arc::new(Int32Array::from(vec![1, 10, 20, 30])) as ArrayRef,
+            ),
+            (
+                "s",
+                Arc::new(StringArray::from(vec!["A", "B", "C", "D"])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        ctx.register_batch("t", input).unwrap();
+        let mut plan = ctx
+            .sql("select k, s, count(*) from t group by k, s")
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        while !plan.is::<AggregateExec>() {
+            assert_eq!(plan.children().len(), 1);
+            plan = plan.children()[0].clone();
+        }
+        // The first key alone has a domain wider than the input. The
+        // smaller row bound still permits placement at exactly four.
+        for limit in [3, 4, 0] {
+            let cache = DictionaryCache::default();
+            let result = GlobalPlan::compile_with_limit(plan.clone(), true, Some(&cache), limit);
+            if limit == 3 {
+                assert!(matches!(result, Err(e) if e.code == "placement_policy"));
+                assert!(cache.entries.lock().unwrap().is_empty());
+            } else {
+                assert_eq!(result.unwrap().groups_upper_bound, 4);
+                assert_eq!(cache.entries.lock().unwrap().len(), 1);
+            }
+        }
+    }
+
     #[test]
     fn encode_sorts_by_bytes_and_recognizes_slices() {
         let a: ArrayRef = Arc::new(StringArray::from(vec![

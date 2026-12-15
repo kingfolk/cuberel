@@ -1107,13 +1107,29 @@ impl GlobalPlan {
         grouped: bool,
         strings: Option<&DictionaryCache>,
     ) -> Placement<Self> {
+        Self::compile_with_limit(root, grouped, strings, 0)
+    }
+
+    /// During initial placement, avoid preparing later keys once this
+    /// candidate cannot pass the existing group bound policy. Inspection
+    /// and rebuilding an already placed node still compile the full region.
+    pub(crate) fn compile_with_limit(
+        root: Arc<dyn ExecutionPlan>,
+        grouped: bool,
+        strings: Option<&DictionaryCache>,
+        max_device_groups: u64,
+    ) -> Placement<Self> {
         // Prefer absorbing computed projections into the region; if that
         // region is not placeable, keep the previous boundary at them.
-        match Self::compile_region(root.clone(), grouped, strings, true) {
+        // An early refusal on the first attempt could trigger an alternative
+        // boundary for an otherwise valid computed projection. Only prune
+        // the last attempt, where refusal always leaves the region on CPU.
+        match Self::compile_region(root.clone(), grouped, strings, true, 0) {
             Err(first) if first.code != "no_computed_projection" => {
-                Self::compile_region(root, grouped, strings, false).map_err(|_| first)
+                Self::compile_region(root, grouped, strings, false, max_device_groups)
+                    .map_err(|_| first)
             }
-            Err(_) => Self::compile_region(root, grouped, strings, false),
+            Err(_) => Self::compile_region(root, grouped, strings, false, max_device_groups),
             placed => placed,
         }
     }
@@ -1124,6 +1140,7 @@ impl GlobalPlan {
         grouped: bool,
         strings: Option<&DictionaryCache>,
         absorb: bool,
+        max_device_groups: u64,
     ) -> Placement<Self> {
         let agg = root
             .downcast_ref::<AggregateExec>()
@@ -1316,6 +1333,19 @@ impl GlobalPlan {
         };
         if grouped {
             for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
+                // The final estimate is min(bound, product of domains).
+                // Each remaining factor is at least one, even for an empty
+                // dictionary (the NULL slot). Avoid building those dictionaries
+                // when even the prefix already exceeds the configured limit.
+                if max_device_groups != 0
+                    && bound > max_device_groups
+                    && domains > u128::from(max_device_groups)
+                {
+                    return Err(reject(
+                        "placement_policy",
+                        "group bound exceeds max device groups",
+                    ));
+                }
                 let field = root.schema().field(k).clone();
                 if field
                     .metadata()
