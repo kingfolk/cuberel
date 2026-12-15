@@ -543,21 +543,29 @@ impl PhysicalOptimizerRule for CubeRule {
         if self.options.placement_mode == PlacementMode::CpuOnly {
             return exec::restore_cpu(plan);
         }
-        if let Some(model) = &self.options.query_cost_model
-            && let Some(choice) = model.choice(&plan)
+        let measured = self
+            .options
+            .query_cost_model
+            .as_ref()
+            .and_then(|model| model.choice(&plan).map(|choice| (model, choice)));
+        if let Some((model, choice)) = measured
             && choice.placement == Placement::Cpu
         {
             let plan = exec::restore_cpu(plan)?;
-            model.remember_cpu(&plan, choice);
+            model.remember_execution(&plan, choice);
             return Ok(plan);
         }
         if self.options.placement_mode == PlacementMode::RequireCandidates {
             diagnostics::require(&placement_report(plan.clone(), &self.options)?)?;
         }
-        match &self.options.engine {
-            Some(engine) => exec::rewrite(plan, engine),
-            None => Ok(plan),
+        let result = match &self.options.engine {
+            Some(engine) => exec::rewrite(plan, engine)?,
+            None => plan,
+        };
+        if let Some((model, choice)) = measured {
+            model.remember_execution(&result, choice);
         }
+        Ok(result)
     }
 
     fn name(&self) -> &str {

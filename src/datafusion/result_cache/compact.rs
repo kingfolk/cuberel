@@ -34,6 +34,62 @@ pub(super) fn schema(input: &SchemaRef) -> Option<SchemaRef> {
     changed.then(|| Arc::new(Schema::new(fields)))
 }
 
+// arrow_cast preallocates from raw descriptors (including null slots).
+// Both Utf8 and Binary use signed 32-bit offsets.
+fn view_bytes(col: &dyn Array) -> Option<usize> {
+    let views = if let Some(a) = col.as_any().downcast_ref::<StringViewArray>() {
+        a.views()
+    } else {
+        col.as_any().downcast_ref::<BinaryViewArray>()?.views()
+    };
+    let payload = views
+        .iter()
+        .try_fold(0usize, |n, v| n.checked_add(*v as u32 as usize))?;
+    i32::try_from(payload).ok()?;
+    let offsets = col.len().checked_add(1)?.checked_mul(4)?;
+    let size = offsets.checked_add(payload)?;
+    let nulls = if col.nulls().is_some() {
+        col.len().div_ceil(8)
+    } else {
+        0
+    };
+    (size.checked_add(nulls)? <= col.get_buffer_memory_size()).then_some(size)
+}
+
+// Count each detached buffer separately, even if the source shared it.
+// Allocation alignment is reconciled against actual buffers after copying.
+fn original_bytes(data: &datafusion::arrow::array::ArrayData) -> Option<usize> {
+    let nulls = data.nulls().map_or(0, |n| n.inner().inner().len());
+    let bytes = data
+        .buffers()
+        .iter()
+        .try_fold(nulls, |sum, b| sum.checked_add(b.len()))?;
+    data.child_data()
+        .iter()
+        .try_fold(bytes, |sum, child| sum.checked_add(original_bytes(child)?))
+}
+
+pub(super) fn copy_bytes(batch: &RecordBatch, storage: Option<&SchemaRef>) -> Option<u64> {
+    batch
+        .columns()
+        .iter()
+        .enumerate()
+        .try_fold(256u64, |total, (i, col)| {
+            let target = storage.map(|s| s.field(i).data_type());
+            let nulls = col.nulls().map_or(0, |n| n.inner().inner().len());
+            let bytes = match (col.data_type(), target) {
+                (DataType::Decimal128(..), Some(DataType::Decimal64(..))) => {
+                    col.len().checked_mul(8)?.checked_add(nulls)?
+                }
+                (DataType::Utf8View | DataType::BinaryView, Some(_)) => {
+                    view_bytes(col.as_ref())?.checked_add(nulls)?
+                }
+                _ => original_bytes(&col.to_data())?,
+            };
+            total.checked_add(bytes as u64)
+        })
+}
+
 /// Convert raw signed mantissas, never scale or round. Fall back to the
 /// original batch on unexpected values, even under a null bit.
 pub(super) fn pack(batch: RecordBatch, storage: Option<&SchemaRef>) -> RecordBatch {
@@ -42,29 +98,7 @@ pub(super) fn pack(batch: RecordBatch, storage: Option<&SchemaRef>) -> RecordBat
         let mut columns = batch.columns().to_vec();
         for (col, field) in columns.iter_mut().zip(storage.fields()) {
             if matches!(col.data_type(), DataType::Utf8View | DataType::BinaryView) {
-                // Views can share one very long value across many rows. Avoid
-                // expanding those references into a large contiguous payload.
-                let payload = if let Some(a) = col.as_any().downcast_ref::<StringViewArray>() {
-                    a.iter()
-                        .flatten()
-                        .try_fold(0usize, |n, v| n.checked_add(v.len()))?
-                } else if let Some(a) = col.as_any().downcast_ref::<BinaryViewArray>() {
-                    a.iter()
-                        .flatten()
-                        .try_fold(0usize, |n, v| n.checked_add(v.len()))?
-                } else {
-                    return None;
-                };
-                let offsets = col.len().checked_add(1)?.checked_mul(4)?;
-                let nulls = if col.nulls().is_some() {
-                    col.len().div_ceil(8)
-                } else {
-                    0
-                };
-                if payload.checked_add(offsets)?.checked_add(nulls)? > col.get_buffer_memory_size()
-                {
-                    return None;
-                }
+                view_bytes(col.as_ref())?;
                 *col = cast(col, field.data_type()).ok()?;
             }
             if let DataType::Decimal64(p, s) = *field.data_type()
@@ -120,6 +154,20 @@ pub(super) fn replay(batch: RecordBatch, output: &SchemaRef) -> Result<RecordBat
 mod tests {
     use super::*;
     use arrow_array::ArrayRef;
+
+    #[test]
+    fn hidden_view_payload_is_bounded_before_cast() {
+        let one = StringViewArray::from(vec!["x".repeat(16384)]);
+        for n in [256, 131072] {
+            let array = StringViewArray::try_new(
+                vec![one.views()[0]; n].into(),
+                one.data_buffers().to_vec(),
+                Some(arrow_buffer::NullBuffer::new_null(n)),
+            )
+            .unwrap();
+            assert!(view_bytes(&array).is_none());
+        }
+    }
 
     #[test]
     fn repeated_long_views_keep_the_original_representation() {

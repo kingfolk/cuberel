@@ -745,6 +745,7 @@ async fn scalar_boundaries(executor: Executor) {
         "SELECT id FROM customer WHERE balance > (SELECT sum(balance) FROM threshold)",
         "SELECT id FROM customer WHERE CAST(balance AS DOUBLE) > (SELECT avg(v) FROM floats)",
         "SELECT n FROM (SELECT count(*) AS n FROM customer) c WHERE n > (SELECT avg(v) FROM floats)",
+        "SELECT id FROM customer WHERE balance > (SELECT avg(CAST(s AS DECIMAL(12,2))) FROM (SELECT sum(v) AS s FROM floats) z)",
         "SELECT id FROM customer WHERE balance > (SELECT CAST(avg(v) AS DECIMAL(12,2)) FROM floats)",
         "SELECT id FROM customer WHERE balance > (SELECT CAST(max(random()) AS DECIMAL(12,2)) FROM threshold)",
         "SELECT c.id FROM customer c JOIN (SELECT sum(balance) AS v FROM threshold GROUP BY GROUPING SETS ((),())) t ON c.balance > t.v",

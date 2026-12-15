@@ -216,6 +216,31 @@ fn pure(expr: &Arc<dyn PhysicalExpr>) -> bool {
 /// and sources after this proof, including the scalar producer's full input.
 // None means no scalar proof. Some(false) identifies a floating scalar,
 // including one hidden by a decimal cast. Both join inputs are checked.
+fn exact_reductions(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> bool {
+    if depth >= 128 {
+        return false;
+    }
+    if let Some(g) = plan.downcast_ref::<CubeAggregateExec>() {
+        return exact_reductions(&g.source_plan(), depth + 1);
+    }
+    // A decimal outer AVG can hide a floating SUM under a cast. Inspect
+    // partial and grouped producers too, irrespective of partition count.
+    if (plan.is::<AggregateExec>()
+        || plan.is::<CubeGroupAggregateExec>()
+        || plan.is::<ClusteredAggregateExec>())
+        && plan
+            .schema()
+            .fields()
+            .iter()
+            .any(|f| f.data_type().is_floating())
+    {
+        return false;
+    }
+    plan.children()
+        .iter()
+        .all(|child| exact_reductions(child, depth + 1))
+}
+
 fn scalar_input(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<bool> {
     if depth >= 128 || plan.output_partitioning().partition_count() != 1 {
         return None;
@@ -228,7 +253,7 @@ fn scalar_input(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<bool> {
     });
     if let Some(a) = plan.downcast_ref::<AggregateExec>() {
         return (a.group_expr().is_true_no_grouping() && !a.aggr_expr().is_empty())
-            .then_some(exact);
+            .then(|| exact && exact_reductions(plan, depth));
     }
     let input = if let Some(p) = plan.downcast_ref::<ProjectionExec>() {
         Some(p.input().clone())
@@ -776,6 +801,34 @@ struct Collecting {
 }
 
 impl Collector {
+    fn copy_batch(&self, batch: &RecordBatch) -> Option<RecordBatch> {
+        let storage = self.storage.as_ref();
+        let packed_size = compact::copy_bytes(batch, storage);
+        let mut reserved = packed_size.or_else(|| compact::copy_bytes(batch, None))?;
+        if !self.reserve(reserved) {
+            return None;
+        }
+        let packed = compact::pack(batch.clone(), storage.filter(|_| packed_size.is_some()));
+        // A failed decimal conversion can fall back to the wider original.
+        if storage.is_some() && packed_size.is_some() && packed.schema_ref() == batch.schema_ref() {
+            let original = compact::copy_bytes(batch, None)?;
+            if !self.reserve(original.saturating_sub(reserved)) {
+                return None;
+            }
+            reserved = reserved.max(original);
+        }
+        let copy = detached(&packed)?;
+        let actual = batch_buffers(&copy)
+            .values()
+            .try_fold(256u64, |n, b| n.checked_add(*b))?;
+        if actual < reserved {
+            self.state.lock().unwrap().bytes -= reserved - actual;
+        } else if actual > reserved && !self.reserve(actual - reserved) {
+            return None;
+        }
+        Some(copy)
+    }
+
     /// Reserve `bytes` of the quota for one copied batch.
     fn reserve(&self, bytes: u64) -> bool {
         let mut s = self.state.lock().unwrap();
@@ -963,14 +1016,8 @@ impl futures::Stream for Tee {
         match &item {
             Some(Ok(batch)) => {
                 if let Some(c) = &this.collector {
-                    let packed = compact::pack(batch.clone(), c.storage.as_ref());
-                    let copy = detached(&packed);
-                    match copy {
-                        Some(copy)
-                            if c.reserve(batch_buffers(&copy).values().sum::<u64>() + 256) =>
-                        {
-                            this.copies.push(copy)
-                        }
+                    match c.copy_batch(batch) {
+                        Some(copy) => this.copies.push(copy),
                         _ => {
                             c.abandon();
                             this.collector = None;

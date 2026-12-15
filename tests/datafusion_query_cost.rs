@@ -85,6 +85,11 @@ async fn exercise(executor: Executor) {
         .await
         .unwrap();
     assert_eq!(count(&chosen), 0);
+    assert_eq!(
+        model.applied_choice(&chosen).unwrap().placement,
+        Placement::Cpu
+    );
+    assert!(model.applied_choice(&original).is_none());
     let report = placement_report(chosen.clone(), &options).unwrap();
     assert!(
         report
@@ -121,6 +126,17 @@ async fn exercise(executor: Executor) {
                 .unwrap()
         ),
         1
+    );
+    let measured = device
+        .sql(sql)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    assert_eq!(
+        model.applied_choice(&measured).unwrap().placement,
+        Placement::Device
     );
     // Capture before an executed join updates its runtime filter state.
     let joined_sql = "SELECT a.k FROM t a JOIN t b ON a.k=b.k WHERE b.x>2";
