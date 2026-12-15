@@ -222,3 +222,23 @@ async fn adapter_metal_snapshot_reexecutes_after_cache_clear() {
             .unwrap();
     adapter_snapshot_reexecutes(executor).await;
 }
+
+#[tokio::test]
+async fn prepare_never_executes_statements() {
+    let ctx = SessionContext::new();
+    register(&ctx, "t", batch(&[1], &[2]));
+    for sql in [
+        "CREATE TABLE unexpected AS SELECT * FROM t",
+        "INSERT INTO t SELECT 3, 4",
+        "COPY t TO 'unexpected.csv' STORED AS CSV",
+        "SET datafusion.execution.target_partitions = 2",
+        "DROP TABLE t",
+    ] {
+        assert!(
+            SnapshotQuery::prepare(&ctx, sql).await.unwrap().is_none(),
+            "{sql}"
+        );
+    }
+    assert!(!ctx.table_exist("unexpected").unwrap());
+    assert_eq!(ctx.table("t").await.unwrap().count().await.unwrap(), 1);
+}

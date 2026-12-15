@@ -178,7 +178,11 @@ impl QueryCostModel {
         });
         true
     }
-    pub(crate) fn remember_cpu(&self, plan: &Arc<dyn ExecutionPlan>, choice: QueryCostChoice) {
+    pub(crate) fn remember_execution(
+        &self,
+        plan: &Arc<dyn ExecutionPlan>,
+        choice: QueryCostChoice,
+    ) {
         let mut executions = self.executions.lock().unwrap();
         executions.retain(|(p, _)| p.strong_count() != 0);
         if executions.len() >= self.capacity.saturating_mul(4).max(1) {
@@ -186,17 +190,21 @@ impl QueryCostModel {
         }
         executions.push((Arc::downgrade(plan), choice));
     }
-    pub(crate) fn execution_choice(
-        &self,
-        plan: &Arc<dyn ExecutionPlan>,
-    ) -> Option<QueryCostChoice> {
+    /// Choice applied by the optimizer to this plan instance, if tracked.
+    /// Does not infer a decision from subsequently recorded measurements.
+    pub fn applied_choice(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostChoice> {
         self.executions
             .lock()
             .unwrap()
             .iter()
             .find(|(p, _)| Weak::ptr_eq(p, &Arc::downgrade(plan)))
             .map(|(_, c)| *c)
-            .or_else(|| self.choice(plan))
+    }
+    pub(crate) fn execution_choice(
+        &self,
+        plan: &Arc<dyn ExecutionPlan>,
+    ) -> Option<QueryCostChoice> {
+        self.applied_choice(plan).or_else(|| self.choice(plan))
     }
     pub fn choice(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostChoice> {
         if !self

@@ -277,7 +277,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let cpu_ms = ms(start);
         // Capture an unexecuted plan before dynamic filter state can change.
         let cost_plan = if measured_placement {
-            cpu_ctx.sql(sql).await?.create_physical_plan().await?
+            // Match the logical rewrites and batch policy seen by CubeRule.
+            // The unmodified reference context remains the correctness oracle.
+            let native = options
+                .clone()
+                .with_placement_mode(cuberel::datafusion::PlacementMode::CpuOnly);
+            context(&tables, partitions, Some(native))?
+                .sql(sql)
+                .await?
+                .create_physical_plan()
+                .await?
         } else {
             expected.plan.clone()
         };
@@ -303,6 +312,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let before = counters();
         let start = Instant::now();
         let actual = if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
+            // Replan when moving from first to steady or after calibration.
+            if measured_placement && *ordinal == 2 {
+                prepared.remove(&n);
+            }
             if !prepared.contains_key(&n) {
                 prepared.insert(
                     n,
@@ -355,7 +368,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     "hits":delta(after.0,before.0),"misses":delta(after.1,before.1),"cache_bytes":after.2,
                     "peak_host":peak.peak_host_bytes,"peak_device":peak.peak_device_bytes,
                     "phase":if cold {"first"}else{"repeat"},"ok":result.starts_with("ok"),
-                    "choice":if cost_known {cost_model.choice(&cost_plan).map(|c|format!("{:?}",c.placement))}else{None},
+                    "choice":prepared.get(&n).and_then(Option::as_ref)
+                        .and_then(|query| query.applied_choice(cost_model))
+                        .or_else(|| cost_model.applied_choice(&actual.plan))
+                        .map(|c| format!("{:?}", c.placement)),
                 })
             );
         }
@@ -378,6 +394,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .as_ref()
                     .is_some_and(|key| cost_model.record_key(key, cpu, adapter))
             {
+                prepared.remove(&n);
                 eprintln!(
                     "Q{n} measured placement {:?}",
                     cost_model.choice(&cost_plan).unwrap()

@@ -313,11 +313,13 @@ pub(crate) fn detached(batch: &RecordBatch) -> Option<RecordBatch> {
                 ($ty:ty) => {
                     if let Some(v) = a.as_any().downcast_ref::<$ty>() {
                         let allocated = v.data_buffers().iter().map(|b| b.len()).sum::<usize>();
+                        // Arrow gc copies raw views, even under a null bit.
                         let live = v
+                            .views()
                             .iter()
-                            .flatten()
-                            .filter(|v| v.len() > 12)
-                            .fold(0usize, |n, v| n.saturating_add(v.len()));
+                            .map(|view| *view as u32 as usize)
+                            .filter(|&len| len > 12)
+                            .fold(0usize, usize::saturating_add);
                         if live.saturating_mul(2) < allocated {
                             return detached_data(v.gc().to_data()).map(make_array);
                         }
@@ -614,6 +616,27 @@ mod tests {
                 .iter()
                 .all(|buffer| !source_ptrs.contains(&buffer.as_ptr()))
         );
+    }
+
+    #[test]
+    fn null_descriptors_do_not_expand_during_detachment() {
+        let one = StringViewArray::from(vec!["x".repeat(16384)]);
+        let array = StringViewArray::try_new(
+            vec![one.views()[0]; 256].into(),
+            one.data_buffers().to_vec(),
+            Some(NullBuffer::new_null(256)),
+        )
+        .unwrap();
+        let batch =
+            RecordBatch::try_from_iter([("v", Arc::new(array) as arrow_array::ArrayRef)]).unwrap();
+        let copy = detached(&batch).unwrap();
+        let v = copy
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(v.null_count(), 256);
+        assert!(v.data_buffers().iter().map(Buffer::len).sum::<usize>() <= 16384);
     }
 
     #[test]

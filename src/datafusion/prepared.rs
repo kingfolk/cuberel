@@ -32,26 +32,42 @@ impl SnapshotQuery {
     /// Plan SQL once. Returns `None` when plan reuse is unsupported.
     pub async fn prepare(ctx: &SessionContext, sql: &str) -> Result<Option<Self>> {
         let state = ctx.state();
-        let pinned = SessionContext::new_with_state(state.clone());
-        let frame = pinned.sql(sql).await?;
+        // SessionState clones share catalogs. SessionContext::sql executes
+        // statements such as CREATE TABLE before returning the DataFrame.
+        let logical = state.create_logical_plan(sql).await?;
+        if datafusion::execution::context::SQLOptions::new()
+            .with_allow_ddl(false)
+            .with_allow_dml(false)
+            .with_allow_statements(false)
+            .verify_plan(&logical)
+            .is_err()
+        {
+            return Ok(None);
+        }
         // Stable functions such as now() can fold to literals during planning.
         // Check before optimization so every execution cannot inherit a clock
         // value evaluated only when this handle was prepared.
         let mut immutable = true;
-        frame.logical_plan().apply_with_subqueries(|plan| {
-            plan.apply_expressions(|expr| expr.apply(|expr| {
-                use datafusion::logical_expr::{Expr, Volatility};
-                match expr {
-                    Expr::ScalarFunction(f) => immutable &= f.func.signature().volatility == Volatility::Immutable,
-                    Expr::ScalarVariable(..) => immutable = false,
-                    _ => (),
-                }
-                Ok(TreeNodeRecursion::Continue)
-            }))?;
+        logical.apply_with_subqueries(|plan| {
+            plan.apply_expressions(|expr| {
+                expr.apply(|expr| {
+                    use datafusion::logical_expr::{Expr, Volatility};
+                    match expr {
+                        Expr::ScalarFunction(f) => {
+                            immutable &= f.func.signature().volatility == Volatility::Immutable
+                        }
+                        Expr::ScalarVariable(..) => immutable = false,
+                        _ => (),
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })
+            })?;
             Ok(TreeNodeRecursion::Continue)
         })?;
-        if !immutable { return Ok(None); }
-        let template = frame.create_physical_plan().await?;
+        if !immutable {
+            return Ok(None);
+        }
+        let template = state.create_physical_plan(&logical).await?;
         let mut unsupported = false;
         template.apply(|p| {
             unsupported |= p.is::<SharedSubplanExec>()
@@ -64,6 +80,11 @@ impl SnapshotQuery {
             return Ok(None);
         }
         Ok(Some(Self { template, state }))
+    }
+
+    /// Measured placement applied when the template was prepared.
+    pub fn applied_choice(&self, model: &super::QueryCostModel) -> Option<super::QueryCostChoice> {
+        model.applied_choice(&self.template)
     }
 
     /// Execute the pinned snapshot with fresh operator and task state.
