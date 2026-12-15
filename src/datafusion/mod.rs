@@ -10,6 +10,7 @@ mod clustered;
 mod completion_mode;
 mod diagnostics;
 mod dictionary;
+mod distinct;
 mod exec;
 mod fragment;
 mod global;
@@ -67,6 +68,7 @@ pub struct AdapterOptions {
     pub(crate) engine: Option<Arc<exec::Engine>>,
     pub(crate) placement_mode: PlacementMode,
     pub(crate) query_cost_model: Option<QueryCostModel>,
+    pub(crate) native_grouped_distinct: bool,
 }
 
 impl AdapterOptions {
@@ -79,6 +81,7 @@ impl AdapterOptions {
             engine: None,
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
+            native_grouped_distinct: false,
         }
     }
 
@@ -140,6 +143,7 @@ impl AdapterOptions {
             .with_aggregate_readback_mode(crate::AggregateReadbackMode::Batched)
             .with_input_upload_mode(upload);
         Self::with_resources(executor, resources)
+            .with_native_grouped_distinct(true)
             .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
@@ -158,8 +162,17 @@ impl AdapterOptions {
             engine: Some(Arc::new(exec::Engine::with_resources(executor, resources))),
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
+            native_grouped_distinct: false,
         }
     }
+    /// Keep a native grouped COUNT(DISTINCT Int32/Int64) with string keys.
+    /// Avoids an intermediate wide-key deduplication aggregate. Enabled by
+    /// the throughput preset. Other aggregates retain the caller's rules.
+    pub fn with_native_grouped_distinct(mut self, enabled: bool) -> Self {
+        self.native_grouped_distinct = enabled;
+        self
+    }
+
     /// Explicitly configure source granularity and cap actual device-worker input rows.
     /// Does not enable a disabled adapter or coalesce/split any input internally.
     /// Registration changes the session batch size, including CPU operators/sources.
@@ -479,6 +492,9 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
     if !options.enabled {
         return builder;
     }
+    if options.native_grouped_distinct {
+        builder = distinct::install(builder);
+    }
     if let Some(policy) = options.batch_policy {
         let config = builder.config().take().unwrap_or_default();
         builder = builder.with_config(config.with_batch_size(policy.source_rows()));
@@ -538,6 +554,8 @@ mod preset_tests {
     fn check(executor: Executor) {
         let options = AdapterOptions::throughput(executor);
         assert!(options.enabled);
+        assert!(options.native_grouped_distinct);
+        assert!(!options.clone().with_native_grouped_distinct(false).native_grouped_distinct);
         let engine = options.engine.as_ref().expect("engine");
         let e = &engine.executor;
         assert_eq!(
