@@ -158,16 +158,21 @@ async fn cases(executor: Executor) {
     // A new scan of this prefix should retain only its invalidation
     // key. Use an earlier upload of the same snapshot as the miss.
     {
+        let victim = small.lock().oldest().unwrap().clone();
         let (pin, batch) = {
-            let state = small.lock();
-            let key = state.oldest().unwrap();
-            let super::Columns::Range { stream, start } = &key.columns else {
-                panic!("expected a range key");
-            };
-            assert!(*start > 0);
-            let pin = InputCache::range(&executor, stream, 0, key.rows);
-            let batch = cache.get(&pin.key).expect("first range in full cache");
-            (pin, batch)
+            let state = cache.lock();
+            let (key, entry) = state
+                .entries
+                .iter()
+                .find(|(key, _)| key.precedes(&victim))
+                .expect("earlier range in full cache");
+            (
+                super::Pinned {
+                    key: key.clone(),
+                    arrays: vec![],
+                },
+                entry.batch.clone(),
+            )
         };
         let mut pending = super::WindowCache::new(&small);
         pending.miss(pin, batch);
