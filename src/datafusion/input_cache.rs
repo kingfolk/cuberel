@@ -103,6 +103,15 @@ struct State {
     stats: InputCacheStats,
 }
 
+impl State {
+    fn oldest(&self) -> Option<&Key> {
+        self.entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_use)
+            .map(|(key, _)| key)
+    }
+}
+
 struct Entry {
     batch: DeviceBatch,
     bytes: u64,
@@ -476,11 +485,9 @@ impl InputCache {
         }
         while bytes > self.inner.capacity - state.bytes {
             let oldest = state
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_use)
-                .map(|(k, _)| k.clone())
-                .expect("bytes over zero imply an entry");
+                .oldest()
+                .expect("bytes over zero imply an entry")
+                .clone();
             if pinned.key.precedes(&oldest) {
                 return;
             }
@@ -546,6 +553,25 @@ impl WindowCache {
     }
     pub(crate) fn miss(&mut self, pinned: Pinned, batch: DeviceBatch) {
         self.used.push(pinned.key.clone());
+        // A repeated forward scan may miss its entire prefix. Do not pin
+        // uploads until commit when the current resident suffix would
+        // already veto admission. This hint never publishes or evicts:
+        // concurrent changes can only forgo an opportunity to cache.
+        // Keep the key above for cancellation and error invalidation.
+        if self.pending.is_empty()
+            && matches!(pinned.key.columns, Columns::Range { .. })
+            && let Ok(bytes) = batch.logical_bytes()
+            && bytes <= self.cache.inner.capacity
+        {
+            let state = self.cache.lock();
+            if bytes > self.cache.inner.capacity - state.bytes
+                && state
+                    .oldest()
+                    .is_some_and(|victim| pinned.key.precedes(victim))
+            {
+                return;
+            }
+        }
         self.pending.push((pinned, batch));
     }
     pub(crate) fn commit(mut self) {

@@ -155,6 +155,32 @@ async fn cases(executor: Executor) {
     // the second and third scans reach them.
     assert_eq!(stats.hits, 4, "{stats:?}");
     assert_eq!(stats.evictions, 4, "{stats:?}");
+    // A new scan of this prefix should retain only its invalidation
+    // key. Use an earlier upload of the same snapshot as the miss.
+    {
+        let victim = small.lock().oldest().unwrap().clone();
+        let (pin, batch) = {
+            let state = cache.lock();
+            let (key, entry) = state
+                .entries
+                .iter()
+                .find(|(key, _)| key.precedes(&victim))
+                .expect("earlier range in full cache");
+            (
+                super::Pinned {
+                    key: key.clone(),
+                    arrays: vec![],
+                },
+                entry.batch.clone(),
+            )
+        };
+        let mut pending = super::WindowCache::new(&small);
+        pending.miss(pin, batch);
+        assert!(pending.pending.is_empty());
+        assert_eq!(pending.used.len(), 1);
+        drop(pending);
+        assert_eq!(small.stats(), stats);
+    }
     // The suffix belongs to this snapshot only. A different snapshot
     // must still be able to displace it and benefit on the next pass.
     let fresh = table(6, 4096, 19);
