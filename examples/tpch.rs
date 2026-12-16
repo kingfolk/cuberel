@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -149,6 +149,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut limits = cuberel::datafusion::SharedLimits::default();
     if let Ok(mib) = env::var("TPCH_DEVICE_MIB") {
         limits.max_device_bytes = mib.parse::<u64>()? << 20;
+    }
+    if let Ok(mib) = env::var("TPCH_HOST_MIB") {
+        limits.max_host_bytes = mib.parse::<u64>()? << 20;
     }
     if let Ok(requests) = env::var("TPCH_DEVICE_REQUESTS") {
         limits.max_device_requests = requests.parse()?;
@@ -225,17 +228,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if queries.iter().any(|q| !(1..=22).contains(q)) {
         return Err("expected query numbers 1 through 22".into());
     }
-    if (projected || !variant_sql.is_empty()) && custom.is_some() {
-        return Err("--project-inputs requires the built-in TPC-H queries".into());
+    if !variant_sql.is_empty() && custom.is_some() {
+        return Err("query variants require the built-in TPC-H queries".into());
     }
     // All eight schemas use table-specific prefixes. A missing identifier
     // fails during SQL planning. Extra words cannot remove needed fields.
+    // TPCH_SQL_FILE replaces every query, so it alone names the columns.
     let columns = projected.then(|| {
-        queries
-            .iter()
-            .flat_map(|q| {
-                tpch::QUERIES[*q - 1]
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        let texts: Vec<&str> = match custom.as_deref() {
+            Some(sql) => vec![sql],
+            None => queries.iter().map(|q| tpch::QUERIES[*q - 1]).collect(),
+        };
+        texts
+            .into_iter()
+            .flat_map(|sql| {
+                sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .map(str::to_ascii_lowercase)
             })
             .chain(variant_sql.values().flat_map(|sql| {
