@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -153,6 +153,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Ok(mib) = env::var("TPCH_HOST_MIB") {
         limits.max_host_bytes = mib.parse::<u64>()? << 20;
     }
+    if let Ok(streams) = env::var("TPCH_MAX_STREAMS") {
+        limits.max_streams = streams.parse()?;
+    }
     if let Ok(requests) = env::var("TPCH_DEVICE_REQUESTS") {
         limits.max_device_requests = requests.parse()?;
     }
@@ -175,6 +178,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_clustered_aggregates(clustered)
         .with_shared_subplans(if shared { 64 << 20 } else { 0 })
         .with_profiling_mode(profiling);
+    let options = match env::var("TPCH_MAX_DEVICE_GROUPS") {
+        Ok(groups) => options.with_max_device_groups(groups.parse()?),
+        Err(_) => options,
+    };
     let cache = match env::var("TPCH_INPUT_CACHE_MIB") {
         Ok(mib) => Some(cuberel::datafusion::InputCache::new(
             mib.parse::<u64>()? << 20,
