@@ -1,0 +1,39 @@
+{
+ "args": {
+  "cmd": "run",
+  "out": "~/Library/Caches/cuberel-bench/runs/2026-12-16/sf10",
+  "sf": 10,
+  "threads": 8,
+  "queries": "1-22",
+  "binary": "~/Codes/cuberel/.claude/worktrees/cuberel-pr-merge-de764f/target/release/examples/tpch",
+  "rounds": 5,
+  "engines": "cuberel,duckdb,gpudb-bg,gpudb-eager",
+  "engine_rounds": "gpudb-bg=3,gpudb-eager=3",
+  "resume": false
+ },
+ "commit": "4e913fee51543304eb08994c91cdc29d20864305",
+ "dirty": true,
+ "binary_sha256": "e7516691785fb174ed3f228fe36d6057c10c31def4d4f51b0d895a5bf893d133",
+ "duckdb": "1.5.5",
+ "gpudb": "0.7.5",
+ "pyarrow": "26.0.1",
+ "machine": "Apple M1",
+ "cores": [
+  "4",
+  "4"
+ ],
+ "memory": "17179869184",
+ "macos": "15.5",
+ "started": "Wed Dec 16 11:22:03 2026",
+ "load": [
+  8.42041015625,
+  7.7529296875,
+  5.8212890625
+ ],
+ "cuberel_env": {
+  "TPCH_INPUT_CACHE_MIB": "512",
+  "TPCH_BUILD_CACHE_MIB": "128",
+  "TPCH_RESULT_CACHE_MIB": "256",
+  "TPCH_COMPACT_RESULTS": "1"
+ }
+}
