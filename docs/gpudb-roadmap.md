@@ -1,5 +1,7 @@
 # 参考 gpudb 的后续工作路线（2026-12-12）
 
+> **2026-12-16：** 本文的 #1–#8 已完成或有了结论。下一阶段的主线见 [roadmap-2026-12.md](roadmap-2026-12.md)。
+
 来源：[TPC-H Q1 与 gpudb 对照报告](benchmarks/gpudb-q1-2026-12-11/README.md) §1–§8，以及本文的归因（[`roadmap-attribution`](benchmarks/gpudb-q1-2026-12-11/roadmap-attribution)）。
 本文列出可以从 DuckDB gpudb 扩展借鉴的点，按顺序逐项实现；每项一个 PR，PR 里附自评（见 §4）。
 

@@ -4,7 +4,7 @@
 
 **结论：**
 - **单看 GPU 算子，Cuberel 不输 gpudb。** 输入驻留、同一算子重算时，Cuberel 的中基数分组比 gpudb 快 4 倍；低基数分组的设备时间更短（11 对 19 ms），墙钟时间相近；全局求和与 gpudb 相当。
-- **离 DuckDB 还差约 2.6 倍。** SF10 换常量首次，Cuberel 合计 9.3 s，DuckDB 3.6 s。差距的四分之三来自 Cuberel 与 DataFusion 耗时几乎相同的题，也就是 CPU 侧算子和设备 join 的主机侧开销，而不是 GPU 内核。
+- **离 DuckDB 还差约 2.6 倍。** SF10 换常量首次，Cuberel 合计 9.3 s，DuckDB 3.6 s。差距的四分之三来自 Cuberel 与 DataFusion 耗时几乎相同的题，也就是被放置规则留在 CPU 上的大 join 和高基数分组，而不是 GPU 内核（见 [roadmap](roadmap-2026-12.md#22-差距在留在-cpu-的两类算子)）。
 - **gpudb 只在原样重复时快过 DuckDB（2.3 倍），其余场景都比 DuckDB 慢 7–13 倍。**
 
 ## 口径
@@ -72,7 +72,7 @@ SF10，输入已驻留，同一条查询在一个进程内执行 8 次，取第 
 |大 join（明细 × 订单）|1134.2|1026.5|549.6|29.1|96.8|28.1|同上|
 
 - **GPU 内核本身不差。** 中基数分组 Cuberel 设备时间 58 ms，gpudb 内核 266 ms；低基数分组 11 对 19 ms，但墙钟时间 gpudb 略快（19 对 23 ms）。全局求和两边都在 30 ms 左右，而 DuckDB 在 CPU 上只要 10 ms，说明这类简单扫描聚合在 M1 上上 GPU 没有收益。
-- **join 的瓶颈在主机侧。** 大 join 的设备时间 97 ms，墙钟时间却是 1134 ms，和 DataFusion 的 CPU join 差不多。小 join 设备时间 4 ms，墙钟时间 205 ms。gpudb 两项都复用了物化的 join 结果，所以它的 7 和 29 ms 不是 join 本身的成本。
+- **两条 join 微查询里，Cuberel 的 join 在 CPU 上。** （更正，2026-12-16：初版写成“设备 join 的瓶颈在主机侧”。）两条 join 都被 DataFusion 规划成 `Partitioned` 模式，吞吐预设把这种 join 留在 CPU；上设备的只有过滤和分组，表中的 97 ms 和 4 ms 是它们的设备时间。所以这两行比较的是 DataFusion 的 CPU join，不能用来评价设备 join。gpudb 两项都复用了物化的 join 结果，它的 7 和 29 ms 也不是 join 本身的成本。
 - **首次执行：** Cuberel 是 379–2117 ms，gpudb 是 501–3016 ms，都包含上传。
 
 SF1 的结论相同，见 [sf1-kernels.md](benchmarks/tpch-compare-2026-12-16/sf1-kernels.md)。
@@ -97,7 +97,7 @@ SF10 换常量首次，Cuberel 比 DuckDB 合计多 5741 ms。按题列出（ms�
 |Q12|488|433|232|255|1381|
 |其余 9 题|—|—|—|66|—|
 
-- **大头是 Cuberel 和 DataFusion 几乎一样慢的题。** Q17、Q20、Q9、Q4、Q5、Q8、Q12、Q10 合计约 4.1 s，占差距的 72%。这些题的时间主要花在 DataFusion 的 CPU 算子上（相关子查询、多表 join、半连接），GPU 帮不上忙；DataFusion 在这些题上比 DuckDB 慢 1.5–14 倍。
+- **大头是 Cuberel 和 DataFusion 几乎一样慢的题。** Q17、Q20、Q9、Q4、Q5、Q8、Q12、Q10 合计约 4.1 s，占差距的 72%。这些题的时间主要花在 DataFusion 的 CPU 算子上：`Partitioned` join 和超过 2^20 组的分组，吞吐预设把两者都留在 CPU；DataFusion 在这些题上比 DuckDB 慢 1.5–14 倍。
 - **Q6、Q3、Q22 是 Cuberel 比 DataFusion 还慢的题。** 小查询上，上 GPU 的固定开销超过了收益。
 - **Q18、Q21、Q7 是 GPU 帮了大忙的题。** Cuberel 比 DataFusion 快 3–5.5 倍，但仍比 DuckDB 慢。
 
@@ -120,7 +120,7 @@ SF10 换常量首次，Cuberel 比 DuckDB 合计多 5741 ms。按题列出（ms�
 
 1. **GPU 内核不是当前瓶颈，不必优先打磨内核。**
 2. **最大的差距在 CPU 侧。** 要么把 Q17、Q20、Q9、Q4 这类题的关键算子（相关子查询的聚合、半连接、多表 join 链）搬上 GPU，要么改善 CPU 侧的执行。DataFusion 比 DuckDB 慢 3 倍、8 线程不比 4 线程快，这一点值得单独研究，比如分区与能效核的配合、join 顺序。
-3. **设备 join 的主机侧开销要先剖析。** 大 join 墙钟时间是设备时间的 12 倍。
+3. **重新校准放置规则。** `Partitioned` join 和高基数分组留在 CPU 的规则来自 SF1 的测量，在 SF10、8 分区下没有验证过。后续计划见 [roadmap-2026-12.md](roadmap-2026-12.md)。
 4. **小查询和简单扫描应当留在 CPU。** Q6、Q22 和全局求和说明，在统一内存上，这类算子上 GPU 没有收益。逐题选择 CPU 或 GPU 的代价模型在这里直接有用。
 5. **预算不足时应退回 CPU，而不是报错。**
 6. **以后统一用换常量首次相对 DuckDB 的比值作为主指标。** 现在 SF10 是 2.58，SF1 是 1.81；原样重复和加载后首次作为辅助指标。

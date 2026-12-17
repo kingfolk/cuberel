@@ -359,6 +359,8 @@ def cmd_run(args):
         rounds[e] = int(n)
     meta(out, args, binary)
     print('load average', os.getloadavg(), flush=True)
+    cuberel_env = dict(CUBEREL_ENV, TPCH_VARIANT_DIR=str(REPO / 'benchmarks/tpch/variants'))
+    cuberel_env.update(item.split('=', 1) for item in args.cuberel_env.split(',') if item)
     ref = references(args.sf, queries)
     for q in queries:
         export(args.sf, q)
@@ -380,7 +382,8 @@ def cmd_run(args):
                 if engine == 'cuberel':
                     recs, proc = run_cuberel(proc_dir, args.sf, args.threads, binary,
                                              [(q, v) for v in SEQ], export(args.sf, q), refs,
-                                             extra=('--project-inputs',))
+                                             env_extra=cuberel_env,
+                                             extra=('--project-inputs', *args.cuberel_flags.split()))
                 else:
                     recs, proc = run_child(proc_dir, engine, args.sf, args.threads,
                                            [(q, v, sql(q, v)) for v in SEQ], export(args.sf, q), refs)
@@ -722,6 +725,10 @@ def main():
             s.add_argument('--engines', default=','.join(ENGINES))
             s.add_argument('--engine-rounds', default='')
             s.add_argument('--resume', action='store_true')
+            s.add_argument('--cuberel-flags', default='',
+                           help='extra examples/tpch flags for Cuberel, e.g. "--partitioned-joins"')
+            s.add_argument('--cuberel-env', default='',
+                           help='extra Cuberel environment, e.g. TPCH_MAX_DEVICE_GROUPS=0 (comma separated)')
     s = sub.add_parser('summarize')
     s.add_argument('out')
     args = p.parse_args()

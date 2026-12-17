@@ -84,3 +84,20 @@ python3 benchmarks/compare/bench.py attrib OUT-attrib --sf 10 --threads 8
 ```bash
 python3 benchmarks/compare/bench.py summarize OUT
 ```
+
+### 筛选一项改动
+
+只测 Cuberel 和受影响的题，基线和候选逐轮交错。`--cuberel-flags` 传 `examples/tpch` 的参数，`--cuberel-env` 传它的环境变量（harness 会去掉父进程里的 `TPCH_*`，所以只能这样传）：
+
+```bash
+for r in 1 2 3; do
+  python3 benchmarks/compare/bench.py run BASE --sf 10 --engines cuberel --queries 1,4,6 --rounds $r --resume
+  python3 benchmarks/compare/bench.py run CAND --sf 10 --engines cuberel --queries 1,4,6 --rounds $r --resume --cuberel-flags=--partitioned-joins
+done
+```
+
+```bash
+python3 benchmarks/compare/screen.py BASE/raw.jsonl CAND/raw.jsonl
+```
+
+`screen.py` 按题列出换常量首次的中位数和范围，并标出范围是否重叠。例子见 [roadmap-2026-12.md 第 3 节](roadmap-2026-12.md#3-筛选放宽两条放置规则会怎样)。
