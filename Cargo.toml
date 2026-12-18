@@ -84,6 +84,10 @@ name = "bench_group_by"
 required-features = ["datafusion"]
 
 [[example]]
+name = "bench_join_probe"
+required-features = ["metal"]
+
+[[example]]
 name = "bench_group_by_intensity"
 required-features = ["datafusion"]
 

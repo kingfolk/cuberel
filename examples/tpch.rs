@@ -5,13 +5,15 @@
 //! reports where the adapter placed work.
 //!
 //! ```sh
-//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins]
+//! cargo run --release --locked --all-features --example tpch -- metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--device-row-fragments] [--partitioned-joins] [--cpu-joins]
 //! ```
 //!
 //! `scale` defaults to 0.1, `partitions` (MemTable partitions and
 //! `target_partitions`) to 1, `queries` to all, e.g. `1,6,14`. `--plans`
 //! prints each adapted plan and every candidate left on CPU with its reason;
-//! `--cpu-row-fragments` keeps filter / projection fragments on CPU;
+//! filter / projection fragments stay on CPU as in the throughput preset,
+//! and `--device-row-fragments` places them on the device (the default until
+//! phase 1 of `docs/roadmap-2026-12.md`; `--cpu-row-fragments` is accepted);
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
 //! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
 //! the adapter's fine-grained profile counters, which `--metrics` prints.
@@ -87,7 +89,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut occurrences = BTreeMap::<(usize, usize), usize>::new();
     let measured_placement = args.iter().any(|a| a == "--measured-placement");
     let plans = args.iter().any(|a| a == "--plans");
-    let cpu_rows = args.iter().any(|a| a == "--cpu-row-fragments");
+    let device_rows = args.iter().any(|a| a == "--device-row-fragments");
+    if device_rows && args.iter().any(|a| a == "--cpu-row-fragments") {
+        return Err("choose one of --device-row-fragments and --cpu-row-fragments".into());
+    }
     let metrics = args.iter().any(|a| a == "--metrics");
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
     let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
@@ -143,9 +148,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .transpose()?;
     let executor = Executor::new(device.client())?;
     // The throughput execution modes (gathered requests, MultiRow, Compact,
-    // Batched, windowed completion), with every placement on the device and
-    // no small-input threshold: the defaults pay a full device round trip
-    // per 8192-row batch.
+    // Batched, windowed completion), with every placement but row fragments
+    // on the device and no small-input threshold: the defaults pay a full
+    // device round trip per 8192-row batch. Row fragments stay on CPU as in
+    // the preset: at SF 10, changed-literal first runs took 46% less time
+    // for Q3, 41% for Q7, 40% for Q22 and 23% for Q4 with them on CPU, and
+    // no query took measurably longer (docs/roadmap-2026-12.md, phase 1).
     let mut limits = cuberel::datafusion::SharedLimits::default();
     if let Ok(mib) = env::var("TPCH_DEVICE_MIB") {
         limits.max_device_bytes = mib.parse::<u64>()? << 20;
@@ -169,10 +177,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Placement::Device
         })
         .with_partitioned_joins(partitioned_joins)
-        .with_row_fragment_placement(if cpu_rows {
-            Placement::Cpu
-        } else {
+        .with_row_fragment_placement(if device_rows {
             Placement::Device
+        } else {
+            Placement::Cpu
         })
         .with_semi_join_pushdown(semi_pushdown)
         .with_clustered_aggregates(clustered)
