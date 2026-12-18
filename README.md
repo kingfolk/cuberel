@@ -32,6 +32,8 @@ See [opt-in batched aggregate readback](docs/aggregate-readback.md) for the host
 Saved [SQL workload profiles](docs/sql-acceptance-profiles.md) make source layouts and logical memory budgets reproducible.
 The [M4 evaluation](docs/benchmarks/sql-m4-acceptance.md) reports local improvements and the still-unmet CPU performance gate.
 See the [explicit bounded batch policy](docs/sql-batch-policy.md) for source-size tuning and pre-upload request-row limits.
+See the [SQL capability matrix](docs/sql-capabilities.md) for tested statements,
+CPU fallback reasons and device execution boundaries.
 Use [query profiles](docs/query-profile.md) to explain actual join and resource
 decisions, collect per-operator metrics and compare runs in offline HTML.
 See [SQL diagnostics](docs/sql-diagnostics.md) for placement reports, CPU-only and
