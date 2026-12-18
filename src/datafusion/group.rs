@@ -486,6 +486,8 @@ pub struct CubeGroupAggregateExec {
     observations: super::observation::ObservationCache,
     lookup: Option<Arc<LookupPlan>>,
     borrowed: super::exec::Borrowed,
+    /// The placement estimate, when a cost model placed it.
+    pub(crate) cost: Option<super::cost::CostEstimate>,
 }
 impl CubeGroupAggregateExec {
     /// Original DataFusion region, including its input subtree.
@@ -502,6 +504,11 @@ impl CubeGroupAggregateExec {
             initial_groups: self.initial_groups,
             table_bytes: self.table_bytes,
         }
+    }
+    /// Whether the region reads its join's probe rows and looks them up
+    /// itself ([`LookupPlan`]).
+    pub(crate) fn fused_lookup(&self) -> bool {
+        self.lookup.is_some()
     }
     fn limits(engine: &Engine) -> (u64, u64) {
         let budget = engine.executor.budget();
@@ -544,6 +551,7 @@ impl CubeGroupAggregateExec {
             observations: Default::default(),
             lookup,
             borrowed: Default::default(),
+            cost: None,
         })
     }
 
@@ -1080,7 +1088,11 @@ impl DisplayAs for CubeGroupAggregateExec {
             } else {
                 "off"
             },
-        )
+        )?;
+        match &self.cost {
+            Some(cost) => write!(f, ", {cost}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1134,6 +1146,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         }
         let mut rebuilt = Self::try_new(root, self.engine.clone(), 0).map_err(execution)?;
         rebuilt.id = self.id.clone();
+        rebuilt.cost = self.cost;
         Ok(Arc::new(rebuilt))
     }
     fn metrics(&self) -> Option<MetricsSet> {
@@ -1186,6 +1199,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             lookup: self.lookup.clone(),
             // `self` holds the registration for as long as it holds the plan.
             borrowed: Default::default(),
+            cost: self.cost,
         });
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));

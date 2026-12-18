@@ -886,6 +886,9 @@ async fn resident_builds(executor: Executor) {
         let options =
             AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
                 .with_min_device_rows(0)
+                // These tests pin device joins; the cost model would keep their small
+                // tables on CPU.
+                .with_cost_model(None)
                 .with_join_placement(Placement::Device)
                 .with_row_fragment_placement(Placement::Device)
                 .with_join_chains(false)
@@ -1014,6 +1017,9 @@ async fn resident_builds(executor: Executor) {
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
                     .with_min_device_rows(0)
+                    // These tests pin device joins; the cost model would keep their small
+                    // tables on CPU.
+                    .with_cost_model(None)
                     .with_join_placement(Placement::Device)
                     .with_row_fragment_placement(Placement::Device)
                     .with_join_build_cache(cache.clone()),
@@ -1085,6 +1091,9 @@ async fn selected_filter_probe(executor: Executor) {
                     SessionStateBuilder::new_with_default_features().with_config(config()),
                     AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
                         .with_min_device_rows(0)
+                        // These tests pin device joins; the cost model would keep their small
+                        // tables on CPU.
+                        .with_cost_model(None)
                         .with_join_placement(Placement::Device)
                         .with_row_fragment_placement(Placement::Device)
                         .with_join_chains(false),
@@ -1223,6 +1232,9 @@ async fn semijoin_boundaries(executor: Executor) {
                     .with_config(SessionConfig::new().with_target_partitions(partitions)),
                 AdapterOptions::throughput(executor.clone())
                     .with_min_device_rows(0)
+                    // These tests pin device joins; the cost model would keep their small
+                    // tables on CPU.
+                    .with_cost_model(None)
                     .with_join_placement(Placement::Device),
             )
             .build(),

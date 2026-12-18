@@ -3,6 +3,7 @@
 use super::{
     AdapterOptions, CachedJoinResultExec, CubeAggregateExec, CubeExec, CubeGroupAggregateExec,
     CubeHashJoinExec, Placement, SharedSubplanExec, Unsupported,
+    cost::CostEstimate,
     exec::{Admission, Budget, Engine, execution},
     snapshot::metric_unit,
 };
@@ -91,6 +92,7 @@ pub(super) struct Candidate<'a> {
     id: &'a str,
     name: &'a str,
     budget: &'a Budget,
+    cost: Option<Value>,
 }
 impl<'a> Candidate<'a> {
     pub(super) fn new(
@@ -104,6 +106,7 @@ impl<'a> Candidate<'a> {
             id,
             name,
             budget,
+            cost: None,
         }
     }
     fn record(&mut self, reason: &str, detail: impl FnOnce() -> Value) {
@@ -148,6 +151,19 @@ impl<'a> Candidate<'a> {
         }
         true
     }
+    /// Keep the candidate on CPU when its cost estimate favors CPU; no
+    /// estimate (no cost model, or an operator it does not cover) passes.
+    pub(super) fn cost(&mut self, cost: Option<CostEstimate>) -> bool {
+        let Some(cost) = cost else { return true };
+        if !cost.device() {
+            self.record("cost_model", || cost.json());
+            return false;
+        }
+        if self.capture.0.is_some() {
+            self.cost = Some(cost.json());
+        }
+        true
+    }
     pub(super) fn admit(&mut self, need: Admission) -> bool {
         let remaining = self.budget.remaining();
         let fits = self.budget.take(need);
@@ -158,10 +174,12 @@ impl<'a> Candidate<'a> {
         } else {
             "host_budget_exceeded"
         };
+        let cost = self.cost.take();
         self.record(reason, || {
             json!({
                 "required":{"streams":need.streams,"host_bytes":need.host_bytes},
-                "available":{"streams":remaining.streams,"host_bytes":remaining.host_bytes}
+                "available":{"streams":remaining.streams,"host_bytes":remaining.host_bytes},
+                "cost":cost
             })
         });
         fits

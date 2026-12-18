@@ -1,0 +1,1138 @@
+{
+ "machine": "arm64",
+ "started": "Fri Dec 18 08:23:54 2026",
+ "partitions": 8,
+ "samples_per_case": 5,
+ "samples": [
+  {
+   "aggregates": 2,
+   "cpu_ms": 0.762833,
+   "device_ms": 1.69225,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 2.283375,
+   "device_ms": 3.193625,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 1.2786250000000001,
+   "device_ms": 2.176416,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 3.9415839999999998,
+   "device_ms": 4.707791,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 2.437125,
+   "device_ms": 4.340458,
+   "groups": 65536,
+   "op": "group",
+   "out": 64311,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 9.199957999999999,
+   "device_ms": 16.017291,
+   "groups": 65536,
+   "op": "group",
+   "out": 64311,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 3.64475,
+   "device_ms": 8.028459,
+   "groups": 262144,
+   "op": "group",
+   "out": 165536,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 12.445,
+   "device_ms": 36.577,
+   "groups": 262144,
+   "op": "group",
+   "out": 165536,
+   "partitions": 8,
+   "rows": 262144
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 1.6414579999999999,
+   "device_ms": 2.512625,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 6.473708,
+   "device_ms": 5.295084,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 2.360459,
+   "device_ms": 2.812875,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 9.371583,
+   "device_ms": 6.683292000000001,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 6.454332999999999,
+   "device_ms": 5.264041,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 37.553000000000004,
+   "device_ms": 19.057458999999998,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 12.226416,
+   "device_ms": 14.779125,
+   "groups": 262144,
+   "op": "group",
+   "out": 257199,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 51.196332999999996,
+   "device_ms": 67.948125,
+   "groups": 262144,
+   "op": "group",
+   "out": 257199,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 16.014167,
+   "device_ms": 38.947791,
+   "groups": 1048576,
+   "op": "group",
+   "out": 662579,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 60.82775,
+   "device_ms": 158.132417,
+   "groups": 1048576,
+   "op": "group",
+   "out": 662579,
+   "partitions": 8,
+   "rows": 1048576
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 5.459124999999999,
+   "device_ms": 6.203334,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 28.436166999999998,
+   "device_ms": 16.579416,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 7.399125000000001,
+   "device_ms": 7.037624999999999,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 31.348542,
+   "device_ms": 16.151625,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 22.347917,
+   "device_ms": 10.0475,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 156.892292,
+   "device_ms": 33.040667000000006,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 33.156375000000004,
+   "device_ms": 27.575458,
+   "groups": 262144,
+   "op": "group",
+   "out": 262144,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 161.37379199999998,
+   "device_ms": 96.968125,
+   "groups": 262144,
+   "op": "group",
+   "out": 262144,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 56.499,
+   "device_ms": 86.227791,
+   "groups": 1048576,
+   "op": "group",
+   "out": 1029472,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 236.19279200000003,
+   "device_ms": 308.58466699999997,
+   "groups": 1048576,
+   "op": "group",
+   "out": 1029472,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 68.376542,
+   "device_ms": 171.89433300000002,
+   "groups": 4194304,
+   "op": "group",
+   "out": 2651093,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 4110.218584,
+   "device_ms": 1419.219333,
+   "groups": 4194304,
+   "op": "group",
+   "out": 2651093,
+   "partitions": 8,
+   "rows": 4194304
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 20.45075,
+   "device_ms": 25.63675,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 102.016125,
+   "device_ms": 60.027917,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 27.095792,
+   "device_ms": 26.3885,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 121.119792,
+   "device_ms": 75.784791,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 78.144042,
+   "device_ms": 29.953625000000002,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 623.779333,
+   "device_ms": 89.65970800000001,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 114.644875,
+   "device_ms": 73.0935,
+   "groups": 262144,
+   "op": "group",
+   "out": 262144,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 627.1929590000001,
+   "device_ms": 217.661042,
+   "groups": 262144,
+   "op": "group",
+   "out": 262144,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 217.271459,
+   "device_ms": 195.791334,
+   "groups": 1048576,
+   "op": "group",
+   "out": 1048576,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 961.625917,
+   "device_ms": 691.276416,
+   "groups": 1048576,
+   "op": "group",
+   "out": 1048576,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 313.355875,
+   "device_ms": 442.73704200000003,
+   "groups": 4194304,
+   "op": "group",
+   "out": 4116756,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 8,
+   "cpu_ms": 4628.301084000001,
+   "device_ms": 5067.493208,
+   "groups": 4194304,
+   "op": "group",
+   "out": 4116756,
+   "partitions": 8,
+   "rows": 16777216
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 36.260291,
+   "device_ms": 44.769292,
+   "groups": 1024,
+   "op": "group",
+   "out": 1024,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 45.927584,
+   "device_ms": 45.467792,
+   "groups": 8192,
+   "op": "group",
+   "out": 8192,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 154.588417,
+   "device_ms": 45.944167,
+   "groups": 65536,
+   "op": "group",
+   "out": 65536,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 218.85012500000002,
+   "device_ms": 127.43733300000001,
+   "groups": 262144,
+   "op": "group",
+   "out": 262144,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 513.0145,
+   "device_ms": 268.603042,
+   "groups": 1048576,
+   "op": "group",
+   "out": 1048576,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "aggregates": 2,
+   "cpu_ms": 733.825333,
+   "device_ms": 1393.3469579999999,
+   "groups": 4194304,
+   "op": "group",
+   "out": 4192942,
+   "partitions": 8,
+   "rows": 33554432
+  },
+  {
+   "build": 25,
+   "cpu_ms": 0.43274999999999997,
+   "device_ms": 2.777,
+   "kept_build": 25,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 25,
+   "cpu_ms": 0.43033299999999997,
+   "device_ms": 2.6025419999999997,
+   "kept_build": 1,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 21007,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 0.403709,
+   "device_ms": 2.796417,
+   "kept_build": 1000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 0.285708,
+   "device_ms": 2.4775,
+   "kept_build": 50,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 0.431833,
+   "device_ms": 3.08725,
+   "kept_build": 10000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 0.703333,
+   "device_ms": 2.718333,
+   "kept_build": 500,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 0.572125,
+   "device_ms": 3.155542,
+   "kept_build": 40000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 0.830959,
+   "device_ms": 2.918,
+   "kept_build": 2000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 3.345417,
+   "device_ms": 6.072667,
+   "kept_build": 300000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 1.708708,
+   "device_ms": 4.574042,
+   "kept_build": 15000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 20.456458,
+   "device_ms": 15.765250000000002,
+   "kept_build": 2000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 3.043,
+   "device_ms": 5.902209,
+   "kept_build": 100000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 122.44758399999999,
+   "device_ms": 83.35775,
+   "kept_build": 8000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 262144,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 9.837833,
+   "device_ms": 11.086375,
+   "kept_build": 400000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 13173,
+   "partitions": 8,
+   "probe": 262144
+  },
+  {
+   "build": 25,
+   "cpu_ms": 3.7710410000000003,
+   "device_ms": 8.456833,
+   "kept_build": 25,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 25,
+   "cpu_ms": 2.144708,
+   "device_ms": 6.776,
+   "kept_build": 1,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 167851,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 3.8803750000000004,
+   "device_ms": 9.346583,
+   "kept_build": 1000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 1.246375,
+   "device_ms": 7.852708,
+   "kept_build": 50,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 4.059834,
+   "device_ms": 9.405999999999999,
+   "kept_build": 10000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 2.287167,
+   "device_ms": 8.083417,
+   "kept_build": 500,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 4.27125,
+   "device_ms": 9.616458,
+   "kept_build": 40000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 2.5443330000000004,
+   "device_ms": 7.898542,
+   "kept_build": 2000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 17.592209,
+   "device_ms": 23.662708000000002,
+   "kept_build": 300000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 10.032499999999999,
+   "device_ms": 16.126792000000002,
+   "kept_build": 15000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 41.923792,
+   "device_ms": 26.470792,
+   "kept_build": 2000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 10.419292,
+   "device_ms": 17.724166999999998,
+   "kept_build": 100000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 144.495583,
+   "device_ms": 97.937792,
+   "kept_build": 8000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 2097152,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 14.677792,
+   "device_ms": 23.794708,
+   "kept_build": 400000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 104931,
+   "partitions": 8,
+   "probe": 2097152
+  },
+  {
+   "build": 25,
+   "cpu_ms": 18.16825,
+   "device_ms": 54.177667,
+   "kept_build": 25,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 25,
+   "cpu_ms": 13.797167,
+   "device_ms": 43.794125,
+   "kept_build": 1,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 1342645,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 18.537374999999997,
+   "device_ms": 53.6875,
+   "kept_build": 1000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 1000,
+   "cpu_ms": 8.2025,
+   "device_ms": 39.187916,
+   "kept_build": 50,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 19.367917,
+   "device_ms": 58.943625,
+   "kept_build": 10000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 10000,
+   "cpu_ms": 14.262,
+   "device_ms": 39.577875,
+   "kept_build": 500,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 20.437791999999998,
+   "device_ms": 58.001458,
+   "kept_build": 40000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 40000,
+   "cpu_ms": 18.087292,
+   "device_ms": 45.879959,
+   "kept_build": 2000,
+   "mode": "collect_left",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 117.757125,
+   "device_ms": 102.371292,
+   "kept_build": 300000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 300000,
+   "cpu_ms": 54.642125,
+   "device_ms": 80.768042,
+   "kept_build": 15000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 220.079708,
+   "device_ms": 119.800291,
+   "kept_build": 2000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 2000000,
+   "cpu_ms": 69.41250000000001,
+   "device_ms": 85.488542,
+   "kept_build": 100000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 357.825875,
+   "device_ms": 210.430333,
+   "kept_build": 8000000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 16777216,
+   "partitions": 8,
+   "probe": 16777216
+  },
+  {
+   "build": 8000000,
+   "cpu_ms": 74.893584,
+   "device_ms": 93.33325,
+   "kept_build": 400000,
+   "mode": "partitioned",
+   "op": "join",
+   "out": 839766,
+   "partitions": 8,
+   "probe": 16777216
+  }
+ ],
+ "model": {
+  "group": [
+   {
+    "groups": 1024,
+    "samples": 9,
+    "device": {
+     "fixed_ms": 1.444,
+     "per_million": [
+      0.443,
+      0.405,
+      0.0
+     ],
+     "mean_relative_error": 0.077
+    },
+    "cpu": {
+     "fixed_ms": 0.445,
+     "per_million": [
+      0.0,
+      0.646,
+      0.0
+     ],
+     "mean_relative_error": 0.129
+    }
+   },
+   {
+    "groups": 8192,
+    "samples": 9,
+    "device": {
+     "fixed_ms": 1.933,
+     "per_million": [
+      0.339,
+      0.468,
+      0.0
+     ],
+     "mean_relative_error": 0.117
+    },
+    "cpu": {
+     "fixed_ms": 0.926,
+     "per_million": [
+      0.0,
+      0.814,
+      0.0
+     ],
+     "mean_relative_error": 0.13
+    }
+   },
+   {
+    "groups": 65536,
+    "samples": 9,
+    "device": {
+     "fixed_ms": 4.559,
+     "per_million": [
+      0.0,
+      0.71,
+      0.0
+     ],
+     "mean_relative_error": 0.205
+    },
+    "cpu": {
+     "fixed_ms": 1.02,
+     "per_million": [
+      0.0,
+      2.861,
+      0.0
+     ],
+     "mean_relative_error": 0.23
+    }
+   },
+   {
+    "groups": 262144,
+    "samples": 9,
+    "device": {
+     "fixed_ms": 9.309,
+     "per_million": [
+      0.0,
+      1.945,
+      0.0
+     ],
+     "mean_relative_error": 0.255
+    },
+    "cpu": {
+     "fixed_ms": 1.909,
+     "per_million": [
+      0.0,
+      4.024,
+      0.0
+     ],
+     "mean_relative_error": 0.17
+    }
+   },
+   {
+    "groups": 1048576,
+    "samples": 7,
+    "device": {
+     "fixed_ms": 36.402,
+     "per_million": [
+      0.0,
+      4.703,
+      0.0
+     ],
+     "mean_relative_error": 0.222
+    },
+    "cpu": {
+     "fixed_ms": 1.219,
+     "per_million": [
+      0.0,
+      6.959,
+      0.0
+     ],
+     "mean_relative_error": 0.041
+    }
+   },
+   {
+    "groups": 4194304,
+    "samples": 5,
+    "device": {
+     "fixed_ms": 0.0,
+     "per_million": [
+      0.0,
+      19.04,
+      0.0
+     ],
+     "mean_relative_error": 0.328
+    },
+    "cpu": {
+     "fixed_ms": 0.0,
+     "per_million": [
+      0.0,
+      10.014,
+      0.0
+     ],
+     "mean_relative_error": 0.403
+    }
+   }
+  ],
+  "collect_left_join": {
+   "features": [
+    "probe",
+    "kept_build",
+    "out"
+   ],
+   "samples": 24,
+   "device": {
+    "fixed_ms": 2.027,
+    "per_million": [
+     2.405,
+     9.65,
+     0.844
+    ],
+    "mean_relative_error": 0.054
+   },
+   "cpu": {
+    "fixed_ms": 0.166,
+    "per_million": [
+     0.689,
+     2.344,
+     0.538
+    ],
+    "mean_relative_error": 0.242
+   }
+  },
+  "partitioned_join": {
+   "features": [
+    "probe",
+    "kept_build",
+    "out"
+   ],
+   "samples": 18,
+   "device": {
+    "fixed_ms": 3.34,
+    "per_million": [
+     5.309,
+     7.739,
+     0.811
+    ],
+    "mean_relative_error": 0.154
+   },
+   "cpu": {
+    "fixed_ms": 0.251,
+    "per_million": [
+     3.98,
+     11.245,
+     2.949
+    ],
+    "mean_relative_error": 0.197
+   }
+  }
+ }
+}

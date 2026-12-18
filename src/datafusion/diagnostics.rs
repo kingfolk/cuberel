@@ -191,6 +191,32 @@ fn walk(
             "no enabled executor"
         },
     );
+    // An inner hash join the cost model keeps on CPU.
+    if selected
+        && let Some(engine) = options.engine.as_ref()
+        && engine.joins == Placement::Device
+        && let Some(cost) = engine.cost_model.as_ref().and_then(|m| m.join(&plan))
+        && !cost.device()
+    {
+        use ::datafusion::physical_plan::ExecutionPlanProperties;
+        report.decisions.push(PlacementDecision {
+            fragment_id: id.clone(),
+            node: plan.name().into(),
+            placement: Placement::Cpu,
+            reason: cost_reason(&cost),
+            boundary: None,
+            input_schema: plan.children()[1].schema(),
+            output_schema: plan.schema(),
+            input_partitions: plan.children()[1].output_partitioning().partition_count(),
+            physical_nodes: 1,
+            filters: 0,
+            aggregates: 0,
+            input_rows_upper_bound: row_bound(plan.children()[1], 0).ok(),
+            output_rows_upper_bound: row_bound(&plan, 0).ok(),
+            estimated_device_bytes: None,
+            fusion: "CPU".into(),
+        });
+    }
     let mut boundary = None;
     let mut grouped = false;
     // A grouped candidate's proven groups bound.
@@ -284,7 +310,16 @@ fn walk(
                     && groups
                         .zip(engine)
                         .is_some_and(|(g, e)| e.too_many_groups(g, bound.unwrap_or(0)));
-                let kept = kept_rows || kept_small || kept_groups || kept_many;
+                // Same rule as the rewrite: the cost model's estimate.
+                let kept_cost = (selected && grouped && !kept_groups && !kept_many)
+                    .then(|| {
+                        let model = engine?.cost_model.as_ref()?;
+                        model.group(&input, groups?, aggregates)
+                    })
+                    .flatten()
+                    .filter(|c| !plan.is::<CubeGroupAggregateExec>() && !c.device());
+                let kept =
+                    kept_rows || kept_small || kept_groups || kept_many || kept_cost.is_some();
                 let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {
                     fragment_id: id.clone(),
@@ -314,6 +349,8 @@ fn walk(
                             POLICY,
                             "eligible GROUP BY kept on CPU: groups bound above max device groups",
                         )
+                    } else if let Some(cost) = &kept_cost {
+                        cost_reason(cost)
                     } else if kept_small {
                         reject(
                             POLICY,
@@ -385,11 +422,20 @@ fn walk(
 /// Reason code of an eligible candidate the configured placement policy keeps
 /// on CPU; not a failure under [`PlacementMode::RequireCandidates`].
 const POLICY: &str = "placement_policy";
+/// Reason code of a candidate the cost model keeps on CPU; a policy choice
+/// too.
+const COST: &str = "cost_model";
+fn cost_reason(cost: &super::CostEstimate) -> Unsupported {
+    reject(
+        COST,
+        format!("kept on CPU by the cost model: {}", cost.json()),
+    )
+}
 pub(crate) fn require(report: &PlacementReport) -> Result<()> {
     if let Some(d) = report
         .decisions
         .iter()
-        .find(|d| d.placement == Placement::Cpu && d.reason.code != POLICY)
+        .find(|d| d.placement == Placement::Cpu && d.reason.code != POLICY && d.reason.code != COST)
     {
         return Err(DataFusionError::Context(
             format!("Cuberel required candidate {} ({})", d.fragment_id, d.node),
