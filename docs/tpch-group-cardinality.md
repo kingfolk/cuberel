@@ -31,7 +31,7 @@ The bound is tied to the snapshot, like the input row bound. If more groups show
 `AdapterOptions::with_max_device_groups(n)`: when a GROUP BY's groups bound exceeds `n`, it stays on CPU, and the placement report marks it `placement_policy` ("groups bound above max device groups").
 
 - The default is 0 (no limit). `with_executor` behavior is unchanged, and `Placement::Device` still means "place if supported".
-- The throughput preset (`AdapterOptions::throughput`) sets `THROUGHPUT_MAX_DEVICE_GROUPS = 2^20`.
+- The throughput preset (`AdapterOptions::throughput`) sets `THROUGHPUT_MAX_DEVICE_GROUPS = 2^20`. Since phase 0 of the [December roadmap](roadmap-2026-12.md) a larger bound up to the table cap, `MAX_GROUPS` (2^22), is placed when the input row bound has at least `THROUGHPUT_LARGE_GROUP_ROWS` (8) rows per group (`with_large_group_rows`): at TPC-H SF 10 with 8 partitions, 2M groups over 60M rows (Q17) ran 27% faster on the device, over 8M rows (Q2, Q11) 15-18% slower.
 - `PlacementReport` gains a `max_device_groups` field.
 
 Threshold measurement: `bench_group_by` (6M rows, nullable Int32 keys, 5 aggregates, 1 partition, Apple M1, load 11–27). The bound here equals the number of groups.

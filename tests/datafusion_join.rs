@@ -145,7 +145,7 @@ fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> 
         SessionConfig::new().with_target_partitions(partitions),
         executor,
         fusion,
-        true,
+        (true, false),
         true,
     )
 }
@@ -157,18 +157,29 @@ fn partitioned_context(
     executor: Option<Executor>,
     place_partitioned: bool,
 ) -> SessionContext {
+    partitioned_context_with(partitions, executor, place_partitioned, false)
+}
+
+/// [`partitioned_context`], placing Partitioned semi and anti joins when
+/// `semi` even if the others stay on CPU.
+fn partitioned_context_with(
+    partitions: usize,
+    executor: Option<Executor>,
+    place_partitioned: bool,
+    semi: bool,
+) -> SessionContext {
     let mut config = SessionConfig::new().with_target_partitions(partitions);
     let optimizer = &mut config.options_mut().optimizer;
     optimizer.hash_join_single_partition_threshold = 0;
     optimizer.hash_join_single_partition_threshold_rows = 0;
-    context_config(config, executor, true, place_partitioned, true)
+    context_config(config, executor, true, (place_partitioned, semi), true)
 }
 
 fn context_config(
     config: SessionConfig,
     executor: Option<Executor>,
     fusion: bool,
-    place_partitioned: bool,
+    (place_partitioned, semi): (bool, bool),
     chains: bool,
 ) -> SessionContext {
     let partitions = config.target_partitions();
@@ -181,6 +192,7 @@ fn context_config(
                     .with_group_aggregate_placement(Placement::Device)
                     .with_group_fusion(fusion)
                     .with_partitioned_joins(place_partitioned)
+                    .with_partitioned_semi_joins(semi)
                     .with_join_chains(chains),
             )
             .build(),
@@ -480,8 +492,8 @@ async fn semi_anti_segments(executor: Executor) {
             config.options_mut().optimizer.join_reordering = false;
             config
         };
-        let cpu = context_config(config(), None, true, true, true);
-        let device = context_config(config(), Some(executor.clone()), true, true, true);
+        let cpu = context_config(config(), None, true, (true, false), true);
+        let device = context_config(config(), Some(executor.clone()), true, (true, false), true);
         for (sql, nonempty) in [
             (
                 "SELECT d_name, d_key FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
@@ -544,9 +556,9 @@ async fn chains(executor: Executor) {
         config.options_mut().optimizer.join_reordering = false;
         config
     };
-    let cpu = context_config(config(), None, true, true, true);
-    let chained = context_config(config(), Some(executor.clone()), true, true, true);
-    let streamed = context_config(config(), Some(executor), true, true, false);
+    let cpu = context_config(config(), None, true, (true, false), true);
+    let chained = context_config(config(), Some(executor.clone()), true, (true, false), true);
+    let streamed = context_config(config(), Some(executor), true, (true, false), false);
     for (sql, nonempty, origins) in [
         // Inner over inner, duplicate keys in the upper build.
         (
@@ -736,12 +748,29 @@ async fn partitioned(executor: Executor) {
     let cpu = partitioned_context(4, None, true);
     let device = partitioned_context(4, Some(executor.clone()), true);
     // The placement policy keeps Partitioned joins on CPU.
-    let policy = partitioned_context(4, Some(executor), false);
+    let policy = partitioned_context(4, Some(executor.clone()), false);
     let sql = "SELECT f_val, d_name, f_s FROM fact JOIN dim ON f_key = d_key";
     let (plan, actual) = run(&policy, sql).await;
     assert!(find::<HashJoinExec>(&plan) > 0);
     assert_eq!(find::<CubeHashJoinExec>(&plan), 0);
     assert_eq!(actual, run(&cpu, sql).await.1);
+    // Semi and anti joins are placed even so; the inner join is not.
+    let semi = partitioned_context_with(4, Some(executor), false, true);
+    let (plan, actual) = run(&semi, sql).await;
+    assert_eq!(find::<CubeHashJoinExec>(&plan), 0);
+    assert_eq!(actual, run(&cpu, sql).await.1);
+    for sql in [
+        "SELECT f_val, f_s FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        "SELECT f_val, f_key FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        "SELECT d_name, d_key FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+        "SELECT d_name, d_date FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+    ] {
+        let (plan, actual) = run(&semi, sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(shown.contains("builds=partitioned"), "{sql}\n{shown}");
+        assert_eq!(find::<HashJoinExec>(&plan), 0, "{sql}\n{shown}");
+        assert_eq!(actual, run(&cpu, sql).await.1, "{sql}\n{shown}");
+    }
     let mut seen = std::collections::BTreeSet::new();
     let queries = QUERIES.iter().map(|&(sql, _)| sql).chain([
         "SELECT f_val, f_s FROM fact WHERE EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
@@ -1637,7 +1666,7 @@ async fn shared_builds(executor: Executor) {
         c.options_mut().optimizer.join_reordering = false;
         c
     };
-    let cpu = context_config(config(), None, true, true, false);
+    let cpu = context_config(config(), None, true, (true, false), false);
     let pool = SharedResources::default();
     let device = SessionContext::new_with_state(
         register(

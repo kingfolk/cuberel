@@ -362,6 +362,7 @@ pub struct CubeHashJoinExec {
     /// One build per build partition: a single one in `CollectLeft` mode.
     builds: Mutex<Vec<Weak<BuildState>>>,
     exchange: std::sync::OnceLock<Option<late::Exchange>>,
+    borrowed: super::exec::Borrowed,
 }
 
 impl fmt::Debug for Build {
@@ -403,7 +404,10 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
-        if Self::partitioned(join) && !engine.partitioned_joins {
+        if Self::partitioned(join)
+            && !engine.partitioned_joins
+            && !(engine.partitioned_semi_joins && Self::semi_or_anti(join))
+        {
             return Err(reject(
                 "placement_policy",
                 "Partitioned hash join kept on CPU",
@@ -426,12 +430,50 @@ impl CubeHashJoinExec {
             observations: Default::default(),
             builds: Mutex::new(Vec::new()),
             exchange: Default::default(),
+            borrowed: Default::default(),
         })
+    }
+
+    /// One stream per probe partition, each with one request of up to
+    /// [`REQUEST_ROWS`] probe rows in flight, plus one stream per build. A
+    /// probe side a device filter may take over is estimated both ways.
+    pub(crate) fn admission(&self) -> super::exec::Admission {
+        let join = self.hash_join();
+        let probes = self.properties().partitioning.partition_count() as u64;
+        let builds = if Self::partitioned(join) {
+            join.left().properties().partitioning.partition_count() as u64
+        } else {
+            1
+        };
+        let rows = super::global::row_bound(join.right(), 0)
+            .map_or(REQUEST_ROWS as u64, |r| r.min(REQUEST_ROWS as u64))
+            as usize;
+        let plain = super::resources::workspace(rows, join.on().len(), 2).unwrap_or(u64::MAX);
+        let selected = match join.right().downcast_ref::<super::exec::CubeExec>() {
+            Some(cube) => Some(cube.fragment.clone()),
+            None => super::exec::CubeExec::try_new(join.right().clone(), self.engine.clone())
+                .ok()
+                .map(|cube| cube.fragment),
+        }
+        .map_or(0, |f| {
+            f.selected_workspace(rows, 0, true).unwrap_or(u64::MAX)
+        });
+        super::exec::Admission {
+            streams: probes + builds,
+            host_bytes: plain.max(selected).saturating_mul(probes),
+        }
     }
 
     /// Whether probe partition `i` joins build partition `i` alone.
     fn partitioned(join: &HashJoinExec) -> bool {
         *join.partition_mode() == PartitionMode::Partitioned
+    }
+
+    fn semi_or_anti(join: &HashJoinExec) -> bool {
+        matches!(
+            join.join_type(),
+            JoinType::LeftSemi | JoinType::RightSemi | JoinType::LeftAnti | JoinType::RightAnti
+        )
     }
 
     /// The build partition probe partition `partition` joins.
@@ -1459,6 +1501,7 @@ impl ExecutionPlan for CubeHashJoinExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        self.engine.borrow_sources(&self.borrowed, &self.source);
         if partition == 0 && chain::is_top(self) {
             let context = FilterReuse::context(self, &context).unwrap_or(context);
             return chain::execute(self, context);

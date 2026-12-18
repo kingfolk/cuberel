@@ -2501,6 +2501,7 @@ pub struct CubeAggregateExec {
     engine: Arc<Engine>,
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
+    borrowed: super::exec::Borrowed,
 }
 impl CubeAggregateExec {
     /// Diagnostic copies accumulated by this physical plan, across executions.
@@ -2510,6 +2511,32 @@ impl CubeAggregateExec {
     /// Original DataFusion region, including its input subtree.
     pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
         self.plan.nodes[0].clone()
+    }
+
+    /// One stream with a base window of requests in flight; a window grows
+    /// only into host room left at run time.
+    pub(crate) fn admission(&self, engine: &Engine) -> super::exec::Admission {
+        let rows = match engine.aggregate_request_rows {
+            0 => 1 << 13,
+            rows => rows,
+        } as u64;
+        let rows = self.plan.inspection.input_upper_bound.min(rows) as usize;
+        let requests = match engine.aggregate_completion {
+            super::AggregateCompletionMode::Windowed => {
+                super::completion_mode::DEFAULT_WINDOW_REQUESTS as u64
+            }
+            _ => 1,
+        };
+        super::exec::Admission {
+            streams: 1,
+            host_bytes: super::resources::aggregate_workspace(
+                rows,
+                self.plan.columns.len(),
+                self.plan.kinds.len(),
+            )
+            .unwrap_or(u64::MAX)
+            .saturating_mul(requests),
+        }
     }
 
     pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
@@ -2523,6 +2550,7 @@ impl CubeAggregateExec {
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
             id: "root".into(),
+            borrowed: Default::default(),
         })
     }
 }
@@ -2614,6 +2642,7 @@ impl ExecutionPlan for CubeAggregateExec {
         if partition != 0 {
             return Err(execution("global aggregate requires partition 0"));
         }
+        self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let plan = self.plan.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));

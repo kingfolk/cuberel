@@ -118,11 +118,17 @@ impl AdapterOptions {
     ///   ([`Self::with_min_device_rows`]); other runtimes place every size;
     /// - GROUP BY regions whose proven groups bound exceeds
     ///   [`THROUGHPUT_MAX_DEVICE_GROUPS`] kept on CPU
-    ///   ([`Self::with_max_device_groups`]);
+    ///   ([`Self::with_max_device_groups`]), unless the bound fits the table
+    ///   cap with [`THROUGHPUT_LARGE_GROUP_ROWS`] input rows per group
+    ///   ([`Self::with_large_group_rows`]);
     /// - `Partitioned` hash joins kept on CPU ([`Self::with_partitioned_joins`]):
     ///   DataFusion runs them on every partition in parallel, and on TPC-H
     ///   SF 1 with 4 partitions the device joins were slower (Q18 221 ms on
-    ///   CPU vs 272 ms, Q12 40 vs 60 ms; `docs/tpch-g7-partitioned-joins.md`).
+    ///   CPU vs 272 ms, Q12 40 vs 60 ms; `docs/tpch-g7-partitioned-joins.md`);
+    ///   semi and anti joins among them are placed
+    ///   ([`Self::with_partitioned_semi_joins`]): on TPC-H SF 10 with 8
+    ///   partitions Q4 took 19% and Q22 8% less time with them on the device
+    ///   (`docs/roadmap-2026-12.md`).
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -154,7 +160,9 @@ impl AdapterOptions {
             .with_row_fragment_placement(Placement::Cpu)
             .with_min_device_rows(min_rows)
             .with_max_device_groups(THROUGHPUT_MAX_DEVICE_GROUPS)
+            .with_large_group_rows(THROUGHPUT_LARGE_GROUP_ROWS)
             .with_partitioned_joins(false)
+            .with_partitioned_semi_joins(true)
     }
 
     /// Share one admission gate and logical byte limits with other adapters.
@@ -354,6 +362,18 @@ impl AdapterOptions {
         }
         self
     }
+    /// Place a GROUP BY whose groups bound exceeds
+    /// [`Self::with_max_device_groups`] when the bound fits the device table
+    /// cap ([`crate::MAX_GROUPS`]) and its input row bound has at least
+    /// `rows_per_group` rows per group: many rows per group amortize the
+    /// table's random access. Zero (default) keeps every such GROUP BY on
+    /// CPU. Rebuild queries to apply it.
+    pub fn with_large_group_rows(mut self, rows_per_group: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).large_group_rows = rows_per_group;
+        }
+        self
+    }
     /// Place `HashJoinExec(Partitioned)` joins on the device (default) when
     /// joins are placed ([`Self::with_join_placement`]): probe partition `i`
     /// joins a device table built from build partition `i` alone. `false`
@@ -362,6 +382,16 @@ impl AdapterOptions {
     pub fn with_partitioned_joins(mut self, place: bool) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).partitioned_joins = place;
+        }
+        self
+    }
+    /// Place `Partitioned` semi and anti joins on the device even when
+    /// [`Self::with_partitioned_joins`] keeps the other `Partitioned` joins
+    /// on CPU (off by default, on in the throughput preset). Rebuild queries
+    /// to apply it.
+    pub fn with_partitioned_semi_joins(mut self, place: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).partitioned_semi_joins = place;
         }
         self
     }
@@ -497,12 +527,22 @@ pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
 pub const THROUGHPUT_MIN_DEVICE_ROWS: u64 = 512 * 1024;
 
 /// Proven groups bound above which [`AdapterOptions::throughput`] keeps a
-/// GROUP BY on CPU. Measured on Apple M1 with `bench_group_by` (6M rows, one
-/// partition): the device SQL GROUP BY took 0.45x DataFusion's time at 16K
-/// groups, 0.37x at 256K, 0.52x at 512K, 0.87x at 1M and 1.15x at 2M; past
-/// the table cap it also spills to the host. The bound is an upper bound, so
-/// a query placed on CPU by it may have fewer groups.
+/// GROUP BY on CPU, unless [`THROUGHPUT_LARGE_GROUP_ROWS`] places it. Measured
+/// on Apple M1 with `bench_group_by` (6M rows, one partition): the device SQL
+/// GROUP BY took 0.45x DataFusion's time at 16K groups, 0.37x at 256K, 0.52x
+/// at 512K, 0.87x at 1M and 1.15x at 2M; past the table cap it also spills to
+/// the host. The bound is an upper bound, so a query placed on CPU by it may
+/// have fewer groups.
 pub const THROUGHPUT_MAX_DEVICE_GROUPS: u64 = 1 << 20;
+
+/// Input rows per group at which [`AdapterOptions::throughput`] places a
+/// GROUP BY whose groups bound exceeds [`THROUGHPUT_MAX_DEVICE_GROUPS`] but
+/// fits the table cap, [`crate::MAX_GROUPS`]. On TPC-H SF 10 with 8
+/// partitions, 2M groups over 60M rows (Q17, 30 rows per group) took 27% less
+/// time on the device, and over 8M rows (Q2 and Q11, 4 per group) 15-18%
+/// more; `bench_group_by` had the device slower at 3 rows per group (6M rows,
+/// 2M groups) and faster at 6 (1M groups) (`docs/roadmap-2026-12.md`).
+pub const THROUGHPUT_LARGE_GROUP_ROWS: u64 = 8;
 
 /// Add the adapter after the builder's standard physical optimizer rules, then
 /// validate the resulting properties. Does not replace the default rule set.
@@ -633,6 +673,8 @@ mod preset_tests {
             super::THROUGHPUT_MAX_DEVICE_GROUPS
         );
         assert!(!engine.partitioned_joins);
+        assert!(engine.partitioned_semi_joins);
+        assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options
             .with_row_fragment_placement(Placement::Device)

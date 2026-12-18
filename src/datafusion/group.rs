@@ -485,6 +485,7 @@ pub struct CubeGroupAggregateExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     lookup: Option<Arc<LookupPlan>>,
+    borrowed: super::exec::Borrowed,
 }
 impl CubeGroupAggregateExec {
     /// Original DataFusion region, including its input subtree.
@@ -542,7 +543,26 @@ impl CubeGroupAggregateExec {
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
             lookup,
+            borrowed: Default::default(),
         })
+    }
+
+    /// One stream with one request of up to [`REQUEST_ROWS`] rows in flight.
+    pub(crate) fn admission(&self) -> super::exec::Admission {
+        let rows = self
+            .plan
+            .inspection
+            .input_upper_bound
+            .min(REQUEST_ROWS as u64) as usize;
+        super::exec::Admission {
+            streams: 1,
+            host_bytes: super::resources::aggregate_workspace(
+                rows,
+                self.plan.columns.len(),
+                self.plan.kinds.len() + 1,
+            )
+            .unwrap_or(u64::MAX),
+        }
     }
 
     /// Accumulate one request (sliced so its groups fit the cap) in pieces that
@@ -1127,6 +1147,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         if partition != 0 {
             return Err(execution("grouped aggregate requires partition 0"));
         }
+        self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let batch_size = context.session_config().batch_size().max(1);
         // Slices keep every request within the table's cap, and leave
         // the initial table room for `REQUEST_SLACK` groups already
@@ -1163,6 +1184,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             metrics: self.metrics.clone(),
             observations: Default::default(),
             lookup: self.lookup.clone(),
+            // `self` holds the registration for as long as it holds the plan.
+            borrowed: Default::default(),
         });
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
@@ -1484,8 +1507,10 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 while start < rows.len() {
                     let end = (start + batch_size).min(rows.len());
                     let batch = exec.output(&rows, start, end)?;
-                    lease.workspace(batch.get_array_memory_size() as u64)?;
-                    batches.push(lease.output(batch)?);
+                    // Charge each buffer once: the batches' string views
+                    // share data buffers, which `get_array_memory_size`
+                    // counts again in every batch.
+                    batches.push(lease.own(batch)?);
                     start = end;
                 }
                 if let Some(writer) = writer.take() {

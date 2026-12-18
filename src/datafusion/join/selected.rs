@@ -84,10 +84,15 @@ impl Input {
     ) -> Result<Option<Vec<RecordBatch>>> {
         let mut sources = Vec::new();
         let mut rows = 0usize;
-        let limit = state
-            .engine
-            .batch_policy
-            .map_or(REQUEST_ROWS, |p| REQUEST_ROWS.min(p.max_request_rows()));
+        let limit = super::super::exec::fit_rows(
+            state
+                .engine
+                .batch_policy
+                .map_or(REQUEST_ROWS, |p| REQUEST_ROWS.min(p.max_request_rows())),
+            1,
+            state.engine.resources.headroom().host_bytes,
+            |rows| self.fragment.selected_workspace(rows, 0, true).ok(),
+        );
         while !self.done && rows < limit {
             let next = match self.held.take() {
                 Some(batch) => Some(batch),

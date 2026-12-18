@@ -1,12 +1,17 @@
 //! Shared logical reservations. No waits while retaining unadmitted host batches.
 use ::datafusion::{
     arrow::array::ArrayData,
-    common::{DataFusionError, Result},
+    common::{
+        DataFusionError, Result,
+        tree_node::{TreeNode, TreeNodeRecursion},
+    },
+    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    physical_plan::ExecutionPlan,
 };
 use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     error::Error,
     fmt,
     ptr::NonNull,
@@ -16,6 +21,8 @@ use tokio::sync::Semaphore;
 
 /// Logical adapter limits, excluding upstream caches and backend/driver caches.
 /// Admission fails rather than waiting for bytes held by a downstream consumer.
+/// Buffers of memory sources in a placed plan are upstream data the plan
+/// already holds: retaining them costs no host bytes ([`BorrowedSources`]).
 #[derive(Clone, Copy, Debug)]
 pub struct SharedLimits {
     pub max_device_bytes: u64,
@@ -124,10 +131,20 @@ struct State {
     /// The sum of `buffers`' bytes, kept so [`Self::host`] does not walk
     /// every live buffer (O(n²) over a join's output batches, G8).
     held: u64,
+    /// Base addresses of memory-source buffers that placed plans hold, by
+    /// registration count; see [`BorrowedSources`].
+    borrowed: HashMap<usize, u64>,
 }
 impl State {
     fn host(&self) -> u64 {
         self.scratch + self.held
+    }
+    /// Drop the buffers a placed plan's memory sources hold: the plan keeps
+    /// them alive whether or not the adapter retains them.
+    fn charged(&self, buffers: &mut BTreeMap<usize, u64>) {
+        if !self.borrowed.is_empty() {
+            buffers.retain(|id, _| !self.borrowed.contains_key(id));
+        }
     }
     fn update(&mut self) {
         self.snapshot.host_bytes = self.host();
@@ -291,8 +308,17 @@ impl SharedResources {
     }
     /// Returns the host bytes this reservation added: newly retained buffer
     /// bytes plus scratch.
-    fn reserve(&self, buffers: &BTreeMap<usize, u64>, scratch: u64, stream: bool) -> Result<u64> {
+    /// Removes from `buffers` those that cost nothing (see [`State::charged`]),
+    /// so the caller releases exactly the buffers retained.
+    fn reserve(
+        &self,
+        buffers: &mut BTreeMap<usize, u64>,
+        scratch: u64,
+        stream: bool,
+    ) -> Result<u64> {
         let mut state = self.0.state.lock().unwrap();
+        state.charged(buffers);
+        let buffers = &*buffers;
         let result = (|| {
             if state.snapshot.poisoned {
                 return Err(error(SharedResourceError::Poisoned));
@@ -333,7 +359,7 @@ impl SharedResources {
     }
     pub(crate) fn stream(&self, outputs: usize) -> Result<StreamLease> {
         let scratch = add(4096, mul(outputs as u64, 128)?)?;
-        self.reserve(&BTreeMap::new(), scratch, true)?;
+        self.reserve(&mut BTreeMap::new(), scratch, true)?;
         Ok(StreamLease {
             resources: self.clone(),
             scratch,
@@ -364,8 +390,12 @@ impl SharedResources {
     pub(crate) fn resident_request(&self, scratch: u64) -> Result<RequestLease> {
         self.request_buffers(BTreeMap::new(), scratch)
     }
-    fn request_buffers(&self, buffers: BTreeMap<usize, u64>, scratch: u64) -> Result<RequestLease> {
-        let host = self.reserve(&buffers, scratch, false)?;
+    fn request_buffers(
+        &self,
+        mut buffers: BTreeMap<usize, u64>,
+        scratch: u64,
+    ) -> Result<RequestLease> {
+        let host = self.reserve(&mut buffers, scratch, false)?;
         Ok(RequestLease {
             resources: self.clone(),
             host,
@@ -376,9 +406,10 @@ impl SharedResources {
         })
     }
     fn output(&self, batch: RecordBatch, scratch: &mut u64) -> Result<RecordBatch> {
-        let buffers = batch_buffers(&batch);
+        let mut buffers = batch_buffers(&batch);
         {
             let mut state = self.0.state.lock().unwrap();
+            state.charged(&mut buffers);
             let extra = state.extra(&buffers)?;
             // Convert existing workspace credit atomically into output ownership.
             if let Err(e) = check("output_estimate", extra, *scratch) {
@@ -396,9 +427,10 @@ impl SharedResources {
     /// exactly the bytes of its buffers that are not already owned, so
     /// slices of one batch and views sharing data buffers count once.
     fn own(&self, batch: RecordBatch) -> Result<RecordBatch> {
-        let buffers = batch_buffers(&batch);
+        let mut buffers = batch_buffers(&batch);
         {
             let mut state = self.0.state.lock().unwrap();
+            state.charged(&mut buffers);
             let extra = state.extra(&buffers)?;
             if let Err(e) = check(
                 "host_bytes",
@@ -429,6 +461,62 @@ impl SharedResources {
             &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
         )
         .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+    }
+}
+impl SharedResources {
+    /// Register the buffers of every memory source under `plan` as borrowed
+    /// until the returned guard drops. Call from a placed node that holds
+    /// `plan`: the node then keeps those buffers alive for as long as the
+    /// guard, so no other allocation can reuse their addresses meanwhile.
+    pub(crate) fn borrow_sources(&self, plan: &Arc<dyn ExecutionPlan>) -> BorrowedSources {
+        let mut ids = Vec::new();
+        let _ = plan.apply(|node| {
+            if let Some(memory) = node
+                .downcast_ref::<DataSourceExec>()
+                .and_then(|p| p.data_source().downcast_ref::<MemorySourceConfig>())
+            {
+                let mut buffers = BTreeMap::new();
+                for batch in memory.partitions().iter().flatten() {
+                    add_buffers(&mut buffers, batch);
+                }
+                ids.extend(buffers.into_keys());
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        ids.sort_unstable();
+        ids.dedup();
+        let mut state = self.0.state.lock().unwrap();
+        for id in &ids {
+            *state.borrowed.entry(*id).or_default() += 1;
+        }
+        BorrowedSources {
+            resources: self.clone(),
+            ids,
+        }
+    }
+}
+/// Memory-source buffers a placed node holds; see
+/// [`SharedResources::borrow_sources`]. Buffers retained before it was
+/// registered stay charged until released.
+pub(crate) struct BorrowedSources {
+    resources: SharedResources,
+    ids: Vec<usize>,
+}
+impl fmt::Debug for BorrowedSources {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BorrowedSources({} buffers)", self.ids.len())
+    }
+}
+impl Drop for BorrowedSources {
+    fn drop(&mut self) {
+        let mut state = self.resources.0.state.lock().unwrap();
+        for id in &self.ids {
+            let count = state.borrowed.get_mut(id).expect("borrowed buffer");
+            *count -= 1;
+            if *count == 0 {
+                state.borrowed.remove(id);
+            }
+        }
     }
 }
 /// Conservative adapter-owned working planes: bitmap expansion, upload copies,
@@ -488,6 +576,7 @@ impl StreamLease {
     }
     /// Reserve `bytes` more host workspace (later converted into output
     /// ownership by [`output`](Self::output)).
+    #[cfg(test)]
     pub(crate) fn workspace(&mut self, bytes: u64) -> Result<()> {
         let mut state = self.resources.0.state.lock().unwrap();
         if let Err(e) = check(
@@ -755,6 +844,39 @@ mod tests {
         )
         .unwrap()
         .slice(1, 3)
+    }
+    /// A placed plan's memory sources cost no host bytes while it holds them:
+    /// requests and outputs reusing their buffers charge only scratch.
+    #[test]
+    fn borrowed_memory_sources_cost_nothing_while_registered() {
+        use ::datafusion::{datasource::memory::MemorySourceConfig, physical_plan::ExecutionPlan};
+        let b = batch();
+        let plan: Arc<dyn ExecutionPlan> =
+            MemorySourceConfig::try_new_exec(&[vec![b.clone()]], b.schema(), None).unwrap();
+        let resources = SharedResources::default();
+        let source_bytes: u64 = batch_buffers(&b).values().sum();
+        assert!(source_bytes > 0);
+        assert_eq!(
+            resources.request(&b, 4096).unwrap().host_bytes(),
+            4096 + source_bytes
+        );
+        let borrowed = resources.borrow_sources(&plan);
+        let again = resources.borrow_sources(&plan);
+        {
+            let request = resources.request(&b, 4096).unwrap();
+            assert_eq!(request.host_bytes(), 4096);
+            let mut stream = resources.stream(1).unwrap();
+            let stream_scratch = resources.snapshot().host_bytes - 4096;
+            let owned = stream.own(b.slice(0, 1)).unwrap();
+            assert_eq!(resources.snapshot().host_bytes, 4096 + stream_scratch);
+            drop(owned);
+        }
+        // Counted per registration: one guard left still exempts them.
+        drop(borrowed);
+        assert_eq!(resources.request(&b, 0).unwrap().host_bytes(), 0);
+        drop(again);
+        assert_eq!(resources.request(&b, 0).unwrap().host_bytes(), source_bytes);
+        assert_eq!(resources.snapshot().host_bytes, 0);
     }
     #[test]
     fn dedup_and_arrow_output_ownership_survive_slices_and_clones() {

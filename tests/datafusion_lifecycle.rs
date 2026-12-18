@@ -147,22 +147,32 @@ async fn exercise_mode(executor: Executor) {
     assert_eq!(limited.snapshot().active_streams, 0);
     assert_eq!(limited.snapshot().host_bytes, 0);
 
-    for (limits, reason) in [
-        (
-            SharedLimits {
-                max_device_bytes: 0,
-                ..SharedLimits::default()
-            },
-            "device_bytes",
-        ),
-        (
-            SharedLimits {
-                max_host_bytes: 0,
-                ..SharedLimits::default()
-            },
-            "host_bytes",
-        ),
-    ] {
+    // A plan whose device work cannot fit the host limit stays on CPU when
+    // placed, instead of failing at admission.
+    {
+        let pool = SharedResources::new(SharedLimits {
+            max_host_bytes: 0,
+            ..SharedLimits::default()
+        });
+        let (ctx, p) = plan(&executor, &pool).await;
+        let shown = datafusion::physical_plan::displayable(p.as_ref())
+            .indent(true)
+            .to_string();
+        assert!(!shown.contains("CubeExec"), "{shown}");
+        let before = executor.stats();
+        let result = collect(p, ctx.task_ctx()).await.unwrap();
+        assert_eq!(result.iter().map(RecordBatch::num_rows).sum::<usize>(), 250);
+        assert_eq!(before.upload_calls, executor.stats().upload_calls);
+        assert_eq!(pool.snapshot().rejected_reservations, 0);
+    }
+    // Device bytes are admitted at run time: exhausting them fails the query.
+    for (limits, reason) in [(
+        SharedLimits {
+            max_device_bytes: 0,
+            ..SharedLimits::default()
+        },
+        "device_bytes",
+    )] {
         let pool = SharedResources::new(limits);
         let (ctx, p) = plan(&executor, &pool).await;
         let before = executor.stats();
