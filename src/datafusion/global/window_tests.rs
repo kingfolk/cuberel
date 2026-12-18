@@ -745,7 +745,9 @@ async fn run_cached_plan(
 
 async fn cache_invalidation_cases(executor: crate::Executor) {
     use crate::datafusion::InputCache;
-    let valid = input_batch(vec![2, 4, 6]);
+    // A range too wide for narrow storage: the `valid` and `both` plans
+    // then upload the same payload, so one's entry is the other's hit.
+    let valid = input_batch(vec![2, 4, 1 << 20]);
     let overflow = input_batch(vec![i32::MAX]);
     let both =
         ::datafusion::arrow::compute::concat_batches(&valid.schema(), [&valid, &overflow]).unwrap();

@@ -74,7 +74,11 @@ impl Source {
 
 impl GlobalPlan {
     // Only prune a necessary date conjunct on oversubscribed immutable
-    // streams. The complete original filter remains in the device pipeline.
+    // streams, and only when it uploads less per changed literal than whole
+    // columns do: the prefiltered rows every time a bound changes, against
+    // the part of the columns the cache cannot hold (the scan keeps the
+    // rest resident; see `Key::precedes`). The complete original filter
+    // remains in the device pipeline.
     fn date_range(&self, capacity: u64) -> Option<(usize, i32, i32)> {
         use datafusion::{
             common::ScalarValue,
@@ -85,10 +89,11 @@ impl GlobalPlan {
             },
         };
         let snapshot = self.snapshot.as_ref()?;
+        let total = (snapshot.rows as u64).saturating_mul(self.device_row_bytes());
         if capacity == 0
             || self.inspection.filters != 1
             || !self.dictionaries.is_empty()
-            || (snapshot.rows as u64).saturating_mul(self.columns.len() as u64 * 4) <= capacity
+            || total <= capacity
         {
             return None;
         }
@@ -130,7 +135,18 @@ impl GlobalPlan {
                 kept += usize::from(date.is_some_and(|v| (lo..hi).contains(&v)));
             }
         }
-        (kept * 4 < count).then_some((device, lo, hi))
+        let selected = u128::from(total) * kept as u128 / count.max(1) as u128;
+        (kept * 4 < count && selected < u128::from(total - capacity)).then_some((device, lo, hi))
+    }
+
+    /// Payload bytes of one request row as uploaded (stored columns at their
+    /// storage width, decimals as Int64), without validity.
+    fn device_row_bytes(&self) -> u64 {
+        self.device_schema
+            .fields()
+            .iter()
+            .map(|f| f.data_type().primitive_width().unwrap_or(8) as u64)
+            .sum()
     }
 
     fn filtered_request(
@@ -183,7 +199,7 @@ impl GlobalPlan {
             }
             Batch::Host(batch, _) => batch,
         };
-        let input = self.input_batch(batch).ok()?;
+        let input = self.store_columns(self.input_batch(batch).ok()?).ok()?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,
@@ -238,7 +254,7 @@ impl GlobalPlan {
             Batch::Host(batch, range) => (batch, range.take()),
         };
         let adapt = observation.arrow_adapt.timer();
-        let input = self.input_batch(batch)?;
+        let input = self.store_columns(self.input_batch(batch)?)?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,
