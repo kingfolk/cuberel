@@ -310,13 +310,52 @@ TPC-H 中改写到的是 Q2、Q17、Q20（SF1 下 22 题 × 3 组常量全部与
 
 不加填充的第一次筛选（`phase2-base`/`phase2-magic`）结论相同，只有 Q22 是上文所说的布局假象；对 Q18 和 Q22 的复测（`phase2-base2`/`phase2-magic2`）中，Q18 −2%（范围重叠），Q22 的假象仍然存在。原始记录在 [screening/](benchmarks/tpch-compare-2026-12-16/screening/) 的 `phase2-*` 文件，正式结论以 `phase2-base-pad`/`phase2-magic-pad` 为准。
 
-### 阶段 3：代价模型
+### 阶段 3：代价模型（已实施，见下方记录）
 
 目标：用一个可校准的代价取代零散的阈值（`THROUGHPUT_MIN_DEVICE_ROWS`、`THROUGHPUT_MAX_DEVICE_GROUPS`、`partitioned_joins`）。阶段 0 的资源回退是前提：代价模型估错时，查询也不能失败。
 
 1. **按算子类型的代价函数：** 行数、键宽度、组数或 build 行数，分别估计 CPU（DataFusion，按分区并行）和 GPU（上传、kernel、读回）的时间。系数由第一层微查询在本机标定，脚本进 `benchmarks/compare`。
 2. **考虑并发：** CPU 算子按分区并行，GPU 是一个共享队列（G8 并发、分组筛选里的 Q18）。两个设备算子同时运行时排队。
 3. **输出放置报告：** 每个候选算子的两种代价估计和选择理由，进 `--plans`，方便核对模型。
+
+#### 阶段 3 实施记录（2026-12-18）
+
+**先看错放有多少。** 同一个二进制，主测量配置和 `--cpu-placement`（所有算子留在 CPU，保留计划改写）交错各 2 轮。逐题取较快的那个，主指标从 2.06 降到 1.86：Q18（−36%）、Q10（−35%）、Q2（−30%）、Q20（−28%）、Q14（−23%）在 CPU 上更快，Q1、Q4、Q6、Q7、Q15、Q21 在设备上更快。按题二选一已经有这么多收益，逐算子选择应当更多。原始记录：`phase3-oracle-*`。
+
+**做了什么。** 范围是 GROUP BY 和 inner hash join：这两类有替代的阈值（`min_device_rows`、`max_device_groups`/`large_group_rows`、`partitioned_joins`），而且第 1 阶段的测量说明它们设备和 CPU 谁快取决于规模。semi/anti join、行片段和全局聚合保留原规则。
+
+- **行数估计**（`src/datafusion/estimate.rs`）：扫描取快照行数；内存快照上的过滤和投影，在快照的 16 个均匀分布的批次各取前 1024 行求值，按通过比例放大；采样够不到的过滤（例如聚合之上的 HAVING）用 DataFusion 的默认选择率 20%；一侧键唯一的 inner join 估为另一侧行数乘以唯一侧过滤后保留的比例，semi/anti join 类似。估计只用于放置，不用于任何缓冲区大小或正确性证明。
+- **代价函数**（`src/datafusion/cost.rs`）：每类算子在设备和 CPU 上各一个关于估计行数的线性函数。join 按模式（`CollectLeft`、`Partitioned`）各一组，自变量是探测行数、过滤后的 build 行数和输出行数。GROUP BY 的每行成本和组数关系很不线性（组太少时争用，组多时表出缓存），所以按组数取 6 个标定点，每点是输入行数和“输入行数 × 聚合个数”的线性函数，估计时在相邻两点间按 log2 组数插值。聚合个数这一项来自 Q1：只用 `sum, count` 标定时，模型把 Q1（4 组、8 个 decimal 聚合、6000 万行）放回了 CPU，而 Q1 在设备上是 DataFusion 的 3 倍快。
+- **标定**（`examples/calibrate_cost`、`benchmarks/compare/calibrate.py`）：合成数据上的微查询，8 个分区，与 harness 相同的 1 GiB 主机和设备上限，无缓存（每次都相当于换常量首次）。每个用例同一个计划形状设备和 CPU 交替测 5 次取中位数，只计执行。拟合按相对误差最小化，系数为负的项去掉重拟合。本机系数在 `benchmarks/compare/cost-m1.json`，生成的 Rust 在 `src/datafusion/cost_m1.rs`。拟合在自身样本上的平均相对误差：join 5–24%，GROUP BY 各点 4–40%（400 万组那一点最差）。
+- **决策：** 设备估计乘以 1.25 仍不超过 CPU 估计，才放到设备上。这个余量对应拟合误差；第一版没有余量时，Q18 两个 `Partitioned` join 以 501 对 579 ms 被放上设备，实际变慢近一倍（build 侧是 HAVING 过滤的结果，估了 1500 万行，实际几百行）。
+- **并发（第 2 项）：** 标定本身包含了“一个算子的各分区共享 GPU 队列、DataFusion 的各分区并行”。估计时按算子实际的输入分区数相对标定的 8 个分区放大 CPU 估计（设备区域自己合并分区，所以看的是合并之前的分区数）。两个不同的设备算子同时运行时互相排队，这一点没有建模。
+- **报告（第 3 项）：** 放上设备的算子在计划里带 `cost=device X ms / cpu Y ms` 和估计行数；因代价留在 CPU 的，`--plans` 和 `placement_report` 里记为 `cost_model`，带同样的数字。profile 的放置记录也带上了这两个估计。
+- **接入：** `AdapterOptions::with_cost_model`；吞吐预设在 Metal 上打开，其他运行时保持阈值。`examples/tpch` 默认跟随预设，`--no-cost-model` 恢复阈值。带融合查找（`join_lookup=fused`）的 GROUP BY 同时替代了下面的 join，模型不覆盖，按原规则放置。
+
+**模型的实际选择。** main 放在设备上的 inner join 都是 build 侧只有几行的 nation/region `CollectLeft` join，它们全部回到 CPU：`CollectLeft` join 在所有标定规模下都是 CPU 更快（设备每个算子约 2 ms 固定成本，每百万探测行 2.4 对 0.7 ms）。`Partitioned` join 只在 build 侧大时设备更快，TPC-H 里只有 Q12 的 orders⋈lineitem join 达到余量，从 CPU 换到了设备。GROUP BY 中 Q1、Q15 的留在设备上，Q5、Q7、Q8、Q9、Q12、Q13、Q17 的回到 CPU：它们是 join 之后的小分组（例如 Q9 按国家和年份），或输入很少。semi/anti join 不在模型范围内，放置不变。
+
+**筛选**（SF10、8 线程，基线是当前 main 的二进制，逐轮交错各 3 轮，换常量首次两个变体之和的中位数，加布局填充）：
+
+|题|基线|阶段 3|变化|放置变化|
+|---|---:|---:|---|---|
+|Q2|270|207|−23.4%|4 个 nation/region inner join 回到 CPU，两个 semi join 留在设备|
+|Q12|888|683|−23.2%|orders⋈lineitem join（`Partitioned`）上设备，GROUP BY 回到 CPU|
+|Q10|868|722|−16.9%|nation join 回到 CPU|
+|Q7|745|633|−15.0%|两个 nation join 和 GROUP BY 回到 CPU|
+|Q9|2254|2090|−7.3%|nation join 和 GROUP BY 回到 CPU|
+|Q11|147|138|−6.6%|两个 nation join 回到 CPU|
+|Q5|984|932|−5.3%|region/nation join 和 GROUP BY 回到 CPU|
+|Q8|866|829|−4.2%|3 个 region/nation join 和 GROUP BY 回到 CPU|
+|Q6（对照）|101|101|+0.7%（候选三轮都是 101）|无|
+|Q17|594|620|+4.3%，重叠|GROUP BY 回到 CPU|
+|Q18|1671|1823|+9.1%，重叠|无（两边都没有设备算子）|
+|其余 10 题|||重叠||
+
+132 个进程全部正确，load average 不超过 6.1。主指标在同一次运行内从 1.885 降到 1.795（−4.8%），合计 13588→12927 ms。原始记录：`phase3-base-*`、`phase3-cand-*`。在本阶段开发中途，用当时的 main 还做过两次同样的 22 题筛选（1.924→1.870、1.909→1.838），变快的题与上表一致。
+
+**Q17 和 Q18。** 筛选中这两题在两个二进制之间变化最大，所以又用同一个二进制、打开和关闭代价模型交错测了 3 轮（`--no-cost-model` 的放置与 main 相同）：Q11 −6.2%（不重叠），Q17 +6.9%（重叠），Q18 −25.9%（重叠，Q18 自身的范围是 1948–3174 ms）。Q18 的放置在打开和关闭模型时都没有设备算子，它的波动来自 DataFusion 的 CPU 路径本身。Q17 的 GROUP BY（估计 5 万行，CPU 1.3 ms、设备 4.3 ms）留在 CPU 后每次慢约 20 ms，原因还没找到。原始记录：`phase3-same-*`。
+
+**局限。** 系数只对这台 M1 有效，换机器要重跑 `calibrate.py`。行数估计穿过多层 join 时误差会累积；余量只能吸收一部分。没有覆盖的 semi/anti join、行片段和全局聚合仍用阈值（阶段 4 第 2 项会把全局聚合的固定开销放进模型）。
 
 ### 阶段 4：固定开销与首次执行
 
