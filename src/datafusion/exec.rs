@@ -74,6 +74,7 @@ pub(crate) struct Engine {
     /// Place `Partitioned` semi and anti joins even when `partitioned_joins`
     /// keeps the others on CPU.
     pub(crate) partitioned_semi_joins: bool,
+    pub(crate) scan_semi_joins: bool,
     /// Evaluate chains of device joins as row IDs, materializing columns
     /// only for the rows the top emits (`docs/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
@@ -91,6 +92,7 @@ pub(crate) struct Engine {
     pub(crate) result_cache: Option<super::JoinResultCache>,
     /// Push semi joins to where their key enters the plan (G25).
     pub(crate) semi_pushdown: bool,
+    pub(crate) magic_sets: bool,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -150,6 +152,7 @@ impl Engine {
             large_group_rows: 0,
             partitioned_joins: true,
             partitioned_semi_joins: false,
+            scan_semi_joins: true,
             join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
@@ -160,6 +163,7 @@ impl Engine {
             resident_build_cache: None,
             result_cache: None,
             semi_pushdown: false,
+            magic_sets: false,
             clustered_aggregates: false,
             shared_subplans: 0,
         }
@@ -415,6 +419,7 @@ impl fmt::Debug for Engine {
             .field("join_build_cache", &self.resident_build_cache)
             .field("join_result_cache", &self.result_cache)
             .field("semi_join_pushdown", &self.semi_pushdown)
+            .field("magic_sets", &self.magic_sets)
             .field("clustered_aggregates", &self.clustered_aggregates)
             .field("shared_subplans", &self.shared_subplans)
             .finish()
@@ -937,6 +942,11 @@ pub(crate) fn rewrite(
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let plan = if engine.semi_pushdown {
         super::semi_pushdown::rewrite(plan)?
+    } else {
+        plan
+    };
+    let plan = if engine.magic_sets {
+        super::magic_set::rewrite(plan)?
     } else {
         plan
     };

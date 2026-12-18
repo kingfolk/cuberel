@@ -73,17 +73,17 @@ fn semi(join: &HashJoinExec) -> Option<(bool, usize, Arc<dyn PhysicalExpr>)> {
 }
 
 /// The set side of the semi join and its key.
-struct Set {
-    plan: Arc<dyn ExecutionPlan>,
-    key: Arc<dyn PhysicalExpr>,
-    data_type: DataType,
+pub(super) struct Set {
+    pub(super) plan: Arc<dyn ExecutionPlan>,
+    pub(super) key: Arc<dyn PhysicalExpr>,
+    pub(super) data_type: DataType,
 }
 
 /// `plan` keeping only rows whose column `key` is in the set, with the same
 /// schema and output partitioning; `None` when that cannot be built. The
 /// filter is placed only below at least one inner join (`below_join`):
 /// directly above the semi join's own input it would only swap build sides.
-fn sink(
+pub(super) fn sink(
     plan: &Arc<dyn ExecutionPlan>,
     key: usize,
     set: &Set,
@@ -177,7 +177,7 @@ fn descend(
 
 /// Whether `plan` may drop rows of its inputs: a filter, a limit or a
 /// semi/anti join anywhere in it.
-fn reduces(plan: &Arc<dyn ExecutionPlan>) -> bool {
+pub(super) fn reduces(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<FilterExec>()
         || plan.fetch().is_some()
         || plan.downcast_ref::<HashJoinExec>().is_some_and(|j| {
