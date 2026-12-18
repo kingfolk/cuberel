@@ -113,7 +113,7 @@ async fn placement(executor: cuberel::Executor) {
         .unwrap()
         .explain_gpu();
     assert_eq!(report.json()["nodes"][0]["reason"], "below_min_rows");
-    let unsupported = ProfiledQuery::plan(&ctx, "SELECT MIN(x) FILTER (WHERE x > 0) FROM t")
+    let unsupported = ProfiledQuery::plan(&ctx, "SELECT MEDIAN(x) FROM t")
         .await
         .unwrap()
         .explain_gpu();

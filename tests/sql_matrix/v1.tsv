@@ -4,16 +4,23 @@ Parser	Unknown column	bind_error	SELECT missing_column FROM t
 Expression	Nullable Int32 addition	CubeExec	SELECT x + CAST(1 AS INT) AS v FROM t
 Expression	Comparison and AND	CubeExec	SELECT x FROM t WHERE x >= 0 AND x < 3
 Expression	Float32 comparison	FilterExec:semantic_mismatch	SELECT f FROM t WHERE f > CAST(0 AS REAL)
-Expression	CASE with a nullable result column	AggregateExec:semantic_mismatch	SELECT SUM(CASE WHEN x > 0 THEN x ELSE 0 END) FROM t
+Expression	CASE with a nullable result column	CubeAggregateExec	SELECT SUM(CASE WHEN x > 0 THEN x ELSE 0 END) FROM t
 Expression	CASE with decimal branch	CubeAggregateExec	SELECT SUM(CASE WHEN x > 0 THEN amount ELSE 0 END) FROM t
-Expression	Simple CASE	AggregateExec:unsupported_operator	SELECT SUM(CASE x WHEN 1 THEN amount ELSE 0 END) FROM t
+Expression	Simple CASE	CubeAggregateExec	SELECT SUM(CASE x WHEN 1 THEN amount ELSE 0 END) FROM t
+Expression	Simple CASE without ELSE	CubeAggregateExec	SELECT SUM(CASE x WHEN 1 THEN x WHEN 0 THEN CAST(5 AS INT) END) FROM t
 NULL	IS NULL projection	CubeExec	SELECT x IS NULL AS missing FROM t
 NULL	Three-valued OR	CubeExec	SELECT x FROM t WHERE x IS NULL OR x < 0
-NULL	COALESCE	ProjectionExec:semantic_mismatch	SELECT COALESCE(x, CAST(0 AS INT)) FROM t
-NULL	NULLIF	ProjectionExec:unsupported_operator	SELECT NULLIF(x, CAST(1 AS INT)) FROM t
+NULL	COALESCE	CubeExec	SELECT COALESCE(x, CAST(0 AS INT)) FROM t
+NULL	NULLIF	CubeExec	SELECT NULLIF(x, CAST(1 AS INT)) FROM t
+NULL	Nested NULLIF and COALESCE	CubeExec CubeExec	SELECT COALESCE(NULLIF(x, CAST(1 AS INT)), x, CAST(-1 AS INT)) FROM t
+NULL	Nullable second argument	CubeExec	SELECT NULLIF(CAST(1 AS INT), x) FROM t
+NULL	Float32 NULLIF	ProjectionExec:semantic_mismatch	SELECT NULLIF(f, CAST(0 AS REAL)) FROM t
 Date	YEAR on nullable Date32	ProjectionExec:unsupported_type CubeGroupAggregateExec	SELECT EXTRACT(YEAR FROM d) AS y, COUNT(*) AS n FROM t GROUP BY y
 Date	YEAR across more than 64 years	ProjectionExec:unsupported_type AggregateExec:range_unproven	SELECT EXTRACT(YEAR FROM wide) AS y, COUNT(*) AS n FROM t GROUP BY y
-Date	MONTH on Date32	ProjectionExec:unsupported_type AggregateExec:unsupported_operator	SELECT EXTRACT(MONTH FROM d) AS m, COUNT(*) AS n FROM t GROUP BY m
+Date	MONTH on Date32	ProjectionExec:unsupported_type CubeGroupAggregateExec	SELECT EXTRACT(MONTH FROM d) AS m, COUNT(*) AS n FROM t GROUP BY m
+Date	DAY and QUARTER including leap day	CubeExec	SELECT EXTRACT(DAY FROM d), EXTRACT(QUARTER FROM d) FROM t
+Date	MONTH across more than 64 years	ProjectionExec:range_unproven	SELECT EXTRACT(MONTH FROM wide) FROM t
+Date	WEEK on Date32	ProjectionExec:unsupported_operator	SELECT EXTRACT(WEEK FROM d) FROM t
 Date	Date32 range filter	CubeExec	SELECT x FROM t WHERE d >= DATE '2000-01-01'
 String	UTF-8 dictionary equality	CubeExec	SELECT x FROM t WHERE s = 'A'
 String	UTF-8 LIKE prefix	CubeExec	SELECT x FROM t WHERE s LIKE 'A%'
@@ -23,11 +30,15 @@ Aggregate	COUNT and nullable MIN, MAX, SUM	ProjectionExec:unsupported_type CubeA
 Aggregate	Decimal128(15,2) exact SUM	CubeAggregateExec	SELECT SUM(amount) FROM t
 Aggregate	Decimal128 AVG	CubeAggregateExec	SELECT AVG(amount) FROM t
 Aggregate	COUNT DISTINCT	ProjectionExec:unsupported_type CubeAggregateExec AggregateExec:unsupported_aggregate	SELECT COUNT(DISTINCT x) FROM t
-Aggregate	Aggregate FILTER	AggregateExec:unsupported_aggregate	SELECT MIN(x) FILTER (WHERE x > 0) FROM t
+Aggregate	Aggregate FILTER	CubeAggregateExec	SELECT MIN(x) FILTER (WHERE x > 0) FROM t
 Aggregate	Empty filtered input	CubeAggregateExec	SELECT COUNT(x), SUM(x) FROM t WHERE x > 100
-Aggregate	CPU aggregate with device filter	AggregateExec:unsupported_aggregate CubeExec	SELECT MIN(x) FILTER (WHERE x > 0) FROM t WHERE x < 3
+Aggregate	Aggregate FILTER plus WHERE	CubeAggregateExec	SELECT MIN(x) FILTER (WHERE x > 0) FROM t WHERE x < 3
+Aggregate	Independent filters and empty SUM	ProjectionExec:unsupported_type CubeAggregateExec	SELECT COUNT(*) FILTER (WHERE x IS NULL), COUNT(x) FILTER (WHERE x < 1), SUM(x) FILTER (WHERE x > 10), MIN(x) FROM t
+Aggregate	Filtered decimal AVG	CubeAggregateExec	SELECT AVG(amount) FILTER (WHERE x > 0) FROM t
+Aggregate	CPU median with device filter	AggregateExec:unsupported_aggregate CubeExec	SELECT MEDIAN(x) FROM t WHERE x < 3
 Group	Nullable Int32 key	ProjectionExec:unsupported_type CubeGroupAggregateExec	SELECT x, COUNT(*) AS n FROM t GROUP BY x
 Group	Nullable dictionary key	CubeGroupAggregateExec	SELECT s, SUM(x) FROM t GROUP BY s
+Group	FILTER preserves groups with no matches	ProjectionExec:unsupported_type CubeGroupAggregateExec	SELECT s, SUM(x) FILTER (WHERE x > 1), COUNT(*) FILTER (WHERE x < 0), MAX(x) FROM t GROUP BY s
 Group	Two keys	ProjectionExec:unsupported_type CubeGroupAggregateExec	SELECT x, s, COUNT(*) AS n FROM t GROUP BY x, s
 Group	Float32 key	AggregateExec:unsupported_type	SELECT f, SUM(x) FROM t GROUP BY f
 Join	Int32 equijoin with duplicates	CubeHashJoinExec	SELECT a.x, b.x FROM t a JOIN t b ON a.x = b.x

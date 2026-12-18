@@ -90,18 +90,23 @@ The renderer reads the contract and lockfile and never changes expectations.
 
 ### Boundaries exercised here
 
-- `semantic_mismatch` includes Float32 comparison semantics and type or
-  nullability differences in the nullable Int32 CASE and COALESCE projections.
-  The decimal CASE uses a different branch expression and passes.
-- Date32 YEAR needs a proven range with last year minus first year at most 64.
-  The wide case fails that proof. MONTH and simple CASE lack device translation.
+- Simple CASE uses SQL equality. A NULL condition falls through to the next
+  arm. COALESCE selects the first valid value. NULLIF returns NULL on equality.
+  Float32 comparisons and Float32 NULLIF stay on CPU because DataFusion and
+  device equality can differ for NaNs. Branches that could expose a skipped
+  arithmetic error also stay on CPU.
+- Date32 YEAR, MONTH, DAY and QUARTER require a literal part and bounds within
+  Arrow's calendar, with last year minus first year at most 64. The wide
+  cases fail the range check. WEEK remains on CPU.
 - `unsupported_type` can refer to a CPU output projection above a device
   aggregate. Standalone Int64 and Utf8 projections can stay on CPU even when
   the aggregate runs on the device. Float32 group keys and Utf8 join keys
   have separate type restrictions.
-- Aggregate FILTER stays on CPU. COUNT DISTINCT keeps inner deduplication
-  on CPU and runs the outer count on the device. A NULL-equal join is rejected
-  for device execution. A sort remains a native DataFusion operator.
+- [Aggregate FILTER](sql-global-aggregates.md) applies per aggregate. A group
+  with no matches survives with a zero count or a NULL sum. MEDIAN remains on
+  CPU. COUNT DISTINCT keeps inner deduplication on CPU and runs the outer
+  count on the device. A NULL-equal join stays on CPU. A sort remains a native
+  DataFusion operator.
 
 <details>
 <summary>SQL for all cases</summary>

@@ -4,7 +4,7 @@ Capabilities are checked on bound DataFusion **55.2.0 physical expressions**,
 including explicit coercions, not SQL text. Rejected expressions retain the
 original DataFusion plan and semantics. No session arithmetic option is changed.
 
-| Expression | Initial mapping |
+| Expression | Device mapping and boundaries |
 |---|---|
 | Int32/Float32/Int64/Date32/Decimal128 column | Physical position → unique `cN`; nullable retained. Date32 is I32 days, Int64 is I64, Decimal128 is its unscaled value as I64 (only with a range proof) |
 | Typed Int32/Float32/Int64/Date32/Decimal128 literal/NULL | Immutable scalar binding, not a kernel constant |
@@ -17,7 +17,24 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 | Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager (proven arithmetic has no effect) |
 | Float arithmetic/comparisons | CPU: rounding/total-order/NaN compatibility is unverified |
 | Cast | Identity, Int32→Int64, and exact Int32/Int64/Decimal→Decimal widening proven within the target precision; otherwise `unsupported_cast` / `range_unproven` |
-| Boolean inputs/literals, Float64, strings, other functions | CPU: unsupported type/operator |
+| Searched and simple CASE | Nested selects, first matching arm wins. Simple CASE compares the base with each WHEN using SQL equality. Missing ELSE yields a typed NULL for supported numeric payloads |
+| COALESCE | First valid argument of a common supported physical type. Later arguments must be safe to evaluate eagerly |
+| NULLIF | Same-type Int32, Int64, Date32 or proven Decimal128 equality. An unknown comparison keeps the first argument |
+| EXTRACT / date_part | Literal YEAR, QUARTER, MONTH or DAY over Date32. Both endpoints must be in Arrow's calendar and the difference between endpoint years must be at most 64 |
+| Boolean inputs/literals, Float64, general string outputs, other functions | CPU for unsupported types and operators. Dictionary-backed predicates have a separate translation path |
+
+A true comparison proves that both operands are valid on that branch. An
+`IS NULL` condition proves that the tested value is valid on the ELSE branch.
+These proofs also hold across exact widening casts. A NULL comparison reaches
+ELSE, so it gives no such guarantee there. The translated result type and
+nullability must still agree with the DataFusion expression. A potentially
+failing branch that DataFusion could skip keeps the expression on CPU.
+
+Calendar extraction uses a balanced lookup over Gregorian year boundaries.
+For month, day and quarter, a second boundary on March 1 in common years
+skips the leap-day slot. One table of month starts then handles both kinds
+of year, including dates before 1970. See the [SQL matrix](sql-capabilities.md)
+for tested statements and placement.
 
 Range proofs come from the immutable MemTable snapshot under the region: the
 min/max of every referenced Int32/Int64/Date32/Decimal128 column, propagated
