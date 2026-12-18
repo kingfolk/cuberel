@@ -21,6 +21,8 @@ mod lineage;
 mod observation;
 mod prepared;
 pub use prepared::SnapshotQuery;
+mod profile;
+pub use profile::{ProfiledQuery, QueryAnalysis, QueryProfile};
 mod query_cost;
 mod range;
 mod resources;
@@ -582,8 +584,9 @@ impl PhysicalOptimizerRule for CubeRule {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let mut capture = profile::Capture::start(&self.options);
         if self.options.placement_mode == PlacementMode::CpuOnly {
-            return exec::restore_cpu(plan);
+            return Ok(capture.finish(exec::restore_cpu(plan)?, "cpu_only"));
         }
         let measured = self
             .options
@@ -595,19 +598,26 @@ impl PhysicalOptimizerRule for CubeRule {
         {
             let plan = exec::restore_cpu(plan)?;
             model.remember_execution(&plan, choice);
-            return Ok(plan);
+            return Ok(capture.finish(plan, "measured_cpu"));
         }
         if self.options.placement_mode == PlacementMode::RequireCandidates {
             diagnostics::require(&placement_report(plan.clone(), &self.options)?)?;
         }
         let result = match &self.options.engine {
-            Some(engine) => exec::rewrite(plan, engine)?,
+            Some(engine) => exec::rewrite(plan, &capture.engine(engine), &mut capture)?,
             None => plan,
         };
         if let Some((model, choice)) = measured {
             model.remember_execution(&result, choice);
         }
-        Ok(result)
+        Ok(capture.finish(
+            result,
+            if self.options.engine.is_some() {
+                "native_operator"
+            } else {
+                "planning_only"
+            },
+        ))
     }
 
     fn name(&self) -> &str {
