@@ -317,7 +317,9 @@ async fn unproven(executor: Executor) {
 async fn selective_residency(scale: Scale, executor: Executor) {
     use cuberel::datafusion::InputCache;
     let rows: usize = lineitem(scale).1.iter().map(RecordBatch::num_rows).sum();
-    let cache = InputCache::new(rows as u64 * 10);
+    // Whole narrow columns take 9 bytes a row: with 2, each year uploads
+    // its prefiltered rows (1.3 bytes a row) rather than most columns.
+    let cache = InputCache::new(rows as u64 * 2);
     let options = AdapterOptions::throughput(executor)
         .with_min_device_rows(0)
         .with_aggregate_request_rows(2048)

@@ -26,11 +26,25 @@ const THRESHOLD: i32 = 500;
 
 fn generate() -> (Vec<i32>, Vec<Option<i32>>, Vec<Option<i32>>) {
     let id: Vec<i32> = (0..ROWS as i32).collect();
+    // Row 0 is filtered out; its values make both ranges too wide for
+    // narrow storage, so x and y reach the device as 4-byte values.
     let x = (0..ROWS as i32)
-        .map(|i| (i % 5 != 1).then_some(i.wrapping_mul(7919) % 1000))
+        .map(|i| {
+            (i % 5 != 1).then_some(if i == 0 {
+                1 << 20
+            } else {
+                i.wrapping_mul(7919) % 1000
+            })
+        })
         .collect();
     let y = (0..ROWS as i32)
-        .map(|i| (i % 5 != 3).then_some((i * 31) % 10_007 - 5_000))
+        .map(|i| {
+            (i % 5 != 3).then_some(if i == 0 {
+                1 << 20
+            } else {
+                (i * 31) % 10_007 - 5_000
+            })
+        })
         .collect();
     (id, x, y)
 }
