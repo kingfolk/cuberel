@@ -29,6 +29,7 @@ mod resources;
 mod result_cache;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
+mod magic_set;
 mod scalar;
 mod semi_pushdown;
 mod semijoin;
@@ -130,7 +131,11 @@ impl AdapterOptions {
     ///   semi and anti joins among them are placed
     ///   ([`Self::with_partitioned_semi_joins`]): on TPC-H SF 10 with 8
     ///   partitions Q4 took 19% and Q22 8% less time with them on the device
-    ///   (`docs/roadmap-2026-12.md`).
+    ///   (`docs/roadmap-2026-12.md`);
+    /// - other semi and anti joins whose probe input is a table scan kept on
+    ///   CPU ([`Self::with_scan_semi_joins`]);
+    /// - GROUP BY inputs filtered by the keys their join looks up
+    ///   ([`Self::with_magic_sets`]).
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -165,6 +170,8 @@ impl AdapterOptions {
             .with_large_group_rows(THROUGHPUT_LARGE_GROUP_ROWS)
             .with_partitioned_joins(false)
             .with_partitioned_semi_joins(true)
+            .with_scan_semi_joins(false)
+            .with_magic_sets(true)
     }
 
     /// Share one admission gate and logical byte limits with other adapters.
@@ -397,6 +404,18 @@ impl AdapterOptions {
         }
         self
     }
+    /// Place `CollectLeft` semi and anti joins whose probe input is a table
+    /// scan on the device (default), or keep them on CPU. Such a probe is
+    /// uploaded request by request, and device probes cost about four times
+    /// DataFusion's per row; at TPC-H SF 10 with 8 partitions, keeping them
+    /// on CPU took Q20 47%, Q17 22% and Q18 18% less time
+    /// (`docs/roadmap-2026-12.md`, phase 2). Rebuild queries to apply it.
+    pub fn with_scan_semi_joins(mut self, place: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).scan_semi_joins = place;
+        }
+        self
+    }
     /// Evaluate chains of device joins (default): a device join whose input
     /// is another one evaluates the whole chain as row IDs and gathers
     /// columns only for the rows it emits, instead of every join
@@ -472,6 +491,18 @@ impl AdapterOptions {
     pub fn with_semi_join_pushdown(mut self, push: bool) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).semi_pushdown = push;
+        }
+        self
+    }
+    /// Filter a GROUP BY's input by the keys a join looks up (default: off):
+    /// `J(B, Aggregate(T) GROUP BY g) ON b = g`, for joins that drop
+    /// unmatched groups, becomes `J(B, Aggregate(RightSemi(S, T)))`, where
+    /// `S` is the join-free, filtered subtree `b` comes from (TPC-H Q17's
+    /// filtered `part`). Plans whose schema, partitioning or ordering would
+    /// change are left unchanged. Rebuild queries to apply it.
+    pub fn with_magic_sets(mut self, filter: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).magic_sets = filter;
         }
         self
     }
@@ -684,6 +715,8 @@ mod preset_tests {
         );
         assert!(!engine.partitioned_joins);
         assert!(engine.partitioned_semi_joins);
+        assert!(!engine.scan_semi_joins);
+        assert!(engine.magic_sets);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

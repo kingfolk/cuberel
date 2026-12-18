@@ -1,0 +1,117 @@
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 284.369709, "plan_ms": 13.721291, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 909.7935, "plan_ms": 367.656167, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9011200, "round": 0}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 119.808625, "plan_ms": 3.093416, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 44.706, "plan_ms": 4.012166000000001, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9011200, "round": 0}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 127.372167, "plan_ms": 3.1, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 326.044666, "plan_ms": 3.671625, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 0}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 120.50520900000001, "plan_ms": 3.044625, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 42.911625, "plan_ms": 3.734583, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 0}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 105.87100000000001, "plan_ms": 3.282542, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 307.759, "plan_ms": 3.653667, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 0}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 110.445625, "plan_ms": 3.2836250000000002, "correct": true, "match": "ordered", "round": 0}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 45.9665, "plan_ms": 3.724125, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 0}
+{"exit": 0, "samples": 6, "load_ms": 1045, "peak_memory": 4099237888, "kind": "process", "engine": "cuberel", "q": 6, "round": 0, "sf": 10, "threads": 8, "bad": 0, "seconds": 5.455099821090698}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 6052.997833, "plan_ms": 19.174417, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 1863.1419999999998, "plan_ms": 947.8155, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 0}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5289.295291, "plan_ms": 6.126875, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 12.348667, "plan_ms": 11.168375, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 0}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5178.654334, "plan_ms": 6.006208, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 1159.2545, "plan_ms": 12.310708, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 0}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5249.727708, "plan_ms": 6.035958, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 10.836165999999999, "plan_ms": 9.742208, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 0}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5092.641417000001, "plan_ms": 6.043375, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 1116.936791, "plan_ms": 9.968625, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 0}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5601.9965, "plan_ms": 6.1576249999999995, "correct": true, "match": "ordered", "round": 0}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 11.200542, "plan_ms": 9.766459, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 0}
+{"exit": 0, "samples": 6, "load_ms": 649, "peak_memory": 13663141952, "kind": "process", "engine": "cuberel", "q": 18, "round": 0, "sf": 10, "threads": 8, "bad": 0, "seconds": 40.68341016769409}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 73.288333, "plan_ms": 12.08775, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 855.2307500000001, "plan_ms": 587.7905, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10913888, "round": 0}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 52.642875, "plan_ms": 2.600667, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 35.314208, "plan_ms": 34.241625, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10913888, "round": 0}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 55.933625, "plan_ms": 2.564584, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 87.66225, "plan_ms": 32.672709000000005, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 0}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.032500000000006, "plan_ms": 2.551625, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 33.777875, "plan_ms": 32.617209, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 0}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 51.375, "plan_ms": 2.53275, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 89.046, "plan_ms": 32.948708, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 0}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.227542, "plan_ms": 2.5786659999999997, "correct": true, "match": "ordered", "round": 0}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 34.571541999999994, "plan_ms": 33.125875, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 0}
+{"exit": 0, "samples": 6, "load_ms": 68, "peak_memory": 619614016, "kind": "process", "engine": "cuberel", "q": 22, "round": 0, "sf": 10, "threads": 8, "bad": 0, "seconds": 5.27932596206665}
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 275.654, "plan_ms": 13.057417, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 1111.6202500000002, "plan_ms": 474.48066700000004, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9011200, "round": 1}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 111.96175, "plan_ms": 3.378417, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 44.837542, "plan_ms": 3.943291, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9011200, "round": 1}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 110.729542, "plan_ms": 3.137625, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 326.29995899999994, "plan_ms": 3.770708, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 1}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 120.13024999999999, "plan_ms": 3.0829579999999996, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 44.322874999999996, "plan_ms": 3.7912079999999997, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 1}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 102.923459, "plan_ms": 3.093792, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 310.104667, "plan_ms": 3.7837919999999996, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 1}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 108.377084, "plan_ms": 3.039, "correct": true, "match": "ordered", "round": 1}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 46.09925, "plan_ms": 3.705958, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 1}
+{"exit": 0, "samples": 6, "load_ms": 1003, "peak_memory": 4104267776, "kind": "process", "engine": "cuberel", "q": 6, "round": 1, "sf": 10, "threads": 8, "bad": 0, "seconds": 3.932590961456299}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 7078.193625, "plan_ms": 18.522666, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 2295.948625, "plan_ms": 942.740292, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 1}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5530.494375, "plan_ms": 6.098292, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 11.113125, "plan_ms": 10.206666, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 1}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5233.782416, "plan_ms": 6.298208, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 786.676709, "plan_ms": 9.850917, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 1}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5758.574125, "plan_ms": 6.242291, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 11.997667, "plan_ms": 10.740708999999999, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 1}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5774.353292, "plan_ms": 6.275290999999999, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 3940.5209999999997, "plan_ms": 10.038417, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 1}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5335.555249999999, "plan_ms": 6.1197919999999995, "correct": true, "match": "ordered", "round": 1}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 12.313958, "plan_ms": 10.046917, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 1}
+{"exit": 0, "samples": 6, "load_ms": 648, "peak_memory": 13806600192, "kind": "process", "engine": "cuberel", "q": 18, "round": 1, "sf": 10, "threads": 8, "bad": 0, "seconds": 45.86574912071228}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 65.876458, "plan_ms": 13.230832999999999, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 819.431, "plan_ms": 567.063667, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10913888, "round": 1}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.052041, "plan_ms": 2.60075, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 34.917083, "plan_ms": 33.8305, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10913888, "round": 1}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 52.743292, "plan_ms": 2.509083, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 88.124542, "plan_ms": 32.677958, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 1}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.475541, "plan_ms": 2.6280840000000003, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 33.792958, "plan_ms": 32.630792, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 1}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 52.623542, "plan_ms": 2.607792, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 89.503834, "plan_ms": 32.431334, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 1}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.286584, "plan_ms": 2.54725, "correct": true, "match": "ordered", "round": 1}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 33.864458, "plan_ms": 32.524, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 1}
+{"exit": 0, "samples": 6, "load_ms": 68, "peak_memory": 640175936, "kind": "process", "engine": "cuberel", "q": 22, "round": 1, "sf": 10, "threads": 8, "bad": 0, "seconds": 5.073456048965454}
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 120.957, "plan_ms": 12.359041, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 723.421916, "plan_ms": 254.525208, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9011200, "round": 2}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 131.446291, "plan_ms": 3.1498749999999998, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 45.043625, "plan_ms": 3.75175, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9011200, "round": 2}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 117.375583, "plan_ms": 3.11225, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 467.960334, "plan_ms": 3.714416, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 2}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 224.548792, "plan_ms": 3.229708, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 41.559666, "plan_ms": 4.0517080000000005, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 2}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 154.825334, "plan_ms": 3.287375, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 343.88625, "plan_ms": 4.0428749999999996, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 9048064, "round": 2}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 103.514417, "plan_ms": 3.046667, "correct": true, "match": "ordered", "round": 2}
+{"q": 6, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 43.017958, "plan_ms": 3.712417, "correct": true, "match": "ordered", "ok": true, "hits": [458, 0, 0], "peak_device": 9048064, "round": 2}
+{"exit": 0, "samples": 6, "load_ms": 959, "peak_memory": 4107184064, "kind": "process", "engine": "cuberel", "q": 6, "round": 2, "sf": 10, "threads": 8, "bad": 0, "seconds": 3.7121059894561768}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 6015.223125, "plan_ms": 19.72175, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 2711.88525, "plan_ms": 917.915834, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 2}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5686.534417, "plan_ms": 6.116083, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 10.939499999999999, "plan_ms": 9.976084, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 2}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5572.033, "plan_ms": 6.08725, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 707.457583, "plan_ms": 10.160874999999999, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 2}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5198.339458, "plan_ms": 6.0653749999999995, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 10.920417, "plan_ms": 9.743375, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 2}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5299.316666000001, "plan_ms": 6.210583000000001, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 1287.2435, "plan_ms": 9.346874999999999, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 15680, "round": 2}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 5085.354792, "plan_ms": 6.096167, "correct": true, "match": "ordered", "round": 2}
+{"q": 18, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 11.406625, "plan_ms": 9.849541, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 15680, "round": 2}
+{"exit": 0, "samples": 6, "load_ms": 647, "peak_memory": 13695893184, "kind": "process", "engine": "cuberel", "q": 18, "round": 2, "sf": 10, "threads": 8, "bad": 0, "seconds": 41.699503898620605}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 66.60249999999999, "plan_ms": 13.484207999999999, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 0, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 823.890708, "plan_ms": 562.243834, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10913888, "round": 2}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 54.055917, "plan_ms": 2.6018339999999998, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 0, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 34.51025, "plan_ms": 33.467417, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10913888, "round": 2}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.046958, "plan_ms": 2.6852080000000003, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 1, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 86.98191700000001, "plan_ms": 32.927499999999995, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 2}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 53.528875, "plan_ms": 2.559333, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 1, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 33.723917, "plan_ms": 32.568167, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 2}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 52.419333, "plan_ms": 2.513042, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 2, "run": 1, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 88.30325, "plan_ms": 32.894666, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 0], "peak_device": 10922432, "round": 2}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "datafusion", "ms": 51.724417, "plan_ms": 2.5531669999999997, "correct": true, "match": "ordered", "round": 2}
+{"q": 22, "variant": 2, "run": 2, "sf": 10, "threads": 8, "engine": "cuberel", "ms": 34.209125, "plan_ms": 32.874708000000005, "correct": true, "match": "ordered", "ok": true, "hits": [0, 0, 1], "peak_device": 10922432, "round": 2}
+{"exit": 0, "samples": 6, "load_ms": 69, "peak_memory": 623349440, "kind": "process", "engine": "cuberel", "q": 22, "round": 2, "sf": 10, "threads": 8, "bad": 0, "seconds": 4.978085041046143}

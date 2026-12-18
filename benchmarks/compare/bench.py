@@ -38,6 +38,7 @@ import statistics as st
 import subprocess
 import sys
 import time
+import zlib
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -198,6 +199,19 @@ def footprint(text):
     return int(m[1]) if m else None
 
 
+def layout_pad(name):
+    """Padding for the environment, by process name (query and round).
+
+    The environment's size moves the process's initial stack. At SF10 one
+    binary planned Q22 in 57 ms instead of 32 ms only with 88-96 bytes more
+    environment, which the benchmark's output path happened to supply
+    (docs/roadmap-2026-12.md, phase 2). Varying the padding by round spreads
+    such layout effects over the rounds instead of fixing one per binary;
+    the baseline and the candidate of a round get the same padding.
+    """
+    return 'x' * (zlib.crc32(name.encode()) % 256 * 16)
+
+
 def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, extra=()):
     """`seq`: [(q, variant)]; `refs`: {(q, variant): reference file}."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('TPCH_')}
@@ -210,6 +224,7 @@ def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, e
         env['TPCH_DEVICE_MIB'] = '1024'
     env.update(env_extra if env_extra is not None else
                dict(CUBEREL_ENV, TPCH_VARIANT_DIR=str(REPO / 'benchmarks/tpch/variants')))
+    env['CUBEREL_BENCH_PAD'] = layout_pad(proc_dir.name)
     order = ','.join(f'{q}.{v}' if v else str(q) for q, v in seq)
     args = ['/usr/bin/time', '-l', str(binary), 'metal', str(sf), str(threads), order,
             '--sequence', *extra]
