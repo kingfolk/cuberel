@@ -79,7 +79,7 @@ pub(crate) fn join_origins(join: &HashJoinExec) -> Vec<Origin> {
 }
 
 /// The hash join behind `plan`, original or replaced by the device.
-fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+pub(crate) fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
     if plan.is::<HashJoinExec>() {
         return Some(plan.clone());
     }

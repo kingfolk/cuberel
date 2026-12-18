@@ -8,9 +8,12 @@ mod capability;
 mod capture;
 mod clustered;
 mod completion_mode;
+mod cost;
+pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, Sides};
 mod diagnostics;
 mod dictionary;
 mod distinct;
+mod estimate;
 mod exec;
 mod fragment;
 mod global;
@@ -135,7 +138,11 @@ impl AdapterOptions {
     /// - other semi and anti joins whose probe input is a table scan kept on
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
-    ///   ([`Self::with_magic_sets`]).
+    ///   ([`Self::with_magic_sets`]);
+    /// - on the native Metal runtime, GROUP BY regions and inner hash joins
+    ///   placed by the calibrated [`CostModel`] ([`Self::with_cost_model`]),
+    ///   which replaces the rows, groups and `Partitioned` join thresholds
+    ///   above for them; other runtimes keep the thresholds.
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -143,11 +150,8 @@ impl AdapterOptions {
         executor: crate::Executor,
         resources: SharedResources,
     ) -> Self {
-        let min_rows = if executor.client.name() == "metal" {
-            THROUGHPUT_MIN_DEVICE_ROWS
-        } else {
-            0
-        };
+        let metal = executor.client.name() == "metal";
+        let min_rows = if metal { THROUGHPUT_MIN_DEVICE_ROWS } else { 0 };
         let upload = if matches!(executor.client.name(), "cpu" | "metal") {
             crate::InputUploadMode::Batched
         } else {
@@ -172,6 +176,22 @@ impl AdapterOptions {
             .with_partitioned_semi_joins(true)
             .with_scan_semi_joins(false)
             .with_magic_sets(true)
+            .with_cost_model(metal.then(CostModel::default))
+    }
+
+    /// Place GROUP BY regions and inner hash joins by estimated device and
+    /// CPU cost ([`CostModel`]). For those operators it replaces
+    /// [`Self::with_min_device_rows`], [`Self::with_max_device_groups`],
+    /// [`Self::with_large_group_rows`] and [`Self::with_partitioned_joins`];
+    /// a GROUP BY still stays on CPU when its groups bound exceeds the device
+    /// table cap. Semi and anti joins, fragments and global aggregates keep
+    /// their rules. The throughput preset sets the calibrated default on
+    /// Metal; `None` restores the thresholds. Rebuild queries to apply it.
+    pub fn with_cost_model(mut self, model: Option<CostModel>) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).cost_model = model;
+        }
+        self
     }
 
     /// Share one admission gate and logical byte limits with other adapters.

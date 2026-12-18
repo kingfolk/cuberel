@@ -1,0 +1,203 @@
+//! Plan-time row estimates for the placement cost model
+//! (`docs/roadmap-2026-12.md`, 阶段 3). Unlike [`super::global::row_bound`],
+//! an estimate may be too low or too high: it only weighs placement, never
+//! sizes a buffer or proves a contract.
+//!
+//! Filters over an immutable memory snapshot are estimated by evaluating them
+//! on a sample of the snapshot; other filters keep DataFusion's default
+//! selectivity. A hash join whose one side has unique keys is
+//! estimated as the other side's rows times the fraction of the unique side's
+//! source rows its own filters keep.
+use super::{CubeExec, global::row_bound, lineage};
+use ::datafusion::{
+    arrow::compute::filter_record_batch,
+    common::JoinType,
+    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    physical_plan::{
+        ExecutionPlan, aggregates::AggregateExec, coalesce_partitions::CoalescePartitionsExec,
+        filter::FilterExec, joins::HashJoinExec, projection::ProjectionExec,
+        repartition::RepartitionExec, sorts::sort::SortExec,
+    },
+};
+use arrow_array::{BooleanArray, RecordBatch, RecordBatchOptions};
+use std::sync::Arc;
+
+/// Snapshot batches a sample reads, spread evenly over the snapshot.
+const SAMPLE_BATCHES: usize = 16;
+/// Leading rows of each sampled batch.
+const SAMPLE_ROWS: usize = 1024;
+const MAX_DEPTH: usize = 64;
+
+/// Estimated output rows of `plan` (all partitions), or `None` when neither
+/// an estimate nor a bound is known.
+pub(crate) fn rows(plan: &Arc<dyn ExecutionPlan>) -> Option<f64> {
+    rows_at(plan, 0)
+}
+
+fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    if let Some((batches, scale)) = sample(plan, depth) {
+        let kept: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        // No sampled row passing says only "fewer than one in the sample".
+        let kept = if kept == 0 { 0.5 } else { kept as f64 };
+        return Some(kept * scale);
+    }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return rows_at(&fragment.source_plan(), depth + 1);
+    }
+    if plan.is::<ProjectionExec>()
+        || plan.is::<RepartitionExec>()
+        || plan.is::<CoalescePartitionsExec>()
+        || plan.is::<SortExec>()
+        || plan.is::<super::CachedJoinResultExec>()
+        || plan.is::<super::SharedSubplanExec>()
+    {
+        return rows_at(plan.children()[0], depth + 1);
+    }
+    if let Some(join) = lineage::hash_join(plan) {
+        let join: &HashJoinExec = join.downcast_ref().expect("hash join");
+        if let Some(rows) = join_rows(join, depth) {
+            return Some(rows);
+        }
+    }
+    if let Some(agg) = plan.downcast_ref::<AggregateExec>()
+        && !agg.group_expr().is_true_no_grouping()
+    {
+        // At most one group per input row; the bound may be tighter.
+        let input = rows_at(agg.input(), depth + 1);
+        let bound = row_bound(plan, depth).ok().map(|b| b as f64);
+        return match (input, bound) {
+            (Some(i), Some(b)) => Some(i.min(b)),
+            (i, b) => i.or(b),
+        };
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        // A filter over something the sample cannot reach (a HAVING over an
+        // aggregate, say): DataFusion's own default selectivity.
+        let kept = f64::from(filter.default_selectivity()) / 100.0;
+        return rows_at(filter.input(), depth + 1).map(|r| r * kept);
+    }
+    row_bound(plan, depth).ok().map(|b| b as f64)
+}
+
+/// The fraction of `plan`'s source rows that reach its output: its estimate
+/// over its bound, where the bound ignores filters.
+fn kept(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
+    let bound = row_bound(plan, depth).ok()? as f64;
+    let rows = rows_at(plan, depth)?;
+    Some(if bound > 0.0 {
+        (rows / bound).min(1.0)
+    } else {
+        0.0
+    })
+}
+
+fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
+    let (left, right) = (join.left(), join.right());
+    let unique = |side: &Arc<dyn ExecutionPlan>, is_left: bool| {
+        lineage::key_columns(join, is_left).is_some_and(|k| lineage::unique(side, &k, depth + 1))
+    };
+    let l = || rows_at(left, depth + 1);
+    let r = || rows_at(right, depth + 1);
+    Some(match join.join_type() {
+        JoinType::Inner => {
+            if unique(left, true) {
+                r()? * kept(left, depth + 1)?
+            } else if unique(right, false) {
+                l()? * kept(right, depth + 1)?
+            } else {
+                l()?.max(r()?)
+            }
+        }
+        JoinType::LeftSemi => l()? * kept(right, depth + 1)?,
+        JoinType::RightSemi => r()? * kept(left, depth + 1)?,
+        JoinType::LeftAnti => l()? * (1.0 - kept(right, depth + 1)?),
+        JoinType::RightAnti => r()? * (1.0 - kept(left, depth + 1)?),
+        JoinType::Left | JoinType::LeftMark => l()?,
+        JoinType::Right | JoinType::RightMark => r()?,
+        JoinType::Full => l()?.max(r()?),
+    })
+}
+
+/// Sampled output batches of `plan` and the source rows each sampled row
+/// stands for, when `plan` is a chain of filters and projections over an
+/// immutable memory snapshot.
+fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatch>, f64)> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
+        let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
+        let all: Vec<&RecordBatch> = memory.partitions().iter().flatten().collect();
+        let total: usize = all.iter().map(|b| b.num_rows()).sum();
+        let step = all.len().div_ceil(SAMPLE_BATCHES).max(1);
+        let batches = all
+            .iter()
+            .step_by(step)
+            .map(|b| {
+                let b = b.slice(0, b.num_rows().min(SAMPLE_ROWS));
+                match memory.projection() {
+                    Some(cols) => b.project(cols).ok(),
+                    None => Some(b),
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let taken: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let scale = if taken == 0 {
+            0.0
+        } else {
+            total as f64 / taken as f64
+        };
+        return Some((batches, scale));
+    }
+    if plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>() {
+        return sample(plan.children()[0], depth + 1);
+    }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return sample(&fragment.source_plan(), depth + 1);
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        let (input, scale) = sample(filter.input(), depth + 1)?;
+        let batches = input
+            .iter()
+            .map(|b| {
+                let mask = filter
+                    .predicate()
+                    .evaluate(b)
+                    .ok()?
+                    .into_array(b.num_rows())
+                    .ok()?;
+                let mask = mask.as_any().downcast_ref::<BooleanArray>()?;
+                let kept = filter_record_batch(b, mask).ok()?;
+                match filter.projection() {
+                    Some(cols) => kept.project(cols.as_ref()).ok(),
+                    None => Some(kept),
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some((batches, scale));
+    }
+    if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        let (input, scale) = sample(projection.input(), depth + 1)?;
+        let batches = input
+            .iter()
+            .map(|b| {
+                let columns = projection
+                    .expr()
+                    .iter()
+                    .map(|e| e.expr.evaluate(b).ok()?.into_array(b.num_rows()).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                RecordBatch::try_new_with_options(
+                    plan.schema(),
+                    columns,
+                    &RecordBatchOptions::new().with_row_count(Some(b.num_rows())),
+                )
+                .ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some((batches, scale));
+    }
+    None
+}

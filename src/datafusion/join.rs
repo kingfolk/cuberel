@@ -380,6 +380,8 @@ pub struct CubeHashJoinExec {
     builds: Mutex<Vec<Weak<BuildState>>>,
     exchange: std::sync::OnceLock<Option<late::Exchange>>,
     borrowed: super::exec::Borrowed,
+    /// The placement estimate, when a cost model placed it.
+    pub(crate) cost: Option<super::cost::CostEstimate>,
 }
 
 impl fmt::Debug for Build {
@@ -421,7 +423,10 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
+        // A cost model weighs inner joins itself (see `exec::rewrite_at`).
+        let costed = engine.cost_model.is_some() && join.join_type() == &JoinType::Inner;
         if Self::partitioned(join)
+            && !costed
             && !engine.partitioned_joins
             && !(engine.partitioned_semi_joins && Self::semi_or_anti(join))
         {
@@ -441,6 +446,7 @@ impl CubeHashJoinExec {
             ));
         }
         if engine.min_device_rows > 0
+            && !costed
             && let Ok(rows) = super::global::row_bound(join.right(), 0)
             && rows < engine.min_device_rows
         {
@@ -458,6 +464,7 @@ impl CubeHashJoinExec {
             builds: Mutex::new(Vec::new()),
             exchange: Default::default(),
             borrowed: Default::default(),
+            cost: None,
         })
     }
 
@@ -1061,7 +1068,11 @@ impl DisplayAs for CubeHashJoinExec {
             },
             self.id,
             self.engine.executor.client.name(),
-        )
+        )?;
+        match &self.cost {
+            Some(cost) => write!(f, ", {cost}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1518,6 +1529,7 @@ impl ExecutionPlan for CubeHashJoinExec {
         let source = self.source.clone().replace_children(children, options)?;
         let mut rebuilt = Self::try_new(source, self.engine.clone()).map_err(execution)?;
         rebuilt.id = self.id.clone();
+        rebuilt.cost = self.cost;
         Ok(Arc::new(rebuilt))
     }
     fn metrics(&self) -> Option<MetricsSet> {

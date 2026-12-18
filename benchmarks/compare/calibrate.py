@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Fit the placement cost model (docs/roadmap-2026-12.md, 阶段 3).
+
+    calibrate.py run BINARY OUT.json [--partitions 8] [--samples 5]
+    calibrate.py fit OUT.json [--rust src/datafusion/cost_m1.rs]
+
+`run` executes `examples/calibrate_cost` (BINARY, built with
+`cargo build --release --locked --all-features --example calibrate_cost`)
+on Metal, keeps its samples and fits them. `fit` refits saved samples.
+
+Each side is fitted as milliseconds = fixed + Σ coefficient × feature / 1e6,
+minimizing relative error (small cases decide the fixed costs as much as
+large ones decide the per-row ones): joins once per mode over probe rows,
+build rows after the build side's filter and output rows; GROUP BY once per
+calibrated groups count over input rows and input rows times aggregates. A
+negative coefficient is dropped and the rest refitted. `--rust` writes the
+coefficients as the `CostModel` expression `src/datafusion/cost.rs` includes.
+"""
+import argparse
+import json
+import platform
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# The device must win by this factor (see `CostModel::device_margin`): the
+# fits miss their own samples by about 15%.
+MARGIN = 1.25
+
+JOINS = {
+    # class: (filter on samples, feature names)
+    'collect_left_join': (lambda s: s['op'] == 'join' and s['mode'] == 'collect_left',
+                          ['probe', 'kept_build', 'out']),
+    'partitioned_join': (lambda s: s['op'] == 'join' and s['mode'] == 'partitioned',
+                         ['probe', 'kept_build', 'out']),
+}
+
+
+def solve(a, b):
+    """Gaussian elimination with partial pivoting; None when singular."""
+    n = len(a)
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-12:
+            return None
+        m[c], m[p] = m[p], m[c]
+        for r in range(n):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                m[r] = [x - f * y for x, y in zip(m[r], m[c])]
+    return [m[i][n] / m[i][i] for i in range(n)]
+
+
+def fit(rows, ys):
+    """Non-negative relative least squares over columns of `rows`."""
+    active = list(range(len(rows[0])))
+    while True:
+        a = [[0.0] * len(active) for _ in active]
+        b = [0.0] * len(active)
+        for x, y in zip(rows, ys):
+            w = 1.0 / max(y, 1e-3) ** 2
+            for i, ci in enumerate(active):
+                b[i] += w * x[ci] * y
+                for j, cj in enumerate(active):
+                    a[i][j] += w * x[ci] * x[cj]
+        sol = solve(a, b) or [0.0] * len(active)
+        coef = [0.0] * len(rows[0])
+        for ci, v in zip(active, sol):
+            coef[ci] = v
+        negative = [ci for ci in active if coef[ci] < 0]
+        if not negative:
+            return coef
+        active.remove(min(negative, key=lambda ci: coef[ci]))
+
+
+def side(x, y, features):
+    coef = fit(x, y)
+    err = [abs(sum(c * v for c, v in zip(coef, xi)) - yi) / yi for xi, yi in zip(x, y)]
+    per = coef[1:] + [0.0] * (3 - features)
+    return dict(fixed_ms=round(coef[0], 3), per_million=[round(c, 3) for c in per],
+                mean_relative_error=round(sum(err) / len(err), 3))
+
+
+def fit_all(samples):
+    """GROUP BY per-row cost depends on the groups far from linearly: one
+    fit per calibrated groups count (the model interpolates in log2 groups)
+    over rows and rows x aggregates. Joins: one linear fit per mode."""
+    model = {'group': []}
+    groups = sorted({s['groups'] for s in samples if s['op'] == 'group'})
+    for g in groups:
+        chosen = [s for s in samples if s['op'] == 'group' and s['groups'] == g]
+        x = [[1.0, s['rows'] / 1e6, s['rows'] * s['aggregates'] / 1e6] for s in chosen]
+        point = dict(groups=g, samples=len(chosen))
+        for name in ('device', 'cpu'):
+            y = [s[f'{name}_ms'] for s in chosen]
+            if len({s['rows'] for s in chosen}) == 1:
+                # One size only: no fixed part to separate.
+                x1 = [[xi[1], xi[2]] for xi in x]
+                coef = fit(x1, y)
+                point[name] = dict(fixed_ms=0.0, per_million=[round(c, 3) for c in coef] + [0.0],
+                                   mean_relative_error=None)
+            else:
+                point[name] = side(x, y, 2)
+        model['group'].append(point)
+    for name, (keep, features) in JOINS.items():
+        chosen = [s for s in samples if keep(s)]
+        if not chosen:
+            sys.exit(f'no samples for {name}')
+        x = [[1.0] + [s[f] / 1e6 for f in features] for s in chosen]
+        model[name] = dict(features=features, samples=len(chosen),
+                           **{n: side(x, [s[f'{n}_ms'] for s in chosen], len(features))
+                              for n in ('device', 'cpu')})
+    return model
+
+
+def rust(model, partitions):
+    def linear(s):
+        per = ', '.join(f'{c:.3f}' for c in s['per_million'])
+        return f"Linear {{ fixed_ms: {s['fixed_ms']:.3f}, per_million: [{per}] }}"
+    out = ['// Generated by benchmarks/compare/calibrate.py; do not edit.', 'CostModel {',
+           '    group: vec![']
+    for p in model['group']:
+        out.append(f"        GroupPoint {{ groups: {p['groups']}, sides: Sides {{")
+        out.append(f"            device: {linear(p['device'])},")
+        out.append(f"            cpu: {linear(p['cpu'])},")
+        out.append('        } },')
+    out.append('    ],')
+    for name in JOINS:
+        out.append(f'    {name}: Sides {{')
+        out.append(f"        device: {linear(model[name]['device'])},")
+        out.append(f"        cpu: {linear(model[name]['cpu'])},")
+        out.append('    },')
+    out.append(f"    device_margin: {MARGIN},")
+    out.append(f"    partitions: {partitions},")
+    out.append('}')
+    return '\n'.join(out) + '\n'
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest='cmd', required=True)
+    r = sub.add_parser('run')
+    r.add_argument('binary')
+    r.add_argument('out')
+    r.add_argument('--partitions', type=int, default=8)
+    r.add_argument('--samples', type=int, default=5)
+    r.add_argument('--rust')
+    f = sub.add_parser('fit')
+    f.add_argument('out')
+    f.add_argument('--rust')
+    a = p.parse_args()
+    if a.cmd == 'run':
+        started = time.ctime()
+        text = subprocess.run([a.binary, 'metal', str(a.partitions), str(a.samples)],
+                              check=True, stdout=subprocess.PIPE, text=True).stdout
+        samples = [json.loads(line) for line in text.splitlines() if line.startswith('{')]
+        doc = dict(machine=platform.machine(), started=started, partitions=a.partitions,
+                   samples_per_case=a.samples, samples=samples)
+    else:
+        doc = json.loads(Path(a.out).read_text())
+    doc['model'] = fit_all(doc['samples'])
+    Path(a.out).write_text(json.dumps(doc, indent=1) + '\n')
+    print(json.dumps(doc['model'], indent=1))
+    if a.rust:
+        Path(a.rust).write_text(rust(doc['model'], doc['partitions']))
+
+
+if __name__ == '__main__':
+    main()

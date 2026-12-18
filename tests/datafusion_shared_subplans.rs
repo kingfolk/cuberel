@@ -167,6 +167,9 @@ fn adapter(
                 .with_config(config(partitions, partitioned)),
             AdapterOptions::throughput_with_resources(executor.clone(), resources.clone())
                 .with_min_device_rows(0)
+                // Placement is pinned by the switches; the cost model would
+                // keep the small test tables on CPU.
+                .with_cost_model(None)
                 .with_join_placement(joins)
                 .with_partitioned_joins(true)
                 .with_row_fragment_placement(Placement::Device)

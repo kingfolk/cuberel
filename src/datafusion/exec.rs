@@ -75,6 +75,10 @@ pub(crate) struct Engine {
     /// keeps the others on CPU.
     pub(crate) partitioned_semi_joins: bool,
     pub(crate) scan_semi_joins: bool,
+    /// Place GROUP BY regions and inner hash joins by estimated cost instead
+    /// of `min_device_rows`, `max_device_groups`, `large_group_rows` and
+    /// `partitioned_joins` (see [`super::CostModel`]).
+    pub(crate) cost_model: Option<super::CostModel>,
     /// Evaluate chains of device joins as row IDs, materializing columns
     /// only for the rows the top emits (`docs/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
@@ -104,7 +108,9 @@ impl Engine {
     /// The groups bound past which compiling a GROUP BY may stop early: it
     /// would stay on CPU whatever its input bound ([`Self::too_many_groups`]).
     pub(crate) fn compile_groups(&self) -> u64 {
-        if self.max_device_groups != 0 && self.large_group_rows != 0 {
+        if self.cost_model.is_some() {
+            u64::from(crate::MAX_GROUPS)
+        } else if self.max_device_groups != 0 && self.large_group_rows != 0 {
             self.max_device_groups.max(u64::from(crate::MAX_GROUPS))
         } else {
             self.max_device_groups
@@ -112,7 +118,11 @@ impl Engine {
     }
     /// A bound over the limit still goes to the device when the table cap
     /// holds it and the input bound has `large_group_rows` rows per group.
+    /// With a cost model, only the table cap applies here.
     pub(crate) fn too_many_groups(&self, groups: u64, rows: u64) -> bool {
+        if self.cost_model.is_some() {
+            return groups > u64::from(crate::MAX_GROUPS);
+        }
         too_many_groups(self.max_device_groups, self.large_group_rows, groups, rows)
     }
     /// Register the memory sources under `plan`, which the calling node
@@ -153,6 +163,7 @@ impl Engine {
             partitioned_joins: true,
             partitioned_semi_joins: false,
             scan_semi_joins: true,
+            cost_model: None,
             join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
@@ -1016,13 +1027,34 @@ fn rewrite_at(
         .inspect_err(|e| candidate.reject(e))
         && candidate.rows(
             Some(exec.plan.inspection.input_upper_bound),
-            engine.min_device_rows,
+            if engine.cost_model.is_some() {
+                0
+            } else {
+                engine.min_device_rows
+            },
         )
         && candidate.groups(
             engine,
             exec.plan.groups_upper_bound,
             exec.plan.inspection.input_upper_bound,
         )
+        && candidate.cost({
+            // A fused lookup also replaces the join below; the model covers
+            // a GROUP BY alone.
+            let lookup = exec.fused_lookup();
+            exec.cost = engine
+                .cost_model
+                .as_ref()
+                .filter(|_| !lookup)
+                .and_then(|m| {
+                    m.group(
+                        &exec.plan.input,
+                        exec.plan.groups_upper_bound,
+                        exec.plan.inspection.aggregates,
+                    )
+                });
+            exec.cost
+        })
         && candidate.admit(exec.admission())
     {
         exec.id = id.into();
@@ -1106,6 +1138,10 @@ fn rewrite_at(
         && candidate.enabled(engine.joins)
         && let Ok(mut exec) = super::join::CubeHashJoinExec::try_new(plan.clone(), engine.clone())
             .inspect_err(|e| candidate.reject(e))
+        && candidate.cost({
+            exec.cost = engine.cost_model.as_ref().and_then(|m| m.join(&plan));
+            exec.cost
+        })
         && candidate.admit(exec.admission())
     {
         exec.id = id.into();
