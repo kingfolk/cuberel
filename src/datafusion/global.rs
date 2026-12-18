@@ -29,7 +29,7 @@ use ::datafusion::{
     },
     physical_expr::{
         PhysicalExpr,
-        expressions::{CastExpr, Column, Literal},
+        expressions::{CaseExpr, CastExpr, Column, Literal},
     },
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
@@ -347,14 +347,14 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
     if agg.limit_options().is_some()
         || agg.aggr_expr().is_empty()
         || agg.aggr_expr().len() > 32
-        || agg.filter_expr().iter().any(Option::is_some)
+        || agg.filter_expr().len() != agg.aggr_expr().len()
         || agg.aggr_expr().iter().any(|a| {
             a.is_distinct() || !a.order_bys().is_empty() || a.ignore_nulls() || a.is_reversed()
         })
     {
         return Err(reject(
             "unsupported_aggregate",
-            "no DISTINCT/FILTER/ORDER BY/limit/modifiers",
+            "one optional filter per aggregate, no DISTINCT/ORDER BY/limit/modifiers",
         ));
     }
     Ok(())
@@ -1185,6 +1185,7 @@ impl GlobalPlan {
                 validate_shape(partial, grouped)?;
                 if *partial.mode() != AggregateMode::Partial
                     || agg.aggr_expr() != partial.aggr_expr()
+                    || agg.filter_expr() != partial.filter_expr()
                     || agg.input_schema() != partial.input_schema()
                 {
                     return Err(reject(
@@ -1510,12 +1511,32 @@ impl GlobalPlan {
                 ));
             }
             let name = format!("a{i}");
+            // Mask only this argument. A pipeline filter would erase groups
+            // with no matches and change every other aggregate. Apply after
+            // removing exact SUM/AVG widenings, before splitting wide states.
+            let filter = original.filter_expr()[i]
+                .as_ref()
+                .map(|f| {
+                    check_expression_limits(f)?;
+                    substitute(f, &exprs, &argument_schema)
+                })
+                .transpose()?;
+            let argument = |arg: &Arc<dyn PhysicalExpr>| -> Placement<Arc<dyn PhysicalExpr>> {
+                let arg = substitute(arg, &exprs, &argument_schema)?;
+                match &filter {
+                    None => Ok(arg),
+                    Some(f) => Ok(Arc::new(
+                        CaseExpr::try_new(None, vec![(f.clone(), arg)], None)
+                            .map_err(|e| reject("binding", e.to_string()))?,
+                    )),
+                }
+            };
             // SUM over an Int64 or decimal argument: an exact wide sum.
             if matches!(kind, Kind::Sum)
                 && !avg
                 && let Some(wide) = wide_sum(&args[0], &field, &argument_schema)?
             {
-                let arg = substitute(&args[0], &exprs, &argument_schema)?;
+                let arg = argument(&args[0])?;
                 let (program, range) = translate(&arg, name.clone(), None)?;
                 roots.push(arg);
                 outputs.push(OutputColumn::Sum(
@@ -1534,7 +1555,7 @@ impl GlobalPlan {
                     {
                         let multiplier = pow10((ts - s) as u32)
                             .ok_or_else(|| reject("semantic_mismatch", "AVG decimal scale"))?;
-                        let arg = substitute(&args[0], &exprs, &argument_schema)?;
+                        let arg = argument(&args[0])?;
                         let (program, range) = translate(&arg, name.clone(), None)?;
                         roots.push(arg);
                         OutputColumn::Avg(
@@ -1558,7 +1579,7 @@ impl GlobalPlan {
                             .ok_or_else(|| {
                                 reject("unsupported_type", "AVG of a non-integer Float64")
                             })?;
-                        let arg = substitute(inner.expr(), &exprs, &argument_schema)?;
+                        let arg = argument(inner.expr())?;
                         let (program, range) = translate(&arg, name.clone(), None)?;
                         roots.push(arg);
                         // Every partial sum below 2^53 makes the f64 sum exact.
@@ -1598,7 +1619,7 @@ impl GlobalPlan {
             }
             // MIN/MAX of Date32, Int64 or decimal arguments.
             if matches!(kind, Kind::Min | Kind::Max) && field.data_type() != &ArrowType::Int32 {
-                let arg = substitute(&args[0], &exprs, &argument_schema)?;
+                let arg = argument(&args[0])?;
                 let arg_type = arg
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
@@ -1647,7 +1668,8 @@ impl GlobalPlan {
                     "SQL aggregate field type/nullability/extension",
                 ));
             }
-            let spec = if matches!(kind, Kind::Count)
+            let spec = if filter.is_none()
+                && matches!(kind, Kind::Count)
                 && args[0]
                     .downcast_ref::<Literal>()
                     .is_some_and(|l| !l.value().is_null())
@@ -1655,11 +1677,12 @@ impl GlobalPlan {
                 Aggregate::CountStar
             } else {
                 let arg: Arc<dyn PhysicalExpr> = if matches!(kind, Kind::Count)
-                    && args[0]
-                        .downcast_ref::<Literal>()
-                        .is_some_and(|l| l.value().is_null())
+                    && let Some(literal) = args[0].downcast_ref::<Literal>()
                 {
-                    Arc::new(Literal::new(ScalarValue::Int32(None)))
+                    let one = (!literal.value().is_null()).then_some(1);
+                    let constant: Arc<dyn PhysicalExpr> =
+                        Arc::new(Literal::new(ScalarValue::Int32(one)));
+                    argument(&constant)?
                 } else {
                     // DF coerces SUM(Int32) to SUM(CAST(Int32 AS Int64)).
                     // This exact widening sums the I32 argument directly.
@@ -1680,7 +1703,7 @@ impl GlobalPlan {
                     } else {
                         &args[0]
                     };
-                    substitute(arg, &exprs, &argument_schema)?
+                    argument(arg)?
                 };
                 let arg_type = arg
                     .data_type(&source)

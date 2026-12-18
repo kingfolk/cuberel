@@ -6,10 +6,11 @@ use arrow_schema::{DataType, Field, Schema};
 use cuberel::datafusion::translate_expression;
 use datafusion::{
     common::ScalarValue,
+    functions::core::coalesce,
     logical_expr::Operator,
     physical_expr::{
-        PhysicalExpr,
-        expressions::{BinaryExpr, CastExpr, Column, IsNullExpr, Literal},
+        PhysicalExpr, ScalarFunctionExpr,
+        expressions::{BinaryExpr, CaseExpr, CastExpr, Column, IsNullExpr, Literal},
     },
 };
 use std::sync::Arc;
@@ -102,6 +103,24 @@ fn overflow_short_circuit_and_float_order_cannot_be_silently_changed() {
             .program
             .has_integer_arithmetic()
     );
+    let coalesced: Arc<dyn PhysicalExpr> = Arc::new(
+        ScalarFunctionExpr::try_new(
+            coalesce(),
+            vec![column(0), checked.clone()],
+            &s,
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let simple: Arc<dyn PhysicalExpr> = Arc::new(
+        CaseExpr::try_new(Some(column(0)), vec![(checked.clone(), column(0))], None).unwrap(),
+    );
+    for expr in [coalesced, simple] {
+        assert_eq!(
+            translate_expression(&expr, &s).unwrap_err().code,
+            "semantic_mismatch"
+        );
+    }
     let right = binary(checked, Operator::Gt, lit(ScalarValue::Int32(Some(0))));
     let left = binary(column(0), Operator::Lt, lit(ScalarValue::Int32(Some(0))));
     let short_circuit = binary(left, Operator::And, right);

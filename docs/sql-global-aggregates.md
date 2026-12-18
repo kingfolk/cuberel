@@ -1,7 +1,7 @@
 # Bounded global SQL aggregates
 
 The explicit DataFusion executor adapter supports built-in COUNT, Int32 MIN/MAX/SUM,
-with no GROUP BY, DISTINCT, aggregate FILTER/ORDER BY or aggregate modifiers.
+with no GROUP BY, DISTINCT, aggregate ORDER BY or aggregate modifiers.
 COUNT(*) counts rows; COUNT(expr) counts non-NULL Int32 results. Constant COUNT
 arguments include COUNT(NULL). SQL COUNT is non-null Int64; MIN/MAX are nullable
 Int32. SUM(Int32) is nullable Int64 with exact widening accumulation. The exact
@@ -22,11 +22,30 @@ The runnable example also selects SUM(x); its result is `(70,2,2,30,40)`.
 An empty/all-NULL SUM is NULL. `[2147483647,2147483647]` sums to Int64
 4294967294, and `[-2147483648,-2147483648]` sums to -4294967296.
 
+## Per-aggregate FILTER
+
+Global and grouped COUNT, SUM, MIN, MAX and AVG can each use a different
+translatable Boolean predicate. For example, this query keeps every group
+that passes WHERE, even if neither aggregate has a matching row.
+
+```sql
+SELECT k, COUNT(*) FILTER (WHERE x < 0), SUM(x) FILTER (WHERE x > 0)
+FROM t WHERE k IS NOT NULL GROUP BY k;
+```
+
+The adapter evaluates each filtered argument as `CASE WHEN predicate THEN
+argument END` before reducing it. For COUNT(*) the argument is a valid
+constant. False and NULL predicates contribute NULL. With no matches COUNT
+returns zero and the other aggregates return NULL. This also applies to
+wide SUM and both states of AVG. The underlying argument, range and eager
+evaluation checks still apply. A filter on an unsupported aggregate cannot
+make it eligible.
+
 ## Placement and globality
 
 `CubeAggregateExec` accepts a single-partition `Single` AggregateExec, or a
 validated complete `Final -> [CoalescePartitions] -> Partial` region. Both
-aggregate nodes must have matching built-in expressions and original schemas,
+aggregate nodes must have matching built-in expressions, filters and original schemas,
 and independently pass all modifier/group checks. It consumes the original raw
 rows, merging their partitions through DataFusion's CoalescePartitionsExec when
 needed. It never treats Partial states as raw rows or replaces Final alone.

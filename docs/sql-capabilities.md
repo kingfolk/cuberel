@@ -3,7 +3,7 @@
 
 DataFusion 55.2.0 · Arrow 59.2.0 · CubeCL 0.12.0-pre.3 [`60096bcc6f`](https://github.com/kingfolk/cubecl/commit/60096bcc6fbf2808047b4c449d15b8749d0234e6)
 
-**37 cases** · 16 device · 7 mixed · 12 CPU fallback · 2 rejected before execution
+**48 cases** · 27 device · 10 mixed · 9 CPU fallback · 2 rejected before execution
 
 Each row specifies the expected result for one SQL statement on the
 [test fixture](../tests/sql_matrix.rs). The same contract applies to CubeCL CPU
@@ -17,16 +17,23 @@ The renderer reads the contract and lockfile and never changes expectations.
 | Expression | Nullable Int32 addition | yes | yes | pass | device | `CubeExec` |
 | Expression | Comparison and AND | yes | yes | pass | device | `CubeExec` |
 | Expression | Float32 comparison | yes | yes | pass | CPU | `FilterExec:semantic_mismatch` |
-| Expression | CASE with a nullable result column | yes | yes | pass | CPU | `AggregateExec:semantic_mismatch` |
+| Expression | CASE with a nullable result column | yes | yes | pass | device | `CubeAggregateExec` |
 | Expression | CASE with decimal branch | yes | yes | pass | device | `CubeAggregateExec` |
-| Expression | Simple CASE | yes | yes | pass | CPU | `AggregateExec:unsupported_operator` |
+| Expression | Simple CASE | yes | yes | pass | device | `CubeAggregateExec` |
+| Expression | Simple CASE without ELSE | yes | yes | pass | device | `CubeAggregateExec` |
 | NULL | IS NULL projection | yes | yes | pass | device | `CubeExec` |
 | NULL | Three-valued OR | yes | yes | pass | device | `CubeExec` |
-| NULL | COALESCE | yes | yes | pass | CPU | `ProjectionExec:semantic_mismatch` |
-| NULL | NULLIF | yes | yes | pass | CPU | `ProjectionExec:unsupported_operator` |
+| NULL | COALESCE | yes | yes | pass | device | `CubeExec` |
+| NULL | NULLIF | yes | yes | pass | device | `CubeExec` |
+| NULL | Nested NULLIF and COALESCE | yes | yes | pass | device | `CubeExec` · `CubeExec` |
+| NULL | Nullable second argument | yes | yes | pass | device | `CubeExec` |
+| NULL | Float32 NULLIF | yes | yes | pass | CPU | `ProjectionExec:semantic_mismatch` |
 | Date | YEAR on nullable Date32 | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeGroupAggregateExec` |
 | Date | YEAR across more than 64 years | yes | yes | pass | CPU | `ProjectionExec:unsupported_type` · `AggregateExec:range_unproven` |
-| Date | MONTH on Date32 | yes | yes | pass | CPU | `ProjectionExec:unsupported_type` · `AggregateExec:unsupported_operator` |
+| Date | MONTH on Date32 | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeGroupAggregateExec` |
+| Date | DAY and QUARTER including leap day | yes | yes | pass | device | `CubeExec` |
+| Date | MONTH across more than 64 years | yes | yes | pass | CPU | `ProjectionExec:range_unproven` |
+| Date | WEEK on Date32 | yes | yes | pass | CPU | `ProjectionExec:unsupported_operator` |
 | Date | Date32 range filter | yes | yes | pass | device | `CubeExec` |
 | String | UTF-8 dictionary equality | yes | yes | pass | device | `CubeExec` |
 | String | UTF-8 LIKE prefix | yes | yes | pass | device | `CubeExec` |
@@ -36,11 +43,15 @@ The renderer reads the contract and lockfile and never changes expectations.
 | Aggregate | Decimal128(15,2) exact SUM | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | Decimal128 AVG | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | COUNT DISTINCT | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeAggregateExec` · `AggregateExec:unsupported_aggregate` |
-| Aggregate | Aggregate FILTER | yes | yes | pass | CPU | `AggregateExec:unsupported_aggregate` |
+| Aggregate | Aggregate FILTER | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | Empty filtered input | yes | yes | pass | device | `CubeAggregateExec` |
-| Aggregate | CPU aggregate with device filter | yes | yes | pass | mixed | `AggregateExec:unsupported_aggregate` · `CubeExec` |
+| Aggregate | Aggregate FILTER plus WHERE | yes | yes | pass | device | `CubeAggregateExec` |
+| Aggregate | Independent filters and empty SUM | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeAggregateExec` |
+| Aggregate | Filtered decimal AVG | yes | yes | pass | device | `CubeAggregateExec` |
+| Aggregate | CPU median with device filter | yes | yes | pass | mixed | `AggregateExec:unsupported_aggregate` · `CubeExec` |
 | Group | Nullable Int32 key | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeGroupAggregateExec` |
 | Group | Nullable dictionary key | yes | yes | pass | device | `CubeGroupAggregateExec` |
+| Group | FILTER preserves groups with no matches | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeGroupAggregateExec` |
 | Group | Two keys | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeGroupAggregateExec` |
 | Group | Float32 key | yes | yes | pass | CPU | `AggregateExec:unsupported_type` |
 | Join | Int32 equijoin with duplicates | yes | yes | pass | device | `CubeHashJoinExec` |
@@ -70,18 +81,23 @@ The renderer reads the contract and lockfile and never changes expectations.
 
 ### Boundaries exercised here
 
-- `semantic_mismatch` includes Float32 comparison semantics and type or
-  nullability differences in the nullable Int32 CASE and COALESCE projections.
-  The decimal CASE uses a different branch expression and passes.
-- Date32 YEAR needs a proven range with last year minus first year at most 64.
-  The wide case fails that proof. MONTH and simple CASE lack device translation.
+- Simple CASE uses SQL equality. A NULL condition falls through to the next
+  arm. COALESCE selects the first valid value. NULLIF returns NULL on equality.
+  Float32 comparisons and Float32 NULLIF stay on CPU because DataFusion and
+  device equality can differ for NaNs. Branches that could expose a skipped
+  arithmetic error also stay on CPU.
+- Date32 YEAR, MONTH, DAY and QUARTER require a literal part and bounds within
+  Arrow's calendar, with last year minus first year at most 64. The wide
+  cases fail the range check. WEEK remains on CPU.
 - `unsupported_type` can refer to a CPU output projection above a device
   aggregate. Standalone Int64 and Utf8 projections can stay on CPU even when
   the aggregate runs on the device. Float32 group keys and Utf8 join keys
   have separate type restrictions.
-- Aggregate FILTER stays on CPU. COUNT DISTINCT keeps inner deduplication
-  on CPU and runs the outer count on the device. A NULL-equal join is rejected
-  for device execution. A sort remains a native DataFusion operator.
+- [Aggregate FILTER](sql-global-aggregates.md) applies per aggregate. A group
+  with no matches survives with a zero count or a NULL sum. MEDIAN remains on
+  CPU. COUNT DISTINCT keeps inner deduplication on CPU and runs the outer
+  count on the device. A NULL-equal join stays on CPU. A sort remains a native
+  DataFusion operator.
 
 <details>
 <summary>SQL for all cases</summary>
@@ -103,6 +119,8 @@ SELECT SUM(CASE WHEN x > 0 THEN x ELSE 0 END) FROM t;
 SELECT SUM(CASE WHEN x > 0 THEN amount ELSE 0 END) FROM t;
 -- Expression / Simple CASE
 SELECT SUM(CASE x WHEN 1 THEN amount ELSE 0 END) FROM t;
+-- Expression / Simple CASE without ELSE
+SELECT SUM(CASE x WHEN 1 THEN x WHEN 0 THEN CAST(5 AS INT) END) FROM t;
 -- NULL / IS NULL projection
 SELECT x IS NULL AS missing FROM t;
 -- NULL / Three-valued OR
@@ -111,12 +129,24 @@ SELECT x FROM t WHERE x IS NULL OR x < 0;
 SELECT COALESCE(x, CAST(0 AS INT)) FROM t;
 -- NULL / NULLIF
 SELECT NULLIF(x, CAST(1 AS INT)) FROM t;
+-- NULL / Nested NULLIF and COALESCE
+SELECT COALESCE(NULLIF(x, CAST(1 AS INT)), x, CAST(-1 AS INT)) FROM t;
+-- NULL / Nullable second argument
+SELECT NULLIF(CAST(1 AS INT), x) FROM t;
+-- NULL / Float32 NULLIF
+SELECT NULLIF(f, CAST(0 AS REAL)) FROM t;
 -- Date / YEAR on nullable Date32
 SELECT EXTRACT(YEAR FROM d) AS y, COUNT(*) AS n FROM t GROUP BY y;
 -- Date / YEAR across more than 64 years
 SELECT EXTRACT(YEAR FROM wide) AS y, COUNT(*) AS n FROM t GROUP BY y;
 -- Date / MONTH on Date32
 SELECT EXTRACT(MONTH FROM d) AS m, COUNT(*) AS n FROM t GROUP BY m;
+-- Date / DAY and QUARTER including leap day
+SELECT EXTRACT(DAY FROM d), EXTRACT(QUARTER FROM d) FROM t;
+-- Date / MONTH across more than 64 years
+SELECT EXTRACT(MONTH FROM wide) FROM t;
+-- Date / WEEK on Date32
+SELECT EXTRACT(WEEK FROM d) FROM t;
 -- Date / Date32 range filter
 SELECT x FROM t WHERE d >= DATE '2000-01-01';
 -- String / UTF-8 dictionary equality
@@ -139,12 +169,20 @@ SELECT COUNT(DISTINCT x) FROM t;
 SELECT MIN(x) FILTER (WHERE x > 0) FROM t;
 -- Aggregate / Empty filtered input
 SELECT COUNT(x), SUM(x) FROM t WHERE x > 100;
--- Aggregate / CPU aggregate with device filter
+-- Aggregate / Aggregate FILTER plus WHERE
 SELECT MIN(x) FILTER (WHERE x > 0) FROM t WHERE x < 3;
+-- Aggregate / Independent filters and empty SUM
+SELECT COUNT(*) FILTER (WHERE x IS NULL), COUNT(x) FILTER (WHERE x < 1), SUM(x) FILTER (WHERE x > 10), MIN(x) FROM t;
+-- Aggregate / Filtered decimal AVG
+SELECT AVG(amount) FILTER (WHERE x > 0) FROM t;
+-- Aggregate / CPU median with device filter
+SELECT MEDIAN(x) FROM t WHERE x < 3;
 -- Group / Nullable Int32 key
 SELECT x, COUNT(*) AS n FROM t GROUP BY x;
 -- Group / Nullable dictionary key
 SELECT s, SUM(x) FROM t GROUP BY s;
+-- Group / FILTER preserves groups with no matches
+SELECT s, SUM(x) FILTER (WHERE x > 1), COUNT(*) FILTER (WHERE x < 0), MAX(x) FROM t GROUP BY s;
 -- Group / Two keys
 SELECT x, s, COUNT(*) AS n FROM t GROUP BY x, s;
 -- Group / Float32 key

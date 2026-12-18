@@ -3,6 +3,10 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use ::datafusion::{
     common::ScalarValue as SqlScalar,
+    functions::{
+        core::{coalesce::CoalesceFunc, nullif::NullIfFunc},
+        datetime::date_part::DatePartFunc,
+    },
     logical_expr::Operator,
     physical_expr::{
         PhysicalExpr, ScalarFunctionExpr,
@@ -11,15 +15,17 @@ use ::datafusion::{
         },
     },
 };
+use arrow_array::temporal_conversions::date32_to_datetime;
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema};
 
 use super::dictionary::{self, Dictionary};
 use super::range::{Interval, pow10};
 use crate::{
-    DataType, Expr, Field, KernelProgram, Parameters, ScalarValue, Schema, col, param, prepare,
+    Comparison, DataType, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters, ScalarValue,
+    Schema, col, param, prepare,
 };
 
-/// Years [`Translator::year`] spans with nested selects.
+/// Years [`Translator::date_part`] spans with nested selects.
 const MAX_YEARS: i128 = 64;
 
 /// The proleptic Gregorian year of a Date32 day count (days since
@@ -235,6 +241,13 @@ struct Value {
     range: Option<Interval>,
 }
 
+fn union(a: Option<Interval>, b: Option<Interval>) -> Option<Interval> {
+    a.zip(b).map(|(a, b)| Interval {
+        lo: a.lo.min(b.lo),
+        hi: a.hi.max(b.hi),
+    })
+}
+
 struct Translator<'a> {
     schema: &'a ArrowSchema,
     namespace: &'a str,
@@ -253,11 +266,15 @@ impl Translator<'_> {
     }
 
     fn bind(&mut self, ty: DataType, value: ScalarValue, nullable: bool) -> Expr {
+        param(self.bind_name(ty, value, nullable))
+    }
+
+    fn bind_name(&mut self, ty: DataType, value: ScalarValue, nullable: bool) -> String {
         let name = format!("p{}_{}", self.namespace, self.bindings.len());
         self.fields
             .push(Field::new(&name, ty).with_nullable(nullable));
         self.bindings.push((name.clone(), value));
-        param(name)
+        name
     }
 
     fn code_literal(&mut self, value: i32) -> Expr {
@@ -485,12 +502,82 @@ impl Translator<'_> {
         if let Some(case) = expr.downcast_ref::<CaseExpr>() {
             return self.case(expr, case, depth);
         }
-        if let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>()
-            && function.name() == "date_part"
-        {
-            return self.year(expr, function, depth);
+        if let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>() {
+            let udf = function.fun().inner();
+            if udf.is::<DatePartFunc>() {
+                return self.date_part(expr, function, depth);
+            }
+            if udf.is::<CoalesceFunc>() {
+                let ty = self.sql_type(expr)?;
+                device_type(&ty)?;
+                let mut values = Vec::new();
+                for arg in function.args() {
+                    if self.sql_type(arg)? != ty {
+                        return Err(reject("semantic_mismatch", "COALESCE argument type"));
+                    }
+                    let value = self.visit(arg, depth + 1)?;
+                    if !values.is_empty() && value.effect {
+                        return Err(reject(
+                            "semantic_mismatch",
+                            "COALESCE may skip checked errors",
+                        ));
+                    }
+                    values.push(value);
+                }
+                let mut result = values
+                    .pop()
+                    .ok_or_else(|| reject("binding", "empty COALESCE"))?;
+                while let Some(value) = values.pop() {
+                    result.range = union(value.range, result.range);
+                    result.effect |= value.effect;
+                    result.expr = value.expr.replace_if(Expr::is_null, result.expr);
+                }
+                return Ok(result);
+            }
+            if udf.is::<NullIfFunc>()
+                && let [left, right] = function.args()
+            {
+                let ty = self.sql_type(expr)?;
+                if self.sql_type(left)? != ty
+                    || self.sql_type(right)? != ty
+                    || ty == ArrowType::Float32
+                {
+                    return Err(reject(
+                        "semantic_mismatch",
+                        "NULLIF needs exact integer equality",
+                    ));
+                }
+                let a = self.visit(left, depth + 1)?;
+                let b = self.visit(right, depth + 1)?;
+                let null = self.null_value(device_type(&ty)?)?;
+                return Ok(Value {
+                    expr: a.expr.replace_if(|x| x.eq_expr(b.expr), null.expr),
+                    effect: a.effect || b.effect,
+                    range: a.range,
+                });
+            }
         }
         Err(reject("unsupported_operator", expr.to_string()))
+    }
+
+    fn null_value(&mut self, ty: DataType) -> Result<Value, Unsupported> {
+        let null = match ty {
+            DataType::I32 => ScalarValue::NullableI32(None),
+            DataType::I64 => ScalarValue::NullableI64(None),
+            DataType::F32 => ScalarValue::NullableF32(None),
+            DataType::Bool => {
+                return Err(reject("unsupported_type", "Boolean CASE without ELSE"));
+            }
+            // Translation never yields a storage value.
+            DataType::U8 | DataType::U16 => {
+                return Err(reject("unsupported_type", "storage CASE result"));
+            }
+        };
+        Ok(Value {
+            expr: self.bind(ty, null, true),
+            effect: false,
+            range: (ty != DataType::F32).then(|| Interval::point(0)),
+        })
     }
 
     /// `CASE WHEN c1 THEN v1 ... ELSE e END` as nested selects (G4). The
@@ -503,12 +590,6 @@ impl Translator<'_> {
         case: &CaseExpr,
         depth: usize,
     ) -> Result<Value, Unsupported> {
-        if case.expr().is_some() {
-            return Err(reject(
-                "unsupported_operator",
-                "CASE with a base expression",
-            ));
-        }
         let output = self.sql_type(expr)?;
         let ty = match output {
             ArrowType::Boolean => DataType::Bool,
@@ -532,12 +613,21 @@ impl Translator<'_> {
         };
         let mut arms = Vec::with_capacity(case.when_then_expr().len());
         for (i, (when, then)) in case.when_then_expr().iter().enumerate() {
+            // Simple CASE compares with SQL equality. NULL never matches NULL.
+            let comparison: Arc<dyn PhysicalExpr>;
+            let when = if let Some(base) = case.expr() {
+                comparison = Arc::new(BinaryExpr::new(base.clone(), Operator::Eq, when.clone()));
+                &comparison
+            } else {
+                when
+            };
             if self.sql_type(when)? != ArrowType::Boolean {
                 return Err(reject("semantic_mismatch", "CASE condition is not Boolean"));
             }
             let condition = self.visit(when, depth + 1)?;
-            // Only the first condition is evaluated for every row.
-            if i > 0 && condition.effect {
+            // Only the first searched condition necessarily runs on every
+            // row. Simple CASE may skip WHEN expressions for a NULL base.
+            if (i > 0 || case.expr().is_some()) && condition.effect {
                 return Err(reject(
                     "semantic_mismatch",
                     "CASE condition effects differ from eager evaluation",
@@ -547,34 +637,13 @@ impl Translator<'_> {
         }
         let otherwise = match case.else_expr() {
             Some(value) => branch(self, value)?,
-            None => {
-                let null = match ty {
-                    DataType::I32 => ScalarValue::NullableI32(None),
-                    DataType::I64 => ScalarValue::NullableI64(None),
-                    DataType::F32 => ScalarValue::NullableF32(None),
-                    DataType::Bool => {
-                        return Err(reject("unsupported_type", "Boolean CASE without ELSE"));
-                    }
-                    // Translation never yields a storage value.
-                    DataType::U8 | DataType::U16 => {
-                        return Err(reject("unsupported_type", "storage CASE result"));
-                    }
-                };
-                Value {
-                    expr: self.bind(ty, null, true),
-                    effect: false,
-                    range: (ty != DataType::F32).then(|| Interval::point(0)),
-                }
-            }
+            None => self.null_value(ty)?,
         };
         let effect = arms.first().is_some_and(|(c, _)| c.effect);
         let mut range = otherwise.range;
         let mut result = otherwise.expr;
         for (condition, value) in arms.into_iter().rev() {
-            range = range.zip(value.range).map(|(a, b)| Interval {
-                lo: a.lo.min(b.lo),
-                hi: a.hi.max(b.hi),
-            });
+            range = union(range, value.range);
             result = condition.expr.select(value.expr, result);
         }
         Ok(Value {
@@ -584,11 +653,52 @@ impl Translator<'_> {
         })
     }
 
-    /// `date_part('YEAR', d)` over a Date32 `d` with a proven range of at
-    /// most [`MAX_YEARS`] years: the year whose January 1 is the last one at
-    /// or before `d`, as nested selects over the proleptic Gregorian
-    /// boundaries (G4). The device has no integer division.
-    fn year(
+    /// Piecewise constant on sorted day boundaries. Share the input DAG
+    /// across comparisons and balance the selects to bound expression depth.
+    fn calendar_lookup(
+        &mut self,
+        input: Expr,
+        table: &[(i128, i128)],
+        subtract: bool,
+    ) -> Result<Expr, Unsupported> {
+        fn push(nodes: &mut Vec<ExprNode>, node: ExprNode) -> ExprId {
+            let id = ExprId::new(nodes.len());
+            nodes.push(node);
+            id
+        }
+        fn tree(
+            t: &mut Translator<'_>,
+            nodes: &mut Vec<ExprNode>,
+            input: ExprId,
+            table: &[(i128, i128)],
+        ) -> Result<ExprId, Unsupported> {
+            let mid = table.len() / 2;
+            let v = if mid == 0 { table[0].1 } else { table[mid].0 };
+            let v = i32::try_from(v).map_err(|_| reject("range_unproven", "calendar bound"))?;
+            let name = t.bind_name(DataType::I32, ScalarValue::NullableI32(Some(v)), false);
+            let literal = push(nodes, ExprNode::Parameter(name));
+            if mid == 0 {
+                return Ok(literal);
+            }
+            let condition = push(
+                nodes,
+                ExprNode::Compare(Comparison::GreaterThanOrEqual, input, literal),
+            );
+            let before = tree(t, nodes, input, &table[..mid])?;
+            let after = tree(t, nodes, input, &table[mid..])?;
+            Ok(push(nodes, ExprNode::Select(condition, after, before)))
+        }
+
+        let mut nodes = input.nodes().to_vec();
+        let mut root = tree(self, &mut nodes, input.root(), table)?;
+        if subtract {
+            root = push(&mut nodes, ExprNode::Sub(input.root(), root));
+        }
+        Ok(Expr::from_nodes(nodes, root))
+    }
+
+    /// Date32 calendar parts without integer division on the device.
+    fn date_part(
         &mut self,
         expr: &Arc<dyn PhysicalExpr>,
         function: &ScalarFunctionExpr,
@@ -608,36 +718,81 @@ impl Translator<'_> {
                 ),
                 _ => None,
             });
-        if part.as_deref() != Some("year")
-            || self.sql_type(date)? != ArrowType::Date32
-            || self.sql_type(expr)? != ArrowType::Int32
-        {
+        let Some(part @ ("year" | "month" | "quarter" | "day")) = part.as_deref() else {
+            return Err(reject("unsupported_operator", expr.to_string()));
+        };
+        if self.sql_type(date)? != ArrowType::Date32 || self.sql_type(expr)? != ArrowType::Int32 {
             return Err(reject("unsupported_operator", expr.to_string()));
         }
         let date_nullable = date
             .nullable(self.schema)
             .map_err(|e| reject("binding", e.to_string()))?;
         let value = self.visit(date, depth + 1)?;
-        let range = value
-            .range
-            .ok_or_else(|| reject("range_unproven", "EXTRACT(YEAR) of an unbounded date"))?;
+        let range = value.range.ok_or_else(|| {
+            reject(
+                "range_unproven",
+                format!("date_part({part}) of an unbounded date"),
+            )
+        })?;
+        // Arrow returns NULL outside its representable calendar, even
+        // though the Date32 payload itself can cover a much wider interval.
+        for day in [range.lo, range.hi] {
+            if i32::try_from(day)
+                .ok()
+                .and_then(date32_to_datetime)
+                .is_none()
+            {
+                return Err(reject("range_unproven", "Date32 outside Arrow calendar"));
+            }
+        }
         let (first, last) = (civil_year(range.lo), civil_year(range.hi));
         if last - first > MAX_YEARS {
             return Err(reject(
                 "range_unproven",
-                format!("EXTRACT(YEAR) over more than {MAX_YEARS} years"),
+                format!("date_part({part}) over more than {MAX_YEARS} years"),
             ));
         }
-        let literal = |this: &mut Self, v: i128| {
-            let v = i32::try_from(v).map_err(|_| reject("range_unproven", "year bound"))?;
-            Ok::<_, Unsupported>(this.bind(DataType::I32, ScalarValue::NullableI32(Some(v)), false))
-        };
-        let mut result = literal(self, first)?;
-        for year in first + 1..=last {
-            let start = literal(self, january_first(year))?;
-            let then = literal(self, year)?;
-            result = value.expr.clone().ge(start).select(then, result);
+        let mut table = Vec::new();
+        for year in first..=last {
+            let jan = january_first(year);
+            table.push((jan, if part == "year" { year } else { jan }));
+            // Map every date onto a zero-based leap-year calendar. In a
+            // common year, skip slot 59 (Feb 29) from March 1 onwards.
+            if part != "year" && january_first(year + 1) - jan == 365 {
+                table.push((jan + 59, jan - 1));
+            }
         }
+        let mut result = self.calendar_lookup(value.expr.clone(), &table, part != "year")?;
+        let range = if part == "year" {
+            Interval {
+                lo: first,
+                hi: last,
+            }
+        } else {
+            // The first subtraction is in 0..=365. For DAY subtract
+            // month_start - 1 so even January 1 returns a one-based day.
+            let starts = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
+            table.clear();
+            for (i, start) in starts.into_iter().enumerate() {
+                let i = i as i128;
+                let output = match part {
+                    "quarter" if i % 3 != 0 => continue,
+                    "quarter" => i / 3 + 1,
+                    "day" => start - 1,
+                    _ => i + 1,
+                };
+                table.push((start, output));
+            }
+            result = self.calendar_lookup(result, &table, part == "day")?;
+            Interval {
+                lo: 1,
+                hi: if part == "day" {
+                    31
+                } else {
+                    table.len() as i128
+                },
+            }
+        };
         if date_nullable {
             let null = self.bind(DataType::I32, ScalarValue::NullableI32(None), true);
             result = value.expr.is_null().select(null, result);
@@ -645,10 +800,7 @@ impl Translator<'_> {
         Ok(Value {
             expr: result,
             effect: value.effect,
-            range: Some(Interval {
-                lo: first,
-                hi: last,
-            }),
+            range: Some(range),
         })
     }
 

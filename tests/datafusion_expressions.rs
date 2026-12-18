@@ -1,10 +1,12 @@
-//! CASE and EXTRACT(YEAR) in device aggregates (TPC-H G4).
+//! Conditional expressions and Date32 calendar parts in device aggregates.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{ArrayRef, Date32Array, Decimal128Array, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, Placement, register},
+    datafusion::{
+        AdapterOptions, CubeAggregateExec, CubeExec, CubeGroupAggregateExec, Placement, register,
+    },
 };
 use datafusion::{
     arrow::util::pretty::pretty_format_batches,
@@ -116,7 +118,38 @@ async fn check(executor: &Executor, sql: &str, device: bool) {
     assert_eq!(actual, expected, "{sql}");
 }
 
+// Compare each date, including every boundary in a common and a leap
+// century year. Keeping the day index prevents permutations passing as bags.
+async fn calendar_days(executor: &Executor) {
+    let sql = "SELECT i, EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d), EXTRACT(QUARTER FROM d) FROM dates ORDER BY i";
+    for (first, days, device) in [
+        (-25567, 365, true),
+        (10957, 366, true),
+        (i32::MAX - 1, 1, false),
+    ] {
+        let indices: ArrayRef = Arc::new(Int32Array::from_iter_values(0..=days));
+        let dates: ArrayRef = Arc::new(Date32Array::from_iter(
+            (first..first + days).map(Some).chain([None]),
+        ));
+        let batch = RecordBatch::try_from_iter([("i", indices), ("d", dates)]).unwrap();
+        let cpu = context(None);
+        let adapter = context(Some(executor));
+        cpu.register_batch("dates", batch.clone()).unwrap();
+        adapter.register_batch("dates", batch).unwrap();
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) = run(&adapter, sql).await;
+        assert_eq!(
+            count::<CubeExec>(&plan) > 0,
+            device,
+            "{}",
+            displayable(plan.as_ref()).indent(true)
+        );
+        assert_eq!(actual, expected, "first date {first}");
+    }
+}
+
 async fn expressions(executor: Executor) {
+    calendar_days(&executor).await;
     for (sql, device) in [
         // EXTRACT(YEAR) as a GROUP BY key, NULL dates in their own group.
         (
@@ -167,16 +200,25 @@ async fn expressions(executor: Executor) {
             "SELECT EXTRACT(YEAR FROM wide) AS y, count(*) AS c FROM e GROUP BY y ORDER BY y",
             false,
         ),
-        // Other date parts stay on CPU.
+        // Month and simple CASE now use device expressions.
         (
             "SELECT EXTRACT(MONTH FROM d) AS m, count(*) AS c FROM e GROUP BY m ORDER BY m",
-            false,
+            true,
         ),
-        // A CASE with a base expression stays on CPU.
         (
             "SELECT sum(CASE q WHEN 1 THEN p ELSE 0 END) AS a FROM e",
-            false,
+            true,
         ),
+        (
+            "SELECT EXTRACT(QUARTER FROM d) AS k, sum(EXTRACT(DAY FROM d)) AS days FROM e GROUP BY k ORDER BY k",
+            true,
+        ),
+        (
+            "SELECT q, avg(q) FILTER (WHERE q > 0), sum(p) FILTER (WHERE s = 'STANDARD'), \
+             count(*) FILTER (WHERE q IS NULL) FROM e GROUP BY q ORDER BY q",
+            true,
+        ),
+        ("SELECT sum(EXTRACT(WEEK FROM d)) FROM e", false),
     ] {
         check(&executor, sql, device).await;
     }

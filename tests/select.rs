@@ -19,6 +19,24 @@ fn schema() -> Schema {
 }
 
 #[test]
+fn select_requires_a_validity_proof_for_the_selected_value() {
+    let schema = schema();
+    let nullable = |expr| prepare(&expr, &schema).unwrap().output_nullable();
+    assert!(!nullable(col("a").is_null().select(col("b"), col("a"))));
+    assert!(!nullable((!col("a").is_null()).select(col("a"), col("b"))));
+    assert!(!nullable(
+        col("a")
+            .gt(col("b"))
+            .select(col("a").cast(DataType::I64), col("x"))
+    ));
+    // UNKNOWN selects ELSE. Neither an unrelated check nor the opposite
+    // branch proves validity.
+    assert!(nullable(col("c").is_null().select(col("b"), col("a"))));
+    assert!(nullable(col("a").gt(col("b")).select(col("b"), col("a"))));
+    assert!(nullable(col("a").is_null().select(col("a"), col("b"))));
+}
+
+#[test]
 fn select_types_and_nullability() {
     let schema = schema();
     let condition = || col("c").gt(col("b"));

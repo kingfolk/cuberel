@@ -81,10 +81,7 @@ async fn global_placement_contract_without_runtime() {
             );
         }
     }
-    for sql in [
-        "SELECT min(x) FROM t GROUP BY x",
-        "SELECT min(x) FILTER (WHERE x > 0) FROM t",
-    ] {
+    for sql in ["SELECT min(x) FROM t GROUP BY x", "SELECT median(x) FROM t"] {
         let (_, p) = plan(vec![vec![batch(vec![Some(1), None])]], sql, 1).await;
         assert!(inspect_global_aggregate(aggregate(&p)).is_err());
     }
@@ -318,6 +315,32 @@ mod runtime {
                 }
             }
         }
+        // FILTER belongs to each partial state, including COUNT(*) and
+        // empty selections. The final merge must not reapply it.
+        for partitions in [1, 4] {
+            let parts = vec![
+                vec![values_input.slice(0, 3)],
+                vec![values_input.slice(3, 3)],
+            ];
+            let (ctx, p) = plan(
+                parts,
+                "SELECT count(*) FILTER (WHERE x IS NULL), count(x) FILTER (WHERE x < 40), \
+                 sum(x) FILTER (WHERE x < 0), min(x) FILTER (WHERE x > 100), max(x) FROM t",
+                partitions,
+            )
+            .await;
+            let device = rewrite(p.clone(), &executor);
+            assert_eq!(
+                count(&device),
+                1,
+                "{}",
+                displayable(device.as_ref()).indent(true)
+            );
+            assert_eq!(
+                collect(p, ctx.task_ctx()).await.unwrap(),
+                collect(device, ctx.task_ctx()).await.unwrap()
+            );
+        }
         // DataFusion can fold an empty SQL aggregate to constants before our
         // rule. Explicit real physical fixtures also exercise device EOF/NULL.
         let (ctx, template) = plan(
@@ -369,7 +392,7 @@ mod runtime {
             );
         }
         for sql in [
-            "SELECT min(x) FILTER (WHERE x > 0) FROM t",
+            "SELECT median(x) FROM t",
             // One I32 GROUP BY key is placed (tests/datafusion_group.rs);
             // an Int64 key is not.
             "SELECT min(x), max(x) FROM t GROUP BY CAST(x AS BIGINT)",

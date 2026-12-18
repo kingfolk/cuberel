@@ -1,5 +1,8 @@
 # TPC-H G4: CASE and EXTRACT(YEAR) on the device (2026-12-09)
 
+> Historical G4 results. The [current SQL matrix](sql-capabilities.md) covers
+> simple CASE, guarded non-null results and additional Date32 parts added in N3.
+
 G4 from the [status doc](tpch-status.md). Five TPC-H aggregates stayed on CPU only because an argument or a key used `CASE` (Q8, Q12, Q14) or `EXTRACT(YEAR)` (Q7, Q8, Q9). The post-aggregate `CAST` / float arithmetic in Q11, Q14, Q17 and Q20 touches a few rows and stays on CPU, as the status doc planned. `substr` (Q22) is left for later.
 
 ## IR: `Select`

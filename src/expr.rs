@@ -180,6 +180,14 @@ impl Expr {
         self
     }
 
+    /// Keep the original value in the arena when its own validity or
+    /// equality test guards a replacement (COALESCE and NULLIF).
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn replace_if(self, test: impl FnOnce(Self) -> Self, replacement: Self) -> Self {
+        let original = self.root;
+        test(self).combine(replacement, |c, a| ExprNode::Select(c, a, original))
+    }
+
     fn compare(self, rhs: Self, comparison: Comparison) -> Self {
         self.combine(rhs, |a, b| ExprNode::Compare(comparison, a, b))
     }
@@ -626,8 +634,32 @@ pub fn prepare_with_limits(
             ScalarOp::Column(id) => schema.columns()[id.index()].is_nullable(),
             ScalarOp::Parameter(id) => schema.parameters()[id.index()].is_nullable(),
             ScalarOp::IsNull(_) => false,
-            // A NULL condition selects the else branch.
-            ScalarOp::Select(_, a, b) => nodes[a.index()].nullable || nodes[b.index()].nullable,
+            ScalarOp::Select(c, a, b) => {
+                // A true comparison proves both operands valid. A NULL
+                // condition reaches ELSE, so only IS NULL guards that arm.
+                // Widening casts preserve validity in either direction.
+                let source = |mut id: ExprId| {
+                    while let ScalarOp::Cast(child, _) = nodes[id.index()].op {
+                        id = child;
+                    }
+                    nodes[id.index()].op
+                };
+                let mut then_null = nodes[a.index()].nullable;
+                let mut else_null = nodes[b.index()].nullable;
+                match nodes[c.index()].op {
+                    ScalarOp::Compare(_, x, y) => {
+                        then_null &= source(a) != source(x) && source(a) != source(y);
+                    }
+                    ScalarOp::Not(n) => {
+                        if let ScalarOp::IsNull(x) = nodes[n.index()].op {
+                            then_null &= source(a) != source(x);
+                        }
+                    }
+                    ScalarOp::IsNull(x) => else_null &= source(b) != source(x),
+                    _ => {}
+                }
+                then_null || else_null
+            }
             op => op.operands().any(|a| nodes[a.index()].nullable),
         };
         nodes.push(TypedExpr {
