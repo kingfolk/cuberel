@@ -283,7 +283,7 @@ fn walk(
                     && !kept_groups
                     && groups
                         .zip(engine)
-                        .is_some_and(|(g, e)| e.too_many_groups(g));
+                        .is_some_and(|(g, e)| e.too_many_groups(g, bound.unwrap_or(0)));
                 let kept = kept_rows || kept_small || kept_groups || kept_many;
                 let selected = selected && !kept;
                 report.decisions.push(PlacementDecision {

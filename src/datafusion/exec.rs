@@ -15,9 +15,10 @@ use ::datafusion::{
 };
 use futures::TryStreamExt;
 use std::{
+    cell::Cell,
     fmt,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -30,6 +31,9 @@ use super::{
     resources::{RequestLease, SharedResources, StreamLease},
 };
 use crate::Executor;
+
+/// A placed node's registration of the memory sources it holds.
+pub(crate) type Borrowed = OnceLock<super::resources::BorrowedSources>;
 
 /// An adapter instance serializes its device requests across partitions/queries.
 /// The permit belongs to the blocking worker through completion, even after drop.
@@ -61,9 +65,15 @@ pub(crate) struct Engine {
     /// Keep a GROUP BY on CPU when its proven groups bound exceeds this;
     /// 0 places every size.
     pub(crate) max_device_groups: u64,
+    /// Rows per group of the input bound that place a GROUP BY over
+    /// `max_device_groups` anyway (up to the table cap); 0: never.
+    pub(crate) large_group_rows: u64,
     /// Place `HashJoinExec(Partitioned)` joins (G7); `CollectLeft` joins are
     /// placed either way.
     pub(crate) partitioned_joins: bool,
+    /// Place `Partitioned` semi and anti joins even when `partitioned_joins`
+    /// keeps the others on CPU.
+    pub(crate) partitioned_semi_joins: bool,
     /// Evaluate chains of device joins as row IDs, materializing columns
     /// only for the rows the top emits (`docs/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
@@ -89,8 +99,25 @@ pub(crate) struct Engine {
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
     /// keeps a GROUP BY with this proven groups bound on CPU.
-    pub(crate) fn too_many_groups(&self, groups: u64) -> bool {
-        self.max_device_groups != 0 && groups > self.max_device_groups
+    /// The groups bound past which compiling a GROUP BY may stop early: it
+    /// would stay on CPU whatever its input bound ([`Self::too_many_groups`]).
+    pub(crate) fn compile_groups(&self) -> u64 {
+        if self.max_device_groups != 0 && self.large_group_rows != 0 {
+            self.max_device_groups.max(u64::from(crate::MAX_GROUPS))
+        } else {
+            self.max_device_groups
+        }
+    }
+    /// A bound over the limit still goes to the device when the table cap
+    /// holds it and the input bound has `large_group_rows` rows per group.
+    pub(crate) fn too_many_groups(&self, groups: u64, rows: u64) -> bool {
+        too_many_groups(self.max_device_groups, self.large_group_rows, groups, rows)
+    }
+    /// Register the memory sources under `plan`, which the calling node
+    /// holds, as borrowed once per node; see
+    /// [`SharedResources::borrow_sources`].
+    pub(crate) fn borrow_sources(&self, cell: &Borrowed, plan: &Arc<dyn ExecutionPlan>) {
+        cell.get_or_init(|| self.resources.borrow_sources(plan));
     }
     /// One device request at a time: a test holding the gate's only permit
     /// parks every other request at the gate.
@@ -120,7 +147,9 @@ impl Engine {
             group_fusion: true,
             min_device_rows: 0,
             max_device_groups: 0,
+            large_group_rows: 0,
             partitioned_joins: true,
+            partitioned_semi_joins: false,
             join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
@@ -406,6 +435,7 @@ pub struct CubeExec {
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
     observations: ObservationCache,
+    borrowed: Borrowed,
 }
 impl CubeExec {
     /// Diagnostic copies accumulated by this physical plan, across executions.
@@ -420,7 +450,7 @@ impl CubeExec {
     pub(crate) fn fragment_filters(&self) -> usize {
         self.fragment.filter_count
     }
-    fn try_new(
+    pub(crate) fn try_new(
         region: Arc<dyn ExecutionPlan>,
         engine: Arc<Engine>,
     ) -> std::result::Result<Self, Unsupported> {
@@ -434,6 +464,7 @@ impl CubeExec {
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
             id: "root".into(),
+            borrowed: Default::default(),
         })
     }
 }
@@ -536,6 +567,7 @@ impl CubeExec {
             .session_config()
             .get_extension::<super::join::FilterReuse>()
             .filter(|r| r.matches(self));
+        self.engine.borrow_sources(&self.borrowed, &self.input);
         let stream = self.input.execute(partition, context)?;
         let observation = Observation::cached(
             &self.observations,
@@ -697,6 +729,16 @@ struct StreamState {
     cache_inputs: bool,
 }
 
+/// See [`Engine::too_many_groups`].
+fn too_many_groups(max_groups: u64, large_group_rows: u64, groups: u64, rows: u64) -> bool {
+    if max_groups == 0 || groups <= max_groups {
+        return false;
+    }
+    !(large_group_rows != 0
+        && groups <= u64::from(crate::MAX_GROUPS)
+        && rows >= groups.saturating_mul(large_group_rows))
+}
+
 /// Rows a pass-through fragment request gathers from its input batches.
 const PASSTHROUGH_REQUEST_ROWS: usize = 1 << 18;
 
@@ -718,10 +760,74 @@ fn gathered_limit(
     capped
 }
 
+/// Halve `rows`, not below `floor`, while one request of that many rows
+/// would not fit `host_bytes` at all. Host bytes retained downstream (a CPU
+/// join collecting a device filter's output, say) are not known when the
+/// plan is placed; a request that shrinks instead of failing admission then
+/// changes nothing when the room is there.
+pub(crate) fn fit_rows(
+    mut rows: usize,
+    floor: usize,
+    host_bytes: u64,
+    workspace: impl Fn(usize) -> Option<u64>,
+) -> usize {
+    while rows > floor && workspace(rows).is_none_or(|bytes| bytes > host_bytes) {
+        rows = (rows / 2).max(floor);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod gathered_tests {
-    use super::{PASSTHROUGH_REQUEST_ROWS, gathered_limit};
-    use crate::datafusion::BatchPolicy;
+    use super::{
+        Admission, Budget, PASSTHROUGH_REQUEST_ROWS, fit_rows, gathered_limit, too_many_groups,
+    };
+    use crate::datafusion::{BatchPolicy, SharedLimits};
+    #[test]
+    fn large_group_bounds_need_rows_per_group() {
+        let (max, cap) = (1 << 20, u64::from(crate::MAX_GROUPS));
+        // No limit, or within it.
+        assert!(!too_many_groups(0, 0, cap * 2, 0));
+        assert!(!too_many_groups(max, 0, max, 0));
+        // Over it: only with enough rows per group, and within the table cap.
+        let groups = 2_000_001;
+        assert!(too_many_groups(max, 0, groups, 60_000_000));
+        assert!(too_many_groups(max, 8, groups, 8_000_000));
+        assert!(!too_many_groups(max, 8, groups, 60_000_000));
+        assert!(!too_many_groups(max, 8, groups, groups * 8));
+        assert!(too_many_groups(max, 8, cap + 1, u64::MAX));
+    }
+    #[test]
+    fn budget_takes_only_what_fits() {
+        let budget = Budget::new(SharedLimits {
+            max_streams: 10,
+            max_host_bytes: 100,
+            ..Default::default()
+        });
+        let need = |streams, host_bytes| Admission {
+            streams,
+            host_bytes,
+        };
+        assert!(budget.take(need(8, 60)));
+        // Neither resource is taken when one does not fit.
+        assert!(!budget.take(need(3, 10)));
+        assert!(!budget.take(need(1, 41)));
+        assert!(budget.take(need(2, 40)));
+        assert!(!budget.take(need(1, 0)));
+        assert!(budget.take(need(0, 0)));
+    }
+    #[test]
+    fn requests_shrink_only_when_they_would_not_fit() {
+        let rows = PASSTHROUGH_REQUEST_ROWS;
+        assert_eq!(fit_rows(rows, 8192, rows as u64, |n| Some(n as u64)), rows);
+        assert_eq!(
+            fit_rows(rows, 8192, rows as u64 - 1, |n| Some(n as u64)),
+            rows / 2
+        );
+        assert_eq!(fit_rows(rows, 8192, 0, |n| Some(n as u64)), 8192);
+        assert_eq!(fit_rows(rows, 8192, u64::MAX, |_| None), 8192);
+        assert_eq!(fit_rows(4096, 8192, 0, |n| Some(n as u64)), 4096);
+    }
     #[test]
     fn sparse_requests_respect_explicit_limits_and_host_headroom() {
         let wide = 1 << 20;
@@ -788,10 +894,13 @@ impl StreamState {
         } else {
             PASSTHROUGH_REQUEST_ROWS
         };
-        let limit = gathered_limit(
-            requested,
-            self.engine.batch_policy,
-            self.engine.resources.headroom().host_bytes,
+        let host_bytes = self.engine.resources.headroom().host_bytes;
+        let limit = fit_rows(
+            gathered_limit(requested, self.engine.batch_policy, host_bytes, |rows| {
+                self.fragment.workspace(rows).ok()
+            }),
+            first.num_rows(),
+            host_bytes,
             |rows| self.fragment.workspace(rows).ok(),
         );
         if limit > PASSTHROUGH_REQUEST_ROWS {
@@ -840,7 +949,8 @@ pub(crate) fn rewrite(
     } else {
         plan
     };
-    let plan = rewrite_at(plan, engine, "root")?;
+    let budget = Budget::new(engine.resources.limits());
+    let plan = rewrite_at(plan, engine, "root", &budget)?;
     // After placement: only aggregates left on CPU are streamed.
     let plan = if engine.clustered_aggregates {
         super::clustered::rewrite(plan)?
@@ -862,6 +972,7 @@ fn rewrite_at(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
     id: &str,
+    budget: &Budget,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     if plan.is::<super::CachedJoinResultExec>()
         || plan.is::<CubeExec>()
@@ -880,14 +991,18 @@ fn rewrite_at(
         && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
             plan.clone(),
             engine.clone(),
-            engine.max_device_groups,
+            engine.compile_groups(),
         )
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
-        && !engine.too_many_groups(exec.plan.groups_upper_bound)
+        && !engine.too_many_groups(
+            exec.plan.groups_upper_bound,
+            exec.plan.inspection.input_upper_bound,
+        )
+        && budget.take(exec.admission())
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
-        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
+        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"), budget)?;
         let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
         let exec = if Arc::ptr_eq(&input, &original_input) {
             exec
@@ -901,10 +1016,11 @@ fn rewrite_at(
     }
     if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
         && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
+        && budget.take(exec.admission(engine))
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
-        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"))?;
+        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"), budget)?;
         let exec = Arc::new(exec);
         return if Arc::ptr_eq(&input, &original_input) {
             Ok(exec)
@@ -919,9 +1035,10 @@ fn rewrite_at(
         && let Ok(mut exec) = CubeExec::try_new(plan.clone(), engine.clone())
         && super::global::row_bound(&exec.input, 0)
             .map_or(true, |rows| rows >= engine.min_device_rows)
+        && budget.take(exec.admission())
     {
         exec.id = id.into();
-        let input = rewrite_at(exec.input.clone(), engine, &format!("{id}.0"))?;
+        let input = rewrite_at(exec.input.clone(), engine, &format!("{id}.0"), budget)?;
         if Arc::ptr_eq(&input, &exec.input) {
             return Ok(Arc::new(exec));
         }
@@ -933,14 +1050,20 @@ fn rewrite_at(
     }
     if engine.joins == super::Placement::Device
         && let Ok(mut exec) = super::join::CubeHashJoinExec::try_new(plan.clone(), engine.clone())
+        && budget.take(exec.admission())
     {
         exec.id = id.into();
         let originals: Vec<_> = exec.children().into_iter().cloned().collect();
+        let phases = budget.phases(&plan);
         let children = originals
             .iter()
             .enumerate()
-            .map(|(i, child)| rewrite_at(child.clone(), engine, &format!("{id}.{i}")))
+            .map(|(i, child)| {
+                let _phase = phases.as_ref().map(|p| p.enter());
+                rewrite_at(child.clone(), engine, &format!("{id}.{i}"), budget)
+            })
             .collect::<Result<Vec<_>>>()?;
+        drop(phases);
         let exec = Arc::new(exec);
         return if children
             .iter()
@@ -956,14 +1079,132 @@ fn rewrite_at(
         };
     }
     let mut index = 0;
-    Ok(plan
+    let phases = budget.phases(&plan);
+    let plan = plan
         .map_children(|child| {
             let child_id = format!("{id}.{index}");
             index += 1;
-            rewrite_at(child, engine, &child_id).map(Transformed::yes)
+            let _phase = phases.as_ref().map(|p| p.enter());
+            rewrite_at(child, engine, &child_id, budget).map(Transformed::yes)
         })?
-        .data)
+        .data;
+    drop(phases);
+    Ok(plan)
 }
+/// What a placed node holds at its peak, all its streams together, for
+/// [`Budget`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Admission {
+    /// Stream leases the node holds at once (one per output partition, plus
+    /// a join's builds).
+    pub(crate) streams: u64,
+    /// Host workspace of the requests in flight, all streams together.
+    pub(crate) host_bytes: u64,
+}
+/// The shared streams and host workspace that the nodes placed in one plan
+/// may hold at once. Placement takes from it top-down, and a node that does
+/// not fit stays on CPU: a plan running alone then stays within the shared
+/// limits instead of failing at admission. Plans running concurrently share
+/// the limits; their admission still fails rather than waits.
+pub(crate) struct Budget {
+    streams: Cell<u64>,
+    host_bytes: Cell<u64>,
+}
+impl Budget {
+    pub(crate) fn new(limits: super::SharedLimits) -> Self {
+        Self {
+            streams: Cell::new(limits.max_streams),
+            host_bytes: Cell::new(limits.max_host_bytes),
+        }
+    }
+    /// For a `CollectLeft` hash join: its build side is collected before any
+    /// probe batch is read, so requests of the two sides never run at once.
+    /// Each child rewritten inside [`Phases::enter`] starts from the host
+    /// bytes left before the first; the join takes the most any of them did.
+    /// Streams stay summed: a placed join holds its leases from `execute`.
+    fn phases(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<Phases<'_>> {
+        use ::datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+        let join = plan.downcast_ref::<HashJoinExec>()?;
+        (*join.partition_mode() == PartitionMode::CollectLeft).then(|| Phases {
+            budget: self,
+            start: self.host_bytes.get(),
+            lowest: Cell::new(self.host_bytes.get()),
+        })
+    }
+    /// Take `need` when it fits what is left.
+    pub(crate) fn take(&self, need: Admission) -> bool {
+        let (streams, host) = (self.streams.get(), self.host_bytes.get());
+        if need.streams > streams || need.host_bytes > host {
+            return false;
+        }
+        self.streams.set(streams - need.streams);
+        self.host_bytes.set(host - need.host_bytes);
+        true
+    }
+}
+/// Children of a join whose requests run in turn; see [`Budget::phases`].
+struct Phases<'a> {
+    budget: &'a Budget,
+    start: u64,
+    lowest: Cell<u64>,
+}
+impl Phases<'_> {
+    /// Rewrite one child from the host bytes left before the first.
+    fn enter(&self) -> Phase<'_> {
+        self.budget.host_bytes.set(self.start);
+        Phase(self)
+    }
+}
+impl Drop for Phases<'_> {
+    fn drop(&mut self) {
+        self.budget.host_bytes.set(self.lowest.get());
+    }
+}
+struct Phase<'a>(&'a Phases<'a>);
+impl Drop for Phase<'_> {
+    fn drop(&mut self) {
+        let left = self.0.budget.host_bytes.get();
+        self.0.lowest.set(self.0.lowest.get().min(left));
+    }
+}
+impl CubeExec {
+    /// One stream per partition, each with one request of up to
+    /// [`PASSTHROUGH_REQUEST_ROWS`] rows in flight: its workspace, and for a
+    /// fragment that gathers input batches into one request, the gathered
+    /// copy of the input.
+    fn admission(&self) -> Admission {
+        let partitions = self.properties.partitioning.partition_count() as u64;
+        let rows = super::global::row_bound(&self.input, 0)
+            .map_or(PASSTHROUGH_REQUEST_ROWS as u64, |r| {
+                r.min(PASSTHROUGH_REQUEST_ROWS as u64)
+            });
+        let gathered = if self.fragment.coalesces() {
+            rows.saturating_mul(row_bytes(&self.input.schema()))
+        } else {
+            0
+        };
+        Admission {
+            streams: partitions,
+            host_bytes: self
+                .fragment
+                .workspace(rows as usize)
+                .unwrap_or(u64::MAX)
+                .saturating_add(gathered)
+                .saturating_mul(partitions),
+        }
+    }
+}
+/// Bytes per row of `schema`'s columns: fixed widths, 32 bytes for a
+/// variable-width value (a view plus some data), and a validity bit rounded
+/// up to a byte.
+fn row_bytes(schema: &arrow_schema::Schema) -> u64 {
+    schema
+        .fields()
+        .iter()
+        .map(|f| f.data_type().primitive_width().map_or(32, |w| w as u64) + 1)
+        .sum()
+}
+
 /// `replacement` with `original`'s hash partitioning. A device GROUP BY
 /// emits one partition; a parent of the `FinalPartitioned` aggregate it
 /// replaces (a Partitioned join, say) may require the original hash

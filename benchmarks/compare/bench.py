@@ -202,8 +202,9 @@ def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, e
     """`seq`: [(q, variant)]; `refs`: {(q, variant): reference file}."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('TPCH_')}
     env.update(TPCH_IPC_DIR=str(ipc), TPCH_RESULTS_DIR=str(proc_dir))
-    # With 8 partitions Q7, Q12 and Q19 need more than the 512 MiB default
-    # host limit at SF1 and SF10 alike, and fail instead of running on CPU.
+    # Until phase 0 of docs/roadmap-2026-12.md, Q7, Q12 and Q19 with 8
+    # partitions failed at the 512 MiB default host limit. They now run, with
+    # fewer device nodes; 1024 MiB keeps runs comparable with 2026-12-16.
     env['TPCH_HOST_MIB'] = '1024'
     if sf >= 10:
         env['TPCH_DEVICE_MIB'] = '1024'

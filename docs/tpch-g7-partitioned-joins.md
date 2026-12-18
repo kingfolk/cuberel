@@ -36,7 +36,7 @@ SF 1, Metal, 4 partitions. Minimum of 3 alternating runs, load 2–11:
 | Q18 | 221 ms | 272 ms |
 | Q22 | 16 ms | 20 ms |
 
-`AdapterOptions::with_partitioned_joins(bool)` controls this. The default is `true`: `with_join_placement(Device)` places every supported join. The throughput preset sets it to `false`. With the preset, these queries match main within noise (Q4 52 / 49 ms, Q5 59 / 59, Q12 40 / 40, Q13 31 / 29, Q18 207 / 202, Q22 16 / 16), and Q15 (56 ms) and Q17 (75 ms) now run.
+`AdapterOptions::with_partitioned_joins(bool)` controls this. The default is `true`: `with_join_placement(Device)` places every supported join. The throughput preset sets it to `false`. Since phase 0 of the [December roadmap](roadmap-2026-12.md) the preset still places Partitioned semi and anti joins (`with_partitioned_semi_joins(true)`): at TPC-H SF 10 with 8 partitions, Q4 ran 19% and Q22 8% faster. With the preset, these queries match main within noise (Q4 52 / 49 ms, Q5 59 / 59, Q12 40 / 40, Q13 31 / 29, Q18 207 / 202, Q22 16 / 16), and Q15 (56 ms) and Q17 (75 ms) now run.
 
 `examples/tpch.rs` uses the preset; `--partitioned-joins` places Partitioned joins too.
 
