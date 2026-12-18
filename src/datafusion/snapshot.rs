@@ -94,7 +94,7 @@ fn captures(
     }
     Ok(json!(result))
 }
-fn metric_unit(value: &MetricValue) -> Option<&'static str> {
+pub(super) fn metric_unit(value: &MetricValue) -> Option<&'static str> {
     Some(match value {
         MetricValue::StartTimestamp(_)
         | MetricValue::EndTimestamp(_)

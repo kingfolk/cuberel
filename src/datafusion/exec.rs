@@ -933,6 +933,7 @@ impl StreamState {
 pub(crate) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
+    capture: &mut super::profile::Capture,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let plan = if engine.semi_pushdown {
         super::semi_pushdown::rewrite(plan)?
@@ -950,7 +951,7 @@ pub(crate) fn rewrite(
         plan
     };
     let budget = Budget::new(engine.resources.limits());
-    let plan = rewrite_at(plan, engine, "root", &budget)?;
+    let plan = rewrite_at(plan, engine, "root", &budget, capture)?;
     // After placement: only aggregates left on CPU are streamed.
     let plan = if engine.clustered_aggregates {
         super::clustered::rewrite(plan)?
@@ -973,6 +974,7 @@ fn rewrite_at(
     engine: &Arc<Engine>,
     id: &str,
     budget: &Budget,
+    capture: &mut super::profile::Capture,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     if plan.is::<super::CachedJoinResultExec>()
         || plan.is::<CubeExec>()
@@ -987,22 +989,41 @@ fn rewrite_at(
     {
         return Ok(cached);
     }
-    if engine.group_aggregates == super::Placement::Device
+    use ::datafusion::physical_plan::{
+        aggregates::AggregateExec, filter::FilterExec, joins::HashJoinExec,
+        projection::ProjectionExec,
+    };
+    let aggregate = plan.downcast_ref::<AggregateExec>();
+    let grouped = aggregate.is_some_and(|agg| !agg.group_expr().is_true_no_grouping());
+    let mut candidate = super::profile::Candidate::new(capture, id, plan.name(), budget);
+    if grouped
+        && candidate.enabled(engine.group_aggregates)
         && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
             plan.clone(),
             engine.clone(),
             engine.compile_groups(),
         )
-        && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
-        && !engine.too_many_groups(
+        .inspect_err(|e| candidate.reject(e))
+        && candidate.rows(
+            Some(exec.plan.inspection.input_upper_bound),
+            engine.min_device_rows,
+        )
+        && candidate.groups(
+            engine,
             exec.plan.groups_upper_bound,
             exec.plan.inspection.input_upper_bound,
         )
-        && budget.take(exec.admission())
+        && candidate.admit(exec.admission())
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
-        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"), budget)?;
+        let input = rewrite_at(
+            original_input.clone(),
+            engine,
+            &format!("{id}.0"),
+            budget,
+            capture,
+        )?;
         let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
         let exec = if Arc::ptr_eq(&input, &original_input) {
             exec
@@ -1014,13 +1035,26 @@ fn rewrite_at(
         };
         return keep_hash_partitioning(&plan, exec);
     }
-    if let Ok(mut exec) = super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
-        && exec.plan.inspection.input_upper_bound >= engine.min_device_rows
-        && budget.take(exec.admission(engine))
+    if aggregate.is_some()
+        && !grouped
+        && let Ok(mut exec) =
+            super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
+                .inspect_err(|e| candidate.reject(e))
+        && candidate.rows(
+            Some(exec.plan.inspection.input_upper_bound),
+            engine.min_device_rows,
+        )
+        && candidate.admit(exec.admission(engine))
     {
         exec.id = id.into();
         let original_input = exec.children()[0].clone();
-        let input = rewrite_at(original_input.clone(), engine, &format!("{id}.0"), budget)?;
+        let input = rewrite_at(
+            original_input.clone(),
+            engine,
+            &format!("{id}.0"),
+            budget,
+            capture,
+        )?;
         let exec = Arc::new(exec);
         return if Arc::ptr_eq(&input, &original_input) {
             Ok(exec)
@@ -1031,14 +1065,24 @@ fn rewrite_at(
             )
         };
     }
-    if engine.row_fragments == super::Placement::Device
-        && let Ok(mut exec) = CubeExec::try_new(plan.clone(), engine.clone())
-        && super::global::row_bound(&exec.input, 0)
-            .map_or(true, |rows| rows >= engine.min_device_rows)
-        && budget.take(exec.admission())
+    if (plan.is::<FilterExec>() || plan.is::<ProjectionExec>())
+        && candidate.enabled(engine.row_fragments)
+        && let Ok(mut exec) =
+            CubeExec::try_new(plan.clone(), engine.clone()).inspect_err(|e| candidate.reject(e))
+        && candidate.rows(
+            super::global::row_bound(&exec.input, 0).ok(),
+            engine.min_device_rows,
+        )
+        && candidate.admit(exec.admission())
     {
         exec.id = id.into();
-        let input = rewrite_at(exec.input.clone(), engine, &format!("{id}.0"), budget)?;
+        let input = rewrite_at(
+            exec.input.clone(),
+            engine,
+            &format!("{id}.0"),
+            budget,
+            capture,
+        )?;
         if Arc::ptr_eq(&input, &exec.input) {
             return Ok(Arc::new(exec));
         }
@@ -1048,9 +1092,11 @@ fn rewrite_at(
         rebuilt.id = id.into();
         return Ok(Arc::new(rebuilt));
     }
-    if engine.joins == super::Placement::Device
+    if plan.is::<HashJoinExec>()
+        && candidate.enabled(engine.joins)
         && let Ok(mut exec) = super::join::CubeHashJoinExec::try_new(plan.clone(), engine.clone())
-        && budget.take(exec.admission())
+            .inspect_err(|e| candidate.reject(e))
+        && candidate.admit(exec.admission())
     {
         exec.id = id.into();
         let originals: Vec<_> = exec.children().into_iter().cloned().collect();
@@ -1060,7 +1106,7 @@ fn rewrite_at(
             .enumerate()
             .map(|(i, child)| {
                 let _phase = phases.as_ref().map(|p| p.enter());
-                rewrite_at(child.clone(), engine, &format!("{id}.{i}"), budget)
+                rewrite_at(child.clone(), engine, &format!("{id}.{i}"), budget, capture)
             })
             .collect::<Result<Vec<_>>>()?;
         drop(phases);
@@ -1085,7 +1131,7 @@ fn rewrite_at(
             let child_id = format!("{id}.{index}");
             index += 1;
             let _phase = phases.as_ref().map(|p| p.enter());
-            rewrite_at(child, engine, &child_id, budget).map(Transformed::yes)
+            rewrite_at(child, engine, &child_id, budget, capture).map(Transformed::yes)
         })?
         .data;
     drop(phases);
@@ -1130,6 +1176,12 @@ impl Budget {
             start: self.host_bytes.get(),
             lowest: Cell::new(self.host_bytes.get()),
         })
+    }
+    pub(super) fn remaining(&self) -> Admission {
+        Admission {
+            streams: self.streams.get(),
+            host_bytes: self.host_bytes.get(),
+        }
     }
     /// Take `need` when it fits what is left.
     pub(crate) fn take(&self, need: Admission) -> bool {
@@ -1458,21 +1510,26 @@ mod tests {
             async move {
                 let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
                 engine
-                    .run(batch, 0, Arc::new(AtomicBool::new(false)), move |_, _, _| {
-                        let stream = cubecl_environment::stream::StreamId::current().value;
-                        streams.lock().unwrap().push(stream);
-                        arrived.fetch_add(1, Ordering::SeqCst);
-                        // Every request is inside its worker at once, or none
-                        // of them gets past this.
-                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-                        while together && arrived.load(Ordering::SeqCst) < N {
-                            if std::time::Instant::now() > deadline {
-                                return Err(super::execution("requests did not overlap"));
+                    .run(
+                        batch,
+                        0,
+                        Arc::new(AtomicBool::new(false)),
+                        move |_, _, _| {
+                            let stream = cubecl_environment::stream::StreamId::current().value;
+                            streams.lock().unwrap().push(stream);
+                            arrived.fetch_add(1, Ordering::SeqCst);
+                            // Every request is inside its worker at once, or none
+                            // of them gets past this.
+                            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                            while together && arrived.load(Ordering::SeqCst) < N {
+                                if std::time::Instant::now() > deadline {
+                                    return Err(super::execution("requests did not overlap"));
+                                }
+                                std::thread::yield_now();
                             }
-                            std::thread::yield_now();
-                        }
-                        Ok(stream)
-                    })
+                            Ok(stream)
+                        },
+                    )
                     .await
             }
         };
@@ -1482,11 +1539,18 @@ mod tests {
         let mut lanes = overlapping.clone();
         lanes.sort_unstable();
         lanes.dedup();
-        assert_eq!(lanes.len(), N, "one lane per running request: {overlapping:?}");
+        assert_eq!(
+            lanes.len(),
+            N,
+            "one lane per running request: {overlapping:?}"
+        );
         assert!(lanes.iter().all(|&lane| lane >= 1 << 40));
         assert_eq!(engine.gate.available_permits(), N);
         let later = run(false).await.unwrap();
-        assert!(lanes.contains(&later), "lanes are reused: {later} {lanes:?}");
+        assert!(
+            lanes.contains(&later),
+            "lanes are reused: {later} {lanes:?}"
+        );
         assert_eq!(resources.snapshot().active_requests, 0);
     }
     #[cfg(feature = "cpu")]
@@ -1567,7 +1631,7 @@ mod tests {
             .create_physical_plan()
             .await
             .unwrap();
-        let plan = rewrite(original, &engine).unwrap();
+        let plan = rewrite(original, &engine, &mut Default::default()).unwrap();
         let held = engine.gate.clone().acquire_owned().await.unwrap();
         let before = executor.stats();
         let mut stream = plan.execute(0, ctx.task_ctx()).unwrap();
@@ -1694,7 +1758,7 @@ mod tests {
             Arc::new(RepartitionExec::try_new(lower, Partitioning::RoundRobinBatch(2)).unwrap());
         let original: Arc<dyn ExecutionPlan> =
             Arc::new(ProjectionExec::try_new(vec![(column, "y".to_string())], exchange).unwrap());
-        let plan = rewrite(original, &engine).unwrap();
+        let plan = rewrite(original, &engine, &mut Default::default()).unwrap();
         assert_eq!(
             displayable(plan.as_ref())
                 .indent(true)

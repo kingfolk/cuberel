@@ -17,6 +17,7 @@
 //! the adapter's fine-grained profile counters, which `--metrics` prints.
 //! `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
+//! TPCH_PROFILE_DIR (existing directory) exports a fresh query profile per run.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
 //! A query given as `N.K` (K > 0) runs `$TPCH_VARIANT_DIR/qNN-K.sql`, the same
 //! template with other substitution parameters; first/repeat and result files
@@ -83,6 +84,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let projected = args.iter().any(|a| a == "--project-inputs");
     let sequence = args.iter().any(|a| a == "--sequence");
+    let profile_dir = env::var_os("TPCH_PROFILE_DIR").map(std::path::PathBuf::from);
+    if profile_dir.is_some() && env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
+        return Err("TPCH_PROFILE_DIR requires a fresh plan, unset TPCH_PREPARED_SNAPSHOT".into());
+    }
     let results_dir = env::var_os("TPCH_RESULTS_DIR").map(std::path::PathBuf::from);
     let mut occurrences = BTreeMap::<(usize, usize), usize>::new();
     let measured_placement = args.iter().any(|a| a == "--measured-placement");
@@ -351,7 +356,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         };
         let before = counters();
         let start = Instant::now();
-        let actual = if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
+        let mut profile = None;
+        let actual = if profile_dir.is_some() {
+            let query = cuberel::datafusion::ProfiledQuery::plan(&device_ctx, sql).await?;
+            let plan_ms = ms(start);
+            query.analyze().await.map(|run| {
+                profile = Some(run.profile);
+                tpch::Run {
+                    plan: run.plan,
+                    batches: run.batches,
+                    plan_ms,
+                }
+            })
+        } else if env::var_os("TPCH_PREPARED_SNAPSHOT").is_some() {
             // Replan when moving from first to steady or after calibration.
             if measured_placement && *ordinal == 2 {
                 prepared.remove(&key);
@@ -420,6 +437,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         .map(|c| format!("{:?}", c.placement)),
                 })
             );
+        }
+        if let (Some(dir), Some(profile)) = (&profile_dir, profile) {
+            profile.write_new(dir.join(format!("q{n:02}v{variant}-{}.json", *ordinal)))?;
         }
         if let Some(dir) = &results_dir
             && result.starts_with("ok")

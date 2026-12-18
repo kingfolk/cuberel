@@ -6,7 +6,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use arrow_schema::{DataType, Field, Schema};
     use cuberel::{
         Executor,
-        datafusion::{AdapterOptions, PlacementMode, SharedResources, placement_report, register},
+        datafusion::{
+            AdapterOptions, PlacementMode, ProfiledQuery, SharedResources, placement_report,
+            register,
+        },
     };
     use datafusion::{
         execution::session_state::SessionStateBuilder,
@@ -35,7 +38,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = AdapterOptions::with_resources(executor.clone(), resources.clone())
         .with_placement_mode(mode);
     let config = SessionConfig::new().with_target_partitions(1);
-    let ctx = SessionContext::new_with_config(config.clone());
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, true)])),
         vec![Arc::new(Int32Array::from(vec![
@@ -45,6 +47,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(40),
         ]))],
     )?;
+    // The example handles the diagnostic prefix. DataFusion parses the query.
+    if let Some(statement) = args.next() {
+        let builder = SessionStateBuilder::new_with_default_features().with_config(config);
+        let ctx = SessionContext::new_with_state(register(builder, options).build());
+        ctx.register_batch("t", batch)?;
+        let profile = if let Some(sql) = statement.strip_prefix("EXPLAIN GPU ") {
+            ProfiledQuery::plan(&ctx, sql).await?.explain_gpu()
+        } else if let Some(sql) = statement.strip_prefix("EXPLAIN ANALYZE ") {
+            ProfiledQuery::plan(&ctx, sql)
+                .await?
+                .analyze()
+                .await?
+                .profile
+        } else {
+            return Err("expected EXPLAIN GPU or EXPLAIN ANALYZE followed by a query".into());
+        };
+        println!("{profile}");
+        if let Some(output) = args.next() {
+            profile.write_new(output)?;
+        }
+        return Ok(());
+    }
+    let ctx = SessionContext::new_with_config(config.clone());
     ctx.register_batch("t", batch)?;
     let sql = "SELECT x AS value,x IS NULL AS missing FROM t WHERE x >= CAST(30 AS INT)";
     let original = ctx.sql(sql).await?.create_physical_plan().await?;

@@ -6,7 +6,7 @@ mod tpch;
 
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, Placement, register},
+    datafusion::{AdapterOptions, Placement, ProfiledQuery, register},
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder,
@@ -57,10 +57,38 @@ async fn query(executor: Executor, n: usize) {
             .await
             .unwrap_or_else(|e| panic!("Q{n} DataFusion, {partitions} partitions: {e}"));
         let expected = tpch::canonical(&expected.plan, &expected.batches);
-        let actual = tpch::run(&context(partitions, Some(options(executor.clone()))), sql)
-            .await
-            .unwrap_or_else(|e| panic!("Q{n} with Cuberel, {partitions} partitions: {e}"));
+        let actual =
+            ProfiledQuery::plan(&context(partitions, Some(options(executor.clone()))), sql)
+                .await
+                .unwrap()
+                .analyze()
+                .await
+                .unwrap_or_else(|e| panic!("Q{n} with Cuberel, {partitions} partitions: {e}"));
         let plan = tpch::indent(&actual.plan);
+        let doc = actual.profile.json();
+        assert_eq!(doc["output_rows"], expected.len() - 1);
+        assert_eq!(doc["trace"]["sealed"], true);
+        let nodes = doc["nodes"].as_array().unwrap();
+        let mut pending = vec![&actual.plan];
+        for node in nodes {
+            let physical = pending.pop().unwrap();
+            pending.extend(physical.children().into_iter().rev());
+            assert_eq!(node["name"], physical.name());
+            let device = physical.is::<cuberel::datafusion::CubeExec>()
+                || physical.is::<cuberel::datafusion::CubeAggregateExec>()
+                || physical.is::<cuberel::datafusion::CubeGroupAggregateExec>()
+                || physical.is::<cuberel::datafusion::CubeHashJoinExec>();
+            assert_eq!(node["placement"], if device { "device" } else { "cpu" });
+            if device {
+                assert_eq!(node["reason"], "accepted", "Q{n}: {node}");
+            } else if matches!(
+                physical.name(),
+                "AggregateExec" | "ProjectionExec" | "FilterExec" | "HashJoinExec"
+            ) {
+                assert_ne!(node["reason"], "native_operator", "Q{n}: {node}");
+            }
+        }
+        assert!(pending.is_empty());
         if n == 21 {
             fn hits(plan: &std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>) -> usize {
                 plan.metrics()

@@ -1,5 +1,8 @@
 # SQL placement reports and fragment observations
 
+For decisions from the physical rewrite itself, including hash joins and
+remaining shared budgets, use [N1 query profiles](query-profile.md).
+
 `placement_report(plan, &options)` explains candidates using the same region and
 aggregate compilers as execution. It does not poll inputs, allocate device buffers
 or compile/launch kernels. Reports work with `planning_only()` and no linked
