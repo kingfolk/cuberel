@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Fit the placement cost model (docs/roadmap-2026-12.md, 阶段 3).
 
-    calibrate.py run BINARY OUT.json [--partitions 8] [--samples 5]
+    calibrate.py run BINARY OUT.json [--partitions 8] [--samples 5] [--ops semi,global]
     calibrate.py fit OUT.json [--rust src/datafusion/cost_m1.rs]
 
 `run` executes `examples/calibrate_cost` (BINARY, built with
 `cargo build --release --locked --all-features --example calibrate_cost`)
-on Metal, keeps its samples and fits them. `fit` refits saved samples.
+on Metal, keeps its samples and fits them. With `--ops` it runs only those
+operator classes and, when OUT.json exists, replaces only their samples in
+it. `fit` refits saved samples.
 
 Each side is fitted as milliseconds = fixed + Σ coefficient × feature / 1e6,
 minimizing relative error (small cases decide the fixed costs as much as
-large ones decide the per-row ones): joins once per mode over probe rows,
-build rows after the build side's filter and output rows; GROUP BY once per
-calibrated groups count over input rows and input rows times aggregates. A
+large ones decide the per-row ones): inner joins, and semi and anti joins,
+once per mode over probe rows, build rows after the build side's filter and
+output rows; GROUP BY once per calibrated groups count over input rows and
+input rows times aggregates; global aggregates over a streamed input over
+input rows and input rows times aggregates. A
 negative coefficient is dropped and the rest refitted. `--rust` writes the
 coefficients as the `CostModel` expression `src/datafusion/cost.rs` includes.
 """
@@ -34,7 +38,21 @@ JOINS = {
                           ['probe', 'kept_build', 'out']),
     'partitioned_join': (lambda s: s['op'] == 'join' and s['mode'] == 'partitioned',
                          ['probe', 'kept_build', 'out']),
+    'collect_left_semi_join': (lambda s: s['op'] == 'semi' and s['mode'] == 'collect_left',
+                               ['probe', 'kept_build', 'out']),
+    # `Partitioned` LeftSemi and LeftAnti joins are not covered (see
+    # `covers_join` in src/datafusion/cost.rs).
+    'partitioned_semi_join': (lambda s: s['op'] == 'semi' and s['mode'] == 'partitioned'
+                              and not s['join_type'].startswith('Left'),
+                              ['probe', 'kept_build', 'out']),
+    'streamed_global': (lambda s: s['op'] == 'global', ['rows', 'rows_x_aggregates']),
 }
+
+
+def feature(s, name):
+    if name == 'rows_x_aggregates':
+        return s['rows'] * s['aggregates']
+    return s[name]
 
 
 def solve(a, b):
@@ -108,7 +126,7 @@ def fit_all(samples):
         chosen = [s for s in samples if keep(s)]
         if not chosen:
             sys.exit(f'no samples for {name}')
-        x = [[1.0] + [s[f] / 1e6 for f in features] for s in chosen]
+        x = [[1.0] + [feature(s, f) / 1e6 for f in features] for s in chosen]
         model[name] = dict(features=features, samples=len(chosen),
                            **{n: side(x, [s[f'{n}_ms'] for s in chosen], len(features))
                               for n in ('device', 'cpu')})
@@ -146,6 +164,7 @@ def main():
     r.add_argument('out')
     r.add_argument('--partitions', type=int, default=8)
     r.add_argument('--samples', type=int, default=5)
+    r.add_argument('--ops', default='group,join,semi,global')
     r.add_argument('--rust')
     f = sub.add_parser('fit')
     f.add_argument('out')
@@ -153,11 +172,19 @@ def main():
     a = p.parse_args()
     if a.cmd == 'run':
         started = time.ctime()
-        text = subprocess.run([a.binary, 'metal', str(a.partitions), str(a.samples)],
+        ops = a.ops.split(',')
+        text = subprocess.run([a.binary, 'metal', str(a.partitions), str(a.samples), a.ops],
                               check=True, stdout=subprocess.PIPE, text=True).stdout
         samples = [json.loads(line) for line in text.splitlines() if line.startswith('{')]
-        doc = dict(machine=platform.machine(), started=started, partitions=a.partitions,
-                   samples_per_case=a.samples, samples=samples)
+        run = dict(started=started, ops=ops, partitions=a.partitions, samples_per_case=a.samples)
+        if Path(a.out).exists():
+            doc = json.loads(Path(a.out).read_text())
+            if doc['partitions'] != a.partitions:
+                sys.exit(f"{a.out} was calibrated with {doc['partitions']} partitions")
+            doc['samples'] = [s for s in doc['samples'] if s['op'] not in ops] + samples
+        else:
+            doc = dict(machine=platform.machine(), partitions=a.partitions, samples=samples)
+        doc.setdefault('runs', []).append(run)
     else:
         doc = json.loads(Path(a.out).read_text())
     doc['model'] = fit_all(doc['samples'])

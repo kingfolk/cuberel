@@ -1,6 +1,8 @@
-//! Phase 3 of `docs/roadmap-2026-12.md`: GROUP BY regions and inner hash
-//! joins placed by estimated cost, with the estimates in the plan and the
-//! placement report, and results unchanged either way.
+//! Phases 3 and 4 of `docs/roadmap-2026-12.md`: GROUP BY regions, hash
+//! joins (inner, and semi and anti without a join filter) and global
+//! aggregates over a streamed input placed by estimated cost, with the
+//! estimates in the plan and the placement report, and results unchanged
+//! either way.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
@@ -130,6 +132,9 @@ fn flat(device_ms: f64, cpu_ms: f64) -> CostModel {
         group: vec![GroupPoint { groups: 1, sides }],
         collect_left_join: sides,
         partitioned_join: sides,
+        collect_left_semi_join: sides,
+        partitioned_semi_join: sides,
+        streamed_global: sides,
         device_margin: 1.0,
         partitions: 1,
     }
@@ -140,11 +145,21 @@ fn options(executor: &Executor, model: CostModel) -> AdapterOptions {
         .with_join_placement(Placement::Device)
         .with_group_aggregate_placement(Placement::Device)
         .with_magic_sets(false)
+        // Above every table here: only the model places what it covers.
+        .with_min_device_rows(1 << 20)
         .with_cost_model(Some(model))
 }
 
 const JOIN: &str = "SELECT f.v, d.w FROM f JOIN d ON f.k = d.k WHERE d.x < 10";
 const GROUP: &str = "SELECT k, sum(v), count(*) FROM f GROUP BY k";
+const SEMI: &str = "SELECT f.v FROM f WHERE EXISTS (SELECT 1 FROM d WHERE d.k = f.k AND d.x < 10)";
+const ANTI: &str =
+    "SELECT f.v FROM f WHERE NOT EXISTS (SELECT 1 FROM d WHERE d.k = f.k AND d.x < 10)";
+/// A global aggregate over a join's rows: streamed, not a table snapshot.
+const STREAMED: &str = "SELECT sum(f.v), count(*) FROM f JOIN d ON f.k = d.k WHERE d.x < 10";
+/// A global aggregate over a table snapshot, which the model does not cover:
+/// the rows threshold keeps it on CPU either way.
+const SNAPSHOT: &str = "SELECT sum(v), count(*) FROM f WHERE v < 50";
 
 async fn semantics(executor: Executor) {
     for (partitions, partitioned) in [(1, false), (4, false), (4, true)] {
@@ -166,9 +181,25 @@ async fn semantics(executor: Executor) {
                 .build(),
             );
             register_tables(&ctx, partitions);
+            let (_, expected) = run(&cpu, SNAPSHOT).await;
+            let (plan, got) = run(&ctx, SNAPSHOT).await;
+            assert_eq!(got, expected);
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(!shown.contains("CubeAggregateExec"), "{shown}");
+            let report = placement_report(plan.clone(), &options).unwrap();
+            assert!(
+                report
+                    .decisions
+                    .iter()
+                    .all(|d| d.reason.code != "cost_model"),
+                "{report:?}"
+            );
             for (sql, node) in [
                 (JOIN, "CubeHashJoinExec"),
                 (GROUP, "CubeGroupAggregateExec"),
+                (SEMI, "CubeHashJoinExec"),
+                (ANTI, "CubeHashJoinExec"),
+                (STREAMED, "CubeAggregateExec"),
             ] {
                 let (_, expected) = run(&cpu, sql).await;
                 let (plan, got) = run(&ctx, sql).await;

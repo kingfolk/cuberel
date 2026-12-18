@@ -1,0 +1,41 @@
+{
+ "args": {
+  "cmd": "run",
+  "out": "/Users/devilhill/Library/Caches/cuberel-bench/runs/2026-12-18/phase4b/o-main",
+  "sf": 10,
+  "threads": 8,
+  "queries": "2,4,6,16,17,20,21,22",
+  "binary": "/Users/devilhill/Library/Caches/cuberel-bench/runs/2026-12-18/phase4b/tpch-main",
+  "rounds": 2,
+  "engines": "cuberel",
+  "engine_rounds": "",
+  "resume": true,
+  "cuberel_flags": "",
+  "cuberel_env": ""
+ },
+ "commit": "ec9297b9ecd9d4b0d146c74f5b4e85df91a67880",
+ "dirty": false,
+ "binary_sha256": "e98b8f68265bb97a64c0246254117730d729f10f431729532d7602cfdd60cafb",
+ "duckdb": "1.5.5",
+ "gpudb": "0.7.5",
+ "pyarrow": "26.0.1",
+ "machine": "Apple M1",
+ "cores": [
+  "4",
+  "4"
+ ],
+ "memory": "17179869184",
+ "macos": "15.5",
+ "started": "Fri Dec 18 11:46:56 2026",
+ "load": [
+  9.11669921875,
+  4.69287109375,
+  2.77587890625
+ ],
+ "cuberel_env": {
+  "TPCH_INPUT_CACHE_MIB": "512",
+  "TPCH_BUILD_CACHE_MIB": "128",
+  "TPCH_RESULT_CACHE_MIB": "256",
+  "TPCH_COMPACT_RESULTS": "1"
+ }
+}

@@ -142,9 +142,10 @@ async fn q1(scale: Scale, executor: Executor) {
     for options in [
         grouped(&executor),
         // The throughput paths; the test scales are below the Metal preset's
-        // small-input threshold.
+        // small-input threshold, and its cost model would keep them on CPU.
         AdapterOptions::throughput(executor.clone())
             .with_min_device_rows(0)
+            .with_cost_model(None)
             .with_group_aggregate_placement(Placement::Device),
         grouped(&executor).with_group_fusion(false),
     ] {

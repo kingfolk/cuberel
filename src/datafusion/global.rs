@@ -2539,6 +2539,8 @@ pub struct CubeAggregateExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     borrowed: super::exec::Borrowed,
+    /// The cost model's estimates when it placed this aggregate.
+    pub(crate) cost: Option<super::CostEstimate>,
 }
 impl CubeAggregateExec {
     /// Diagnostic copies accumulated by this physical plan, across executions.
@@ -2588,6 +2590,7 @@ impl CubeAggregateExec {
             observations: Default::default(),
             id: "root".into(),
             borrowed: Default::default(),
+            cost: None,
         })
     }
 }
@@ -2613,7 +2616,11 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.profiling_mode,
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()
-        )
+        )?;
+        if let Some(cost) = &self.cost {
+            write!(f, ", {cost}")?;
+        }
+        Ok(())
     }
 }
 impl ExecutionPlan for CubeAggregateExec {
@@ -2666,6 +2673,7 @@ impl ExecutionPlan for CubeAggregateExec {
         }
         let mut rebuilt = Self::try_new(root, self.engine.clone()).map_err(execution)?;
         rebuilt.id = self.id.clone();
+        rebuilt.cost = self.cost;
         Ok(Arc::new(rebuilt))
     }
     fn metrics(&self) -> Option<MetricsSet> {
