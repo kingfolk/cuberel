@@ -34,6 +34,18 @@ CostModel {
         device: Linear { fixed_ms: 3.340, per_million: [5.309, 7.739, 0.811] },
         cpu: Linear { fixed_ms: 0.251, per_million: [3.980, 11.245, 2.949] },
     },
+    collect_left_semi_join: Sides {
+        device: Linear { fixed_ms: 1.770, per_million: [1.301, 12.214, 1.725] },
+        cpu: Linear { fixed_ms: 0.179, per_million: [0.870, 3.599, 0.320] },
+    },
+    partitioned_semi_join: Sides {
+        device: Linear { fixed_ms: 2.838, per_million: [5.660, 5.458, 0.143] },
+        cpu: Linear { fixed_ms: 0.000, per_million: [3.810, 9.267, 0.944] },
+    },
+    streamed_global: Sides {
+        device: Linear { fixed_ms: 1.035, per_million: [2.446, 0.776, 0.000] },
+        cpu: Linear { fixed_ms: 0.310, per_million: [0.000, 0.695, 0.000] },
+    },
     device_margin: 1.25,
     partitions: 8,
 }

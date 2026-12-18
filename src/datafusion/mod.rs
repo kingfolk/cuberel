@@ -139,10 +139,12 @@ impl AdapterOptions {
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
     ///   ([`Self::with_magic_sets`]);
-    /// - on the native Metal runtime, GROUP BY regions and inner hash joins
-    ///   placed by the calibrated [`CostModel`] ([`Self::with_cost_model`]),
-    ///   which replaces the rows, groups and `Partitioned` join thresholds
-    ///   above for them; other runtimes keep the thresholds.
+    /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
+    ///   and semi and anti without a join filter) and global aggregates over
+    ///   a streamed input placed by the calibrated [`CostModel`]
+    ///   ([`Self::with_cost_model`]), which replaces the rows, groups,
+    ///   `Partitioned` join and scan semi join rules above for them; other
+    ///   runtimes keep the rules.
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -179,13 +181,17 @@ impl AdapterOptions {
             .with_cost_model(metal.then(CostModel::default))
     }
 
-    /// Place GROUP BY regions and inner hash joins by estimated device and
-    /// CPU cost ([`CostModel`]). For those operators it replaces
-    /// [`Self::with_min_device_rows`], [`Self::with_max_device_groups`],
-    /// [`Self::with_large_group_rows`] and [`Self::with_partitioned_joins`];
-    /// a GROUP BY still stays on CPU when its groups bound exceeds the device
-    /// table cap. Semi and anti joins, fragments and global aggregates keep
-    /// their rules. The throughput preset sets the calibrated default on
+    /// Place GROUP BY regions, hash joins (inner, and semi and anti without
+    /// a join filter) and global aggregates over a streamed input by
+    /// estimated device and CPU cost ([`CostModel`]). For those operators it
+    /// replaces [`Self::with_min_device_rows`],
+    /// [`Self::with_max_device_groups`], [`Self::with_large_group_rows`],
+    /// [`Self::with_partitioned_joins`],
+    /// [`Self::with_partitioned_semi_joins`] and
+    /// [`Self::with_scan_semi_joins`]; a GROUP BY still stays on CPU when its
+    /// groups bound exceeds the device table cap. Semi and anti joins with a
+    /// join filter, `Partitioned` ones that output build rows, fragments and
+    /// global aggregates reading a table snapshot keep their rules. The throughput preset sets the calibrated default on
     /// Metal; `None` restores the thresholds. Rebuild queries to apply it.
     pub fn with_cost_model(mut self, model: Option<CostModel>) -> Self {
         if let Some(engine) = &mut self.engine {

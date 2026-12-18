@@ -221,6 +221,7 @@ fn walk(
     let mut grouped = false;
     // A grouped candidate's proven groups bound.
     let mut groups = None;
+    let mut streamed = false;
     let candidate = if let Some(exec) = plan.downcast_ref::<CubeGroupAggregateExec>() {
         grouped = true;
         let inspection = exec.inspection();
@@ -262,6 +263,7 @@ fn walk(
                 if grouped {
                     groups = Some(p.groups_upper_bound);
                 }
+                streamed = !grouped && p.snapshot.is_none();
                 (
                     p.input,
                     p.nodes.len(),
@@ -294,9 +296,13 @@ fn walk(
                 let kept_rows = selected
                     && aggregates == 0
                     && engine.is_some_and(|e| e.row_fragments == Placement::Cpu);
+                let model = engine.and_then(|e| e.cost_model.as_ref());
+                // A streamed global aggregate is placed by the cost model.
+                let streamed = streamed && model.is_some();
                 // Same rule as the rewrite: only a proven bound keeps a fragment.
                 let kept_small = selected
                     && !kept_rows
+                    && !streamed
                     && bound
                         .zip(engine)
                         .is_some_and(|(b, e)| b < e.min_device_rows);
@@ -311,13 +317,18 @@ fn walk(
                         .zip(engine)
                         .is_some_and(|(g, e)| e.too_many_groups(g, bound.unwrap_or(0)));
                 // Same rule as the rewrite: the cost model's estimate.
-                let kept_cost = (selected && grouped && !kept_groups && !kept_many)
-                    .then(|| {
-                        let model = engine?.cost_model.as_ref()?;
-                        model.group(&input, groups?, aggregates)
-                    })
-                    .flatten()
-                    .filter(|c| !plan.is::<CubeGroupAggregateExec>() && !c.device());
+                let kept_cost = if selected && grouped && !kept_groups && !kept_many {
+                    model.and_then(|m| m.group(&input, groups?, aggregates))
+                } else if selected && streamed {
+                    model.and_then(|m| m.global(&input, aggregates))
+                } else {
+                    None
+                }
+                .filter(|c| {
+                    !plan.is::<CubeGroupAggregateExec>()
+                        && !plan.is::<CubeAggregateExec>()
+                        && !c.device()
+                });
                 let kept =
                     kept_rows || kept_small || kept_groups || kept_many || kept_cost.is_some();
                 let selected = selected && !kept;

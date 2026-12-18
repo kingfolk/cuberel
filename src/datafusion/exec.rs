@@ -1082,10 +1082,20 @@ fn rewrite_at(
         && let Ok(mut exec) =
             super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
                 .inspect_err(|e| candidate.reject(e))
+        // The cost model covers a streamed input, in place of the rows rule.
+        && let streamed_cost = engine
+            .cost_model
+            .as_ref()
+            .filter(|_| exec.plan.snapshot.is_none())
         && candidate.rows(
             Some(exec.plan.inspection.input_upper_bound),
-            engine.min_device_rows,
+            if streamed_cost.is_some() { 0 } else { engine.min_device_rows },
         )
+        && candidate.cost({
+            exec.cost = streamed_cost
+                .and_then(|m| m.global(&exec.plan.input, exec.plan.inspection.aggregates));
+            exec.cost
+        })
         && candidate.admit(exec.admission(engine))
     {
         exec.id = id.into();

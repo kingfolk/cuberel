@@ -423,8 +423,9 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
-        // A cost model weighs inner joins itself (see `exec::rewrite_at`).
-        let costed = engine.cost_model.is_some() && join.join_type() == &JoinType::Inner;
+        // A cost model weighs the joins it covers itself (see
+        // `exec::rewrite_at`), in place of the rules below.
+        let costed = engine.cost_model.is_some() && super::cost::covers_join(join).is_some();
         if Self::partitioned(join)
             && !costed
             && !engine.partitioned_joins
@@ -436,6 +437,7 @@ impl CubeHashJoinExec {
             ));
         }
         if !engine.scan_semi_joins
+            && !costed
             && !Self::partitioned(join)
             && Self::semi_or_anti(join)
             && probes_scan(join.right())

@@ -23,6 +23,15 @@
 //!   dimension rows with unique keys, of which the filter keeps `s` percent.
 //!   DataFusion picks `CollectLeft` or `Partitioned` by size; the mode is
 //!   reported.
+//! - `semi`: the same tables as `join`, `f.k IN (SELECT d.k ...)` and
+//!   `NOT EXISTS (...)` with the same filter on `d`. DataFusion builds on
+//!   the smaller side (`Left*` builds `f`, `Right*` builds `d`); the join
+//!   type and mode are reported.
+//! - `global`: `SELECT <aggregates> FROM f JOIN d ...` with the join on CPU:
+//!   a global aggregate over a streamed input (one reading a table snapshot
+//!   is cached across queries and not covered).
+//!
+//! A fourth argument limits the run to some of `group,join,semi,global`.
 use cubecl::Device;
 use cuberel::{
     Executor,
@@ -164,6 +173,127 @@ async fn measure(
     Ok((median(d), median(c), rows))
 }
 
+/// The build size of the `global` cases: a `CollectLeft` join on CPU.
+const GLOBAL_BUILD: usize = 1_000;
+
+/// The kind of the plan's only hash join, from its display.
+fn join_type(shown: &str) -> Option<&str> {
+    let at = shown.find("join_type=")? + "join_type=".len();
+    let rest = &shown[at..];
+    Some(&rest[..rest.find(|c: char| !c.is_ascii_alphanumeric())?])
+}
+
+async fn semi(
+    on: &SessionContext,
+    off: &SessionContext,
+    probe: usize,
+    build: usize,
+    partitions: usize,
+    samples: usize,
+) -> Result<(), Box<dyn Error>> {
+    for (outer, anti) in [(false, false), (false, true), (true, false), (true, true)] {
+        for percent in [100, 5] {
+            let not = if anti { "NOT " } else { "" };
+            // `outer`: the subquery reads `f` and the outer query reads
+            // `d`, which DataFusion builds (`Left*`).
+            let sql = move |i: usize| {
+                let i = i + 1;
+                if outer {
+                    format!(
+                        "SELECT d.w FROM d WHERE d.x < {percent} AND {not}EXISTS \
+                         (SELECT 1 FROM f WHERE f.k = d.k AND f.v > -{i})"
+                    )
+                } else {
+                    format!(
+                        "SELECT f.v FROM f WHERE {not}EXISTS \
+                         (SELECT 1 FROM d WHERE d.k = f.k AND d.x < {percent} AND d.w > -{i})"
+                    )
+                }
+            };
+            let shown = displayable(plan(on, &sql(0)).await?.as_ref())
+                .indent(true)
+                .to_string();
+            let kind = join_type(&shown).unwrap_or_default().to_string();
+            if !shown.contains("CubeHashJoinExec") {
+                eprintln!("semi probe={probe} build={build} {kind}: not placed");
+                continue;
+            }
+            let cpu_plan = displayable(plan(off, &sql(0)).await?.as_ref())
+                .indent(true)
+                .to_string();
+            let mode = if cpu_plan.contains("mode=Partitioned") {
+                "partitioned"
+            } else {
+                "collect_left"
+            };
+            let kept = build * percent / 100;
+            // DataFusion builds the left input: the outer query's table for
+            // `Left*`, the subquery's for `Right*`.
+            let (probe_rows, build_rows) = match (outer, kind.starts_with("Left")) {
+                (false, false) | (true, true) => (probe, kept),
+                (false, true) | (true, false) => (kept, probe),
+            };
+            let (dm, cm, out) = match measure(on, off, &sql, samples).await {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("semi probe={probe} build={build} {kind}: {e}");
+                    continue;
+                }
+            };
+            println!(
+                "{}",
+                serde_json::json!({"op":"semi","join_type":kind,"mode":mode,
+                    "probe":probe_rows,"kept_build":build_rows,"out":out,
+                    "partitions":partitions,"device_ms":dm,"cpu_ms":cm})
+            );
+        }
+    }
+    Ok(())
+}
+
+const GLOBAL_AGGREGATES: [(usize, &str); 2] = [
+    (2, "sum(f.v), count(*)"),
+    (
+        6,
+        "sum(f.v), min(f.v), max(f.v), avg(f.v), \
+         sum(CASE WHEN d.x < 50 THEN d.w ELSE 0 END), count(*)",
+    ),
+];
+
+async fn global(
+    on: &SessionContext,
+    off: &SessionContext,
+    probe: usize,
+    partitions: usize,
+    samples: usize,
+) -> Result<(), Box<dyn Error>> {
+    for percent in [100, 20, 2] {
+        for (aggregates, list) in GLOBAL_AGGREGATES {
+            let sql = move |i: usize| {
+                format!(
+                    "SELECT {list} FROM f JOIN d ON f.k = d.k WHERE d.x < {percent} AND d.w > -{}",
+                    i + 1
+                )
+            };
+            let shown = displayable(plan(on, &sql(0)).await?.as_ref())
+                .indent(true)
+                .to_string();
+            if !shown.contains("CubeAggregateExec") || shown.contains("CubeHashJoinExec") {
+                eprintln!("global probe={probe} percent={percent}: not placed\n{shown}");
+                continue;
+            }
+            let (dm, cm, _) = measure(on, off, &sql, samples).await?;
+            println!(
+                "{}",
+                serde_json::json!({"op":"global","rows":probe * percent / 100,
+                    "aggregates":aggregates,"partitions":partitions,
+                    "device_ms":dm,"cpu_ms":cm})
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().collect();
@@ -174,6 +304,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let partitions: usize = args.get(2).map_or(Ok(8), |s| s.parse())?;
     let samples: usize = args.get(3).map_or(Ok(5), |s| s.parse())?;
+    let ops = args.get(4).map_or("group,join,semi,global", String::as_str);
+    let run = |op: &str| ops.split(',').any(|o| o == op);
     let executor = Executor::new(device.client())?;
     // The TPC-H harness limits (benchmarks/compare/bench.py).
     let resources = SharedResources::new(SharedLimits {
@@ -191,7 +323,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let group_rows: Vec<usize> = vec![1 << 18, 1 << 20, 4 << 20, 16 << 20, 32 << 20];
     let group_counts: Vec<u64> = vec![1 << 10, 1 << 13, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
-    for &rows in &group_rows {
+    for &rows in group_rows.iter().filter(|_| run("group")) {
         for &groups in &group_counts {
             if groups as usize > rows {
                 continue;
@@ -281,17 +413,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 base()
                     .with_group_aggregate_placement(Placement::Cpu)
                     .with_join_placement(Placement::Device)
-                    .with_partitioned_joins(true),
+                    .with_partitioned_joins(true)
+                    .with_scan_semi_joins(true),
                 partitions,
                 &tables,
             )?;
             let off = context(
                 base()
                     .with_group_aggregate_placement(Placement::Cpu)
-                    .with_join_placement(Placement::Cpu),
+                    .with_join_placement(Placement::Cpu)
+                    // Keeps global aggregates (`global`) on CPU too.
+                    .with_min_device_rows(u64::MAX),
                 partitions,
                 &tables,
             )?;
+            if run("semi") {
+                semi(&on, &off, probe, build, partitions, samples).await?;
+            }
+            if run("global") && build == GLOBAL_BUILD {
+                let on = context(
+                    base()
+                        .with_group_aggregate_placement(Placement::Cpu)
+                        .with_join_placement(Placement::Cpu),
+                    partitions,
+                    &tables,
+                )?;
+                global(&on, &off, probe, partitions, samples).await?;
+            }
+            if !run("join") {
+                continue;
+            }
             for percent in [100, 5] {
                 // `x` never exceeds 99, so the extra term changes the
                 // literal without changing the rows.

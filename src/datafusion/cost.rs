@@ -1,6 +1,7 @@
-//! Placement cost model (`docs/roadmap-2026-12.md`, 阶段 3): estimated device
-//! and CPU milliseconds of a GROUP BY or an inner hash join, from estimated
-//! rows ([`super::estimate`]). The operator goes to the device when its device
+//! Placement cost model (`docs/roadmap-2026-12.md`, 阶段 3 and 阶段 4): estimated
+//! device and CPU milliseconds of a GROUP BY, a hash join (inner, or semi or
+//! anti without a join filter) or a global aggregate over a streamed input,
+//! from estimated rows ([`super::estimate`]). The operator goes to the device when its device
 //! estimate is lower by [`CostModel::device_margin`].
 //!
 //! Coefficients come from `examples/calibrate_cost` through
@@ -65,8 +66,17 @@ pub struct GroupPoint {
 ///   interpolates the two points around its groups in log2 groups (the
 ///   outermost points apply beyond). The third feature, groups, only picks
 ///   the points.
-/// - `collect_left_join` and `partitioned_join` (inner joins only): probe
-///   rows, build rows (after the build side's filters), output rows.
+/// - `collect_left_join` and `partitioned_join` (inner joins), and
+///   `collect_left_semi_join` and `partitioned_semi_join` (semi and anti
+///   joins): probe rows, build rows (after the build side's filters),
+///   output rows. A semi or anti join filter is evaluated per candidate
+///   pair, which the calibration does not cover; such joins keep the
+///   thresholds, as do the others [`covers_join`] lists.
+/// - `streamed_global`: a global aggregate whose input is not a table
+///   snapshot (see [`super::global::GlobalPlan::snapshot`]), over input rows
+///   and input rows times aggregates. A snapshot's uploads stay in the input
+///   cache across queries, which the calibration does not cover; such
+///   aggregates keep the thresholds.
 ///
 /// `device_margin`: the device gets an operator only when its estimate times
 /// this is at most the CPU estimate. The fits are off by about 15% on their
@@ -77,6 +87,9 @@ pub struct CostModel {
     pub group: Vec<GroupPoint>,
     pub collect_left_join: Sides,
     pub partitioned_join: Sides,
+    pub collect_left_semi_join: Sides,
+    pub partitioned_semi_join: Sides,
+    pub streamed_global: Sides,
     pub device_margin: f64,
     /// Input partitions of the calibration. DataFusion runs an operator's
     /// partitions in parallel: one with fewer input partitions has its CPU
@@ -140,6 +153,32 @@ fn round(ms: f64) -> f64 {
 
 const GROUP_FEATURES: [&str; 3] = ["rows", "", "groups"];
 const JOIN_FEATURES: [&str; 3] = ["probe_rows", "build_rows", "output_rows"];
+const GLOBAL_FEATURES: [&str; 3] = ["rows", "", ""];
+
+/// The cost functions that cover `join` (see [`CostModel`]), by whether it
+/// is a semi or anti join; `None` when the model does not cover it.
+///
+/// Not covered: semi and anti joins with a join filter, and `Partitioned`
+/// ones that output build rows (`LeftSemi`, `LeftAnti`). For the latter the
+/// calibration puts the CPU ahead at TPC-H Q22's size (420K build, 15M
+/// probe rows), but in Q22 the device join takes about 13 ms less per run
+/// (`docs/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
+/// the thresholds.
+pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
+    match join.join_type() {
+        JoinType::Inner => Some(false),
+        _ if join.filter().is_some() => None,
+        JoinType::LeftSemi | JoinType::LeftAnti
+            if join.partition_mode() == &PartitionMode::Partitioned =>
+        {
+            None
+        }
+        JoinType::LeftSemi | JoinType::RightSemi | JoinType::LeftAnti | JoinType::RightAnti => {
+            Some(true)
+        }
+        _ => None,
+    }
+}
 
 impl CostModel {
     fn estimate(
@@ -207,22 +246,35 @@ impl CostModel {
         Some(self.serial(cost, input))
     }
 
-    /// An inner hash join; `None` for other join types, which the model does
-    /// not cover.
+    /// A hash join; `None` for one the model does not cover
+    /// ([`covers_join`]).
     pub(crate) fn join(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<CostEstimate> {
         let join = plan.downcast_ref::<HashJoinExec>()?;
-        if join.join_type() != &JoinType::Inner {
-            return None;
-        }
-        let sides = match join.partition_mode() {
-            PartitionMode::CollectLeft => &self.collect_left_join,
-            PartitionMode::Partitioned => &self.partitioned_join,
-            PartitionMode::Auto => return None,
+        let semi = covers_join(join)?;
+        let sides = match (join.partition_mode(), semi) {
+            (PartitionMode::CollectLeft, false) => &self.collect_left_join,
+            (PartitionMode::Partitioned, false) => &self.partitioned_join,
+            (PartitionMode::CollectLeft, true) => &self.collect_left_semi_join,
+            (PartitionMode::Partitioned, true) => &self.partitioned_semi_join,
+            (PartitionMode::Auto, _) => return None,
         };
         let build = estimate::rows(join.left())?;
         let probe = estimate::rows(join.right())?;
         let out = estimate::rows(plan).or_else(|| row_bound(plan, 0).ok().map(|b| b as f64))?;
         let cost = self.estimate(sides, JOIN_FEATURES, [probe, build, out]);
         Some(self.serial(cost, join.right()))
+    }
+
+    /// A global aggregate over a streamed `input` (the caller checks that it
+    /// is not a snapshot) with `aggregates` aggregate expressions.
+    pub(crate) fn global(
+        &self,
+        input: &Arc<dyn ExecutionPlan>,
+        aggregates: usize,
+    ) -> Option<CostEstimate> {
+        let rows = estimate::rows(input)?;
+        let features = [rows, rows * aggregates as f64, 0.0];
+        let cost = self.estimate(&self.streamed_global, GLOBAL_FEATURES, features);
+        Some(self.serial(cost, input))
     }
 }
