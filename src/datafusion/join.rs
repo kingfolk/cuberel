@@ -50,14 +50,18 @@ use ::datafusion::{
         JoinSide, JoinType, NullEquality, Result,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
+    datasource::source::DataSourceExec,
     execution::TaskContext,
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, InputDistributionRequirements, PlanProperties,
         ReplaceChildrenOptions, SendableRecordBatchStream,
+        coalesce_partitions::CoalescePartitionsExec,
         joins::{HashJoinExec, PartitionMode, utils::JoinFilter},
         metrics::{ExecutionPlanMetricsSet, MetricsSet},
+        projection::ProjectionExec,
+        repartition::RepartitionExec,
         stream::RecordBatchStreamAdapter,
     },
 };
@@ -88,6 +92,19 @@ type Placement<T> = std::result::Result<T, Unsupported>;
 
 /// Probe rows gathered on the host into one device request.
 const REQUEST_ROWS: usize = 1 << 18;
+
+/// Whether a join's probe input is a table scan, possibly projected,
+/// repartitioned or coalesced: no device operator produces it.
+fn probes_scan(probe: &Arc<dyn ExecutionPlan>) -> bool {
+    let mut probe = probe;
+    while probe.is::<ProjectionExec>()
+        || probe.is::<CoalescePartitionsExec>()
+        || probe.is::<RepartitionExec>()
+    {
+        probe = probe.children()[0];
+    }
+    probe.is::<DataSourceExec>()
+}
 
 /// Whether `ty` is a supported join key type, and its words per row.
 pub(crate) fn key_width(ty: &DataType) -> Option<u32> {
@@ -411,6 +428,16 @@ impl CubeHashJoinExec {
             return Err(reject(
                 "placement_policy",
                 "Partitioned hash join kept on CPU",
+            ));
+        }
+        if !engine.scan_semi_joins
+            && !Self::partitioned(join)
+            && Self::semi_or_anti(join)
+            && probes_scan(join.right())
+        {
+            return Err(reject(
+                "placement_policy",
+                "semi join probing a scan kept on CPU",
             ));
         }
         if engine.min_device_rows > 0

@@ -20,7 +20,9 @@ fn input() -> RecordBatch {
         Some(-3),
         Some(-2),
         Some(-1),
-        Some(10),
+        // Filtered out by every query; too wide a range for narrow storage,
+        // so x reaches the device as 4-byte values.
+        Some(-(1 << 20)),
         None,
         Some(30),
         Some(40),

@@ -17,7 +17,10 @@
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
 //! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
 //! the adapter's fine-grained profile counters, which `--metrics` prints.
-//! `--sequence` removes both untimed warmups and emits one JSON measurement
+//! `--cpu-placement` keeps every operator on CPU but applies the adapter's
+//! plan rewrites (magic sets and the semi join pushdown), to tell a plan
+//! gain from a device gain. `--no-magic-sets` and `--device-scan-semi-joins`
+//! undo two preset choices of phase 2 of `docs/roadmap-2026-12.md`. `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
 //! TPCH_PROFILE_DIR (existing directory) exports a fresh query profile per run.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
@@ -102,6 +105,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let partitioned_joins = args.iter().any(|a| a == "--partitioned-joins");
     let cpu_joins = args.iter().any(|a| a == "--cpu-joins");
     let semi_pushdown = !args.iter().any(|a| a == "--no-semi-pushdown");
+    let magic_sets = !args.iter().any(|a| a == "--no-magic-sets");
+    let scan_semi = args.iter().any(|a| a == "--device-scan-semi-joins");
+    // Every operator on CPU, with the adapter's plan rewrites: what a plan
+    // rewrite gains DataFusion itself.
+    let cpu_placement = args.iter().any(|a| a == "--cpu-placement");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
     let shared = !args.iter().any(|a| a == "--no-shared-subplans");
     let profiling = match (
@@ -188,9 +196,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Placement::Cpu
         })
         .with_semi_join_pushdown(semi_pushdown)
+        .with_magic_sets(magic_sets)
+        .with_scan_semi_joins(scan_semi)
         .with_clustered_aggregates(clustered)
         .with_shared_subplans(if shared { 64 << 20 } else { 0 })
         .with_profiling_mode(profiling);
+    let options = if cpu_placement {
+        options
+            .with_join_placement(Placement::Cpu)
+            .with_group_aggregate_placement(Placement::Cpu)
+            .with_row_fragment_placement(Placement::Cpu)
+            .with_min_device_rows(u64::MAX)
+    } else {
+        options
+    };
     let options = match env::var("TPCH_MAX_DEVICE_GROUPS") {
         Ok(groups) => options.with_max_device_groups(groups.parse()?),
         Err(_) => options,

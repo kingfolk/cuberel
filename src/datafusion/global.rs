@@ -1740,7 +1740,11 @@ impl GlobalPlan {
                     .collect()
             })
             .unwrap_or_default();
-        let stored: BTreeMap<String, Stored> = if grouped {
+        // A global aggregate stores its inputs narrow too when it reads an
+        // immutable snapshot: the input cache then keeps whole columns
+        // (TPC-H Q6 at SF10 in 458 MiB instead of 1.6 GiB), so a changed
+        // literal reuses them instead of uploading a prefiltered range.
+        let stored: BTreeMap<String, Stored> = if grouped || snapshot(&cursor).is_some() {
             columns
                 .iter()
                 .filter_map(|&i| {
@@ -1805,6 +1809,16 @@ impl GlobalPlan {
                 ))
             })
             .collect::<Placement<Vec<_>>>()?;
+        // A global aggregate runs `pipeline` itself: rebuild it from the
+        // programs that read stored columns back to their values.
+        if !grouped && !stored.is_empty() {
+            pipeline = filter_programs
+                .iter()
+                .fold(Pipeline::new(), |p, f| p.filter(f.clone()));
+            for (name, aggregate) in &specs {
+                pipeline = pipeline.aggregate(name.clone(), aggregate.clone());
+            }
+        }
         // Dictionary columns reach the device as their Int32 codes.
         let fields: Vec<_> = columns
             .iter()
@@ -2065,7 +2079,7 @@ impl GlobalPlan {
         let prepare_timer = observation.prepare.timer();
         let adapt_timer_trace = crate::trace::scope!("Arrow 适配");
         let adapt_timer = observation.arrow_adapt.timer();
-        let input = self.input_batch(batch)?;
+        let input = self.store_columns(self.input_batch(batch)?)?;
         let arrow = ArrowBatch::try_new_with_mode(
             &self.input_program,
             &input,
@@ -3020,7 +3034,8 @@ mod tests {
             "t",
             RecordBatch::try_new(
                 Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)])),
-                vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
+                // Too wide a range for narrow storage: 4-byte payloads.
+                vec![Arc::new(Int32Array::from(vec![1, 2, 1 << 20]))],
             )
             .unwrap(),
         )
