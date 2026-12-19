@@ -42,9 +42,14 @@ GROUP BY is the exception to one step at a time: it has no output before EOF, so
 it gathers its next request while one is in flight on a task of its own
 (`src/datafusion/readahead.rs`). `readahead_overlap_ns` and `readahead_wait_ns`
 count the host time that overlapped a request and the time spent waiting for one.
-With `AdapterOptions::with_request_readahead` (default off) a left semi or anti
-join that marks build rows on the device does the same: it emits nothing before
-the end of its input either. Each stream still has one request in flight. The
+With `AdapterOptions::with_request_readahead` (default off) hash join probes do the
+same. Joins that mark build rows on the device emit nothing before the end of
+their input either. The others return each request's output before submitting the
+next, so nothing new reaches the device while the consumer holds that output, and
+they return only between child batches: a child poll left unfinished could hold a
+permit that nobody drives. That keeps unbounded probe sides and joins with a
+limit out, and a probe selected on the device straight from a memory scan has no
+host time to overlap. Each stream still has one request in flight. The
 batches gathered ahead are charged to `SharedLimits::max_readahead_bytes` (64 MiB
 by default; 0 turns reading ahead off), not to the host limit. Without room the
 stream waits for its request and gathers the rest as usual, so reading ahead
