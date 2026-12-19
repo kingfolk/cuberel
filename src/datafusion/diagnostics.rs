@@ -2,7 +2,7 @@
 use super::{
     AdapterOptions, CubeAggregateExec, CubeExec, CubeGroupAggregateExec, Unsupported,
     fragment::{Region, reject},
-    global::{GlobalPlan, row_bound},
+    global::{COST, GlobalPlan, row_bound},
 };
 use ::datafusion::{
     common::{DataFusionError, Result},
@@ -433,9 +433,7 @@ fn walk(
 /// Reason code of an eligible candidate the configured placement policy keeps
 /// on CPU; not a failure under [`PlacementMode::RequireCandidates`].
 const POLICY: &str = "placement_policy";
-/// Reason code of a candidate the cost model keeps on CPU; a policy choice
-/// too.
-const COST: &str = "cost_model";
+/// A candidate the cost model keeps on CPU; a policy choice too.
 fn cost_reason(cost: &super::CostEstimate) -> Unsupported {
     reject(
         COST,

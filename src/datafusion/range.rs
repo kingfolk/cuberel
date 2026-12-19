@@ -10,14 +10,14 @@
 //! actual non-null values, the same batches the plan later streams. NULL rows
 //! never matter: their payloads are canonical zeros whose results are masked
 //! by validity, and checked-I32 errors are only raised for valid rows.
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use ::datafusion::{
     arrow::compute::{max, min},
     physical_plan::ExecutionPlan,
 };
 use arrow_array::{
-    Array, Date32Array, Decimal128Array, Int32Array, Int64Array,
+    Array, ArrayRef, ArrowNumericType,
     cast::AsArray,
     types::{Date32Type, Decimal128Type, Int32Type, Int64Type},
 };
@@ -73,54 +73,85 @@ impl Interval {
     }
 }
 
-/// Per-column intervals of a plan's output schema; `None` is unknown.
-pub(crate) type Ranges = Vec<Option<Interval>>;
+/// The proven interval of a column, by its index; `None` is unknown.
+pub(crate) type ColumnRanges<'a> = &'a dyn Fn(usize) -> Option<Interval>;
 
-/// Intervals for `plan`'s output columns, traced to immutable memory
-/// snapshots through exchanges, filters, column projections and joins (see
-/// `lineage`); unknown elsewhere.
-pub(crate) fn source_ranges(plan: &Arc<dyn ExecutionPlan>) -> Ranges {
-    super::lineage::column_ranges(plan, 0)
+/// Intervals of a plan's output columns, traced to immutable memory snapshots
+/// through exchanges, filters, column projections and joins (see `lineage`);
+/// unknown elsewhere. A column is scanned when first asked for, so columns no
+/// expression reads, or that a refused candidate never reaches, cost nothing.
+pub(crate) struct SourceRanges<'a> {
+    plan: &'a Arc<dyn ExecutionPlan>,
+    known: RefCell<HashMap<usize, Option<Interval>>>,
 }
-
-/// The hull of every batch's non-null values. A column without non-null
-/// values only ever produces canonical zero payloads.
-pub(crate) fn column_range<'a>(arrays: impl Iterator<Item = &'a dyn Array>) -> Option<Interval> {
-    let mut out = Interval::point(0);
-    let mut seen = false;
-    for array in arrays {
-        let (lo, hi) = match array.data_type() {
-            ArrowType::Int32 => {
-                let a: &Int32Array = array.as_primitive::<Int32Type>();
-                (min(a).map(i128::from), max(a).map(i128::from))
-            }
-            ArrowType::Int64 => {
-                let a: &Int64Array = array.as_primitive::<Int64Type>();
-                (min(a).map(i128::from), max(a).map(i128::from))
-            }
-            ArrowType::Date32 => {
-                let a: &Date32Array = array.as_primitive::<Date32Type>();
-                (min(a).map(i128::from), max(a).map(i128::from))
-            }
-            ArrowType::Decimal128(..) => {
-                let a: &Decimal128Array = array.as_primitive::<Decimal128Type>();
-                (min(a), max(a))
-            }
-            _ => return None,
-        };
-        if let (Some(lo), Some(hi)) = (lo, hi) {
-            out = if seen {
-                Interval {
-                    lo: out.lo.min(lo),
-                    hi: out.hi.max(hi),
-                }
-            } else {
-                Interval { lo, hi }
-            };
-            seen = true;
+impl<'a> SourceRanges<'a> {
+    pub(crate) fn new(plan: &'a Arc<dyn ExecutionPlan>) -> Self {
+        Self {
+            plan,
+            known: RefCell::default(),
         }
     }
-    Some(out)
+    pub(crate) fn get(&self, column: usize) -> Option<Interval> {
+        *self
+            .known
+            .borrow_mut()
+            .entry(column)
+            .or_insert_with(|| super::lineage::column_range(self.plan, column, 0))
+    }
+}
+
+/// The hull of every array's non-null values. A column without non-null
+/// values only ever produces canonical zero payloads.
+pub(crate) fn column_range(arrays: &[ArrayRef]) -> Option<Interval> {
+    if !arrays.iter().all(|a| {
+        matches!(
+            a.data_type(),
+            ArrowType::Int32 | ArrowType::Int64 | ArrowType::Date32 | ArrowType::Decimal128(..)
+        )
+    }) {
+        return None;
+    }
+    let hull = |out: &mut Option<Interval>, next: Option<Interval>| {
+        *out = match (*out, next) {
+            (Some(a), Some(b)) => Some(Interval {
+                lo: a.lo.min(b.lo),
+                hi: a.hi.max(b.hi),
+            }),
+            (a, b) => a.or(b),
+        };
+    };
+    let rows = arrays.iter().map(|a| a.len()).sum();
+    let parts = super::scan::parallel(
+        rows,
+        super::scan::pieces(arrays),
+        || None,
+        |out, piece| hull(out, array_range(piece.as_ref())),
+    );
+    let mut out = None;
+    for part in parts {
+        hull(&mut out, part);
+    }
+    Some(out.unwrap_or(Interval::point(0)))
+}
+
+/// The hull of one array's non-null values, of a type [`column_range`] reads.
+fn array_range(array: &dyn Array) -> Option<Interval> {
+    fn ends<T: ArrowNumericType>(array: &dyn Array) -> Option<Interval>
+    where
+        i128: From<T::Native>,
+    {
+        let a = array.as_primitive::<T>();
+        Some(Interval {
+            lo: min(a)?.into(),
+            hi: max(a)?.into(),
+        })
+    }
+    match array.data_type() {
+        ArrowType::Int32 => ends::<Int32Type>(array),
+        ArrowType::Int64 => ends::<Int64Type>(array),
+        ArrowType::Date32 => ends::<Date32Type>(array),
+        _ => ends::<Decimal128Type>(array),
+    }
 }
 
 /// `10^exponent` when it fits I128.
@@ -130,7 +161,40 @@ pub(crate) fn pow10(exponent: u32) -> Option<i128> {
 
 #[cfg(test)]
 mod tests {
-    use super::Interval;
+    use super::*;
+    use arrow_array::{Decimal128Array, Int32Array, StringArray};
+
+    #[test]
+    fn column_range_is_the_hull_of_every_piece() {
+        // Extremes in the second piece of the second array; NULL payloads
+        // outside the hull do not count.
+        let first: ArrayRef = Arc::new(Int32Array::from(vec![Some(3), None, Some(7)]));
+        let mut values: Vec<Option<i32>> = (0..300_000).map(|v| Some(v % 100)).collect();
+        values[200_000] = Some(-9);
+        values[200_001] = Some(1000);
+        let second: ArrayRef = Arc::new(Int32Array::from(values));
+        assert_eq!(
+            column_range(&[first.clone(), second.clone()]),
+            Some(Interval { lo: -9, hi: 1000 })
+        );
+        assert_eq!(
+            column_range(std::slice::from_ref(&first)),
+            Some(Interval { lo: 3, hi: 7 })
+        );
+        let nulls: ArrayRef = Arc::new(Decimal128Array::from(vec![None::<i128>; 2]));
+        assert_eq!(
+            column_range(std::slice::from_ref(&nulls)),
+            Some(Interval::point(0))
+        );
+        assert_eq!(column_range(&[]), Some(Interval::point(0)));
+        let decimals: ArrayRef = Arc::new(Decimal128Array::from(vec![Some(-5), None, Some(-2)]));
+        assert_eq!(
+            column_range(&[nulls, decimals]),
+            Some(Interval { lo: -5, hi: -2 })
+        );
+        let text: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
+        assert_eq!(column_range(&[first, text]), None);
+    }
 
     #[test]
     fn interval_arithmetic_is_exact_and_detects_overflow() {

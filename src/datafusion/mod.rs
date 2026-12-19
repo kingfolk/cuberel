@@ -30,6 +30,7 @@ mod query_cost;
 mod range;
 mod resources;
 mod result_cache;
+mod scan;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 mod magic_set;

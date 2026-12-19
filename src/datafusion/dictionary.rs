@@ -180,21 +180,130 @@ impl std::fmt::Debug for Dictionary {
     }
 }
 
-// For single-byte strings the entire domain fits in a small direct map.
-// Keep a borrowed representative per byte so the normal Arrow dictionary
-// and decoder are identical. A late non-byte value rejects the whole path.
-fn byte_domain<'a>(all: &[Strings<'a>], arrays: &[ArrayRef]) -> Option<Vec<&'a [u8]>> {
-    let mut values = [None; 256];
-    for (strings, array) in all.iter().zip(arrays) {
-        for row in 0..array.len() {
-            if array.is_valid(row) {
-                let value = strings.value(row);
-                let [byte] = value else { return None };
-                values[*byte as usize] = Some(value);
-            }
+/// A value and its [`hash_bytes`], so maps hash it only once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hashed<'a>(u64, &'a [u8]);
+impl std::hash::Hash for Hashed<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0);
+    }
+}
+#[derive(Default)]
+struct HashedHasher(u64);
+impl std::hash::Hasher for HashedHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only a Hashed value's u64 is hashed");
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = v;
+    }
+}
+type Shard<'a> = HashMap<Hashed<'a>, i32, std::hash::BuildHasherDefault<HashedHasher>>;
+
+/// Locks of the shared value table, so threads adding values rarely wait.
+const SHARDS: usize = 64;
+/// Slots of one thread's direct-mapped cache in front of the shared table:
+/// a column with few distinct values almost never reaches the table.
+const FRONT_SLOTS: usize = 4096;
+/// Distinct values and their ids, in order of first insertion by any thread.
+struct Interner<'a> {
+    shards: Vec<Mutex<Shard<'a>>>,
+    next: AtomicU64,
+}
+impl<'a> Interner<'a> {
+    fn new() -> Self {
+        Self {
+            shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
+            next: AtomicU64::new(0),
         }
     }
-    Some(values.into_iter().flatten().collect())
+    fn full(&self) -> bool {
+        self.next.load(Ordering::Relaxed) > MAX_DICTIONARY_VALUES as u64
+    }
+    /// The id of `value`; only meaningful until the interner is
+    /// [`full`](Self::full).
+    fn id(&self, front: &mut [(&'a [u8], i32)], value: &'a [u8]) -> i32 {
+        let hash = hash_bytes(value);
+        let slot = &mut front[hash as usize % FRONT_SLOTS];
+        if slot.1 >= 0 && slot.0 == value {
+            return slot.1;
+        }
+        // Other bits than the map's buckets (low) and tags (high).
+        let mut shard = self.shards[(hash >> 40) as usize % SHARDS]
+            .lock()
+            .expect("dictionary shard");
+        let id = *shard
+            .entry(Hashed(hash, value))
+            .or_insert_with(|| self.next.fetch_add(1, Ordering::Relaxed) as i32);
+        *slot = (value, id);
+        id
+    }
+    fn values(self) -> Vec<(&'a [u8], i32)> {
+        self.shards
+            .into_iter()
+            .flat_map(|s| s.into_inner().expect("dictionary shard"))
+            .map(|(Hashed(_, value), id)| (value, id))
+            .collect()
+    }
+}
+
+/// One thread's caches in front of an [`Interner`], by value and, for views
+/// that hold their whole value, by view.
+struct Front<'a> {
+    values: Vec<(&'a [u8], i32)>,
+    views: Vec<(u128, i32)>,
+}
+impl<'a> Front<'a> {
+    fn new() -> Self {
+        Self {
+            values: vec![(&[][..], -1); FRONT_SLOTS],
+            views: vec![(0, -1); FRONT_SLOTS],
+        }
+    }
+    /// Write the id of each value of `strings` from row `start` to `ids`, -1
+    /// for NULL.
+    fn intern(
+        &mut self,
+        interner: &Interner<'a>,
+        strings: Strings<'a>,
+        nulls: Option<&arrow_buffer::NullBuffer>,
+        start: usize,
+        ids: &mut [i32],
+    ) {
+        let valid = |row| nulls.is_none_or(|n| n.is_valid(row));
+        if let Strings::View(array) = strings {
+            let views = &array.views()[start..start + ids.len()];
+            for ((row, view), id) in (start..).zip(views).zip(ids) {
+                // The low word is the length; up to 12 bytes are inline,
+                // padded with zeros, so equal views are equal values.
+                let inline = *view as u32 <= 12;
+                let slot = (*view as u64 ^ (view >> 64) as u64).wrapping_mul(HASH_FACTOR) >> 52;
+                let seen = self.views[slot as usize % FRONT_SLOTS];
+                *id = if !valid(row) {
+                    -1
+                } else if inline && seen.1 >= 0 && seen.0 == *view {
+                    seen.1
+                } else {
+                    let id = interner.id(&mut self.values, strings.value(row));
+                    if inline {
+                        self.views[slot as usize % FRONT_SLOTS] = (*view, id);
+                    }
+                    id
+                };
+            }
+            return;
+        }
+        for (row, id) in (start..).zip(ids) {
+            *id = if valid(row) {
+                interner.id(&mut self.values, strings.value(row))
+            } else {
+                -1
+            };
+        }
+    }
 }
 
 impl Dictionary {
@@ -214,67 +323,62 @@ impl Dictionary {
                     .ok_or_else(|| reject("unsupported_type", "string snapshot types differ"))
             })
             .collect::<Result<_, _>>()?;
-        let mut distinct: HashMap<&[u8], i32> = HashMap::new();
-        let short = byte_domain(&all, arrays);
-        let byte_codes = short.is_some();
-        let mut direct = [0i32; 256];
-        let sorted = if let Some(values) = short {
-            for (code, value) in values.iter().enumerate() {
-                direct[value[0] as usize] = code as i32;
-            }
-            values
-        } else {
-            for (strings, array) in all.iter().zip(arrays) {
-                for row in 0..array.len() {
-                    if array.is_valid(row) {
-                        distinct.entry(strings.value(row)).or_insert(0);
-                        if distinct.len() > MAX_DICTIONARY_VALUES {
-                            return Err(reject(
-                                "dictionary_limit",
-                                "string column has more than 2^24 distinct values",
-                            ));
-                        }
-                    }
+        // Every thread writes first-seen ids; they become codes once all
+        // distinct values are known and sorted.
+        let rows = arrays.iter().map(|a| a.len()).sum();
+        let mut codes: Vec<Vec<i32>> = arrays.iter().map(|a| vec![0; a.len()]).collect();
+        let interner = Interner::new();
+        super::scan::parallel(
+            rows,
+            codes.iter_mut().enumerate().flat_map(|(i, codes)| {
+                super::scan::pieces_mut(codes).map(move |(start, ids)| (i, start, ids))
+            }),
+            Front::new,
+            |front, (i, start, ids)| {
+                if !interner.full() {
+                    front.intern(&interner, all[i], arrays[i].nulls(), start, ids);
                 }
-            }
-            let mut sorted: Vec<&[u8]> = distinct.keys().copied().collect();
-            sorted.sort_unstable();
-            for (code, value) in sorted.iter().enumerate() {
-                *distinct.get_mut(value).expect("distinct value") = code as i32;
-            }
-            sorted
-        };
+            },
+        );
+        if interner.full() {
+            return Err(reject(
+                "dictionary_limit",
+                "string column has more than 2^24 distinct values",
+            ));
+        }
+        let mut sorted = interner.values();
+        super::scan::sort(&mut sorted);
+        let mut code_of = vec![0i32; sorted.len()];
+        for (code, (_, id)) in sorted.iter().enumerate() {
+            code_of[*id as usize] = code as i32;
+        }
+        super::scan::parallel(
+            rows,
+            codes.iter_mut().flat_map(|c| super::scan::pieces_mut(c)),
+            || (),
+            |_, (_, ids)| {
+                for id in ids {
+                    // NULL rows keep a canonical zero payload.
+                    *id = usize::try_from(*id).map_or(0, |id| code_of[id]);
+                }
+            },
+        );
         let text = sorted
             .iter()
-            .map(|v| std::str::from_utf8(v).expect("validated string array"));
+            .map(|(v, _)| std::str::from_utf8(v).expect("validated string array"));
         let values: ArrayRef = match data_type {
             ArrowType::Utf8 => Arc::new(StringArray::from_iter_values(text)),
             ArrowType::LargeUtf8 => Arc::new(LargeStringArray::from_iter_values(text)),
             _ => Arc::new(StringViewArray::from_iter_values(text)),
         };
-        let mut encoded: Vec<Encoded> = all
+        let mut encoded: Vec<Encoded> = arrays
             .iter()
-            .zip(arrays)
-            .map(|(strings, array)| {
-                let codes: Vec<i32> = (0..array.len())
-                    .map(|row| {
-                        if array.is_valid(row) {
-                            if byte_codes {
-                                direct[strings.value(row)[0] as usize]
-                            } else {
-                                distinct[strings.value(row)]
-                            }
-                        } else {
-                            0
-                        }
-                    })
-                    .collect();
-                Encoded {
-                    key: ArrayKey::new(array.as_ref()).expect("string array"),
-                    prefix_end: 0,
-                    codes: Int32Array::new(codes.into(), array.nulls().cloned()),
-                    _pin: array.clone(),
-                }
+            .zip(codes)
+            .map(|(array, codes)| Encoded {
+                key: ArrayKey::new(array.as_ref()).expect("string array"),
+                prefix_end: 0,
+                codes: Int32Array::new(codes.into(), array.nulls().cloned()),
+                _pin: array.clone(),
             })
             .collect();
         encoded.sort_unstable_by_key(|e| e.key.rows.0);
@@ -512,9 +616,11 @@ pub(crate) fn columns(expr: &Arc<dyn PhysicalExpr>) -> BTreeSet<usize> {
     found
 }
 
+const HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// A fast non-cryptographic hash of a string's bytes, 8 at a time.
 fn hash_bytes(bytes: &[u8]) -> u64 {
-    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    const K: u64 = HASH_FACTOR;
     let mut h = 0x243F_6A88_85A3_08D3 ^ bytes.len() as u64;
     let (chunks, tail) = bytes.as_chunks::<8>();
     for chunk in chunks {
@@ -738,7 +844,7 @@ mod tests {
 
     #[tokio::test]
     async fn group_bound_can_skip_a_later_dictionary_only_during_placement() {
-        use crate::datafusion::global::GlobalPlan;
+        use crate::datafusion::global::{GlobalPlan, Prune};
         use ::datafusion::{
             physical_plan::aggregates::AggregateExec,
             prelude::{SessionConfig, SessionContext},
@@ -771,7 +877,11 @@ mod tests {
         // smaller row bound still permits placement at exactly four.
         for limit in [3, 4, 0] {
             let cache = DictionaryCache::default();
-            let result = GlobalPlan::compile_with_limit(plan.clone(), true, Some(&cache), limit);
+            let prune = Prune {
+                max_device_groups: limit,
+                cost: None,
+            };
+            let result = GlobalPlan::compile_for(plan.clone(), true, Some(&cache), prune);
             if limit == 3 {
                 assert!(matches!(result, Err(e) if e.code == "placement_policy"));
                 assert!(cache.entries.lock().unwrap().is_empty());
@@ -780,6 +890,102 @@ mod tests {
                 assert_eq!(cache.entries.lock().unwrap().len(), 1);
             }
         }
+    }
+
+    /// `sql`'s topmost aggregate over a table `t(k, s)` of 4 rows, `s` not
+    /// nullable.
+    async fn aggregate(sql: &str) -> Arc<dyn ExecutionPlan> {
+        use ::datafusion::{
+            physical_plan::aggregates::AggregateExec,
+            prelude::{SessionConfig, SessionContext},
+        };
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+        let k: ArrayRef = Arc::new(Int32Array::from(vec![1, 10, 20, 30]));
+        let s: ArrayRef = Arc::new(StringArray::from(vec!["A", "B", "C", "D"]));
+        let schema = Schema::new(vec![
+            Field::new("k", ArrowType::Int32, false),
+            Field::new("s", ArrowType::Utf8, false),
+        ]);
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![k, s]).unwrap();
+        ctx.register_batch("t", batch).unwrap();
+        let mut plan = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        while !plan.is::<AggregateExec>() {
+            assert_eq!(plan.children().len(), 1);
+            plan = plan.children()[0].clone();
+        }
+        plan
+    }
+
+    #[tokio::test]
+    async fn a_cost_refusal_builds_no_dictionary() {
+        use crate::datafusion::{
+            CostModel,
+            cost::{GroupPoint, Linear, Sides},
+            global::{COST, GlobalPlan, Prune},
+        };
+        let flat = |fixed_ms| Linear {
+            fixed_ms,
+            per_million: [0.0; 3],
+        };
+        // The device wins at and above eight groups only.
+        let point = |groups, device| GroupPoint {
+            groups,
+            sides: Sides {
+                device: flat(device),
+                cpu: flat(10.0),
+            },
+        };
+        let model = CostModel {
+            group: vec![point(4, 20.0), point(8, 1.0)],
+            partitions: 1,
+            ..CostModel::default()
+        };
+        let prune = Prune {
+            max_device_groups: 0,
+            cost: Some(&model),
+        };
+        for (sql, refused) in [
+            // Four rows have at most four groups.
+            ("select k, s, sum(k) from t group by k, s", true),
+            ("select s, count(*) from t where s <> 'B' group by s", true),
+            // A computed projection: both region boundaries are refused.
+            (
+                "select s, sum(v) from (select s, k + 1 as v from t) group by s",
+                true,
+            ),
+            // A global aggregate over a snapshot is not the model's.
+            ("select count(*) from t where s <> 'B'", false),
+        ] {
+            let plan = aggregate(sql).await;
+            let grouped = sql.contains("group by");
+            let cache = DictionaryCache::default();
+            let got = GlobalPlan::compile_for(plan.clone(), grouped, Some(&cache), prune);
+            match got {
+                Err(e) => assert!(refused && e.code == COST, "{sql}: {e}"),
+                Ok(_) => assert!(!refused, "{sql}"),
+            }
+            assert_eq!(cache.entries.lock().unwrap().is_empty(), refused, "{sql}");
+            // Inspection and rebuilding still compile it.
+            GlobalPlan::compile_with(plan, grouped, Some(&cache)).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_untranslatable_predicate_builds_no_dictionary() {
+        use crate::datafusion::global::GlobalPlan;
+        // DataFusion calls substr's result nullable even over a column that
+        // is not, which no translation of it can match.
+        let plan = aggregate("select count(*) from t where substr(s, 1, 1) in ('A', 'B')").await;
+        let cache = DictionaryCache::default();
+        let refused = GlobalPlan::compile_with(plan, false, Some(&cache)).unwrap_err();
+        assert_eq!(refused.code, "semantic_mismatch");
+        assert!(cache.entries.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -821,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_domain_preserves_nulls_and_falls_back_on_a_late_long_value() {
+    fn short_values_mix_with_nulls_and_longer_ones() {
         let a: ArrayRef = Arc::new(LargeStringArray::from(vec![
             Some("z"),
             None,
@@ -848,6 +1054,37 @@ mod tests {
             let code = d.encode(&late).unwrap();
             let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
             assert_eq!(d.decode(&[Some(code)]).unwrap().as_ref(), late.as_ref());
+        }
+    }
+
+    #[test]
+    fn parallel_build_codes_every_row_by_sorted_value() {
+        // Several pieces per thread, NULLs, and enough distinct values for
+        // the parallel sort; `repeat` values stay in the threads' caches.
+        for distinct in [5usize, 150_000] {
+            let value = |row: usize| {
+                let v = (row * 7919) % distinct;
+                (row % 11 != 3).then(|| format!("v{:x}", v.wrapping_mul(0x9E37_79B9) % (1 << 40)))
+            };
+            let rows = 400_000;
+            let arrays: Vec<ArrayRef> = vec![
+                Arc::new((0..10).map(value).collect::<StringViewArray>()),
+                Arc::new((10..rows).map(value).collect::<StringViewArray>()),
+            ];
+            let d = Dictionary::build(&ArrowType::Utf8View, &arrays).unwrap();
+            let sorted: BTreeSet<String> = (0..rows).filter_map(value).collect();
+            assert!(d.values.as_string_view().iter().flatten().eq(sorted.iter()));
+            let mut row = 0;
+            for array in &arrays {
+                let codes = d.encode(array).unwrap();
+                let codes: &Int32Array = codes.as_any().downcast_ref().unwrap();
+                for code in codes {
+                    let code = code.map(|c| d.values.as_string_view().value(c as usize).to_owned());
+                    assert_eq!(code, value(row));
+                    row += 1;
+                }
+            }
+            assert_eq!((row, d.misses()), (rows, 0));
         }
     }
 

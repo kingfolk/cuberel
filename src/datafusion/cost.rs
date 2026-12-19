@@ -21,7 +21,7 @@ use ::datafusion::{
     },
 };
 use serde_json::{Value, json};
-use std::{fmt, sync::Arc};
+use std::{fmt, ops::RangeInclusive, sync::Arc};
 
 /// Milliseconds as `fixed_ms + Σ per_million[i] × feature[i] / 10⁶`, at
 /// least zero.
@@ -180,6 +180,20 @@ pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
     }
 }
 
+/// The estimate that comes nearest to favoring the device, when there are
+/// estimates and all of them favor the CPU.
+fn nearest_cpu(costs: impl Iterator<Item = Option<CostEstimate>>) -> Option<CostEstimate> {
+    let gap = |c: &CostEstimate| c.device_ms * c.device_margin - c.cpu_ms;
+    let mut nearest: Option<CostEstimate> = None;
+    for cost in costs {
+        let cost = cost.filter(|c| !c.device())?;
+        if nearest.is_none_or(|n| gap(&cost) < gap(&n)) {
+            nearest = Some(cost);
+        }
+    }
+    nearest
+}
+
 impl CostModel {
     fn estimate(
         &self,
@@ -220,6 +234,16 @@ impl CostModel {
     ) -> Option<CostEstimate> {
         let rows = estimate::rows(input)?;
         let groups = rows.min(groups_bound as f64).max(1.0);
+        self.group_at(input, rows, groups, aggregates)
+    }
+
+    fn group_at(
+        &self,
+        input: &Arc<dyn ExecutionPlan>,
+        rows: f64,
+        groups: f64,
+        aggregates: usize,
+    ) -> Option<CostEstimate> {
         let features = [rows, rows * aggregates as f64, groups];
         let at = |p: &GroupPoint| self.estimate(&p.sides, GROUP_FEATURES, features);
         let first = self.group.first()?;
@@ -244,6 +268,45 @@ impl CostModel {
             cpu_ms: a.cpu_ms + t * (b.cpu_ms - a.cpu_ms),
         };
         Some(self.serial(cost, input))
+    }
+
+    /// The estimate nearest to favoring the device when [`Self::group`]
+    /// would favor the CPU for every `groups_bound` in `groups` and every
+    /// aggregates count in `aggregates`; `None` when some count may
+    /// favor the device. `rows` is [`estimate::rows`] of `input`.
+    ///
+    /// The counts depend on value ranges and dictionaries, whose scans of
+    /// whole snapshot columns cost more than most operators they would
+    /// place: this answers before them. Between two calibrated points the
+    /// estimates are linear in log2 groups, so the points and the two ends
+    /// decide for all counts between.
+    pub(crate) fn group_on_cpu(
+        &self,
+        input: &Arc<dyn ExecutionPlan>,
+        rows: f64,
+        groups: RangeInclusive<f64>,
+        aggregates: RangeInclusive<usize>,
+    ) -> Option<CostEstimate> {
+        let by_groups = |p: &GroupPoint| {
+            p.sides.device.per_million[2] != 0.0 || p.sides.cpu.per_million[2] != 0.0
+        };
+        if self.group.iter().any(by_groups) {
+            return None;
+        }
+        let clamp = |g: f64| rows.min(g).max(1.0);
+        let (min, max) = (clamp(*groups.start()), clamp(*groups.end()));
+        let points = self.group.iter().map(|p| p.groups as f64);
+        let groups: Vec<f64> = points
+            .filter(|g| (min..max).contains(g))
+            .chain([min, max])
+            .collect();
+        let mut nearest = nearest_cpu(aggregates.flat_map(|a| {
+            groups
+                .iter()
+                .map(move |&g| self.group_at(input, rows, g, a))
+        }))?;
+        nearest.names[2] = "most_favorable_groups";
+        Some(nearest)
     }
 
     /// A hash join; `None` for one the model does not cover
@@ -272,9 +335,78 @@ impl CostModel {
         input: &Arc<dyn ExecutionPlan>,
         aggregates: usize,
     ) -> Option<CostEstimate> {
-        let rows = estimate::rows(input)?;
+        Some(self.global_at(input, estimate::rows(input)?, aggregates))
+    }
+
+    fn global_at(
+        &self,
+        input: &Arc<dyn ExecutionPlan>,
+        rows: f64,
+        aggregates: usize,
+    ) -> CostEstimate {
         let features = [rows, rows * aggregates as f64, 0.0];
         let cost = self.estimate(&self.streamed_global, GLOBAL_FEATURES, features);
-        Some(self.serial(cost, input))
+        self.serial(cost, input)
+    }
+
+    /// [`Self::group_on_cpu`] for [`Self::global`].
+    pub(crate) fn global_on_cpu(
+        &self,
+        input: &Arc<dyn ExecutionPlan>,
+        rows: f64,
+        aggregates: RangeInclusive<usize>,
+    ) -> Option<CostEstimate> {
+        nearest_cpu(aggregates.map(|a| Some(self.global_at(input, rows, a))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::physical_plan::empty::EmptyExec;
+
+    /// The early answer must agree with [`CostModel::group`] at every groups
+    /// bound and aggregates count it covers.
+    #[test]
+    fn early_refusal_matches_every_estimate_it_covers() {
+        let input: Arc<dyn ExecutionPlan> =
+            Arc::new(EmptyExec::new(Arc::new(arrow_schema::Schema::empty())));
+        let model = CostModel {
+            partitions: 1,
+            ..CostModel::default()
+        };
+        let (mut refused, mut open) = (0, 0);
+        for rows in [0.5, 40.0, 5e4, 1e6, 3e6, 2e7, 6e7] {
+            for (least, most) in [
+                (1.0, f64::MAX),
+                (1.0, 200.0),
+                (3000.0, 9000.0),
+                (65536.0, 65536.0),
+                (1.5e6, 1e30),
+            ] {
+                for aggregates in [0..=0, 1..=3, 4..=12] {
+                    let early = model.group_on_cpu(&input, rows, least..=most, aggregates.clone());
+                    let mut device = false;
+                    for aggregates in aggregates {
+                        for step in 0..=400 {
+                            // Geometric steps between the ends.
+                            let (low, high) = (f64::ln(least), f64::ln(most.min(1e9)));
+                            let bound = (low + (high - low) * f64::from(step) / 400.0).exp();
+                            let groups = rows.min(bound).max(1.0);
+                            let cost = model.group_at(&input, rows, groups, aggregates);
+                            device |= cost.unwrap().device();
+                        }
+                    }
+                    // Undecided when the device may win, if only at a point
+                    // between two steps.
+                    assert!(early.is_none() || !device, "{rows} {least} {most}");
+                    refused += usize::from(early.is_some());
+                    open += usize::from(early.is_none());
+                }
+            }
+        }
+        assert!(refused > 20 && open > 5, "{refused} {open}");
+        let global = model.global_on_cpu(&input, 1e6, 1..=3).unwrap();
+        assert!(!global.device());
     }
 }

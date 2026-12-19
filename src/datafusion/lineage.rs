@@ -3,7 +3,7 @@
 //! Three planning-time facts about a plan's output, each proven from the
 //! immutable memory snapshots the plan later streams, or left unknown:
 //!
-//! - [`column_ranges`]: per-column value intervals (B2's range proofs), which
+//! - [`column_range`]: a column's value interval (B2's range proofs), which
 //!   pass unchanged through filters, column projections and joins: every
 //!   output value of a join is a value of one of its inputs (or NULL).
 //! - [`unique`]: whether a set of output columns has no two rows with equal
@@ -151,57 +151,44 @@ fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<super::SharedSubplanExec>()
 }
 
-/// Per-column intervals of `plan`'s output; `None` is unknown.
-pub(crate) fn column_ranges(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<Option<Interval>> {
-    let width = plan.schema().fields().len();
+/// The interval of output column `column` of `plan`; `None` is unknown. Only
+/// the snapshot column it comes from is scanned.
+pub(crate) fn column_range(
+    plan: &Arc<dyn ExecutionPlan>,
+    column: usize,
+    depth: usize,
+) -> Option<Interval> {
     if depth > MAX_DEPTH {
-        return vec![None; width];
+        return None;
     }
     if let Some((batches, columns)) = memory(plan) {
-        return columns
-            .iter()
-            .map(|&c| snapshot_range(&batches, c))
-            .collect();
+        return snapshot_range(&batches, *columns.get(column)?);
     }
     if passthrough(plan) {
-        return column_ranges(plan.children()[0], depth + 1);
+        return column_range(plan.children()[0], column, depth + 1);
     }
     if let Some(source) = device_source(plan) {
-        return column_ranges(&source, depth + 1);
+        return column_range(&source, column, depth + 1);
     }
     if let Some(filter) = plan.downcast_ref::<FilterExec>() {
-        let input = column_ranges(filter.input(), depth + 1);
-        return match filter.projection() {
-            Some(p) => p.iter().map(|&i| input[i]).collect(),
-            None => input,
+        let column = match filter.projection() {
+            Some(p) => *p.get(column)?,
+            None => column,
         };
+        return column_range(filter.input(), column, depth + 1);
     }
     if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
-        let input = column_ranges(projection.input(), depth + 1);
-        return projection
-            .expr()
-            .iter()
-            .map(|e| {
-                e.expr
-                    .downcast_ref::<Column>()
-                    .and_then(|c| input[c.index()])
-            })
-            .collect();
+        let expr = &projection.expr().get(column)?.expr;
+        let column = expr.downcast_ref::<Column>()?.index();
+        return column_range(projection.input(), column, depth + 1);
     }
-    if let Some(join) = hash_join(plan) {
-        let join: &HashJoinExec = join.downcast_ref().expect("hash join");
-        let left = column_ranges(join.left(), depth + 1);
-        let right = column_ranges(join.right(), depth + 1);
-        return join_origins(join)
-            .into_iter()
-            .map(|o| match o {
-                Origin::Left(i) => left[i],
-                Origin::Right(i) => right[i],
-                Origin::Mark => None,
-            })
-            .collect();
+    let join = hash_join(plan)?;
+    let join: &HashJoinExec = join.downcast_ref().expect("hash join");
+    match *join_origins(join).get(column)? {
+        Origin::Left(i) => column_range(join.left(), i, depth + 1),
+        Origin::Right(i) => column_range(join.right(), i, depth + 1),
+        Origin::Mark => None,
     }
-    vec![None; width]
 }
 
 /// Whether `cols` of `plan`'s output never hold two rows with equal values
@@ -320,7 +307,7 @@ fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
         return *range;
     }
     let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
-    let range = super::range::column_range(arrays.iter().map(|a| a.as_ref()));
+    let range = super::range::column_range(&arrays);
     let mut cache = RANGE_CACHE.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() >= RANGE_CACHE_ENTRIES {
@@ -370,15 +357,11 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     unique
 }
 
-/// An increasing primary key closes each run permanently. For a two-column
-/// key the secondary values need only be distinct within that run. Carry the
-/// open run across batch and partition boundaries. Disorder or a long run
-/// gives no proof and sends the entire input to the general check.
-fn ordered_unique(
-    batches: &[&RecordBatch],
-    primary: usize,
-    secondary: Option<usize>,
-) -> Option<bool> {
+/// An increasing primary key closes each run permanently, so the secondary
+/// values need only be distinct within that run. Carry the open run across
+/// batch and partition boundaries. Disorder or a long run gives no proof and
+/// sends the entire input to the general check.
+fn ordered_unique(batches: &[&RecordBatch], primary: usize, secondary: usize) -> Option<bool> {
     use arrow_array::Int64Array;
     let mut last = None;
     let mut run = [0i64; 16];
@@ -388,13 +371,13 @@ fn ordered_unique(
             .column(primary)
             .as_any()
             .downcast_ref::<Int64Array>()?;
-        let values = match secondary {
-            Some(i) => Some(batch.column(i).as_any().downcast_ref::<Int64Array>()?),
-            None => None,
-        };
+        let values = batch
+            .column(secondary)
+            .as_any()
+            .downcast_ref::<Int64Array>()?;
         for (i, key) in keys.iter().enumerate() {
             let Some(key) = key else { continue };
-            if values.is_some_and(|v| v.is_null(i)) {
+            if values.is_null(i) {
                 continue;
             }
             if last.is_some_and(|prev| key < prev) {
@@ -403,35 +386,84 @@ fn ordered_unique(
             if last != Some(key) {
                 last = Some(key);
                 len = 0;
-            } else if values.is_none() {
+            }
+            let v = values.value(i);
+            if run[..len].contains(&v) {
                 return Some(false);
             }
-            if let Some(values) = values {
-                let v = values.value(i);
-                if run[..len].contains(&v) {
-                    return Some(false);
-                }
-                *run.get_mut(len)? = v;
-                len += 1;
-            }
+            *run.get_mut(len)? = v;
+            len += 1;
         }
     }
     Some(true)
 }
 
+/// Whether an Int64 column has no repeated value, proven on every core when
+/// it increases: within each batch, then across the batches' ends. Disorder
+/// gives no proof, as in [`ordered_unique`].
+fn increasing(batches: &[&RecordBatch], column: usize) -> Option<bool> {
+    use arrow_array::Int64Array;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let keys: Vec<&Int64Array> = batches
+        .iter()
+        .map(|b| b.column(column).as_primitive_opt::<Int64Type>())
+        .collect::<Option<_>>()?;
+    let mut ends: Vec<Option<(i64, i64)>> = vec![None; keys.len()];
+    let (unordered, repeated) = (AtomicBool::new(false), AtomicBool::new(false));
+    super::scan::parallel(
+        keys.iter().map(|k| k.len()).sum(),
+        keys.iter().zip(&mut ends),
+        || (),
+        |_, (keys, ends)| {
+            if unordered.load(Ordering::Relaxed) || repeated.load(Ordering::Relaxed) {
+                return;
+            }
+            for key in keys.iter().flatten() {
+                match ends {
+                    None => *ends = Some((key, key)),
+                    Some((_, last)) if *last < key => *last = key,
+                    Some((_, last)) => {
+                        let flag = if *last == key { &repeated } else { &unordered };
+                        flag.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+        },
+    );
+    // Equal neighbors are a repeated key whatever the order of the rest.
+    if repeated.into_inner() {
+        return Some(false);
+    }
+    if unordered.into_inner() {
+        return None;
+    }
+    let mut last = None;
+    for (first, end) in ends.into_iter().flatten() {
+        match last {
+            Some(last) if first == last => return Some(false),
+            Some(last) if first < last => return None,
+            _ => last = Some(end),
+        }
+    }
+    Some(true)
+}
+
+/// Distinct keys a uniqueness set has room for up front. Most scanned
+/// columns are not unique and repeat a key long before this; reserving the
+/// whole column would cost more than finding that out.
+const UNIQUE_SET_ROWS: usize = 1 << 16;
+
 fn scan_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     let ordered = match cols {
-        [c] => ordered_unique(batches, *c, None),
-        [a, b] => {
-            ordered_unique(batches, *a, Some(*b)).or_else(|| ordered_unique(batches, *b, Some(*a)))
-        }
+        [c] => increasing(batches, *c),
+        [a, b] => ordered_unique(batches, *a, *b).or_else(|| ordered_unique(batches, *b, *a)),
         _ => None,
     };
     ordered.unwrap_or_else(|| hash_unique(batches, cols))
 }
 
 fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
-    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     if let [c] = cols {
         let integral = |b: &RecordBatch| -> Option<Vec<Option<i64>>> {
             let a = b.column(*c);
@@ -450,8 +482,13 @@ fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
                 _ => return None,
             })
         };
-        if batches.iter().all(|b| integral(b).is_some()) {
-            let mut seen = HashSet::with_capacity(rows);
+        if batches.iter().all(|b| {
+            matches!(
+                b.column(*c).data_type(),
+                DataType::Int32 | DataType::Date32 | DataType::Int64
+            )
+        }) {
+            let mut seen = HashSet::with_capacity(UNIQUE_SET_ROWS);
             for b in batches {
                 for v in integral(b).expect("integral").into_iter().flatten() {
                     if !seen.insert(v) {
@@ -472,7 +509,7 @@ fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     let Ok(converter) = RowConverter::new(fields) else {
         return false;
     };
-    let mut seen = HashSet::with_capacity(rows);
+    let mut seen = HashSet::with_capacity(UNIQUE_SET_ROWS);
     for b in batches {
         let arrays: Vec<ArrayRef> = cols.iter().map(|&c| b.column(c).clone()).collect();
         let Ok(converted) = converter.convert_columns(&arrays) else {
@@ -580,7 +617,7 @@ pub(crate) fn aggregate_bound(
 
 #[cfg(test)]
 mod tests {
-    use super::{hash_unique, ordered_unique, scan_unique};
+    use super::{hash_unique, increasing, ordered_unique, scan_unique};
     use arrow_array::{ArrayRef, Int64Array, RecordBatch};
     use std::sync::Arc;
 
@@ -622,21 +659,21 @@ mod tests {
     fn long_runs_and_disorder_fall_back_without_losing_prior_keys() {
         let a = batch(vec![Some(3); 32], (0..32).rev().map(Some).collect());
         let b = batch(vec![Some(3)], vec![Some(31)]);
-        assert_eq!(ordered_unique(&[&a], 0, Some(1)), None);
+        assert_eq!(ordered_unique(&[&a], 0, 1), None);
         assert!(scan_unique(&[&a], &[0, 1]));
         assert!(!scan_unique(&[&a, &b], &[0, 1]));
         let c = batch(
             vec![Some(2), Some(1), Some(2)],
             vec![Some(7), Some(9), Some(7)],
         );
-        assert_eq!(ordered_unique(&[&c], 0, None), None);
+        assert_eq!(increasing(&[&c], 0), None);
         assert!(!scan_unique(&[&c], &[0]));
         assert!(!scan_unique(&[&c], &[0, 1]));
         let d = batch(
             vec![Some(2), Some(1), Some(2)],
             vec![Some(7), Some(7), Some(8)],
         );
-        assert_eq!(ordered_unique(&[&d], 1, Some(0)), Some(true));
+        assert_eq!(ordered_unique(&[&d], 1, 0), Some(true));
         assert!(scan_unique(&[&d], &[0, 1]));
     }
 }

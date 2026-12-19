@@ -222,6 +222,11 @@ def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, e
     env['TPCH_HOST_MIB'] = '1024'
     if sf >= 10:
         env['TPCH_DEVICE_MIB'] = '1024'
+        # SF10 tables and their compression fill a 16 GB machine's memory:
+        # Q19 on DataFusion takes 0.5-0.9 s for about 13 s after loading, then
+        # 0.2 s. A faster first run would move the changed-literal runs into
+        # that time (docs/roadmap-2026-12.md, phase 4 item 3).
+        env['TPCH_SETTLE_S'] = '10'
     env.update(env_extra if env_extra is not None else
                dict(CUBEREL_ENV, TPCH_VARIANT_DIR=str(REPO / 'benchmarks/tpch/variants')))
     env['CUBEREL_BENCH_PAD'] = layout_pad(proc_dir.name)

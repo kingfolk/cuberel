@@ -26,7 +26,7 @@ use super::{
     Unsupported,
     capability::{check_expression_limits, device_type, translate_named, translate_with},
     dictionary::{Dictionary, DictionaryCache, snapshot_arrays},
-    range::source_ranges,
+    range::SourceRanges,
 };
 use crate::{
     Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters, Pipeline, Schema,
@@ -55,17 +55,15 @@ pub fn inspect_fragment(
     plan: Arc<dyn ExecutionPlan>,
 ) -> std::result::Result<FragmentInspection, Unsupported> {
     let (region, fragment) = Region::discover(plan)?;
+    let ranges = SourceRanges::new(&region.input);
     let programs = fragment
         .roots
         .iter()
         .enumerate()
         .map(|(index, expr)| {
-            translate_named(
-                expr,
-                &region.input.schema(),
-                &format!("e{index}"),
-                &source_ranges(&region.input),
-            )
+            translate_named(expr, &region.input.schema(), &format!("e{index}"), &|i| {
+                ranges.get(i)
+            })
             .map(|t| t.program)
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -293,7 +291,7 @@ impl Fragment {
         };
         let resolve: &dyn Fn(usize) -> Option<Arc<Dictionary>> = &resolve;
         let mut dictionaries: BTreeMap<usize, Arc<Dictionary>> = BTreeMap::new();
-        let ranges = source_ranges(&region.input);
+        let ranges = SourceRanges::new(&region.input);
         let mut positions: Vec<_> = (0..source.fields().len()).collect();
         let mut predicates = Vec::new();
         let mut outputs = None;
@@ -404,7 +402,7 @@ impl Fragment {
                 expr,
                 &source,
                 &format!("e{index}"),
-                &ranges,
+                &|i| ranges.get(i),
                 strings.map(|_| resolve),
             )?;
             dictionaries.extend(t.dictionaries.iter().cloned());

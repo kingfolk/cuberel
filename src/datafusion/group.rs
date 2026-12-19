@@ -8,7 +8,7 @@ use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
-    global::{GlobalPlan, KeyOutput, Kind, Snapshot, merge_one},
+    global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
 };
 use crate::{
@@ -519,17 +519,13 @@ impl CubeGroupAggregateExec {
             budget.max_output_rows,
         )
     }
+    /// `prune` applies to initial placement only.
     pub(crate) fn try_new(
         root: Arc<dyn ExecutionPlan>,
         engine: Arc<Engine>,
-        max_device_groups: u64,
+        prune: Prune<'_>,
     ) -> Placement<Self> {
-        let plan = GlobalPlan::compile_with_limit(
-            root,
-            true,
-            Some(engine.dictionaries.as_ref()),
-            max_device_groups,
-        )?;
+        let plan = GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)?;
         let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
         let schema = plan.nodes[0].schema();
         let properties = Arc::new(PlanProperties::new(
@@ -1144,7 +1140,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
-        let mut rebuilt = Self::try_new(root, self.engine.clone(), 0).map_err(execution)?;
+        let mut rebuilt =
+            Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
         rebuilt.cost = self.cost;
         Ok(Arc::new(rebuilt))

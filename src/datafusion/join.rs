@@ -311,7 +311,7 @@ impl DeviceFilter {
             filter.expression(),
             filter.schema(),
             "join_filter",
-            &[],
+            &|_| None,
         )
         .ok()?;
         if translated.effect || !translated.dictionaries.is_empty() {
