@@ -53,6 +53,7 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
         || plan.is::<SortExec>()
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
+        || plan.is::<super::SharedViewsExec>()
     {
         return rows_at(plan.children()[0], depth + 1);
     }

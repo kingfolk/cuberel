@@ -410,6 +410,9 @@ impl Builder {
         if let Some(s) = plan.downcast_ref::<SharedSubplanExec>() {
             return self.walk(s.input());
         }
+        if plan.is::<super::SharedViewsExec>() {
+            return self.walk(plan.children()[0]);
+        }
         if let Some(c) = plan.downcast_ref::<CachedJoinResultExec>() {
             return self.walk(c.input());
         }

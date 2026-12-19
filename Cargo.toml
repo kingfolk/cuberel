@@ -108,6 +108,10 @@ name = "calibrate_cost"
 required-features = ["datafusion"]
 
 [[example]]
+name = "host_scaling"
+required-features = ["datafusion"]
+
+[[example]]
 name = "bench_group_keys"
 required-features = ["datafusion"]
 

@@ -7,6 +7,8 @@ mod batch_policy;
 mod capability;
 mod capture;
 mod clustered;
+mod collected;
+pub use collected::SharedViewsExec;
 mod completion_mode;
 mod cost;
 pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, Sides};
@@ -140,6 +142,10 @@ impl AdapterOptions {
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
     ///   ([`Self::with_magic_sets`]);
+    /// - hash join builds estimated at up to
+    ///   [`THROUGHPUT_COLLECTED_BUILD_ROWS`] rows, and no larger than their
+    ///   probe, collected once for every partition
+    ///   ([`Self::with_collected_builds`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
     ///   and semi and anti without a join filter) and global aggregates over
     ///   a streamed input placed by the calibrated [`CostModel`]
@@ -179,6 +185,7 @@ impl AdapterOptions {
             .with_partitioned_semi_joins(true)
             .with_scan_semi_joins(false)
             .with_magic_sets(true)
+            .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
 
@@ -533,6 +540,19 @@ impl AdapterOptions {
         }
         self
     }
+    /// Collect a hash join's build into one table every probe partition reads
+    /// when it is estimated at up to `max_rows` rows and no larger than the
+    /// probe, instead of hashing both inputs into partitions (default: 0,
+    /// DataFusion's own choice: builds under 128K rows), and build the side
+    /// estimated smaller. A build's string columns then share their data
+    /// buffers ([`SharedViewsExec`]). The one build is hashed on one thread.
+    /// Applies to sessions registered with these options.
+    pub fn with_collected_builds(mut self, max_rows: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).collected_builds = max_rows;
+        }
+        self
+    }
     /// Stream CPU aggregates grouped by one integer column of a memory
     /// snapshot whose partitions hold it non-NULL and sorted (default: off):
     /// the scan declares the order, and when the partitions' key ranges are
@@ -575,6 +595,10 @@ impl AdapterOptions {
         self
     }
 }
+
+/// Estimated build rows up to which [`AdapterOptions::throughput`] collects a
+/// hash join's build ([`AdapterOptions::with_collected_builds`]).
+pub const THROUGHPUT_COLLECTED_BUILD_ROWS: u64 = 16 << 20;
 
 /// Rows per global aggregate request in [`AdapterOptions::throughput`].
 pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
@@ -621,6 +645,11 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
             .is_some_and(|c| c.enabled())
     {
         builder = scalar::install(builder);
+    }
+    if let Some(engine) = &options.engine
+        && engine.collected_builds > 0
+    {
+        builder = collected::install(builder, engine.collected_builds);
     }
     if let Some(policy) = options.batch_policy {
         let config = builder.config().take().unwrap_or_default();
@@ -744,6 +773,10 @@ mod preset_tests {
         assert!(engine.partitioned_semi_joins);
         assert!(!engine.scan_semi_joins);
         assert!(engine.magic_sets);
+        assert_eq!(
+            engine.collected_builds,
+            super::THROUGHPUT_COLLECTED_BUILD_ROWS
+        );
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

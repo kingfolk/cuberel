@@ -662,6 +662,7 @@ pub(crate) fn snapshot_arrays(
             || plan.is::<CoalescePartitionsExec>()
             || plan.is::<super::CachedJoinResultExec>()
             || plan.is::<super::SharedSubplanExec>()
+            || plan.is::<super::SharedViewsExec>()
         {
             plan = plan.children()[0].clone();
             continue;

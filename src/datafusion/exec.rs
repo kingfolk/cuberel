@@ -97,6 +97,8 @@ pub(crate) struct Engine {
     /// Push semi joins to where their key enters the plan (G25).
     pub(crate) semi_pushdown: bool,
     pub(crate) magic_sets: bool,
+    /// Estimated rows up to which hash join builds are collected; 0: never.
+    pub(crate) collected_builds: u64,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -175,6 +177,7 @@ impl Engine {
             result_cache: None,
             semi_pushdown: false,
             magic_sets: false,
+            collected_builds: 0,
             clustered_aggregates: false,
             shared_subplans: 0,
         }
@@ -431,6 +434,7 @@ impl fmt::Debug for Engine {
             .field("join_result_cache", &self.result_cache)
             .field("semi_join_pushdown", &self.semi_pushdown)
             .field("magic_sets", &self.magic_sets)
+            .field("collected_builds", &self.collected_builds)
             .field("clustered_aggregates", &self.clustered_aggregates)
             .field("shared_subplans", &self.shared_subplans)
             .finish()
@@ -982,6 +986,11 @@ pub(crate) fn rewrite(
     // Before the result cache, which then wraps each shared join.
     let plan = if engine.shared_subplans > 0 {
         super::shared::share(plan, engine.shared_subplans)?
+    } else {
+        plan
+    };
+    let plan = if engine.collected_builds > 0 {
+        super::collected::share_views(plan)?
     } else {
         plan
     };

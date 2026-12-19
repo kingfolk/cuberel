@@ -145,6 +145,8 @@ fn options(executor: &Executor, model: CostModel) -> AdapterOptions {
         .with_join_placement(Placement::Device)
         .with_group_aggregate_placement(Placement::Device)
         .with_magic_sets(false)
+        // Collected builds would undo the partitioned layout under test.
+        .with_collected_builds(0)
         // Above every table here: only the model places what it covers.
         .with_min_device_rows(1 << 20)
         .with_cost_model(Some(model))
