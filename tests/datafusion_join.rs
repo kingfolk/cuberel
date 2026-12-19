@@ -13,12 +13,16 @@ use cuberel::{
     },
 };
 use datafusion::{
-    arrow::util::display::{ArrayFormatter, FormatOptions},
+    arrow::{
+        compute::concat_batches,
+        util::display::{ArrayFormatter, FormatOptions},
+    },
     datasource::MemTable,
     execution::session_state::SessionStateBuilder,
     physical_plan::{ExecutionPlan, collect, displayable, joins::HashJoinExec},
     prelude::{SessionConfig, SessionContext},
 };
+use futures::StreamExt;
 use std::sync::Arc;
 
 struct Rng(u64);
@@ -1865,6 +1869,18 @@ const MARKS: &[&str] = &[
     "SELECT bk FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND px <> bx)",
 ];
 
+/// Joins that return rows for each request.
+const PROBES: &[&str] = &[
+    "SELECT count(*), sum(pk), sum(px), sum(bx), min(bs), max(bs) FROM b JOIN p ON pk = bk",
+    "SELECT bk, pk, px, bs FROM b JOIN p ON pk = bk AND px * 2 = bx + 3",
+    "SELECT count(*), sum(pk), sum(px), sum(bk), max(bs) FROM b LEFT JOIN p ON pk = bk AND z = 1",
+    "SELECT count(*), sum(pk), sum(px), sum(bk), max(bs) FROM b RIGHT JOIN p ON pk = bk",
+    "SELECT count(*), sum(pk), sum(px), sum(bk), max(bs) FROM b FULL JOIN p ON pk = bk AND px < bx",
+    "SELECT count(*), sum(pk), sum(px) FROM b RIGHT SEMI JOIN p ON pk = bk",
+    "SELECT count(*), sum(pk), sum(px) FROM b RIGHT ANTI JOIN p ON pk = bk",
+    "SELECT count(*), sum(pk), sum(px) FROM b RIGHT ANTI JOIN p ON pk = bk AND px < bx",
+];
+
 async fn drained(pool: &cuberel::datafusion::SharedResources) {
     let idle = async {
         loop {
@@ -1896,6 +1912,10 @@ async fn readahead(executor: Executor) {
         for rows in [1, REQUEST, REQUEST + 1, 3 * REQUEST * partitions + 5000] {
             let cpu = ahead_context(None, partitions, partitioned, rows, |o| o);
             let several = rows > 2 * REQUEST * partitions;
+            let mut expected = Vec::new();
+            for &sql in MARKS.iter().chain(PROBES) {
+                expected.push((sql, run(&cpu, sql).await.1));
+            }
             for (ahead, limit) in [(false, 64 << 20), (true, 64 << 20), (true, 0)] {
                 let pool = SharedResources::new(SharedLimits {
                     max_readahead_bytes: limit,
@@ -1908,12 +1928,11 @@ async fn readahead(executor: Executor) {
                     rows,
                     |o| o,
                 );
-                for &sql in MARKS {
+                for (sql, expected) in &expected {
                     let case = format!("{partitions} {partitioned} {rows} {ahead} {limit} {sql}");
-                    let (_, expected) = run(&cpu, sql).await;
                     let (plan, actual) = run(&device, sql).await;
                     assert_eq!(find::<CubeHashJoinExec>(&plan), 1, "{case}");
-                    assert!(actual == expected, "{case}");
+                    assert!(actual == *expected, "{case}");
                     // Requests read ahead, and refusals to: none with it off,
                     // one of them where the input surely is several requests.
                     let counted = (
@@ -1930,6 +1949,43 @@ async fn readahead(executor: Executor) {
                 assert!(pool.snapshot().peak_readahead_bytes <= limit);
             }
         }
+    }
+}
+
+/// Reading ahead keeps the order of the rows within a partition.
+async fn readahead_order(executor: Executor) {
+    let mut outputs = Vec::new();
+    let mut pools = Vec::new();
+    for ahead in [false, true] {
+        let pool = cuberel::datafusion::SharedResources::default();
+        let ctx = ahead_context(
+            Some((executor.clone(), pool.clone(), ahead)),
+            1,
+            false,
+            (3 << 18) + 5000,
+            |o| o,
+        );
+        let mut results = Vec::new();
+        for sql in [
+            "SELECT pk, px, bs FROM b JOIN p ON pk = bk",
+            "SELECT pk, px, bs FROM b RIGHT JOIN p ON pk = bk",
+            "SELECT pk, px, z FROM b RIGHT SEMI JOIN p ON pk = bk",
+        ] {
+            let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+            results.push(concat_batches(&batches[0].schema(), &batches).unwrap());
+        }
+        // A consumer that stops early drops what was read ahead.
+        let sql = "SELECT pk, px, bs FROM b JOIN p ON pk = bk LIMIT 10";
+        let (_, rows) = run(&ctx, sql).await;
+        assert_eq!(rows.len(), 10);
+        pools.push(pool);
+        outputs.push(results);
+    }
+    assert!(outputs[0] == outputs[1]);
+    // The results hold their host memory until dropped.
+    drop(outputs);
+    for pool in &pools {
+        drained(pool).await;
     }
 }
 
@@ -1973,18 +2029,47 @@ async fn readahead_lifecycle(executor: Executor) {
     assert!(!e.to_lowercase().contains("divide by zero"), "{e}");
     drained(&pool).await;
 
-    // Dropped at any point, the stream gives everything back.
-    let plan = device
-        .sql(MARKS[0])
+    // Joins with output return that of the requests before the error first.
+    let sql = "SELECT bk, pk FROM b JOIN p ON pk / z = bk";
+    let mut stream = device
+        .sql(sql)
         .await
         .unwrap()
-        .create_physical_plan()
+        .execute_stream()
         .await
         .unwrap();
-    for wait in [0, 1, 2, 5, 10, 20, 50] {
-        let collecting = collect(plan.clone(), device.task_ctx());
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(wait), collecting).await;
-        drained(&pool).await;
+    let (mut rows, mut failed) = (0, None);
+    while let Some(batch) = stream.next().await {
+        match batch {
+            Ok(batch) => rows += batch.num_rows(),
+            Err(error) => {
+                failed = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let failed = failed.expect("the error read ahead").to_lowercase();
+    assert!(failed.contains("divide by zero"), "{failed}");
+    // Three full requests, of which 5 in 9 rows match.
+    assert!(rows > 3 * (1 << 18) / 2, "{rows}");
+    assert!(stream.next().await.is_none());
+    drop(stream);
+    drained(&pool).await;
+
+    // Dropped at any point, the stream gives everything back.
+    for sql in [MARKS[0], PROBES[0]] {
+        let plan = device
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        for wait in [0, 1, 2, 5, 10, 20, 50] {
+            let collecting = collect(plan.clone(), device.task_ctx());
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(wait), collecting).await;
+            drained(&pool).await;
+        }
     }
 
     // A join reading ahead from a device join, on one permit.
@@ -1992,8 +2077,9 @@ async fn readahead_lifecycle(executor: Executor) {
         max_device_requests: 1,
         ..Default::default()
     });
-    let sql = "SELECT bk FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND EXISTS (SELECT 1 FROM b c WHERE c.bk = p.pk + 3 AND c.bx < 5))";
-    for partitions in [1, 3] {
+    let marks = "SELECT bk FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND EXISTS (SELECT 1 FROM b c WHERE c.bk = p.pk + 3 AND c.bx < 5))";
+    let pairs = "SELECT count(*), sum(p.pk), sum(b.bk) FROM b JOIN (SELECT c.bk AS ck, pk FROM b c RIGHT JOIN p ON c.bk = p.pk + 3) p ON p.ck = b.bk";
+    for (partitions, sql) in [(1, marks), (3, marks), (1, pairs), (3, pairs)] {
         let cpu = ahead_context(None, partitions, true, ROWS, |o| o);
         let device = ahead_context(
             Some((executor.clone(), one.clone(), true)),
@@ -2053,5 +2139,6 @@ backends!(
     outer_filters,
     partitioned,
     readahead,
+    readahead_order,
     readahead_lifecycle
 );

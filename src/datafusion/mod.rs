@@ -550,8 +550,11 @@ impl AdapterOptions {
     }
     /// Gather a hash join's next probe request while one is on the device
     /// (default: off), as GROUP BY always does: the host and the device work
-    /// at once within one partition. Applies to joins that only mark build
-    /// rows (left semi and anti, with no filter or a device filter). Each
+    /// at once within one partition. A probe filtered on the device straight
+    /// from a memory scan keeps its requests one at a time, as reading it
+    /// costs the host nothing, and so does an unbounded probe side. Output of
+    /// a request waits for the input batch being read when it completes, and
+    /// a consumer that stops early discards up to one request read ahead. Each
     /// stream still has at most one request in flight, and what it gathers
     /// ahead is bounded by [`SharedLimits::max_readahead_bytes`]. See
     /// `docs/request-readahead-plan.md`. Rebuild queries to apply it.
