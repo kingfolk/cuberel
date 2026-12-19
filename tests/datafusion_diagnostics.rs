@@ -456,8 +456,8 @@ mod runtime {
             collect(rewritten, ctx.task_ctx()).await.unwrap(),
             collect(plan(rows).await, ctx.task_ctx()).await.unwrap()
         );
-        // On Metal the preset keeps this 4-row input on CPU (min device rows);
-        // the threshold is covered separately, so place it here.
+        // On Metal the preset's cost model keeps this 4-row input on CPU; it is
+        // covered separately, so place it here.
         let metal = placement_report(plan(aggregate).await, &preset)
             .unwrap()
             .device
@@ -467,7 +467,11 @@ mod runtime {
             contains::<CubeAggregateExec>(&rewrite(plan(aggregate).await, preset.clone()).unwrap()),
             !metal
         );
-        let rewritten = rewrite(plan(aggregate).await, preset.with_min_device_rows(0)).unwrap();
+        let rewritten = rewrite(
+            plan(aggregate).await,
+            preset.with_cost_model(None).with_min_device_rows(0),
+        )
+        .unwrap();
         assert!(contains::<CubeAggregateExec>(&rewritten));
         let before = executor.stats();
         assert_eq!(

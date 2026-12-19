@@ -64,6 +64,7 @@ async fn query_sql(options: Option<AdapterOptions>, parts: &[RecordBatch], sql: 
 fn options(executor: &Executor, cache: &InputCache) -> AdapterOptions {
     AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
         .with_min_device_rows(0)
+        .with_cost_model(None)
         .with_aggregate_request_rows(4096)
         .with_input_cache(cache.clone())
 }
@@ -224,6 +225,7 @@ async fn gathered_cases(executor: Executor) {
     let make_options = |resources| {
         AdapterOptions::throughput_with_resources(executor.clone(), resources)
             .with_min_device_rows(0)
+            .with_cost_model(None)
             .with_aggregate_request_rows(8192)
             .with_input_cache(cache.clone())
     };

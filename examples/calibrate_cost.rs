@@ -12,12 +12,17 @@
 //! alternating samples after one warmup each; only `collect` is timed. The
 //! throughput preset applies otherwise, with the TPC-H harness's 1 GiB host
 //! and device limits and no caches, so every sample is a
-//! cache miss like a changed-literal first run. One JSON line per case on
+//! cache miss like a changed-literal first run. Aggregates over a table
+//! snapshot are also timed with an input cache that holds all of their
+//! input (`resident_ms`). One JSON line per case on
 //! stdout: the operator, its features and the median milliseconds per side.
+//! `aggregates` counts SQL aggregates, `device_aggregates` the device ones
+//! they compile to.
 //!
 //! - `group`: `SELECT k, <aggregates> FROM g GROUP BY k` over `rows` rows
-//!   with keys uniform in `[0, groups)`, for a light aggregate list and for
-//!   TPC-H Q1's eight aggregates over decimals.
+//!   with keys uniform in `[0, groups)`, for light aggregate lists and for
+//!   TPC-H Q1's eight aggregates over decimals. The fewest groups are also
+//!   timed with a string key, as such keys mostly are.
 //! - `join`: `SELECT f.v, d.w FROM f JOIN d ON f.k = d.k WHERE d.x < s` over
 //!   `probe` fact rows with keys uniform in `[0, build)` and `build`
 //!   dimension rows with unique keys, of which the filter keeps `s` percent.
@@ -28,18 +33,20 @@
 //!   the smaller side (`Left*` builds `f`, `Right*` builds `d`); the join
 //!   type and mode are reported.
 //! - `global`: `SELECT <aggregates> FROM f JOIN d ...` with the join on CPU:
-//!   a global aggregate over a streamed input (one reading a table snapshot
-//!   is cached across queries and not covered).
+//!   a global aggregate over a streamed input.
+//! - `snapshot`: global aggregates over `rows` rows of a table, reading one
+//!   to four columns with and without filters.
 //!
-//! A fourth argument limits the run to some of `group,join,semi,global`.
+//! A fourth argument limits the run to some of
+//! `group,join,semi,global,snapshot`.
 use cubecl::Device;
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, Placement, SharedLimits, SharedResources, register},
+    datafusion::{AdapterOptions, InputCache, Placement, SharedLimits, SharedResources, register},
 };
 use datafusion::{
     arrow::{
-        array::{Decimal128Array, Int32Array, Int64Array},
+        array::{Decimal128Array, Int32Array, Int64Array, StringViewArray},
         datatypes::{Field, Schema},
         record_batch::RecordBatch,
     },
@@ -106,7 +113,8 @@ fn decimals(rows: usize, max: u64, seed: u64) -> Arc<Decimal128Array> {
 }
 
 /// GROUP BY aggregate lists: a light one, and TPC-H Q1's decimal arithmetic.
-const GROUP_AGGREGATES: [(usize, &str); 2] = [
+const GROUP_AGGREGATES: [(usize, &str); 3] = [
+    (1, "sum(p)"),
     (2, "sum(v), count(*)"),
     (
         8,
@@ -152,26 +160,72 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// Median ms per side over `samples`, alternating, after one warmup each.
+async fn measure_all<const N: usize>(
+    sides: [&SessionContext; N],
+    sql: &dyn Fn(usize) -> String,
+    samples: usize,
+) -> Result<([f64; N], usize), Box<dyn Error>> {
+    for side in sides {
+        time(side, &sql(0)).await?;
+    }
+    let mut times = [const { Vec::new() }; N];
+    let mut rows = None;
+    for i in 1..=samples {
+        for (side, times) in sides.iter().zip(&mut times) {
+            let (ms, n) = time(side, &sql(i)).await?;
+            times.push(ms);
+            let first = *rows.get_or_insert(n);
+            assert_eq!(n, first, "row counts differ: {}", sql(i));
+        }
+    }
+    Ok((times.map(median), rows.unwrap_or(0)))
+}
+
 async fn measure(
     device: &SessionContext,
     cpu: &SessionContext,
     sql: &dyn Fn(usize) -> String,
     samples: usize,
 ) -> Result<(f64, f64, usize), Box<dyn Error>> {
-    time(device, &sql(0)).await?;
-    time(cpu, &sql(0)).await?;
-    let (mut d, mut c) = (Vec::new(), Vec::new());
-    let mut rows = 0;
-    for i in 1..=samples {
-        let (ms, n) = time(device, &sql(i)).await?;
-        d.push(ms);
-        let (ms, m) = time(cpu, &sql(i)).await?;
-        assert_eq!(n, m, "device and CPU row counts differ: {}", sql(i));
-        c.push(ms);
-        rows = n;
-    }
-    Ok((median(d), median(c), rows))
+    let ([d, c], rows) = measure_all([device, cpu], sql, samples).await?;
+    Ok((d, c, rows))
 }
+
+/// The device aggregates of the plan's only device aggregate, from its
+/// display.
+fn device_aggregates(shown: &str) -> usize {
+    let at = shown.find(", aggregates=").expect("a device aggregate") + ", aggregates=".len();
+    let rest = &shown[at..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().unwrap()
+}
+
+/// Global aggregates over `g`: SQL aggregates, columns read, comparisons and
+/// arithmetic operations (as `Workload` in src/datafusion/cost.rs counts
+/// them), list, filter.
+const SNAPSHOT_AGGREGATES: [(usize, usize, usize, &str, &str); 6] = [
+    (1, 1, 0, "sum(p)", "true"),
+    (1, 2, 1, "sum(p)", "t < 5000"),
+    (1, 2, 2, "sum(p * (1 - d))", "true"),
+    // TPC-H Q6.
+    (
+        1,
+        4,
+        6,
+        "sum(p * d)",
+        "t >= 1000 AND t < 2500 AND d BETWEEN 0.05 AND 0.07 AND q < 24",
+    ),
+    (3, 2, 0, "sum(p), sum(q), count(*)", "true"),
+    (
+        6,
+        4,
+        3,
+        "sum(p), avg(q), min(d), max(p), sum(p * (1 - d)), count(*)",
+        "t < 9000",
+    ),
+];
 
 /// The build size of the `global` cases: a `CollectLeft` join on CPU.
 const GLOBAL_BUILD: usize = 1_000;
@@ -286,7 +340,8 @@ async fn global(
             println!(
                 "{}",
                 serde_json::json!({"op":"global","rows":probe * percent / 100,
-                    "aggregates":aggregates,"partitions":partitions,
+                    "aggregates":aggregates,
+                    "device_aggregates":device_aggregates(&shown),"partitions":partitions,
                     "device_ms":dm,"cpu_ms":cm})
             );
         }
@@ -304,7 +359,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let partitions: usize = args.get(2).map_or(Ok(8), |s| s.parse())?;
     let samples: usize = args.get(3).map_or(Ok(5), |s| s.parse())?;
-    let ops = args.get(4).map_or("group,join,semi,global", String::as_str);
+    let ops = args
+        .get(4)
+        .map_or("group,join,semi,global,snapshot", String::as_str);
     let run = |op: &str| ops.split(',').any(|o| o == op);
     let executor = Executor::new(device.client())?;
     // The TPC-H harness limits (benchmarks/compare/bench.py).
@@ -322,30 +379,76 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let group_rows: Vec<usize> = vec![1 << 18, 1 << 20, 4 << 20, 16 << 20, 32 << 20];
-    let group_counts: Vec<u64> = vec![1 << 10, 1 << 13, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+    let group_counts: Vec<u64> = vec![4, 1 << 10, 1 << 13, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+    // Holds every table below: a resident side's input is uploaded once.
+    let cached = |options: AdapterOptions| options.with_input_cache(InputCache::new(8 << 30));
+    for &rows in group_rows.iter().filter(|_| run("snapshot")) {
+        let g = Arc::new(table(
+            vec![
+                ("p", decimals(rows, 100_000, 6)),
+                ("d", decimals(rows, 11, 7)),
+                ("q", decimals(rows, 5_000, 8)),
+                (
+                    "t",
+                    Arc::new(Int32Array::from_iter_values({
+                        let mut next = rng(9);
+                        (0..rows).map(move |_| (next() % 10_000) as i32)
+                    })) as _,
+                ),
+            ],
+            partitions,
+        )?);
+        let tables = [("g", g)];
+        let on = context(base(), partitions, &tables)?;
+        let resident = context(cached(base()), partitions, &tables)?;
+        let off = context(base().with_min_device_rows(u64::MAX), partitions, &tables)?;
+        for (aggregates, columns, operations, list, filter) in SNAPSHOT_AGGREGATES {
+            let sql = |_: usize| format!("SELECT {list} FROM g WHERE {filter}");
+            let shown = displayable(plan(&on, &sql(0)).await?.as_ref())
+                .indent(true)
+                .to_string();
+            if !shown.contains("CubeAggregateExec") {
+                eprintln!("snapshot rows={rows} {list}: not placed\n{shown}");
+                continue;
+            }
+            let ([d, r, c], _) = measure_all([&on, &resident, &off], &sql, samples).await?;
+            println!(
+                "{}",
+                serde_json::json!({"op":"snapshot","rows":rows,"aggregates":aggregates,
+                    "device_aggregates":device_aggregates(&shown),"columns":columns,"operations":operations,
+                    "partitions":partitions,"device_ms":d,"resident_ms":r,"cpu_ms":c})
+            );
+        }
+    }
     for &rows in group_rows.iter().filter(|_| run("group")) {
         for &groups in &group_counts {
             if groups as usize > rows {
                 continue;
             }
-            let g = Arc::new(table(
-                vec![
-                    ("k", keys(rows, groups, 1)),
-                    ("v", values(rows, 2)),
-                    ("p", decimals(rows, 100_000, 6)),
-                    ("d", decimals(rows, 11, 7)),
-                ],
-                partitions,
-            )?);
-            let tables = [("g", g)];
-            let on = context(
+            let few = groups <= 4;
+            let mut columns = vec![
+                ("k", keys(rows, groups, 1) as _),
+                ("v", values(rows, 2) as _),
+                ("p", decimals(rows, 100_000, 6) as _),
+                ("d", decimals(rows, 11, 7) as _),
+            ];
+            if few {
+                let mut next = rng(1);
+                columns.push((
+                    "s",
+                    Arc::new(StringViewArray::from_iter_values(
+                        (0..rows).map(|_| ["A", "N", "O", "R"][(next() % groups) as usize]),
+                    )) as _,
+                ));
+            }
+            let tables = [("g", Arc::new(table(columns, partitions)?))];
+            let place = || {
                 base()
                     .with_group_aggregate_placement(Placement::Device)
                     .with_join_placement(Placement::Cpu)
-                    .with_max_device_groups(0),
-                partitions,
-                &tables,
-            )?;
+                    .with_max_device_groups(0)
+            };
+            let on = context(place(), partitions, &tables)?;
             let off = context(
                 base()
                     .with_group_aggregate_placement(Placement::Cpu)
@@ -353,32 +456,45 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 partitions,
                 &tables,
             )?;
-            for (aggregates, list) in GROUP_AGGREGATES {
-                // The literal changes per sample; it never filters a row.
-                let sql =
-                    |i: usize| format!("SELECT k, {list} FROM g WHERE v > -{} GROUP BY k", i + 1);
-                let shown = displayable(plan(&on, &sql(0)).await?.as_ref())
-                    .indent(true)
-                    .to_string();
-                if !shown.contains("CubeGroupAggregateExec") {
-                    eprintln!("group rows={rows} groups={groups}: not placed\n{shown}");
-                    continue;
-                }
-                // A case the shared limits cannot admit is skipped, as the
-                // plan-time budget would keep it on CPU.
-                let (d, c, out) = match measure(&on, &off, &sql, samples).await {
-                    Ok(m) => m,
-                    Err(e) => {
-                        eprintln!("group rows={rows} groups={groups} aggregates={aggregates}: {e}");
+            for key in if few { &["k", "s"][..] } else { &["k"][..] } {
+                for (aggregates, list) in GROUP_AGGREGATES {
+                    // The literal changes per sample; it never filters a row.
+                    let sql = |i: usize| {
+                        format!(
+                            "SELECT {key}, {list} FROM g WHERE v > -{} GROUP BY {key}",
+                            i + 1
+                        )
+                    };
+                    let shown = displayable(plan(&on, &sql(0)).await?.as_ref())
+                        .indent(true)
+                        .to_string();
+                    if !shown.contains("CubeGroupAggregateExec") {
+                        eprintln!("group rows={rows} groups={groups}: not placed\n{shown}");
                         continue;
                     }
-                };
-                println!(
-                    "{}",
-                    serde_json::json!({"op":"group","rows":rows,"groups":groups,
-                        "aggregates":aggregates,"out":out,"partitions":partitions,
-                        "device_ms":d,"cpu_ms":c})
-                );
+                    // A cache per case: the tables' columns differ by case.
+                    let resident = context(cached(place()), partitions, &tables)?;
+                    // A case the shared limits cannot admit is skipped, as the
+                    // plan-time budget would keep it on CPU.
+                    let sides = [&on, &resident, &off];
+                    let ([d, r, c], out) = match measure_all(sides, &sql, samples).await {
+                        Ok(m) => m,
+                        Err(e) => {
+                            eprintln!(
+                                "group rows={rows} groups={groups} aggregates={aggregates}: {e}"
+                            );
+                            continue;
+                        }
+                    };
+                    println!(
+                        "{}",
+                        serde_json::json!({"op":"group","rows":rows,"groups":groups,"key":key,
+                            "aggregates":aggregates,
+                            "device_aggregates":device_aggregates(&shown),
+                            "out":out,"partitions":partitions,
+                            "device_ms":d,"resident_ms":r,"cpu_ms":c})
+                    );
+                }
             }
         }
     }

@@ -881,6 +881,7 @@ mod tests {
             let prune = Prune {
                 max_device_groups: limit,
                 cost: None,
+                cached: false,
             };
             let result = GlobalPlan::compile_for(plan.clone(), true, Some(&cache), prune);
             if limit == 3 {
@@ -927,7 +928,7 @@ mod tests {
     async fn a_cost_refusal_builds_no_dictionary() {
         use crate::datafusion::{
             CostModel,
-            cost::{GroupPoint, Linear, Sides},
+            cost::{GroupPoint, Linear, ScanSides},
             global::{COST, GlobalPlan, Prune},
         };
         let flat = |fixed_ms| Linear {
@@ -935,21 +936,25 @@ mod tests {
             per_million: [0.0; 3],
         };
         // The device wins at and above eight groups only.
+        let scan = |device| ScanSides {
+            device: flat(device),
+            resident: flat(device),
+            cpu: flat(10.0),
+        };
         let point = |groups, device| GroupPoint {
             groups,
-            sides: Sides {
-                device: flat(device),
-                cpu: flat(10.0),
-            },
+            sides: scan(device),
         };
         let model = CostModel {
             group: vec![point(4, 20.0), point(8, 1.0)],
+            snapshot_global: scan(1.0),
             partitions: 1,
             ..CostModel::default()
         };
         let prune = Prune {
             max_device_groups: 0,
             cost: Some(&model),
+            cached: false,
         };
         for (sql, refused) in [
             // Four rows have at most four groups.
@@ -960,7 +965,7 @@ mod tests {
                 "select s, sum(v) from (select s, k + 1 as v from t) group by s",
                 true,
             ),
-            // A global aggregate over a snapshot is not the model's.
+            // A global aggregate has its own costs.
             ("select count(*) from t where s <> 'B'", false),
         ] {
             let plan = aggregate(sql).await;

@@ -4,6 +4,7 @@ use super::{
     capability::{
         check_expression_limits, device_type, translate_dictionary_column, translate_with,
     },
+    cost::Workload,
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
@@ -27,9 +28,10 @@ use ::datafusion::{
         min_max::{Max, Min},
         sum::Sum,
     },
+    logical_expr::Operator,
     physical_expr::{
         PhysicalExpr,
-        expressions::{CaseExpr, CastExpr, Column, Literal},
+        expressions::{BinaryExpr, CaseExpr, CastExpr, Column, Literal},
     },
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
@@ -220,22 +222,22 @@ pub(crate) struct Prune<'a> {
     /// Refuse when the estimate favors the CPU whatever the snapshot scans
     /// would find.
     pub(crate) cost: Option<&'a super::CostModel>,
+    /// The input cache can keep a table snapshot's uploads.
+    pub(crate) cached: bool,
 }
 impl<'a> Prune<'a> {
     /// The cost check of `aggregate` reading `input`, the region's boundary.
     /// Covers what the model covers after compiling (`exec::rewrite_at`):
-    /// not a snapshot's global aggregate, nor a possible fused lookup.
+    /// not a possible fused lookup.
     fn gate(
         &self,
         input: &'a Arc<dyn ExecutionPlan>,
         aggregate: &AggregateExec,
         grouped: bool,
+        operations: usize,
     ) -> CostGate<'a> {
-        let covered = if grouped {
-            !input.is::<super::join::CubeHashJoinExec>()
-        } else {
-            snapshot(input).is_none()
-        };
+        let covered = !grouped || !input.is::<super::join::CubeHashJoinExec>();
+        let snapshot = snapshot(input).is_some();
         // Device aggregates per SQL one: an exact SUM or AVG takes up to
         // three (two halves and a count), depending on its value range.
         let exprs = aggregate.aggr_expr();
@@ -250,6 +252,14 @@ impl<'a> Prune<'a> {
                 .and_then(|m| Some((m, super::estimate::rows(input)?))),
             input,
             aggregates: exprs.len()..=exprs.len() + 2 * sums,
+            work: Workload {
+                sql_aggregates: exprs.len(),
+                device_aggregates: exprs.len(),
+                columns: input.schema().fields().len(),
+                operations,
+                resident: f64::from(u8::from(snapshot && self.cached)),
+            },
+            snapshot,
             grouped,
         }
     }
@@ -261,6 +271,8 @@ struct CostGate<'a> {
     model: Option<(&'a super::CostModel, f64)>,
     input: &'a Arc<dyn ExecutionPlan>,
     aggregates: std::ops::RangeInclusive<usize>,
+    work: Workload,
+    snapshot: bool,
     grouped: bool,
 }
 impl CostGate<'_> {
@@ -272,9 +284,15 @@ impl CostGate<'_> {
         };
         let aggregates = self.aggregates.clone();
         let cost = if self.grouped {
-            model.group_on_cpu(self.input, rows, least as f64..=most as f64, aggregates)
+            model.group_on_cpu(
+                self.input,
+                rows,
+                least as f64..=most as f64,
+                aggregates,
+                self.work,
+            )
         } else {
-            model.global_on_cpu(self.input, rows, aggregates)
+            model.global_on_cpu(self.input, self.snapshot, rows, aggregates, self.work)
         };
         cost.map_or(Ok(()), |c| Err(reject(COST, c.json().to_string())))
     }
@@ -1156,6 +1174,8 @@ pub(crate) struct GlobalPlan {
     /// SQL aggregate columns in output order, built from device states.
     pub(crate) outputs: Vec<OutputColumn>,
     pub(crate) roots: Vec<Arc<dyn PhysicalExpr>>,
+    /// See [`Workload::operations`].
+    operations: usize,
     /// Belongs to `pipeline`; shared by every batch and execution of this plan.
     cache: PipelineCache,
 }
@@ -1166,7 +1186,54 @@ fn domain(range: Option<Interval>) -> u128 {
     })
 }
 
+/// Comparisons and arithmetic in the filters and projections `maps` and in
+/// the arguments of `aggregate`, as written: [`Workload::operations`].
+fn operations(maps: &[Arc<dyn ExecutionPlan>], aggregate: &AggregateExec) -> usize {
+    let mut count = 0;
+    let mut add = |expr: &Arc<dyn PhysicalExpr>| {
+        let _ = expr.apply(|e| {
+            let binary = e.downcast_ref::<BinaryExpr>();
+            count += usize::from(
+                binary.is_some_and(|b| !matches!(b.op(), Operator::And | Operator::Or)),
+            );
+            Ok(TreeNodeRecursion::Continue)
+        });
+    };
+    for map in maps {
+        if let Some(f) = map.downcast_ref::<FilterExec>() {
+            add(f.predicate());
+        } else if let Some(p) = map.downcast_ref::<ProjectionExec>() {
+            p.expr().iter().for_each(|e| add(&e.expr));
+        }
+    }
+    for a in aggregate.aggr_expr() {
+        a.expressions().iter().for_each(&mut add);
+    }
+    count
+}
+
 impl GlobalPlan {
+    /// What the cost model weighs of this plan under `cache`.
+    pub(crate) fn workload(&self, cache: Option<&super::InputCache>) -> Workload {
+        let resident = match (&self.snapshot, cache) {
+            (Some(snapshot), Some(cache)) => {
+                let fields = self.device_schema.fields().iter();
+                let width: usize = fields
+                    .map(|f| f.data_type().primitive_width().unwrap_or(1))
+                    .sum();
+                let bytes = (snapshot.rows * width).max(1) as f64;
+                (cache.capacity() as f64 / bytes).min(1.0)
+            }
+            _ => 0.0,
+        };
+        Workload {
+            sql_aggregates: self.outputs.len(),
+            device_aggregates: self.inspection.aggregates,
+            columns: self.columns.len(),
+            operations: self.operations,
+            resident,
+        }
+    }
     /// Hash slots the device table may claim: the groups bound for a one-word
     /// key, else the input row bound. A multi-word key's probe may split a
     /// group under relaxed reads (materialization merges it back), so only
@@ -1329,7 +1396,8 @@ impl GlobalPlan {
         }
         let source = cursor.schema();
         // Before any range or dictionary scan below.
-        let gate = prune.gate(&cursor, original, grouped);
+        let operations = operations(&maps, original);
+        let gate = prune.gate(&cursor, original, grouped, operations);
         gate.check(1, u128::MAX)?;
         let ranges = SourceRanges::new(&cursor);
         let ranges = |i: usize| ranges.get(i);
@@ -2066,6 +2134,7 @@ impl GlobalPlan {
             specs,
             outputs,
             roots,
+            operations,
             cache: PipelineCache::default(),
         })
     }

@@ -137,7 +137,9 @@ async fn q6(scale: Scale, executor: Executor) {
     assert!(!plan.contains("AggregateExec: mode"), "{plan}");
     // The throughput paths (MultiRow, Compact, Batched, windows) run Q6 too;
     // the test scales are below the Metal preset's small-input threshold.
-    let throughput = AdapterOptions::throughput(executor.clone()).with_min_device_rows(0);
+    let throughput = AdapterOptions::throughput(executor.clone())
+        .with_min_device_rows(0)
+        .with_cost_model(None);
     let plan = same_result(scale, &executor, throughput, Q6).await;
     assert!(plan.contains("CubeAggregateExec"), "{plan}");
     if scale != Scale::Sf001 {
@@ -322,6 +324,7 @@ async fn selective_residency(scale: Scale, executor: Executor) {
     let cache = InputCache::new(rows as u64 * 2);
     let options = AdapterOptions::throughput(executor)
         .with_min_device_rows(0)
+        .with_cost_model(None)
         .with_aggregate_request_rows(2048)
         .with_input_cache(cache.clone());
     let cpu = context(scale, 4, None);
@@ -410,6 +413,7 @@ async fn gathered(executor: Executor) {
                 let ctx = if device {
                     let options = AdapterOptions::throughput(executor.clone())
                         .with_min_device_rows(0)
+                        .with_cost_model(None)
                         .with_aggregate_request_rows(request_rows)
                         .with_group_aggregate_placement(Placement::Device);
                     SessionContext::new_with_state(

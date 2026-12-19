@@ -1034,6 +1034,7 @@ fn rewrite_at(
             super::global::Prune {
                 max_device_groups: engine.compile_groups(),
                 cost: engine.cost_model.as_ref(),
+                cached: engine.input_cache.is_some(),
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1062,7 +1063,7 @@ fn rewrite_at(
                     m.group(
                         &exec.plan.input,
                         exec.plan.groups_upper_bound,
-                        exec.plan.inspection.aggregates,
+                        &exec.plan.workload(engine.input_cache.as_ref()),
                     )
                 });
             exec.cost
@@ -1097,21 +1098,23 @@ fn rewrite_at(
             super::global::Prune {
                 max_device_groups: 0,
                 cost: engine.cost_model.as_ref(),
+                cached: engine.input_cache.is_some(),
             },
         )
         .inspect_err(|e| candidate.reject(e))
-        // The cost model covers a streamed input, in place of the rows rule.
-        && let streamed_cost = engine
-            .cost_model
-            .as_ref()
-            .filter(|_| exec.plan.snapshot.is_none())
+        // The cost model replaces the rows rule.
         && candidate.rows(
             Some(exec.plan.inspection.input_upper_bound),
-            if streamed_cost.is_some() { 0 } else { engine.min_device_rows },
+            if engine.cost_model.is_some() { 0 } else { engine.min_device_rows },
         )
         && candidate.cost({
-            exec.cost = streamed_cost
-                .and_then(|m| m.global(&exec.plan.input, exec.plan.inspection.aggregates));
+            exec.cost = engine.cost_model.as_ref().and_then(|m| {
+                m.global(
+                    &exec.plan.input,
+                    exec.plan.snapshot.is_some(),
+                    &exec.plan.workload(engine.input_cache.as_ref()),
+                )
+            });
             exec.cost
         })
         && candidate.admit(exec.admission(engine))

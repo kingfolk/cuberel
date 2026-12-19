@@ -334,6 +334,9 @@ impl InputCache {
             }),
         }
     }
+    pub(crate) fn capacity(&self) -> u64 {
+        self.inner.capacity
+    }
     pub fn stats(&self) -> InputCacheStats {
         let state = self.lock();
         InputCacheStats {
