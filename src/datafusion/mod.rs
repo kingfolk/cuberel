@@ -548,6 +548,19 @@ impl AdapterOptions {
         }
         self
     }
+    /// Gather a hash join's next probe request while one is on the device
+    /// (default: off), as GROUP BY always does: the host and the device work
+    /// at once within one partition. Applies to joins that only mark build
+    /// rows (left semi and anti, with no filter or a device filter). Each
+    /// stream still has at most one request in flight, and what it gathers
+    /// ahead is bounded by [`SharedLimits::max_readahead_bytes`]. See
+    /// `docs/request-readahead-plan.md`. Rebuild queries to apply it.
+    pub fn with_request_readahead(mut self, ahead: bool) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).request_readahead = ahead;
+        }
+        self
+    }
     /// Run repeated join and aggregate subtrees of one query once (default:
     /// 0, off). A hash join subtree that reads a subset of another's columns
     /// becomes a projection of it (TPC-H Q11's two partsupp joins); after

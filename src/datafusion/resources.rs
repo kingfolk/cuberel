@@ -11,7 +11,7 @@ use ::datafusion::{
 use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     fmt,
     ptr::NonNull,
@@ -32,6 +32,11 @@ pub struct SharedLimits {
     /// Device requests that run at once (at least 1), each on its own device
     /// stream; see [`SharedResources`].
     pub max_device_requests: u64,
+    /// Input batches streams may hold while gathering a request ahead of the
+    /// one in flight, on top of `max_host_bytes`. Reaching it never fails a
+    /// stream: it stops gathering until its request in flight completes. 0
+    /// gathers nothing ahead.
+    pub max_readahead_bytes: u64,
 }
 impl Default for SharedLimits {
     /// 72 request slots: for each of four concurrent streams, one largest
@@ -49,11 +54,15 @@ impl Default for SharedLimits {
                 as u64,
             max_streams: 64,
             max_device_requests: DEFAULT_DEVICE_REQUESTS,
+            max_readahead_bytes: DEFAULT_READAHEAD_BYTES,
         }
     }
 }
 /// Default [`SharedLimits::max_device_requests`].
 const DEFAULT_DEVICE_REQUESTS: u64 = 4;
+/// Default [`SharedLimits::max_readahead_bytes`]: eight streams' requests of
+/// 2^18 rows at 32 bytes a row.
+const DEFAULT_READAHEAD_BYTES: u64 = 64 * 1024 * 1024;
 /// Concurrent streams the default request slots let grow to a full window.
 const DEFAULT_FULL_WINDOWS: usize = 4;
 
@@ -116,6 +125,9 @@ pub struct ResourceSnapshot {
     pub peak_device_bytes: u64,
     pub peak_host_bytes: u64,
     pub peak_requests: u64,
+    /// Input gathered ahead of requests in flight; not part of `host_bytes`.
+    pub readahead_bytes: u64,
+    pub peak_readahead_bytes: u64,
     pub completed_requests: u64,
     pub canceled_streams: u64,
     pub failed_streams: u64,
@@ -618,6 +630,60 @@ impl Drop for StreamLease {
             state.snapshot.failed_streams += 1;
         }
         state.update();
+    }
+}
+/// Input batches a stream gathered ahead of its request in flight, charged to
+/// [`SharedLimits::max_readahead_bytes`] alone: admission fails rather than
+/// waits, so optional work must not take room a required reservation needs.
+pub(crate) struct ReadaheadHold {
+    resources: SharedResources,
+    /// Buffers charged, each once however many batches share it.
+    ids: HashSet<usize>,
+    bytes: u64,
+}
+impl ReadaheadHold {
+    pub(crate) fn new(resources: &SharedResources) -> Self {
+        Self {
+            resources: resources.clone(),
+            ids: HashSet::new(),
+            bytes: 0,
+        }
+    }
+    /// Charge `batch`, gathered while a request was in flight; false, charging
+    /// nothing, when the limit has no room for it. Buffers the group already
+    /// counts (a device child's output) or a plan holds cost nothing.
+    pub(crate) fn grow(&mut self, batch: &RecordBatch) -> bool {
+        let mut buffers = batch_buffers(batch);
+        let limit = self.resources.0.limits.max_readahead_bytes;
+        let mut state = self.resources.0.state.lock().unwrap();
+        state.charged(&mut buffers);
+        buffers.retain(|id, _| !state.buffers.contains_key(id) && !self.ids.contains(id));
+        let added = buffers
+            .values()
+            .fold(0_u64, |sum, b| sum.saturating_add(*b));
+        let total = state.snapshot.readahead_bytes.saturating_add(added);
+        if limit == 0 || total > limit {
+            return false;
+        }
+        state.snapshot.readahead_bytes = total;
+        state.snapshot.peak_readahead_bytes = state.snapshot.peak_readahead_bytes.max(total);
+        self.bytes += added;
+        self.ids.extend(buffers.into_keys());
+        true
+    }
+    /// Release everything: the batches became a request, or were dropped.
+    pub(crate) fn clear(&mut self) {
+        if self.bytes != 0 {
+            let mut state = self.resources.0.state.lock().unwrap();
+            state.snapshot.readahead_bytes -= self.bytes;
+            self.bytes = 0;
+        }
+        self.ids.clear();
+    }
+}
+impl Drop for ReadaheadHold {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 /// Device bytes held until dropped that only grow on demand: a grouped

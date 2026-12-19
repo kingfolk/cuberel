@@ -11,6 +11,7 @@ use super::{
     global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
     readahead::InFlight,
+    resources::ReadaheadHold,
 };
 use crate::{
     AggregateValue, DeviceBatch, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -1378,6 +1379,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     let mut input = input;
                     let mut pending: Vec<RecordBatch> = Vec::new();
                     let mut pending_rows = 0;
+                    let mut ahead = ReadaheadHold::new(&engine.resources);
                     loop {
                         // Host-side gathering; an error here surfaces only
                         // after the request in flight, whose rows came first.
@@ -1402,11 +1404,18 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                     // probe rows instead.
                                     // A compact hit already has dictionary codes
                                     // and the device storage for every column.
-                                    pending.push(if replay || runtime.is_some() {
+                                    let part = if replay || runtime.is_some() {
                                         batch.clone()
                                     } else {
                                         exec.plan.input_batch(batch)?
-                                    });
+                                    };
+                                    if inflight.is_some() && !ahead.grow(&part) {
+                                        // No room to read ahead: gather the
+                                        // rest with nothing in flight.
+                                        stream_observation.add("readahead_denied", 1);
+                                        inflight.wait().await?;
+                                    }
+                                    pending.push(part);
                                 }
                             }
                             if pending_rows < slice && next.is_some() {
@@ -1439,6 +1448,9 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 pending_rows = len;
                                 break;
                             }
+                            if inflight.is_some() {
+                                stream_observation.add("readahead_requests", 1);
+                            }
                             let request = take_rows(&mut parts, len);
                             total -= len;
                             // Gather the request (host-side; an error surfaces
@@ -1465,6 +1477,12 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                             // A refusal consumes the entire partial collection.
                             writer = writer.and_then(|w| w.append(&part));
                             inflight.spawn(submit(part, Source::Host { retain: false }, len)?);
+                        }
+                        // What was gathered is now a request, but for the
+                        // rows left over.
+                        ahead.clear();
+                        for part in &pending {
+                            ahead.grow(part);
                         }
                         if !more {
                             break;
