@@ -28,6 +28,7 @@ mod profile;
 pub use profile::{ProfiledQuery, QueryAnalysis, QueryProfile};
 mod query_cost;
 mod range;
+mod readahead;
 mod resources;
 mod result_cache;
 mod scan;

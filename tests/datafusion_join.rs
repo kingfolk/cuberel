@@ -472,6 +472,10 @@ async fn semi_anti(executor: Executor) {
                     seen.insert(ty);
                 }
             }
+            // An aggregate that takes over the probe runs it itself.
+            if !shown.contains("CubeGroupAggregateExec") && !shown.contains("CubeAggregateExec") {
+                assert!(metric(&plan, "join_probe_device_ns") > 0, "{sql}\n{shown}");
+            }
             assert!(!expected.is_empty(), "{sql}");
             assert_eq!(actual, expected, "{sql}\n{shown}");
         }

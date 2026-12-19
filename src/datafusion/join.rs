@@ -1215,6 +1215,10 @@ impl ProbeState {
                         },
                     )
                     .await?;
+                self.observation.add(
+                    "join_probe_device_ns",
+                    device_start.elapsed().as_nanos() as u64,
+                );
                 return Ok(Some(Vec::new()));
             }
             JoinType::RightSemi | JoinType::RightAnti if !filtered => {
@@ -1235,6 +1239,10 @@ impl ProbeState {
                         },
                     )
                     .await?;
+                self.observation.add(
+                    "join_probe_device_ns",
+                    device_start.elapsed().as_nanos() as u64,
+                );
                 let keep: Vec<bool> = first.iter().map(|&b| (b != u32::MAX) != anti).collect();
                 let batch = CubeHashJoinExec::select(join, &self.schema, &probe, keep)?;
                 return self.emit(vec![batch]);

@@ -10,6 +10,7 @@ use super::{
     fragment::reject,
     global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
+    readahead::InFlight,
 };
 use crate::{
     AggregateValue, DeviceBatch, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -141,26 +142,6 @@ fn capacity(
         "resource_budget",
         "group table does not fit the device limits",
     ))
-}
-
-/// The stream's one request in flight. Dropping the stream aborts the task
-/// awaiting it (the blocking worker sees the stream's cancellation).
-struct InFlight(Option<tokio::task::JoinHandle<Result<()>>>);
-impl InFlight {
-    /// Wait for the request in flight, if any, and return its outcome.
-    async fn wait(&mut self) -> Result<()> {
-        match self.0.take() {
-            Some(task) => task.await.map_err(execution)?,
-            None => Ok(()),
-        }
-    }
-}
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        if let Some(task) = &self.0 {
-            task.abort();
-        }
-    }
 }
 
 /// Per-stream device table and host spill, owned by the worker requests.
@@ -1273,7 +1254,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 // At most one request is in flight: the next one is gathered
                 // while it runs, and submitted only after it completes, so
                 // requests (and checked errors) keep row order.
-                let mut inflight = InFlight(None);
+                let mut inflight = InFlight::new(stream_observation.clone());
                 // Opt-in input cache, for an input that streams a memory
                 // snapshot (not for fused lookups, whose probe rows are joined
                 // on the device): requests are then cut from the snapshot
@@ -1299,7 +1280,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         cache.miss(pin, uploaded);
                     }
                 };
-                let spawn = |part: RecordBatch, source: Source, len: usize| -> Result<_> {
+                let submit = |part: RecordBatch, source: Source, len: usize| -> Result<_> {
                     let scratch = super::resources::aggregate_workspace(
                         len,
                         exec.plan.columns.len(),
@@ -1312,7 +1293,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     let request_engine = engine.clone();
                     let canceled = cancellation.0.clone();
                     let observed = Some(stream_observation.clone());
-                    Ok(tokio::spawn(async move {
+                    Ok(async move {
                         request_engine
                             .run_observed(
                                 part,
@@ -1338,7 +1319,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 },
                             )
                             .await
-                    }))
+                    })
                 };
                 if let (Some(stream), Some(snapshot)) = (&stream_key, &exec.plan.snapshot) {
                     // The input is not polled: every request is a range of
@@ -1390,7 +1371,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         inflight.wait().await?;
                         settle(&mut inflight_pin, &mut cache);
                         inflight_pin = pin;
-                        inflight.0 = Some(spawn(part, source, len)?);
+                        inflight.spawn(submit(part, source, len)?);
                         start += len;
                     }
                 } else {
@@ -1442,7 +1423,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                 return Err(e);
                             }
                         };
-                        if inflight.0.as_ref().is_some_and(|task| task.is_finished()) {
+                        if inflight.is_finished() {
                             // Fail fast: stop gathering after a failed request.
                             inflight.wait().await?;
                         }
@@ -1483,7 +1464,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                             inflight.wait().await?;
                             // A refusal consumes the entire partial collection.
                             writer = writer.and_then(|w| w.append(&part));
-                            inflight.0 = Some(spawn(part, Source::Host { retain: false }, len)?);
+                            inflight.spawn(submit(part, Source::Host { retain: false }, len)?);
                         }
                         if !more {
                             break;
