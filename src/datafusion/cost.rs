@@ -49,12 +49,40 @@ pub struct Sides {
     pub cpu: Linear,
 }
 
-/// GROUP BY cost at one calibrated groups count, over input rows and input
-/// rows times aggregates.
+/// The cost of an aggregate that may read a table snapshot, whose uploads the
+/// input cache keeps across queries: `device` uploads its input, `resident`
+/// finds it on the device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanSides {
+    pub device: Linear,
+    pub resident: Linear,
+    pub cpu: Linear,
+}
+
+/// GROUP BY cost at one calibrated groups count.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroupPoint {
     pub groups: u64,
-    pub sides: Sides,
+    pub sides: ScanSides,
+}
+
+/// What an aggregate computes and reads, beyond its input's rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Workload {
+    /// SQL aggregate expressions, which the CPU evaluates.
+    pub(crate) sql_aggregates: usize,
+    /// Device aggregates: an exact SUM or AVG takes up to three.
+    pub(crate) device_aggregates: usize,
+    /// Input columns read, which the device uploads and loads.
+    pub(crate) columns: usize,
+    /// Comparisons and arithmetic in the filters, projections and arguments,
+    /// which the CPU evaluates one array at a time.
+    pub(crate) operations: usize,
+    /// The fraction of the input expected to be resident on the device: what
+    /// the input cache can hold of a table snapshot, zero for any other input
+    /// or without a cache. The first query over a snapshot uploads it all the
+    /// same; placing by the steady state is what lets it become resident.
+    pub(crate) resident: f64,
 }
 
 /// Calibrated cost functions over estimated rows:
@@ -62,21 +90,23 @@ pub struct GroupPoint {
 /// - `group`: points in increasing groups order. A GROUP BY's per-row cost
 ///   depends on its groups far from linearly (a few groups contend, and
 ///   large tables leave the caches), so each point is its own linear
-///   function of input rows and input rows times aggregates, and an estimate
+///   function of input rows and input rows times aggregates (device
+///   aggregates on the device, SQL ones on the CPU), and an estimate
 ///   interpolates the two points around its groups in log2 groups (the
-///   outermost points apply beyond). The third feature, groups, only picks
-///   the points.
+///   outermost points apply beyond).
 /// - `collect_left_join` and `partitioned_join` (inner joins), and
 ///   `collect_left_semi_join` and `partitioned_semi_join` (semi and anti
 ///   joins): probe rows, build rows (after the build side's filters),
-///   output rows. A semi or anti join filter is evaluated per candidate
-///   pair, which the calibration does not cover; such joins keep the
-///   thresholds, as do the others [`covers_join`] lists.
+///   output rows. Joins [`covers_join`] excludes keep the thresholds.
 /// - `streamed_global`: a global aggregate whose input is not a table
 ///   snapshot (see [`super::global::GlobalPlan::snapshot`]), over input rows
-///   and input rows times aggregates. A snapshot's uploads stay in the input
-///   cache across queries, which the calibration does not cover; such
-///   aggregates keep the thresholds.
+///   and input rows times aggregates.
+/// - `snapshot_global`: one that reads a table snapshot, over the same and
+///   input rows times columns read (device) or times comparisons and
+///   arithmetic operations (CPU): these do most of the work.
+///
+/// An aggregate over a table snapshot is estimated between uploading its
+/// input and finding it resident, by how much of it the input cache holds.
 ///
 /// `device_margin`: the device gets an operator only when its estimate times
 /// this is at most the CPU estimate. The fits are off by about 15% on their
@@ -90,6 +120,7 @@ pub struct CostModel {
     pub collect_left_semi_join: Sides,
     pub partitioned_semi_join: Sides,
     pub streamed_global: Sides,
+    pub snapshot_global: ScanSides,
     pub device_margin: f64,
     /// Input partitions of the calibration. DataFusion runs an operator's
     /// partitions in parallel: one with fewer input partitions has its CPU
@@ -151,15 +182,18 @@ fn round(ms: f64) -> f64 {
     (ms * 10.0).round() / 10.0
 }
 
-const GROUP_FEATURES: [&str; 3] = ["rows", "", "groups"];
+const GROUP_FEATURES: [&str; 3] = ["rows", "resident_percent", "groups"];
 const JOIN_FEATURES: [&str; 3] = ["probe_rows", "build_rows", "output_rows"];
-const GLOBAL_FEATURES: [&str; 3] = ["rows", "", ""];
+const GLOBAL_FEATURES: [&str; 3] = ["rows", "resident_percent", ""];
 
 /// The cost functions that cover `join` (see [`CostModel`]), by whether it
 /// is a semi or anti join; `None` when the model does not cover it.
 ///
-/// Not covered: semi and anti joins with a join filter, and `Partitioned`
-/// ones that output build rows (`LeftSemi`, `LeftAnti`). For the latter the
+/// A join filter is evaluated per candidate pair on either side, which the
+/// estimate leaves out.
+///
+/// Not covered: `Partitioned` semi and anti joins with a join filter, and
+/// those that output build rows (`LeftSemi`, `LeftAnti`). For the latter the
 /// calibration puts the CPU ahead at TPC-H Q22's size (420K build, 15M
 /// probe rows), but in Q22 the device join takes about 13 ms less per run
 /// (`docs/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
@@ -167,10 +201,12 @@ const GLOBAL_FEATURES: [&str; 3] = ["rows", "", ""];
 pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
     match join.join_type() {
         JoinType::Inner => Some(false),
-        _ if join.filter().is_some() => None,
         JoinType::LeftSemi | JoinType::LeftAnti
             if join.partition_mode() == &PartitionMode::Partitioned =>
         {
+            None
+        }
+        _ if join.filter().is_some() && join.partition_mode() == &PartitionMode::Partitioned => {
             None
         }
         JoinType::LeftSemi | JoinType::RightSemi | JoinType::LeftAnti | JoinType::RightAnti => {
@@ -212,29 +248,49 @@ impl CostModel {
 
     /// See [`Self::partitions`]. A device region merges its input's
     /// partitions itself; the CPU operator reads them as they are.
-    fn serial(&self, mut cost: CostEstimate, input: &Arc<dyn ExecutionPlan>) -> CostEstimate {
+    /// `fixed_ms`, the part of the CPU estimate that does not depend on rows,
+    /// does not scale: else a few rows in one partition would seem slow.
+    fn serial(
+        &self,
+        mut cost: CostEstimate,
+        fixed_ms: f64,
+        input: &Arc<dyn ExecutionPlan>,
+    ) -> CostEstimate {
         let input = match input.downcast_ref::<CoalescePartitionsExec>() {
             Some(merge) => merge.input(),
             None => input,
         };
         let parts = input.output_partitioning().partition_count().max(1);
         if parts < self.partitions {
-            cost.cpu_ms *= self.partitions as f64 / parts as f64;
+            let rows_ms = (cost.cpu_ms - fixed_ms).max(0.0);
+            cost.cpu_ms = fixed_ms + rows_ms * self.partitions as f64 / parts as f64;
         }
         cost
     }
 
-    /// A GROUP BY reading `input` with at most `groups_bound` groups and
-    /// `aggregates` aggregate expressions.
+    /// The device and CPU milliseconds of an aggregate over `rows`.
+    fn scan(sides: &ScanSides, rows: f64, work: &Workload) -> (f64, f64) {
+        let per_row =
+            |aggregates: usize, third: usize| [rows, rows * aggregates as f64, rows * third as f64];
+        let device = per_row(work.device_aggregates, work.columns);
+        let cpu = per_row(work.sql_aggregates, work.operations);
+        let (upload, resident) = (sides.device.ms(device), sides.resident.ms(device));
+        (
+            upload + work.resident * (resident - upload),
+            sides.cpu.ms(cpu),
+        )
+    }
+
+    /// A GROUP BY reading `input` with at most `groups_bound` groups.
     pub(crate) fn group(
         &self,
         input: &Arc<dyn ExecutionPlan>,
         groups_bound: u64,
-        aggregates: usize,
+        work: &Workload,
     ) -> Option<CostEstimate> {
         let rows = estimate::rows(input)?;
         let groups = rows.min(groups_bound as f64).max(1.0);
-        self.group_at(input, rows, groups, aggregates)
+        self.group_at(input, rows, groups, work)
     }
 
     fn group_at(
@@ -242,10 +298,8 @@ impl CostModel {
         input: &Arc<dyn ExecutionPlan>,
         rows: f64,
         groups: f64,
-        aggregates: usize,
+        work: &Workload,
     ) -> Option<CostEstimate> {
-        let features = [rows, rows * aggregates as f64, groups];
-        let at = |p: &GroupPoint| self.estimate(&p.sides, GROUP_FEATURES, features);
         let first = self.group.first()?;
         let upper = self.group.iter().position(|p| p.groups as f64 >= groups);
         let (low, high) = match upper {
@@ -253,7 +307,10 @@ impl CostModel {
             Some(0) => (first, first),
             Some(i) => (&self.group[i - 1], &self.group[i]),
         };
-        let (a, b) = (at(low), at(high));
+        let (a, b) = (
+            Self::scan(&low.sides, rows, work),
+            Self::scan(&high.sides, rows, work),
+        );
         let span = (high.groups as f64).log2() - (low.groups as f64).log2();
         let t = if span > 0.0 {
             (groups.log2() - (low.groups as f64).log2()) / span
@@ -263,19 +320,46 @@ impl CostModel {
         let cost = CostEstimate {
             device_margin: self.device_margin,
             names: GROUP_FEATURES,
-            features,
-            device_ms: a.device_ms + t * (b.device_ms - a.device_ms),
-            cpu_ms: a.cpu_ms + t * (b.cpu_ms - a.cpu_ms),
+            features: [rows, work.resident * 100.0, groups],
+            device_ms: a.0 + t * (b.0 - a.0),
+            cpu_ms: a.1 + t * (b.1 - a.1),
         };
-        Some(self.serial(cost, input))
+        let (low, high) = (low.sides.cpu.fixed_ms, high.sides.cpu.fixed_ms);
+        Some(self.serial(cost, low + t * (high - low), input))
+    }
+
+    /// The workloads an aggregate may turn out to have: `aggregates` device
+    /// aggregates, up to `work.columns` columns read, and none or all of a
+    /// snapshot's input resident (when `work.resident` is not zero). The
+    /// estimates are linear in each, so the ends decide for all between.
+    fn workloads(
+        work: Workload,
+        aggregates: RangeInclusive<usize>,
+    ) -> impl Iterator<Item = Workload> {
+        let most = f64::from(u8::from(work.resident > 0.0));
+        aggregates.flat_map(move |device_aggregates| {
+            let ends = [
+                (1, 0.0),
+                (1, most),
+                (work.columns, 0.0),
+                (work.columns, most),
+            ];
+            ends.into_iter().map(move |(columns, resident)| Workload {
+                device_aggregates,
+                columns,
+                resident,
+                ..work
+            })
+        })
     }
 
     /// The estimate nearest to favoring the device when [`Self::group`]
-    /// would favor the CPU for every `groups_bound` in `groups` and every
-    /// aggregates count in `aggregates`; `None` when some count may
+    /// would favor the CPU for every `groups_bound` in `groups`, every
+    /// device aggregates count in `aggregates` and, when `work.resident` is
+    /// not zero, every resident fraction; `None` when some of them may
     /// favor the device. `rows` is [`estimate::rows`] of `input`.
     ///
-    /// The counts depend on value ranges and dictionaries, whose scans of
+    /// These depend on value ranges and dictionaries, whose scans of
     /// whole snapshot columns cost more than most operators they would
     /// place: this answers before them. Between two calibrated points the
     /// estimates are linear in log2 groups, so the points and the two ends
@@ -286,13 +370,8 @@ impl CostModel {
         rows: f64,
         groups: RangeInclusive<f64>,
         aggregates: RangeInclusive<usize>,
+        work: Workload,
     ) -> Option<CostEstimate> {
-        let by_groups = |p: &GroupPoint| {
-            p.sides.device.per_million[2] != 0.0 || p.sides.cpu.per_million[2] != 0.0
-        };
-        if self.group.iter().any(by_groups) {
-            return None;
-        }
         let clamp = |g: f64| rows.min(g).max(1.0);
         let (min, max) = (clamp(*groups.start()), clamp(*groups.end()));
         let points = self.group.iter().map(|p| p.groups as f64);
@@ -300,10 +379,10 @@ impl CostModel {
             .filter(|g| (min..max).contains(g))
             .chain([min, max])
             .collect();
-        let mut nearest = nearest_cpu(aggregates.flat_map(|a| {
+        let mut nearest = nearest_cpu(Self::workloads(work, aggregates).flat_map(|w| {
             groups
                 .iter()
-                .map(move |&g| self.group_at(input, rows, g, a))
+                .map(move |&g| self.group_at(input, rows, g, &w))
         }))?;
         nearest.names[2] = "most_favorable_groups";
         Some(nearest)
@@ -325,38 +404,60 @@ impl CostModel {
         let probe = estimate::rows(join.right())?;
         let out = estimate::rows(plan).or_else(|| row_bound(plan, 0).ok().map(|b| b as f64))?;
         let cost = self.estimate(sides, JOIN_FEATURES, [probe, build, out]);
-        Some(self.serial(cost, join.right()))
+        Some(self.serial(cost, sides.cpu.fixed_ms, join.right()))
     }
 
-    /// A global aggregate over a streamed `input` (the caller checks that it
-    /// is not a snapshot) with `aggregates` aggregate expressions.
+    /// A global aggregate over `input`, a table `snapshot` or a streamed one.
     pub(crate) fn global(
         &self,
         input: &Arc<dyn ExecutionPlan>,
-        aggregates: usize,
+        snapshot: bool,
+        work: &Workload,
     ) -> Option<CostEstimate> {
-        Some(self.global_at(input, estimate::rows(input)?, aggregates))
+        Some(self.global_at(input, snapshot, estimate::rows(input)?, work))
     }
 
     fn global_at(
         &self,
         input: &Arc<dyn ExecutionPlan>,
+        snapshot: bool,
         rows: f64,
-        aggregates: usize,
+        work: &Workload,
     ) -> CostEstimate {
-        let features = [rows, rows * aggregates as f64, 0.0];
-        let cost = self.estimate(&self.streamed_global, GLOBAL_FEATURES, features);
-        self.serial(cost, input)
+        let streamed = ScanSides {
+            device: self.streamed_global.device,
+            resident: self.streamed_global.device,
+            cpu: self.streamed_global.cpu,
+        };
+        let sides = if snapshot {
+            &self.snapshot_global
+        } else {
+            &streamed
+        };
+        let (device_ms, cpu_ms) = Self::scan(sides, rows, work);
+        let cost = CostEstimate {
+            device_margin: self.device_margin,
+            names: GLOBAL_FEATURES,
+            features: [rows, work.resident * 100.0, 0.0],
+            device_ms,
+            cpu_ms,
+        };
+        self.serial(cost, sides.cpu.fixed_ms, input)
     }
 
     /// [`Self::group_on_cpu`] for [`Self::global`].
     pub(crate) fn global_on_cpu(
         &self,
         input: &Arc<dyn ExecutionPlan>,
+        snapshot: bool,
         rows: f64,
         aggregates: RangeInclusive<usize>,
+        work: Workload,
     ) -> Option<CostEstimate> {
-        nearest_cpu(aggregates.map(|a| Some(self.global_at(input, rows, a))))
+        nearest_cpu(
+            Self::workloads(work, aggregates)
+                .map(|w| Some(self.global_at(input, snapshot, rows, &w))),
+        )
     }
 }
 
@@ -385,28 +486,55 @@ mod tests {
                 (1.5e6, 1e30),
             ] {
                 for aggregates in [0..=0, 1..=3, 4..=12] {
-                    let early = model.group_on_cpu(&input, rows, least..=most, aggregates.clone());
-                    let mut device = false;
-                    for aggregates in aggregates {
-                        for step in 0..=400 {
-                            // Geometric steps between the ends.
-                            let (low, high) = (f64::ln(least), f64::ln(most.min(1e9)));
-                            let bound = (low + (high - low) * f64::from(step) / 400.0).exp();
-                            let groups = rows.min(bound).max(1.0);
-                            let cost = model.group_at(&input, rows, groups, aggregates);
-                            device |= cost.unwrap().device();
+                    for resident in [0.0, 0.4] {
+                        let work = |device_aggregates, resident| Workload {
+                            sql_aggregates: 2,
+                            device_aggregates,
+                            columns: 3,
+                            operations: 2,
+                            resident,
+                        };
+                        let early = model.group_on_cpu(
+                            &input,
+                            rows,
+                            least..=most,
+                            aggregates.clone(),
+                            work(0, resident),
+                        );
+                        let mut device = false;
+                        for aggregates in aggregates.clone() {
+                            for step in 0..=400 {
+                                // Geometric steps between the ends.
+                                let (low, high) = (f64::ln(least), f64::ln(most.min(1e9)));
+                                let bound = (low + (high - low) * f64::from(step) / 400.0).exp();
+                                let groups = rows.min(bound).max(1.0);
+                                let cost = model.group_at(
+                                    &input,
+                                    rows,
+                                    groups,
+                                    &work(aggregates, resident),
+                                );
+                                device |= cost.unwrap().device();
+                            }
                         }
+                        // Undecided when the device may win, if only at a point
+                        // between two steps.
+                        assert!(early.is_none() || !device, "{rows} {least} {most}");
+                        refused += usize::from(early.is_some());
+                        open += usize::from(early.is_none());
                     }
-                    // Undecided when the device may win, if only at a point
-                    // between two steps.
-                    assert!(early.is_none() || !device, "{rows} {least} {most}");
-                    refused += usize::from(early.is_some());
-                    open += usize::from(early.is_none());
                 }
             }
         }
         assert!(refused > 20 && open > 5, "{refused} {open}");
-        let global = model.global_on_cpu(&input, 1e6, 1..=3).unwrap();
-        assert!(!global.device());
+        let work = Workload {
+            sql_aggregates: 1,
+            device_aggregates: 1,
+            columns: 1,
+            operations: 2,
+            resident: 0.0,
+        };
+        let global = model.global_on_cpu(&input, false, 1e6, 1..=3, work);
+        assert!(!global.unwrap().device());
     }
 }

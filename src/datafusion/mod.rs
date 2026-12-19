@@ -11,7 +11,7 @@ mod collected;
 pub use collected::SharedViewsExec;
 mod completion_mode;
 mod cost;
-pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, Sides};
+pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, ScanSides, Sides};
 mod diagnostics;
 mod dictionary;
 mod distinct;
@@ -189,17 +189,20 @@ impl AdapterOptions {
             .with_cost_model(metal.then(CostModel::default))
     }
 
-    /// Place GROUP BY regions, hash joins (inner, and semi and anti without
-    /// a join filter) and global aggregates over a streamed input by
+    /// Place GROUP BY regions, hash joins (inner, and most semi and anti
+    /// joins) and global aggregates by
     /// estimated device and CPU cost ([`CostModel`]). For those operators it
     /// replaces [`Self::with_min_device_rows`],
     /// [`Self::with_max_device_groups`], [`Self::with_large_group_rows`],
     /// [`Self::with_partitioned_joins`],
     /// [`Self::with_partitioned_semi_joins`] and
     /// [`Self::with_scan_semi_joins`]; a GROUP BY still stays on CPU when its
-    /// groups bound exceeds the device table cap. Semi and anti joins with a
-    /// join filter, `Partitioned` ones that output build rows, fragments and
-    /// global aggregates reading a table snapshot keep their rules. The throughput preset sets the calibrated default on
+    /// groups bound exceeds the device table cap. `Partitioned` semi and anti
+    /// joins that output build rows or have a join filter, and row fragments
+    /// keep their rules. With an input cache ([`Self::with_input_cache`]), an
+    /// aggregate over a table snapshot is placed as if the cache already held
+    /// what it can of the input: its first query may be slower than on CPU.
+    /// The throughput preset sets the calibrated default on
     /// Metal; `None` restores the thresholds. Rebuild queries to apply it.
     pub fn with_cost_model(mut self, model: Option<CostModel>) -> Self {
         if let Some(engine) = &mut self.engine {
