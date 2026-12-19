@@ -22,6 +22,7 @@ mod global;
 mod group;
 mod input_cache;
 mod join;
+mod key_filter;
 mod lineage;
 mod observation;
 mod prepared;
@@ -147,6 +148,13 @@ impl AdapterOptions {
     ///   [`THROUGHPUT_COLLECTED_BUILD_ROWS`] rows, and no larger than their
     ///   probe, collected once for every partition
     ///   ([`Self::with_collected_builds`]);
+    /// - joins whose collected build is estimated at
+    ///   [`THROUGHPUT_KEY_FILTERED_BUILD_ROWS`] rows or more built on their
+    ///   other input instead, where the keys of a filtered table make it
+    ///   smaller ([`Self::with_key_filtered_builds`]);
+    /// - hash join builds on an integer key with
+    ///   [`THROUGHPUT_DIRECT_JOIN_DENSITY`] rows per key value addressed
+    ///   directly ([`Self::with_direct_join_density`]);
     /// - CPU GROUP BY on one integer key over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
@@ -189,6 +197,8 @@ impl AdapterOptions {
             .with_scan_semi_joins(false)
             .with_magic_sets(true)
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
+            .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
+            .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
@@ -560,6 +570,31 @@ impl AdapterOptions {
         }
         self
     }
+    /// Build an inner hash join on one input filtered by the keys of a
+    /// filtered table its other input was joined with, when the estimate
+    /// finds that at most half as large as a build of `min_rows` rows or more
+    /// (default: 0, never). The filtered table is read a second time. Needs
+    /// [`Self::with_collected_builds`], whose limit applies to the new build.
+    /// Applies to sessions registered with these options.
+    pub fn with_key_filtered_builds(mut self, min_rows: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).key_filtered_builds = min_rows;
+        }
+        self
+    }
+    /// Address a CPU hash join build on one integer key directly by the key,
+    /// without a hash table, from `density` build rows per value of the key's
+    /// range (default: 0, the session's own setting). The table takes 4 bytes
+    /// per value. Sets DataFusion's
+    /// `execution.perfect_hash_join_min_key_density` for sessions registered
+    /// with these options, unless it was changed from its default or the
+    /// session's memory pool is limited: the table must fit the pool.
+    pub fn with_direct_join_density(mut self, density: f64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).direct_join_density = density;
+        }
+        self
+    }
     /// Run a two-phase CPU GROUP BY on one integer key (SUM, COUNT, MIN and
     /// MAX of integers and of decimals up to 18 digits) as one radix
     /// partitioned aggregate when its input has no proven bound below
@@ -620,6 +655,17 @@ impl AdapterOptions {
 /// hash join's build ([`AdapterOptions::with_collected_builds`]).
 pub const THROUGHPUT_COLLECTED_BUILD_ROWS: u64 = 16 << 20;
 
+/// Estimated build rows from which [`AdapterOptions::throughput`] looks for a
+/// smaller build behind a key set
+/// ([`AdapterOptions::with_key_filtered_builds`]).
+pub const THROUGHPUT_KEY_FILTERED_BUILD_ROWS: u64 = 1 << 17;
+
+/// Build rows per key value from which [`AdapterOptions::throughput`]
+/// addresses a CPU hash join build directly
+/// ([`AdapterOptions::with_direct_join_density`]): at most 100 bytes of table
+/// per build row, where a hash table takes about 30.
+pub const THROUGHPUT_DIRECT_JOIN_DENSITY: f64 = 0.04;
+
 /// Input rows from which [`AdapterOptions::throughput`] runs a CPU GROUP BY on
 /// one integer key as a radix aggregate
 /// ([`AdapterOptions::with_radix_aggregates`]).
@@ -674,7 +720,22 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
     if let Some(engine) = &options.engine
         && engine.collected_builds > 0
     {
-        builder = collected::install(builder, engine.collected_builds);
+        builder = collected::install(builder, engine.collected_builds, engine.key_filtered_builds);
+    }
+    if let Some(engine) = &options.engine
+        && engine.direct_join_density > 0.0
+        && unlimited_memory(&mut builder)
+    {
+        let mut config = builder.config().take().unwrap_or_default();
+        let default = ::datafusion::common::config::ExecutionOptions::default();
+        let density = &mut config
+            .options_mut()
+            .execution
+            .perfect_hash_join_min_key_density;
+        if *density == default.perfect_hash_join_min_key_density {
+            *density = engine.direct_join_density;
+        }
+        builder = builder.with_config(config);
     }
     if let Some(policy) = options.batch_policy {
         let config = builder.config().take().unwrap_or_default();
@@ -683,6 +744,17 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
     builder
         .with_physical_optimizer_rule(Arc::new(CubeRule { options }))
         .with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
+}
+
+/// Whether the session's memory pool has no limit. DataFusion fails a query
+/// whose directly addressed build does not fit the pool, where the smaller
+/// hash table might have.
+fn unlimited_memory(builder: &mut SessionStateBuilder) -> bool {
+    use ::datafusion::execution::memory_pool::MemoryLimit;
+    builder
+        .runtime_env()
+        .as_ref()
+        .is_none_or(|env| matches!(env.memory_pool.memory_limit(), MemoryLimit::Infinite))
 }
 
 #[derive(Debug)]
@@ -801,6 +873,14 @@ mod preset_tests {
         assert_eq!(
             engine.collected_builds,
             super::THROUGHPUT_COLLECTED_BUILD_ROWS
+        );
+        assert_eq!(
+            engine.key_filtered_builds,
+            super::THROUGHPUT_KEY_FILTERED_BUILD_ROWS
+        );
+        assert_eq!(
+            engine.direct_join_density,
+            super::THROUGHPUT_DIRECT_JOIN_DENSITY
         );
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.

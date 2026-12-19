@@ -1,0 +1,28 @@
+{"q": 9, "variant": 0, "run": 1, "ms": 964.945584, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"q": 9, "variant": 0, "run": 2, "ms": 516.025542, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"q": 9, "variant": 1, "run": 1, "ms": 456.133167, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"q": 9, "variant": 1, "run": 2, "ms": 449.446416, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"q": 9, "variant": 2, "run": 1, "ms": 455.879125, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"q": 9, "variant": 2, "run": 2, "ms": 454.541875, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 0}
+{"exit": 0, "samples": 6, "load_ms": 4719.392875209451, "peak_memory": 5544424256, "kind": "process", "engine": "duckdb", "q": 9, "round": 0, "sf": 10, "threads": 8, "bad": 0, "seconds": 8.383131265640259}
+{"q": 9, "variant": 0, "run": 1, "ms": 960.708292, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"q": 9, "variant": 0, "run": 2, "ms": 466.288667, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"q": 9, "variant": 1, "run": 1, "ms": 452.544375, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"q": 9, "variant": 1, "run": 2, "ms": 453.546291, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"q": 9, "variant": 2, "run": 1, "ms": 462.438083, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"q": 9, "variant": 2, "run": 2, "ms": 459.623666, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 1}
+{"exit": 0, "samples": 6, "load_ms": 2770.0775410048664, "peak_memory": 5519897344, "kind": "process", "engine": "duckdb", "q": 9, "round": 1, "sf": 10, "threads": 8, "bad": 0, "seconds": 6.371630907058716}
+{"q": 9, "variant": 0, "run": 1, "ms": 792.479458, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"q": 9, "variant": 0, "run": 2, "ms": 476.842125, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"q": 9, "variant": 1, "run": 1, "ms": 461.896459, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"q": 9, "variant": 1, "run": 2, "ms": 447.148666, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"q": 9, "variant": 2, "run": 1, "ms": 464.319292, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"q": 9, "variant": 2, "run": 2, "ms": 456.305208, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 2}
+{"exit": 0, "samples": 6, "load_ms": 2756.6011659801006, "peak_memory": 5511492416, "kind": "process", "engine": "duckdb", "q": 9, "round": 2, "sf": 10, "threads": 8, "bad": 0, "seconds": 6.220969200134277}
+{"q": 9, "variant": 0, "run": 1, "ms": 874.507792, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"q": 9, "variant": 0, "run": 2, "ms": 488.740625, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"q": 9, "variant": 1, "run": 1, "ms": 454.388208, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"q": 9, "variant": 1, "run": 2, "ms": 447.303458, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"q": 9, "variant": 2, "run": 1, "ms": 470.4095, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"q": 9, "variant": 2, "run": 2, "ms": 476.22125, "match": "ordered", "engine": "duckdb", "sf": 10, "threads": 8, "correct": true, "round": 3}
+{"exit": 0, "samples": 6, "load_ms": 2749.4463748298585, "peak_memory": 5525959424, "kind": "process", "engine": "duckdb", "q": 9, "round": 3, "sf": 10, "threads": 8, "bad": 0, "seconds": 6.347394704818726}

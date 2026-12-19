@@ -214,6 +214,12 @@ const QUERIES: &[(&str, bool)] = &[
          GROUP BY l_part + 1) t ON p_key = k WHERE p_brand = 'b7'",
         false,
     ),
+    // A volatile filter (here always true) may keep other rows when read again.
+    (
+        "SELECT p_key, s FROM part JOIN (SELECT l_part, sum(l_qty) AS s FROM line \
+         GROUP BY l_part) t ON p_key = l_part WHERE p_brand = 'b7' AND random() < 2.0",
+        false,
+    ),
     (
         "SELECT p_key FROM part WHERE p_brand = 'b2' AND p_key NOT IN \
          (SELECT l_part FROM line WHERE l_part IS NOT NULL GROUP BY l_part \

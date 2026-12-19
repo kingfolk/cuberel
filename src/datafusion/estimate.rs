@@ -8,14 +8,15 @@
 //! selectivity. A hash join whose one side has unique keys is
 //! estimated as the other side's rows times the fraction of the unique side's
 //! source rows its own filters keep.
-use super::{CubeExec, global::row_bound, lineage};
+use super::{CubeExec, global::row_bound, lineage, magic_set};
 use ::datafusion::{
     arrow::compute::filter_record_batch,
     common::JoinType,
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    physical_expr::expressions::Column,
     physical_plan::{
         ExecutionPlan, aggregates::AggregateExec, coalesce_partitions::CoalescePartitionsExec,
-        filter::FilterExec, joins::HashJoinExec, projection::ProjectionExec,
+        displayable, filter::FilterExec, joins::HashJoinExec, projection::ProjectionExec,
         repartition::RepartitionExec, sorts::sort::SortExec,
     },
 };
@@ -95,6 +96,61 @@ fn kept(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
     })
 }
 
+/// The estimated fraction of `plan`'s source rows that reach its output.
+pub(super) fn kept_fraction(plan: &Arc<dyn ExecutionPlan>) -> Option<f64> {
+    kept(plan, 0)
+}
+
+/// The fraction of the probe-side rows that find their row of the unique
+/// side (the left one when `left`). A key set that already filtered the other
+/// input ([`super::key_filter`]) drops none of its rows again.
+fn kept_of_other(join: &HashJoinExec, left: bool, depth: usize) -> Option<f64> {
+    let (mut side, other) = if left {
+        (join.left(), join.right())
+    } else {
+        (join.right(), join.left())
+    };
+    while side.is::<RepartitionExec>() || side.is::<CoalescePartitionsExec>() {
+        side = side.children()[0];
+    }
+    if let Some(filtered) = lineage::hash_join(side)
+        && let semi = filtered
+            .downcast_ref::<HashJoinExec>()
+            .expect("a hash join")
+        && *semi.join_type() == JoinType::RightSemi
+        && semi.projection.is_none()
+        && let [(set_key, filtered_key)] = semi.on()
+        && let keys = lineage::key_columns(join, left)?
+        && let Some(at) = keys.iter().position(|&k| {
+            filtered_key
+                .downcast_ref::<Column>()
+                .is_some_and(|c| c.index() == k)
+        })
+        && let Some((source, _)) =
+            magic_set::key_source(other, lineage::key_columns(join, !left)?[at], 0)
+        && let Some(set_key) = set_key.downcast_ref::<Column>()
+        && let Some((set, _)) = magic_set::key_source(semi.left(), set_key.index(), 0)
+        && same_source(&source, &set)
+    {
+        return kept(semi.right(), depth + 1);
+    }
+    kept(side, depth + 1)
+}
+
+/// Whether two filtered tables are the same, by their display without the
+/// columns kept: enough for an estimate.
+fn same_source(a: &Arc<dyn ExecutionPlan>, b: &Arc<dyn ExecutionPlan>) -> bool {
+    let shown = |plan: &Arc<dyn ExecutionPlan>| match plan.downcast_ref::<FilterExec>() {
+        Some(f) => format!(
+            "{}\n{}",
+            f.predicate(),
+            displayable(f.input().as_ref()).indent(true)
+        ),
+        None => displayable(plan.as_ref()).indent(true).to_string(),
+    };
+    shown(a) == shown(b)
+}
+
 fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
     let (left, right) = (join.left(), join.right());
     let unique = |side: &Arc<dyn ExecutionPlan>, is_left: bool| {
@@ -105,9 +161,9 @@ fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
     Some(match join.join_type() {
         JoinType::Inner => {
             if unique(left, true) {
-                r()? * kept(left, depth + 1)?
+                r()? * kept_of_other(join, true, depth)?
             } else if unique(right, false) {
-                l()? * kept(right, depth + 1)?
+                l()? * kept_of_other(join, false, depth)?
             } else {
                 l()?.max(r()?)
             }
