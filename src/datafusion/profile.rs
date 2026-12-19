@@ -320,7 +320,9 @@ impl ProfiledQuery {
             // Cache/share wrappers are inserted after placement. Device IDs
             // survive rebuilding and a possible hash repartition above GROUP BY.
             let fragment = fragment_id(&plan);
-            let wrapper = plan.is::<CachedJoinResultExec>() || plan.is::<SharedSubplanExec>();
+            let wrapper = plan.is::<CachedJoinResultExec>()
+                || plan.is::<SharedSubplanExec>()
+                || plan.is::<super::SharedViewsExec>();
             let key = fragment.unwrap_or(&path);
             let decision = self.journal.decisions.get(key).filter(|d| {
                 if fragment.is_some() {

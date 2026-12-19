@@ -233,19 +233,33 @@ const QUERIES: &[(&str, bool)] = &[
 ];
 
 fn semi_at_top(shown: &str) -> bool {
-    // A semi join whose first child is a join, directly or under
-    // CoalescePartitionsExec / RepartitionExec nodes.
+    // A semi join whose filtered child (the first of LeftSemi, the second of
+    // RightSemi) is a join, directly or under CoalescePartitionsExec /
+    // RepartitionExec nodes.
     let lines: Vec<&str> = shown.lines().collect();
+    let depth = |l: &str| l.len() - l.trim_start().len();
     let join = |l: &str| l.contains("join_type=Inner") || l.contains("join_type=Left,");
     let wrapper = |l: &str| {
         let l = l.trim_start();
         l.starts_with("CoalescePartitionsExec") || l.starts_with("RepartitionExec")
     };
     lines.iter().enumerate().any(|(i, l)| {
-        let semi = l.contains("join_type=LeftSemi") || l.contains("join_type=RightSemi");
-        semi && lines[i + 1..]
+        let child = if l.contains("join_type=LeftSemi") {
+            0
+        } else if l.contains("join_type=RightSemi") {
+            1
+        } else {
+            return false;
+        };
+        let below = &lines[i + 1..];
+        let end = below
             .iter()
-            .find(|l| !wrapper(l))
+            .position(|b| depth(b) <= depth(l))
+            .unwrap_or(below.len());
+        (0..end)
+            .filter(|&c| depth(below[c]) == depth(l) + 2)
+            .nth(child)
+            .and_then(|c| below[c..end].iter().find(|l| !wrapper(l)))
             .is_some_and(|l| join(l))
     })
 }
