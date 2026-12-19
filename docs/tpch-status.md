@@ -1,5 +1,7 @@
 # TPC-H 现状与剩余缺口（2026-12-09，D0–D4、B1/B2/B4、C1/C2 合并之后）
 
+> **2026-12-19 三层对比：** 路线图阶段 0–4 之后重测，见 [tpch-compare-2026-12-19.md](tpch-compare-2026-12-19.md)。SF10 换常量首次合计 Cuberel 4.5 s、DataFusion 18.1 s、DuckDB 3.5 s；Cuberel 是 DuckDB 的 1.21 倍（逐题几何平均），SF1 也是 1.21 倍。提升主要来自计划改写和 CPU join，GPU 放置只贡献约 1.11 倍。
+
 > **2026-12-16 三层对比：** 方法见 [benchmark-method.md](benchmark-method.md)，结果见 [tpch-compare.md](tpch-compare.md)。SF10 换常量首次合计 Cuberel 9.3 s、DataFusion 16.3 s、DuckDB 3.6 s、gpudb 92–118 s；Cuberel 是 DuckDB 的 2.58 倍（逐题几何平均）。差距主要在被放置规则留在 CPU 上的 `Partitioned` join 和高基数分组，GPU 内核不输 gpudb。后续计划见 [roadmap-2026-12.md](roadmap-2026-12.md)。
 
 > [关闭结果缓存的对照](tpch-baseline-a.md)（在 G44 之前的 5f0f08f 上测量）：SF10 重复合计 Cuberel 10416 ms，gpudb 1950 ms，比值 5.34（开启结果缓存时为 0.50）。gpudb 的 join 常驻同样只服务原样重复，两个比值都不是对等口径。同一模板换常量后的首次合计 Cuberel 12.4 s、DataFusion 20.4 s、gpudb 163.6 s（剔除 gpudb 结果错误的 Q13）。首次 30.7 s 中规划占 16.9 s，主要是每个快照一次的字典构建和列值域扫描。

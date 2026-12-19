@@ -1,5 +1,7 @@
 # 三层对比：Cuberel、DataFusion、DuckDB 与 gpudb
 
+> 路线图阶段 0–4 之后的重测见 [tpch-compare-2026-12-19.md](tpch-compare-2026-12-19.md)：SF10 换常量首次相对 DuckDB 从 2.58 降到 1.21。
+
 2026-12-16 在 Apple M1（4 性能核 + 4 能效核，16 GB）上测量，方法见 [benchmark-method.md](benchmark-method.md)。
 
 **结论：**
