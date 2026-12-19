@@ -37,6 +37,10 @@ a stream slot and a small bounded scalar/metadata workspace. It pulls one child
 batch, then atomically reserves input retention, conservative host workspace and
 a request slot before waiting for the device gate. There is no prefetch producer.
 The next child batch is not pulled while the current output awaits the consumer.
+GROUP BY is the exception to one step at a time: it has no output before EOF, so
+it gathers its next request while one is in flight on a task of its own
+(`src/datafusion/readahead.rs`). `readahead_overlap_ns` and `readahead_wait_ns`
+count the host time that overlapped a request and the time spent waiting for one.
 Aggregate streams similarly retain only bounded scalar state between requests.
 
 Byte/slot exhaustion returns `SharedResourceError` immediately, with the resource,

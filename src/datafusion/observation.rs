@@ -146,6 +146,11 @@ impl Observation {
             // Chain joins that built or probed the rows of a smaller relation
             // their key columns come from, rather than their input's rows.
             "join_chain_origins",
+            // A request in flight while the host gathers the next one
+            // (`super::readahead`): host time that overlapped a request,
+            // and time spent waiting for one with nothing left to gather.
+            "readahead_overlap_ns",
+            "readahead_wait_ns",
         ];
         let mut counts: BTreeMap<_, _> = names
             .into_iter()
