@@ -337,6 +337,8 @@ impl ProfiledQuery {
                 "reuse_wrapper"
             } else if plan.is::<super::clustered::ClusteredAggregateExec>() {
                 "clustered_aggregate"
+            } else if plan.is::<super::radix::RadixAggregateExec>() {
+                "radix_aggregate"
             } else if fragment.is_some() {
                 "existing_fragment"
             } else {

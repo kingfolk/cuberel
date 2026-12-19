@@ -23,7 +23,7 @@
 //! every consumer of a partition dropped its stream.
 use super::{
     CubeAggregateExec, CubeGroupAggregateExec, clustered::ClusteredAggregateExec,
-    join::CubeHashJoinExec, result_cache,
+    join::CubeHashJoinExec, radix::RadixAggregateExec, result_cache,
 };
 use ::datafusion::{
     common::{
@@ -67,6 +67,7 @@ fn expensive(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<CubeGroupAggregateExec>()
         || plan.is::<CubeAggregateExec>()
         || plan.is::<ClusteredAggregateExec>()
+        || plan.is::<RadixAggregateExec>()
 }
 
 /// Preflight only fixed-width output. Slices can pin larger allocations,

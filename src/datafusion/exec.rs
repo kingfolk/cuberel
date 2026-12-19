@@ -99,6 +99,9 @@ pub(crate) struct Engine {
     pub(crate) magic_sets: bool,
     /// Estimated rows up to which hash join builds are collected; 0: never.
     pub(crate) collected_builds: u64,
+    /// Input rows bound from which a CPU GROUP BY on one integer key runs as
+    /// a radix aggregate; 0: never.
+    pub(crate) radix_aggregates: u64,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -178,6 +181,7 @@ impl Engine {
             semi_pushdown: false,
             magic_sets: false,
             collected_builds: 0,
+            radix_aggregates: 0,
             clustered_aggregates: false,
             shared_subplans: 0,
         }
@@ -435,6 +439,7 @@ impl fmt::Debug for Engine {
             .field("semi_join_pushdown", &self.semi_pushdown)
             .field("magic_sets", &self.magic_sets)
             .field("collected_builds", &self.collected_builds)
+            .field("radix_aggregates", &self.radix_aggregates)
             .field("clustered_aggregates", &self.clustered_aggregates)
             .field("shared_subplans", &self.shared_subplans)
             .finish()
@@ -977,7 +982,13 @@ pub(crate) fn rewrite(
     };
     let budget = Budget::new(engine.resources.limits());
     let plan = rewrite_at(plan, engine, "root", &budget, capture)?;
-    // After placement: only aggregates left on CPU are streamed.
+    // After placement: only aggregates left on CPU.
+    let plan = if engine.radix_aggregates > 0 {
+        super::radix::rewrite(plan, engine.radix_aggregates)?
+    } else {
+        plan
+    };
+    // The rest are streamed.
     let plan = if engine.clustered_aggregates {
         super::clustered::rewrite(plan)?
     } else {
