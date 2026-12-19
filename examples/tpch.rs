@@ -132,7 +132,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] [--no-cost-model] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] [--no-cost-model] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -328,6 +328,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut details: BTreeMap<String, BTreeMap<String, BTreeSet<usize>>> = BTreeMap::new();
     let mut prepared = BTreeMap::new();
     let mut failures = 0;
+    let mut settle = std::time::Duration::from_secs(
+        env::var("TPCH_SETTLE_S").map_or(Ok(0), |s| s.trim().parse())?,
+    );
     for &(n, variant) in &selected {
         let key = (n, variant);
         let ordinal = occurrences.entry(key).or_default();
@@ -351,6 +354,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let cpu_ctx = context(&tables, partitions, None)?;
         if !sequence {
             tpch::run(&cpu_ctx, sql).await?;
+        }
+        // Tables near the size of memory are compressed while loading, and
+        // the first seconds of queries pay for it, on either engine. Let the
+        // same time pass before the first changed literal whatever the runs
+        // before it took; the changed query itself stays unseen.
+        if variant > 0 && !settle.is_zero() {
+            let start = Instant::now();
+            while start.elapsed() < settle {
+                tpch::run(&cpu_ctx, tpch::QUERIES[n - 1]).await?;
+            }
+            settle = std::time::Duration::ZERO;
         }
         let start = Instant::now();
         let expected = tpch::run(&cpu_ctx, sql).await?;

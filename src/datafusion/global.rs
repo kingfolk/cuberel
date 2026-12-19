@@ -7,7 +7,7 @@ use super::{
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
-    range::source_ranges,
+    range::SourceRanges,
     range::{Interval, pow10},
 };
 use crate::{
@@ -205,6 +205,78 @@ impl Snapshot {
             }
         }
         out
+    }
+}
+
+/// The code of a candidate the cost model keeps on CPU.
+pub(crate) const COST: &str = "cost_model";
+
+/// What lets [`GlobalPlan::compile_for`] refuse a candidate early; the
+/// default refuses nothing.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Prune<'a> {
+    /// The groups bound above which a GROUP BY stays on CPU, zero for none.
+    pub(crate) max_device_groups: u64,
+    /// Refuse when the estimate favors the CPU whatever the snapshot scans
+    /// would find.
+    pub(crate) cost: Option<&'a super::CostModel>,
+}
+impl<'a> Prune<'a> {
+    /// The cost check of `aggregate` reading `input`, the region's boundary.
+    /// Covers what the model covers after compiling (`exec::rewrite_at`):
+    /// not a snapshot's global aggregate, nor a possible fused lookup.
+    fn gate(
+        &self,
+        input: &'a Arc<dyn ExecutionPlan>,
+        aggregate: &AggregateExec,
+        grouped: bool,
+    ) -> CostGate<'a> {
+        let covered = if grouped {
+            !input.is::<super::join::CubeHashJoinExec>()
+        } else {
+            snapshot(input).is_none()
+        };
+        // Device aggregates per SQL one: an exact SUM or AVG takes up to
+        // three (two halves and a count), depending on its value range.
+        let exprs = aggregate.aggr_expr();
+        let sums = exprs
+            .iter()
+            .filter(|a| a.fun().inner().is::<Sum>() || a.fun().inner().is::<Avg>())
+            .count();
+        CostGate {
+            model: self
+                .cost
+                .filter(|_| covered)
+                .and_then(|m| Some((m, super::estimate::rows(input)?))),
+            input,
+            aggregates: exprs.len()..=exprs.len() + 2 * sums,
+            grouped,
+        }
+    }
+}
+
+/// See [`Prune::gate`].
+struct CostGate<'a> {
+    /// The model and `input`'s estimated rows.
+    model: Option<(&'a super::CostModel, f64)>,
+    input: &'a Arc<dyn ExecutionPlan>,
+    aggregates: std::ops::RangeInclusive<usize>,
+    grouped: bool,
+}
+impl CostGate<'_> {
+    /// Refuse when the estimate favors the CPU for every product of the keys'
+    /// domains from `least` to `most`.
+    fn check(&self, least: u128, most: u128) -> Placement<()> {
+        let Some((model, rows)) = self.model else {
+            return Ok(());
+        };
+        let aggregates = self.aggregates.clone();
+        let cost = if self.grouped {
+            model.group_on_cpu(self.input, rows, least as f64..=most as f64, aggregates)
+        } else {
+            model.global_on_cpu(self.input, rows, aggregates)
+        };
+        cost.map_or(Ok(()), |c| Err(reject(COST, c.json().to_string())))
     }
 }
 
@@ -1086,6 +1158,13 @@ pub(crate) struct GlobalPlan {
     /// Belongs to `pipeline`; shared by every batch and execution of this plan.
     cache: PipelineCache,
 }
+/// Values a GROUP BY key of this range can take, plus NULL.
+fn domain(range: Option<Interval>) -> u128 {
+    range.map_or(u128::MAX, |r| {
+        u128::try_from(r.hi - r.lo).map_or(u128::MAX, |span| span.saturating_add(2))
+    })
+}
+
 impl GlobalPlan {
     /// Hash slots the device table may claim: the groups bound for a one-word
     /// key, else the input row bound. A multi-word key's probe may split a
@@ -1107,29 +1186,42 @@ impl GlobalPlan {
         grouped: bool,
         strings: Option<&DictionaryCache>,
     ) -> Placement<Self> {
-        Self::compile_with_limit(root, grouped, strings, 0)
+        Self::compile_for(root, grouped, strings, Prune::default())
     }
 
-    /// During initial placement, avoid preparing later keys once this
-    /// candidate cannot pass the existing group bound policy. Inspection
-    /// and rebuilding an already placed node still compile the full region.
-    pub(crate) fn compile_with_limit(
+    /// [`Self::compile_with`] during initial placement: stop before scanning
+    /// snapshot columns once `prune` keeps this candidate on CPU whatever
+    /// they hold. Inspection and rebuilding an already placed node still
+    /// compile the full region.
+    pub(crate) fn compile_for(
         root: Arc<dyn ExecutionPlan>,
         grouped: bool,
         strings: Option<&DictionaryCache>,
-        max_device_groups: u64,
+        prune: Prune<'_>,
     ) -> Placement<Self> {
         // Prefer absorbing computed projections into the region; if that
         // region is not placeable, keep the previous boundary at them.
+        let compile =
+            |absorb, prune| Self::compile_region(root.clone(), grouped, strings, absorb, prune);
         // An early refusal on the first attempt could trigger an alternative
-        // boundary for an otherwise valid computed projection. Only prune
-        // the last attempt, where refusal always leaves the region on CPU.
-        match Self::compile_region(root.clone(), grouped, strings, true, 0) {
-            Err(first) if first.code != "no_computed_projection" => {
-                Self::compile_region(root, grouped, strings, false, max_device_groups)
-                    .map_err(|_| first)
+        // boundary for an otherwise valid computed projection. Only prune by
+        // groups on the last attempt, where refusal always leaves the region
+        // on CPU.
+        let first = Prune {
+            max_device_groups: 0,
+            ..prune
+        };
+        match compile(true, first) {
+            // Too costly when absorbed. If the plain region may pay off, the
+            // absorbed one still goes first when it compiles at all.
+            Err(absorbed) if absorbed.code == COST => match compile(false, prune) {
+                Err(_) => Err(absorbed),
+                Ok(plain) => compile(true, Prune::default()).or(Ok(plain)),
+            },
+            Err(absorbed) if absorbed.code != "no_computed_projection" => {
+                compile(false, prune).map_err(|_| absorbed)
             }
-            Err(_) => Self::compile_region(root, grouped, strings, false, max_device_groups),
+            Err(_) => compile(false, prune),
             placed => placed,
         }
     }
@@ -1140,7 +1232,7 @@ impl GlobalPlan {
         grouped: bool,
         strings: Option<&DictionaryCache>,
         absorb: bool,
-        max_device_groups: u64,
+        prune: Prune<'_>,
     ) -> Placement<Self> {
         let agg = root
             .downcast_ref::<AggregateExec>()
@@ -1223,6 +1315,10 @@ impl GlobalPlan {
                 break;
             }
         }
+        let computed = |p: &ProjectionExec| p.expr().iter().any(|e| !e.expr.is::<Column>());
+        if absorb && !maps.iter().any(|m| m.downcast_ref().is_some_and(computed)) {
+            return Err(reject("no_computed_projection", "same as the plain region"));
+        }
         if cursor.boundedness() != Boundedness::Bounded {
             return Err(reject("unknown_aggregate_bound", "finite input required"));
         }
@@ -1231,7 +1327,11 @@ impl GlobalPlan {
             return Err(reject("aggregate_range", "COUNT exceeds SQL Int64 range"));
         }
         let source = cursor.schema();
-        let ranges = source_ranges(&cursor);
+        // Before any range or dictionary scan below.
+        let gate = prune.gate(&cursor, original, grouped);
+        gate.check(1, u128::MAX)?;
+        let ranges = SourceRanges::new(&cursor);
+        let ranges = |i: usize| ranges.get(i);
         // Each region column as an expression over the source columns.
         let mut exprs: Vec<Arc<dyn PhysicalExpr>> = source
             .fields()
@@ -1240,7 +1340,7 @@ impl GlobalPlan {
             .map(|(i, f)| Arc::new(Column::new(f.name(), i)) as Arc<dyn PhysicalExpr>)
             .collect();
         let mut predicates = Vec::new();
-        let mut computed = false;
+        let mut computed = Vec::new();
         for node in maps.iter().rev() {
             let local = node.children()[0].schema();
             if let Some(f) = node.downcast_ref::<FilterExec>() {
@@ -1254,24 +1354,50 @@ impl GlobalPlan {
                     .iter()
                     .map(|e| substitute(&e.expr, &exprs, &local))
                     .collect::<Placement<_>>()?;
-                // A computed column may be unused or used only on selected
-                // rows, so it must translate and be unable to fail.
-                for (e, expr) in p.expr().iter().zip(&exprs) {
-                    if !e.expr.is::<Column>() {
-                        computed = true;
-                        let t = translate_with(expr, &source, "projection", &ranges, None)?;
-                        if t.effect {
-                            return Err(reject(
-                                "semantic_mismatch",
-                                "computed projection with checked arithmetic",
-                            ));
-                        }
-                    }
-                }
+                let own = p.expr().iter().zip(&exprs);
+                computed.extend(
+                    own.filter(|(e, _)| !e.expr.is::<Column>())
+                        .map(|(_, expr)| expr.clone()),
+                );
             }
         }
-        if absorb && !computed {
-            return Err(reject("no_computed_projection", "same as the plain region"));
+        // Again with the groups the keys allow, from the keys' own ranges:
+        // still before the arguments' ranges and any dictionary.
+        if grouped && gate.model.is_some() {
+            let (mut least, mut most) = (1u128, 1u128);
+            for (expr, _) in original.group_expr().expr() {
+                let expr = substitute(expr, &exprs, &argument_schema)?;
+                let string = expr
+                    .downcast_ref::<Column>()
+                    .filter(|c| is_string(source.field(c.index()).data_type()));
+                let (low, high) = if let Some(column) = string {
+                    // At most every snapshot value, plus NULL.
+                    let arrays = snapshot_arrays(&cursor, column.index());
+                    let values = arrays.map(|a| a.iter().map(|a| a.len() as u128).sum::<u128>());
+                    (1, values.map_or(u128::MAX, |v| v + 1))
+                } else {
+                    translate_with(&expr, &source, "key", &ranges, None).map_or(
+                        (1, u128::MAX),
+                        |t| {
+                            let domain = domain(t.range);
+                            (domain, domain)
+                        },
+                    )
+                };
+                least = least.saturating_mul(low);
+                most = most.saturating_mul(high);
+            }
+            gate.check(least.min(u128::from(bound)), most)?;
+        }
+        // A computed column may be unused or used only on selected rows, so
+        // it must translate and be unable to fail.
+        for expr in &computed {
+            if translate_with(expr, &source, "projection", &ranges, None)?.effect {
+                return Err(reject(
+                    "semantic_mismatch",
+                    "computed projection with checked arithmetic",
+                ));
+            }
         }
         if predicates.len() > 16 {
             return Err(reject("fragment_limit", "16 aggregate filters"));
@@ -1327,17 +1453,13 @@ impl GlobalPlan {
         let mut offsets = Vec::new();
         // Product of the key domains: distinct values plus NULL each.
         let mut domains: u128 = 1;
-        let domain = |range: Option<Interval>| -> u128 {
-            range.map_or(u128::MAX, |r| {
-                u128::try_from(r.hi - r.lo).map_or(u128::MAX, |span| span.saturating_add(2))
-            })
-        };
         if grouped {
             for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
                 // The final estimate is min(bound, product of domains).
                 // Each remaining factor is at least one, even for an empty
                 // dictionary (the NULL slot). Avoid building those dictionaries
                 // when even the prefix already exceeds the configured limit.
+                let max_device_groups = prune.max_device_groups;
                 if max_device_groups != 0
                     && bound > max_device_groups
                     && domains > u128::from(max_device_groups)
@@ -1780,12 +1902,8 @@ impl GlobalPlan {
                             false,
                         ),
                         None => match source.field(i).data_type() {
-                            ArrowType::Int64 | ArrowType::Decimal128(..) => {
-                                (ranges.get(i).copied().flatten()?, true)
-                            }
-                            ArrowType::Int32 | ArrowType::Date32 => {
-                                (ranges.get(i).copied().flatten()?, false)
-                            }
+                            ArrowType::Int64 | ArrowType::Decimal128(..) => (ranges(i)?, true),
+                            ArrowType::Int32 | ArrowType::Date32 => (ranges(i)?, false),
                             _ => return None,
                         },
                     };
@@ -2578,12 +2696,18 @@ impl CubeAggregateExec {
         }
     }
 
-    pub(crate) fn try_new(root: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
+    /// `prune` applies to initial placement only.
+    pub(crate) fn try_new(
+        root: Arc<dyn ExecutionPlan>,
+        engine: Arc<Engine>,
+        prune: Prune<'_>,
+    ) -> Placement<Self> {
         Ok(Self {
-            plan: Arc::new(GlobalPlan::compile_with(
+            plan: Arc::new(GlobalPlan::compile_for(
                 root,
                 false,
                 Some(engine.dictionaries.as_ref()),
+                prune,
             )?),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
@@ -2671,7 +2795,8 @@ impl ExecutionPlan for CubeAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
-        let mut rebuilt = Self::try_new(root, self.engine.clone()).map_err(execution)?;
+        let mut rebuilt =
+            Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
         rebuilt.cost = self.cost;
         Ok(Arc::new(rebuilt))
@@ -3082,8 +3207,10 @@ mod tests {
             plan = plan.children()[0].clone();
         }
         let engine = Arc::new(super::Engine::serial(executor.clone()));
-        let plan: Arc<dyn ExecutionPlan> =
-            Arc::new(super::CubeAggregateExec::try_new(plan, engine.clone()).unwrap());
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(
+            super::CubeAggregateExec::try_new(plan, engine.clone(), super::Prune::default())
+                .unwrap(),
+        );
         let held = engine.gate.clone().acquire_owned().await.unwrap();
         let before = executor.stats();
         let p = plan.clone();

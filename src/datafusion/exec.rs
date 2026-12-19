@@ -1022,7 +1022,10 @@ fn rewrite_at(
         && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
             plan.clone(),
             engine.clone(),
-            engine.compile_groups(),
+            super::global::Prune {
+                max_device_groups: engine.compile_groups(),
+                cost: engine.cost_model.as_ref(),
+            },
         )
         .inspect_err(|e| candidate.reject(e))
         && candidate.rows(
@@ -1079,9 +1082,15 @@ fn rewrite_at(
     }
     if aggregate.is_some()
         && !grouped
-        && let Ok(mut exec) =
-            super::global::CubeAggregateExec::try_new(plan.clone(), engine.clone())
-                .inspect_err(|e| candidate.reject(e))
+        && let Ok(mut exec) = super::global::CubeAggregateExec::try_new(
+            plan.clone(),
+            engine.clone(),
+            super::global::Prune {
+                max_device_groups: 0,
+                cost: engine.cost_model.as_ref(),
+            },
+        )
+        .inspect_err(|e| candidate.reject(e))
         // The cost model covers a streamed input, in place of the rows rule.
         && let streamed_cost = engine
             .cost_model

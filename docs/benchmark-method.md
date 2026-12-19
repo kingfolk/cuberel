@@ -30,6 +30,7 @@
 ## 规则
 
 - **相同输入：** 每题需要的列从 TPC-H DuckDB 数据库单线程导出为 Arrow IPC（8192 行一批），所有引擎都从这份数据开始。Cuberel 和 DataFusion 读入内存表；DuckDB 和 gpudb 建内存表。载入不计时。
+- **SF10 的稳定期：** SF10 的表接近 16 GB 内存的上限，加载时会被系统压缩，加载后十几秒内的查询都要付解压的代价。Cuberel 进程在第一次换常量之前，用 DataFusion 把原题重复跑 10 s（`TPCH_SETTLE_S`），否则加载后首次越快的版本，换常量测得越慢（2026-12-18 起，见 [roadmap 阶段 4 第 3 项](roadmap-2026-12.md#阶段-4-第-3-项实施记录2026-12-18)）。
 - **线程对齐：** DataFusion 的分区数等于 DuckDB 和 gpudb 的线程数，由 `--threads` 指定。
 - **各用默认配置：** 不强制任何引擎上 GPU。
   - Cuberel 用 G41 认可的缓存配置：输入 512 MiB、build 128 MiB、结果 256 MiB、紧凑结果；主机上限 1024 MiB，SF10 的设备上限也是 1024 MiB。8 个分区时，Q7、Q12、Q19 在默认的 512 MiB 主机上限下报错退出（SF1 和 SF10 都需要约 546–566 MB），不会退回 CPU，所以调高了主机上限（`TPCH_HOST_MIB`）。

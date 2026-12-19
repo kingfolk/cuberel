@@ -19,7 +19,7 @@ use arrow_array::temporal_conversions::date32_to_datetime;
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema};
 
 use super::dictionary::{self, Dictionary};
-use super::range::{Interval, pow10};
+use super::range::{ColumnRanges, Interval, pow10};
 use crate::{
     Comparison, DataType, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters, ScalarValue,
     Schema, col, param, prepare,
@@ -104,7 +104,7 @@ pub fn translate_expression(
     expr: &Arc<dyn PhysicalExpr>,
     schema: &ArrowSchema,
 ) -> Result<TranslatedExpression, Unsupported> {
-    translate_named(expr, schema, "expr", &[])
+    translate_named(expr, schema, "expr", &|_| None)
 }
 
 pub(crate) fn check_expression_limits(expr: &Arc<dyn PhysicalExpr>) -> Result<(), Unsupported> {
@@ -121,12 +121,12 @@ pub(crate) fn check_expression_limits(expr: &Arc<dyn PhysicalExpr>) -> Result<()
     Ok(())
 }
 
-/// `ranges[i]` is the proven payload interval of `schema` column `i`, if known.
+/// `ranges(i)` is the proven payload interval of `schema` column `i`, if known.
 pub(crate) fn translate_named(
     expr: &Arc<dyn PhysicalExpr>,
     schema: &ArrowSchema,
     namespace: &str,
-    ranges: &[Option<Interval>],
+    ranges: ColumnRanges<'_>,
 ) -> Result<TranslatedExpression, Unsupported> {
     translate_with(expr, schema, namespace, ranges, None)
 }
@@ -137,10 +137,34 @@ pub(crate) fn translate_with(
     expr: &Arc<dyn PhysicalExpr>,
     schema: &ArrowSchema,
     namespace: &str,
-    ranges: &[Option<Interval>],
+    ranges: ColumnRanges<'_>,
     strings: Option<StringColumns<'_>>,
 ) -> Result<TranslatedExpression, Unsupported> {
     check_expression_limits(expr)?;
+    let reads_string = |i: &usize| {
+        let field = schema.fields().get(*i);
+        field.is_some_and(|f| dictionary::is_string(f.data_type()))
+    };
+    if strings.is_some() && dictionary::columns(expr).iter().any(reads_string) {
+        // Refuse what no dictionary could make translatable before building
+        // one and evaluating a predicate on all of its values.
+        translate_pass(expr, schema, namespace, ranges, strings, true)?;
+    }
+    translate_pass(expr, schema, namespace, ranges, strings, false)?
+        .ok_or_else(|| reject("binding", "undecided translation"))
+}
+
+/// One translation. With `preflight`, string predicates become placeholders
+/// that read no dictionary, and the result is only an error the translation
+/// itself would also raise; `None` when a placeholder may differ from it.
+fn translate_pass(
+    expr: &Arc<dyn PhysicalExpr>,
+    schema: &ArrowSchema,
+    namespace: &str,
+    ranges: ColumnRanges<'_>,
+    strings: Option<StringColumns<'_>>,
+    preflight: bool,
+) -> Result<Option<TranslatedExpression>, Unsupported> {
     let mut translator = Translator {
         schema,
         namespace,
@@ -151,8 +175,13 @@ pub(crate) fn translate_with(
         visited: 0,
         strings,
         dictionaries: BTreeMap::new(),
+        preflight,
+        undecided: false,
     };
     let value = translator.visit(expr, 0)?;
+    if translator.undecided {
+        return Ok(None);
+    }
     let columns: Vec<_> = translator.columns.values().cloned().collect();
     let own_schema = Schema::from_fields(&columns, &translator.fields)
         .map_err(|e| reject("binding", e.to_string()))?;
@@ -180,7 +209,7 @@ pub(crate) fn translate_with(
             .with(name, *value)
             .map_err(|e| reject("binding", e.to_string()))?;
     }
-    Ok(TranslatedExpression {
+    Ok(Some(TranslatedExpression {
         program,
         parameters,
         input_columns: translator.columns.keys().copied().collect(),
@@ -188,7 +217,7 @@ pub(crate) fn translate_with(
         dictionaries: translator.dictionaries.into_iter().collect(),
         range: value.range,
         effect: value.effect,
-    })
+    }))
 }
 
 /// A dictionary string column read as its I32 codes (a GROUP BY key).
@@ -251,13 +280,16 @@ fn union(a: Option<Interval>, b: Option<Interval>) -> Option<Interval> {
 struct Translator<'a> {
     schema: &'a ArrowSchema,
     namespace: &'a str,
-    ranges: &'a [Option<Interval>],
+    ranges: ColumnRanges<'a>,
     columns: BTreeMap<usize, Field>,
     bindings: Vec<(String, ScalarValue)>,
     fields: Vec<Field>,
     visited: usize,
     strings: Option<StringColumns<'a>>,
     dictionaries: BTreeMap<usize, Arc<Dictionary>>,
+    /// See [`translate_pass`].
+    preflight: bool,
+    undecided: bool,
 }
 impl Translator<'_> {
     fn sql_type(&self, expr: &Arc<dyn PhysicalExpr>) -> Result<ArrowType, Unsupported> {
@@ -316,6 +348,16 @@ impl Translator<'_> {
                 "string predicate is not deterministic",
             ));
         }
+        let name = format!("c{index}");
+        let input = Field::new(&name, DataType::I32).with_nullable(field.is_nullable());
+        self.columns.insert(index, input);
+        let code = || col(name.clone());
+        if self.preflight {
+            // Over a nullable column, whether the result is NULL depends on
+            // the predicate's value for NULL.
+            self.undecided |= field.is_nullable();
+            return Ok(Some(code().ge(self.code_literal(0))));
+        }
         let dictionary = resolve(index).ok_or_else(|| {
             reject(
                 "unsupported_type",
@@ -323,13 +365,7 @@ impl Translator<'_> {
             )
         })?;
         let (ranges, null) = dictionary.evaluate(expr, index, field.name())?;
-        let name = format!("c{index}");
-        self.columns.insert(
-            index,
-            Field::new(&name, DataType::I32).with_nullable(field.is_nullable()),
-        );
         self.dictionaries.insert(index, dictionary.clone());
-        let code = || col(name.clone());
         let mut terms = Vec::with_capacity(ranges.len().max(1));
         for &(start, end) in &ranges {
             terms.push(if start == end {
@@ -415,7 +451,7 @@ impl Translator<'_> {
                 return Err(reject("semantic_mismatch", "extension column semantics"));
             }
             let ty = device_type(field.data_type())?;
-            let range = self.ranges.get(index).copied().flatten();
+            let range = (self.ranges)(index);
             if matches!(field.data_type(), ArrowType::Decimal128(..))
                 && !range.is_some_and(Interval::fits_i64)
             {

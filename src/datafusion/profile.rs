@@ -5,6 +5,7 @@ use super::{
     CubeHashJoinExec, Placement, SharedSubplanExec, Unsupported,
     cost::CostEstimate,
     exec::{Admission, Budget, Engine, execution},
+    global::COST,
     snapshot::metric_unit,
 };
 use crate::trace::QueryTrace;
@@ -127,7 +128,13 @@ impl<'a> Candidate<'a> {
         true
     }
     pub(super) fn reject(&mut self, error: &Unsupported) {
-        self.record(error.code, || json!(error.detail));
+        // The cost model's early refusal carries its estimate, as in `cost`.
+        self.record(error.code, || {
+            (error.code == COST)
+                .then(|| serde_json::from_str(&error.detail).ok())
+                .flatten()
+                .unwrap_or_else(|| json!(error.detail))
+        });
     }
     pub(super) fn rows(&mut self, upper: Option<u64>, minimum: u64) -> bool {
         if let Some(rows) = upper
@@ -156,7 +163,7 @@ impl<'a> Candidate<'a> {
     pub(super) fn cost(&mut self, cost: Option<CostEstimate>) -> bool {
         let Some(cost) = cost else { return true };
         if !cost.device() {
-            self.record("cost_model", || cost.json());
+            self.record(COST, || cost.json());
             return false;
         }
         if self.capture.0.is_some() {
