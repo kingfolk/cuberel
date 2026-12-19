@@ -716,6 +716,9 @@ fn pass_through(
     if let Some(clustered) = plan.downcast_ref::<super::clustered::ClusteredAggregateExec>() {
         return Some((clustered.source_plan(), index));
     }
+    if let Some(radix) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
+        return Some((radix.source_plan(), index));
+    }
     let join = plan
         .downcast_ref::<CubeHashJoinExec>()
         .map(CubeHashJoinExec::source_plan)

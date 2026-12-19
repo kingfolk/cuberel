@@ -483,6 +483,10 @@ impl Builder {
             self.push(Part::Tag("clustered_aggregate"))?;
             self.walk(&c.source_plan())?;
             return Some(false);
+        } else if let Some(r) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
+            self.push(Part::Tag("radix_aggregate"))?;
+            self.walk(&r.source_plan())?;
+            return Some(false);
         } else if let Some(g) = plan.downcast_ref::<CubeAggregateExec>() {
             self.push(Part::Tag("cube_aggregate"))?;
             self.walk(&g.source_plan())?;

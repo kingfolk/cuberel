@@ -29,6 +29,7 @@ pub use prepared::SnapshotQuery;
 mod profile;
 pub use profile::{ProfiledQuery, QueryAnalysis, QueryProfile};
 mod query_cost;
+mod radix;
 mod range;
 mod resources;
 mod result_cache;
@@ -146,6 +147,8 @@ impl AdapterOptions {
     ///   [`THROUGHPUT_COLLECTED_BUILD_ROWS`] rows, and no larger than their
     ///   probe, collected once for every partition
     ///   ([`Self::with_collected_builds`]);
+    /// - CPU GROUP BY on one integer key over a million rows or more as a
+    ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
     ///   and semi and anti without a join filter) and global aggregates over
     ///   a streamed input placed by the calibrated [`CostModel`]
@@ -186,6 +189,7 @@ impl AdapterOptions {
             .with_scan_semi_joins(false)
             .with_magic_sets(true)
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
+            .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
 
@@ -556,6 +560,19 @@ impl AdapterOptions {
         }
         self
     }
+    /// Run a two-phase CPU GROUP BY on one integer key (SUM, COUNT, MIN and
+    /// MAX of integers and of decimals up to 18 digits) as one radix
+    /// partitioned aggregate when its input has no proven bound below
+    /// `min_rows` rows (default: 0, never). Its output keeps the hash
+    /// partitioning. It holds its partial groups in memory; a query whose
+    /// memory limit may be too low for them runs DataFusion's own aggregate,
+    /// which can spill.
+    pub fn with_radix_aggregates(mut self, min_rows: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).radix_aggregates = min_rows;
+        }
+        self
+    }
     /// Stream CPU aggregates grouped by one integer column of a memory
     /// snapshot whose partitions hold it non-NULL and sorted (default: off):
     /// the scan declares the order, and when the partitions' key ranges are
@@ -602,6 +619,11 @@ impl AdapterOptions {
 /// Estimated build rows up to which [`AdapterOptions::throughput`] collects a
 /// hash join's build ([`AdapterOptions::with_collected_builds`]).
 pub const THROUGHPUT_COLLECTED_BUILD_ROWS: u64 = 16 << 20;
+
+/// Input rows from which [`AdapterOptions::throughput`] runs a CPU GROUP BY on
+/// one integer key as a radix aggregate
+/// ([`AdapterOptions::with_radix_aggregates`]).
+pub const THROUGHPUT_RADIX_AGGREGATE_ROWS: u64 = 1 << 20;
 
 /// Rows per global aggregate request in [`AdapterOptions::throughput`].
 pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
