@@ -101,6 +101,8 @@ pub(crate) struct Engine {
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
     pub(crate) shared_subplans: u64,
+    /// Gather a join's next probe request while one is in flight.
+    pub(crate) request_readahead: bool,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -177,6 +179,7 @@ impl Engine {
             magic_sets: false,
             clustered_aggregates: false,
             shared_subplans: 0,
+            request_readahead: false,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -433,6 +436,7 @@ impl fmt::Debug for Engine {
             .field("magic_sets", &self.magic_sets)
             .field("clustered_aggregates", &self.clustered_aggregates)
             .field("shared_subplans", &self.shared_subplans)
+            .field("request_readahead", &self.request_readahead)
             .finish()
     }
 }

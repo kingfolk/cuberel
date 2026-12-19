@@ -20,6 +20,7 @@ let resources = SharedResources::new(SharedLimits {
     max_requests: 8,
     max_streams: 32,
     max_device_requests: 2,
+    ..Default::default()
 });
 let options = AdapterOptions::with_resources(executor.clone(), resources.clone());
 // Register options.clone() in each participating session.
@@ -41,6 +42,14 @@ GROUP BY is the exception to one step at a time: it has no output before EOF, so
 it gathers its next request while one is in flight on a task of its own
 (`src/datafusion/readahead.rs`). `readahead_overlap_ns` and `readahead_wait_ns`
 count the host time that overlapped a request and the time spent waiting for one.
+With `AdapterOptions::with_request_readahead` (default off) a left semi or anti
+join that marks build rows on the device does the same: it emits nothing before
+the end of its input either. Each stream still has one request in flight. The
+batches gathered ahead are charged to `SharedLimits::max_readahead_bytes` (64 MiB
+by default; 0 turns reading ahead off), not to the host limit. Without room the
+stream waits for its request and gathers the rest as usual, so reading ahead
+never fails a query. `readahead_requests` counts requests gathered ahead at least
+in part, `readahead_denied` the refusals.
 Aggregate streams similarly retain only bounded scalar state between requests.
 
 Byte/slot exhaustion returns `SharedResourceError` immediately, with the resource,
@@ -82,9 +91,10 @@ group bounds adapter-owned retained buffers/workspaces, not whole-process RSS.
 gate permits. A request reaches the gate only after its admission and its child
 poll, from the future its own stream is polling, and its blocking worker holds
 the permit only while running device work: a worker never waits on another
-stream, so permits cannot deadlock. There is still no prefetch: a request read
-ahead and parked at the FIFO gate while its consumer stalls could take a permit
-that a request the consumer waits on needs.
+stream, so permits cannot deadlock. A request parked at the FIFO gate while its
+consumer stalls could take a permit that a request the consumer waits on needs.
+So a request with another gathered behind it runs on a task of its own, which
+passes the gate whether or not its stream is polled.
 
 The worker takes a lane, one of `max_device_requests` fixed CubeCL stream ids,
 and runs its device work there, returning the lane before the permit. Without

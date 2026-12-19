@@ -147,8 +147,11 @@ impl Observation {
             // their key columns come from, rather than their input's rows.
             "join_chain_origins",
             // A request in flight while the host gathers the next one
-            // (`super::readahead`): host time that overlapped a request,
-            // and time spent waiting for one with nothing left to gather.
+            // (`super::readahead`): requests gathered that way, times the
+            // read-ahead limit stopped gathering, host time that overlapped
+            // a request, and time spent waiting for one.
+            "readahead_requests",
+            "readahead_denied",
             "readahead_overlap_ns",
             "readahead_wait_ns",
         ];

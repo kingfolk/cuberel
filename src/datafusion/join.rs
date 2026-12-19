@@ -26,7 +26,8 @@ use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
-    resources::StreamLease,
+    readahead::InFlight,
+    resources::{ReadaheadHold, StreamLease},
 };
 use crate::{
     DeviceBatch, DeviceJoinTable, Executor, JoinKeyColumn, JoinKeys, JoinMatches, KernelProgram,
@@ -1099,6 +1100,14 @@ struct ProbeState {
     /// Left semi/anti: this stream has emitted (or left to another stream)
     /// the build rows.
     finished: bool,
+    /// The marking request in flight, with `Engine::request_readahead`.
+    marking: InFlight<()>,
+    /// Input gathered while one is.
+    ahead: ReadaheadHold,
+    /// The batches the last request was concatenated from. Freeing them
+    /// before it is on its way delayed each request: TPC-H Q22 at SF10 took
+    /// 8% longer.
+    spent: Vec<RecordBatch>,
 }
 
 impl ProbeState {
@@ -1139,88 +1148,34 @@ impl ProbeState {
             }
             // A duplicate build needs the original many-match implementation.
         }
-        let input_start = std::time::Instant::now();
-        let mut pending = Vec::new();
-        let mut rows = 0;
-        while !self.done && rows < REQUEST_ROWS {
-            match self.input.next().await.transpose()? {
-                Some(batch) => {
-                    self.observation.input(batch.num_rows());
-                    rows += batch.num_rows();
-                    if batch.num_rows() > 0 {
-                        pending.push(batch);
-                    }
-                }
-                None => {
-                    self.done = true;
-                    break;
-                }
-            }
-        }
         let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
         let join_type = *join.join_type();
-        if rows == 0 {
-            if !self.done {
-                return Ok(Some(Vec::new()));
-            }
+        let marks = matches!(join_type, JoinType::LeftSemi | JoinType::LeftAnti)
+            && (join.filter().is_none() || build.filter.is_some());
+        if marks && self.engine.request_readahead {
+            return self.mark_ahead(&build).await;
+        }
+        let Some(probe) = self.gather().await? else {
             return if emits_build_rows(join_type) {
                 self.finish(&build).await
             } else {
                 Ok(None)
             };
+        };
+        let _spent = std::mem::take(&mut self.spent);
+        if marks {
+            self.mark_request(&build, probe)?.await?;
+            return Ok(Some(Vec::new()));
         }
-        let probe = compact_views(match pending.len() {
-            1 => pending.pop().expect("one batch"),
-            _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
-        })?;
-        self.observation.add(
-            "join_probe_input_ns",
-            input_start.elapsed().as_nanos() as u64,
-        );
+        let rows = probe.num_rows();
+        // `gather` borrowed all of `self`.
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
         let device_start = std::time::Instant::now();
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
         let filtered = join.filter().is_some();
         match join_type {
-            JoinType::LeftSemi | JoinType::LeftAnti if !filtered || build.filter.is_some() => {
-                self.engine
-                    .run_observed(
-                        probe,
-                        scratch,
-                        self.cancellation.0.clone(),
-                        Some(self.observation.clone()),
-                        move |executor, batch, _| {
-                            let (keys, valid) = evaluate_keys(&exprs, batch)?;
-                            let table = &worker.table;
-                            let visited = worker.visited.as_ref().expect("left join marks");
-                            let keys = join_keys(&keys, &valid);
-                            match &worker.filter {
-                                None => table.mark(&keys, visited),
-                                Some((filter, build)) => {
-                                    let probe = filter.upload(executor, batch, &filter.probe)?;
-                                    table.mark_filtered(
-                                        &keys,
-                                        visited,
-                                        &PairFilter {
-                                            program: &filter.program,
-                                            parameters: &filter.parameters,
-                                            build,
-                                            probe: &probe,
-                                        },
-                                    )
-                                }
-                            }
-                            .map_err(execution)
-                        },
-                    )
-                    .await?;
-                self.observation.add(
-                    "join_probe_device_ns",
-                    device_start.elapsed().as_nanos() as u64,
-                );
-                return Ok(Some(Vec::new()));
-            }
             JoinType::RightSemi | JoinType::RightAnti if !filtered => {
                 let anti = join_type == JoinType::RightAnti;
                 let first = self
@@ -1341,6 +1296,129 @@ impl ProbeState {
         self.observation
             .add("join_output_ns", output_start.elapsed().as_nanos() as u64);
         Ok(Some(out))
+    }
+
+    /// The next up to [`REQUEST_ROWS`] input rows, or `None` at the end of the
+    /// input. With a request in flight, what is read ahead of it is charged
+    /// to the read-ahead limit; without room, or once the request is done,
+    /// the rest is gathered as usual.
+    async fn gather(&mut self) -> Result<Option<RecordBatch>> {
+        let start = std::time::Instant::now();
+        let mut ahead = false;
+        let mut waited = std::time::Duration::ZERO;
+        let mut pending = Vec::new();
+        let mut rows = 0;
+        while !self.done && rows < REQUEST_ROWS {
+            let Some(batch) = self.input.next().await.transpose()? else {
+                self.done = true;
+                break;
+            };
+            self.observation.input(batch.num_rows());
+            let running = self.marking.is_some() && !self.marking.is_finished();
+            if running && self.ahead.grow(&batch) {
+                ahead = true;
+            } else if self.marking.is_some() {
+                // Done, or no room to read ahead of it. This also fails
+                // fast: no more input after a failed request.
+                if running {
+                    self.observation.add("readahead_denied", 1);
+                }
+                let wait = std::time::Instant::now();
+                self.marking.wait().await?;
+                waited += wait.elapsed();
+            }
+            if batch.num_rows() > 0 {
+                rows += batch.num_rows();
+                pending.push(batch);
+            }
+        }
+        let probe = match pending.len() {
+            0 => return Ok(None),
+            1 => pending.pop().expect("one batch"),
+            _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
+        };
+        let probe = compact_views(probe)?;
+        self.spent = pending;
+        if ahead {
+            self.observation.add("readahead_requests", 1);
+        }
+        self.observation.add(
+            "join_probe_input_ns",
+            start.elapsed().saturating_sub(waited).as_nanos() as u64,
+        );
+        Ok(Some(probe))
+    }
+
+    /// Mark the build rows `probe` matches on the device.
+    fn mark_request(
+        &self,
+        build: &Arc<Build>,
+        probe: RecordBatch,
+    ) -> Result<impl Future<Output = Result<()>> + Send + 'static + use<>> {
+        let join: &HashJoinExec = self.source.downcast_ref().expect("hash join source");
+        let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
+        let scratch = super::resources::workspace(probe.num_rows(), exprs.len(), 2)?;
+        let worker = build.clone();
+        let engine = self.engine.clone();
+        let cancel = self.cancellation.0.clone();
+        let observation = self.observation.clone();
+        Ok(async move {
+            let start = std::time::Instant::now();
+            engine
+                .run_observed(
+                    probe,
+                    scratch,
+                    cancel,
+                    Some(observation.clone()),
+                    move |executor, batch, _| {
+                        let (keys, valid) = evaluate_keys(&exprs, batch)?;
+                        let table = &worker.table;
+                        let visited = worker.visited.as_ref().expect("left join marks");
+                        let keys = join_keys(&keys, &valid);
+                        match &worker.filter {
+                            None => table.mark(&keys, visited),
+                            Some((filter, build)) => {
+                                let probe = filter.upload(executor, batch, &filter.probe)?;
+                                table.mark_filtered(
+                                    &keys,
+                                    visited,
+                                    &PairFilter {
+                                        program: &filter.program,
+                                        parameters: &filter.parameters,
+                                        build,
+                                        probe: &probe,
+                                    },
+                                )
+                            }
+                        }
+                        .map_err(execution)
+                    },
+                )
+                .await?;
+            observation.add("join_probe_device_ns", start.elapsed().as_nanos() as u64);
+            Ok(())
+        })
+    }
+
+    /// Mark the build rows every probe row matches, gathering each request
+    /// while the one before it runs, then emit build rows as
+    /// [`Self::finish`] does. Marking emits nothing before that, so no output
+    /// waits for the rows read ahead.
+    async fn mark_ahead(&mut self, build: &Arc<Build>) -> Result<Option<Vec<RecordBatch>>> {
+        loop {
+            let gathered = self.gather().await;
+            // The request in flight read earlier rows: its error comes first.
+            // It is also done before this stream counts itself finished, so
+            // the last stream reads every mark.
+            self.marking.wait().await?;
+            let Some(probe) = gathered? else {
+                return self.finish(build).await;
+            };
+            let request = self.mark_request(build, probe)?;
+            self.ahead.clear();
+            self.marking.spawn(request);
+            self.spent.clear();
+        }
     }
 
     /// At this stream's end, for joins that emit build rows: the last stream
@@ -1602,6 +1680,9 @@ impl ExecutionPlan for CubeHashJoinExec {
             schema: self.schema(),
             done: false,
             finished: false,
+            marking: InFlight::new(observation.clone()),
+            ahead: ReadaheadHold::new(&self.engine.resources),
+            spent: Vec::new(),
         };
         let stream = futures::stream::try_unfold(state, |mut state| async move {
             match state.step().await {

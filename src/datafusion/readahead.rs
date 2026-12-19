@@ -50,6 +50,10 @@ impl<T: Send + 'static> InFlight<T> {
             finished,
         });
     }
+    /// Whether a request is in flight, or done but not waited for.
+    pub(crate) fn is_some(&self) -> bool {
+        self.running.is_some()
+    }
     /// Whether the request in flight has completed.
     pub(crate) fn is_finished(&self) -> bool {
         self.running.as_ref().is_some_and(|r| r.task.is_finished())

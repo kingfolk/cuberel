@@ -201,10 +201,12 @@ fn shared(engine: Option<&Engine>) -> Value {
     let l = e.resources.limits();
     json!({
         "limits":{"streams":l.max_streams,"requests":l.max_requests,"device_requests":l.max_device_requests,
-            "host_bytes":l.max_host_bytes,"device_bytes":l.max_device_bytes},
+            "host_bytes":l.max_host_bytes,"device_bytes":l.max_device_bytes,
+            "readahead_bytes":l.max_readahead_bytes},
         "resources":{"streams":r.active_streams,"requests":r.active_requests,
             "host_bytes":r.host_bytes,"device_bytes":r.device_bytes,
             "peak_host_bytes":r.peak_host_bytes,"peak_device_bytes":r.peak_device_bytes,
+            "peak_readahead_bytes":r.peak_readahead_bytes,
             "peak_requests":r.peak_requests,"rejected_reservations":r.rejected_reservations,
             "completed_requests":r.completed_requests,"failed_streams":r.failed_streams,
             "canceled_streams":r.canceled_streams,"poisoned":r.poisoned},

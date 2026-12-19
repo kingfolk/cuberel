@@ -1775,6 +1775,244 @@ async fn shared_builds(executor: Executor) {
     );
 }
 
+/// A probe table of several requests per partition against a small build
+/// table, for joins that read ahead. `z` is 0 in one late row.
+fn ahead_context(
+    executor: Option<(Executor, cuberel::datafusion::SharedResources, bool)>,
+    partitions: usize,
+    partitioned: bool,
+    rows: usize,
+    options: impl FnOnce(AdapterOptions) -> AdapterOptions,
+) -> SessionContext {
+    let mut config = SessionConfig::new().with_target_partitions(partitions);
+    let optimizer = &mut config.options_mut().optimizer;
+    optimizer.join_reordering = false;
+    if partitioned {
+        optimizer.hash_join_single_partition_threshold = 0;
+        optimizer.hash_join_single_partition_threshold_rows = 0;
+    }
+    let ctx = match executor {
+        Some((executor, pool, ahead)) => SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features().with_config(config),
+                options(
+                    AdapterOptions::with_resources(executor, pool)
+                        .with_join_placement(Placement::Device)
+                        .with_join_chains(false)
+                        // Keep the probe input on CPU.
+                        .with_row_fragment_placement(Placement::Cpu)
+                        .with_request_readahead(ahead),
+                ),
+            )
+            .build(),
+        ),
+        None => SessionContext::new_with_config(config),
+    };
+    let build = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("bk", DataType::Int64, false),
+            Field::new("bx", DataType::Int32, false),
+            Field::new("bs", DataType::Utf8View, false),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values(0..5000)),
+            Arc::new(Int32Array::from_iter_values((0..5000).map(|i| i % 7))),
+            Arc::new(StringViewArray::from_iter_values(
+                (0..5000).map(|i| format!("build row {i}")),
+            )),
+        ],
+    )
+    .unwrap();
+    let probe = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("pk", DataType::Int64, false),
+            Field::new("px", DataType::Int32, false),
+            Field::new("z", DataType::Int32, false),
+        ])),
+        vec![
+            // Every request finds its own part of the build keys.
+            Arc::new(Int64Array::from_iter_values(
+                (0..rows as i64).map(|i| (i / 300) * 3 % 9000),
+            )),
+            Arc::new(Int32Array::from_iter_values(
+                (0..rows as i32).map(|i| i % 11),
+            )),
+            Arc::new(Int32Array::from_iter_values(
+                (0..rows).map(|i| i32::from(i + 10 != rows)),
+            )),
+        ],
+    )
+    .unwrap();
+    let mut parts = vec![Vec::new(); partitions];
+    for (i, start) in (0..rows).step_by(8192).enumerate() {
+        parts[i % partitions].push(probe.slice(start, 8192.min(rows - start)));
+    }
+    for (name, schema, parts) in [
+        ("b", build.schema(), vec![vec![build.clone()]]),
+        ("p", probe.schema(), parts),
+    ] {
+        ctx.register_table(name, Arc::new(MemTable::try_new(schema, parts).unwrap()))
+            .unwrap();
+    }
+    ctx
+}
+
+const MARKS: &[&str] = &[
+    "SELECT bk, bs FROM b WHERE EXISTS (SELECT 1 FROM p WHERE pk = bk AND z = 1)",
+    "SELECT bk, bs FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND z = 1)",
+    // Device filters.
+    "SELECT bk FROM b WHERE EXISTS (SELECT 1 FROM p WHERE pk = bk AND px < bx)",
+    "SELECT bk FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND px <> bx)",
+];
+
+async fn drained(pool: &cuberel::datafusion::SharedResources) {
+    let idle = async {
+        loop {
+            let s = pool.snapshot();
+            if (
+                s.active_streams,
+                s.active_requests,
+                s.host_bytes,
+                s.device_bytes,
+                s.readahead_bytes,
+            ) == (0, 0, 0, 0, 0)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), idle)
+        .await
+        .unwrap_or_else(|_| panic!("{:?}", pool.snapshot()));
+}
+
+/// Probes that gather a request while one is in flight return what those
+/// that wait do, around request boundaries and without room to read ahead.
+async fn readahead(executor: Executor) {
+    use cuberel::datafusion::{SharedLimits, SharedResources};
+    const REQUEST: usize = 1 << 18;
+    for (partitions, partitioned) in [(1, false), (3, false), (3, true)] {
+        for rows in [1, REQUEST, REQUEST + 1, 3 * REQUEST * partitions + 5000] {
+            let cpu = ahead_context(None, partitions, partitioned, rows, |o| o);
+            let several = rows > 2 * REQUEST * partitions;
+            for (ahead, limit) in [(false, 64 << 20), (true, 64 << 20), (true, 0)] {
+                let pool = SharedResources::new(SharedLimits {
+                    max_readahead_bytes: limit,
+                    ..Default::default()
+                });
+                let device = ahead_context(
+                    Some((executor.clone(), pool.clone(), ahead)),
+                    partitions,
+                    partitioned,
+                    rows,
+                    |o| o,
+                );
+                for &sql in MARKS {
+                    let case = format!("{partitions} {partitioned} {rows} {ahead} {limit} {sql}");
+                    let (_, expected) = run(&cpu, sql).await;
+                    let (plan, actual) = run(&device, sql).await;
+                    assert_eq!(find::<CubeHashJoinExec>(&plan), 1, "{case}");
+                    assert!(actual == expected, "{case}");
+                    // Requests read ahead, and refusals to: none with it off,
+                    // one of them where the input surely is several requests.
+                    let counted = (
+                        metric(&plan, "readahead_requests") > 0,
+                        metric(&plan, "readahead_denied") > 0,
+                    );
+                    if several && ahead {
+                        assert_eq!(counted, (limit != 0, limit == 0), "{case}");
+                    } else if !ahead {
+                        assert_eq!(counted, (false, false), "{case}");
+                    }
+                    drained(&pool).await;
+                }
+                assert!(pool.snapshot().peak_readahead_bytes <= limit);
+            }
+        }
+    }
+}
+
+/// Errors, cancellation and a single device permit while reading ahead.
+async fn readahead_lifecycle(executor: Executor) {
+    use cuberel::datafusion::{BatchPolicy, SharedLimits, SharedResources};
+    const ROWS: usize = (3 << 18) + 5000;
+    let error = async |ctx: &SessionContext, sql: &str| {
+        ctx.sql(sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap_err()
+            .to_string()
+    };
+    // The last request's input fails: after the earlier requests succeeded,
+    // and after an earlier request that failed itself.
+    let sql = "SELECT bk FROM b WHERE EXISTS (SELECT 1 FROM p WHERE pk / z = bk)";
+    let pool = SharedResources::default();
+    let on = |o: AdapterOptions| o;
+    let device = ahead_context(
+        Some((executor.clone(), pool.clone(), true)),
+        1,
+        false,
+        ROWS,
+        on,
+    );
+    let e = error(&device, sql).await;
+    assert!(e.to_lowercase().contains("divide by zero"), "{e}");
+    drained(&pool).await;
+    let strict = ahead_context(
+        Some((executor.clone(), pool.clone(), true)),
+        1,
+        false,
+        // One full request, then the failing rows.
+        (1 << 18) + 100,
+        |o| o.with_batch_policy(BatchPolicy::new(8192, 1 << 17).unwrap()),
+    );
+    let e = error(&strict, sql).await;
+    assert!(!e.to_lowercase().contains("divide by zero"), "{e}");
+    drained(&pool).await;
+
+    // Dropped at any point, the stream gives everything back.
+    let plan = device
+        .sql(MARKS[0])
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    for wait in [0, 1, 2, 5, 10, 20, 50] {
+        let collecting = collect(plan.clone(), device.task_ctx());
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(wait), collecting).await;
+        drained(&pool).await;
+    }
+
+    // A join reading ahead from a device join, on one permit.
+    let one = SharedResources::new(SharedLimits {
+        max_device_requests: 1,
+        ..Default::default()
+    });
+    let sql = "SELECT bk FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE pk = bk AND EXISTS (SELECT 1 FROM b c WHERE c.bk = p.pk + 3 AND c.bx < 5))";
+    for partitions in [1, 3] {
+        let cpu = ahead_context(None, partitions, true, ROWS, |o| o);
+        let device = ahead_context(
+            Some((executor.clone(), one.clone(), true)),
+            partitions,
+            true,
+            ROWS,
+            |o| o,
+        );
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) =
+            tokio::time::timeout(std::time::Duration::from_secs(120), run(&device, sql))
+                .await
+                .expect("no deadlock");
+        assert!(find::<CubeHashJoinExec>(&plan) >= 2);
+        assert_eq!(actual, expected);
+        drained(&one).await;
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -1813,5 +2051,7 @@ backends!(
     semi_anti_segments,
     chains,
     outer_filters,
-    partitioned
+    partitioned,
+    readahead,
+    readahead_lifecycle
 );

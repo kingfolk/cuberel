@@ -25,6 +25,8 @@
 //! model (phase 3); `--no-cost-model` restores the thresholds, under which
 //! `--partitioned-joins` and TPCH_MAX_DEVICE_GROUPS apply to them. `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
+//! `--request-readahead` gathers a join's next probe request while one is on
+//! the device (`docs/request-readahead-plan.md`).
 //! TPCH_PROFILE_DIR (existing directory) exports a fresh query profile per run.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
 //! A query given as `N.K` (K > 0) runs `$TPCH_VARIANT_DIR/qNN-K.sql`, the same
@@ -113,6 +115,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Every operator on CPU, with the adapter's plan rewrites: what a plan
     // rewrite gains DataFusion itself.
     let cpu_placement = args.iter().any(|a| a == "--cpu-placement");
+    let readahead = args.iter().any(|a| a == "--request-readahead");
     let cost_model = !args.iter().any(|a| a == "--no-cost-model");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
     let shared = !args.iter().any(|a| a == "--no-shared-subplans");
@@ -132,7 +135,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] [--no-cost-model] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-shared-subplans] [--no-cost-model] [--request-readahead] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -204,6 +207,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_scan_semi_joins(scan_semi)
         .with_clustered_aggregates(clustered)
         .with_shared_subplans(if shared { 64 << 20 } else { 0 })
+        .with_request_readahead(readahead)
         .with_profiling_mode(profiling);
     let options = if cost_model {
         options
