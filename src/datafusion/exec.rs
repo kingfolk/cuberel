@@ -99,6 +99,12 @@ pub(crate) struct Engine {
     pub(crate) magic_sets: bool,
     /// Estimated rows up to which hash join builds are collected; 0: never.
     pub(crate) collected_builds: u64,
+    /// Estimated build rows from which a join may build on its other input
+    /// filtered by a key set instead; 0: never.
+    pub(crate) key_filtered_builds: u64,
+    /// Build rows per key value from which a collected build is addressed
+    /// directly; 0: the session's setting.
+    pub(crate) direct_join_density: f64,
     /// Input rows bound from which a CPU GROUP BY on one integer key runs as
     /// a radix aggregate; 0: never.
     pub(crate) radix_aggregates: u64,
@@ -181,6 +187,8 @@ impl Engine {
             semi_pushdown: false,
             magic_sets: false,
             collected_builds: 0,
+            key_filtered_builds: 0,
+            direct_join_density: 0.0,
             radix_aggregates: 0,
             clustered_aggregates: false,
             shared_subplans: 0,
@@ -439,6 +447,8 @@ impl fmt::Debug for Engine {
             .field("semi_join_pushdown", &self.semi_pushdown)
             .field("magic_sets", &self.magic_sets)
             .field("collected_builds", &self.collected_builds)
+            .field("key_filtered_builds", &self.key_filtered_builds)
+            .field("direct_join_density", &self.direct_join_density)
             .field("radix_aggregates", &self.radix_aggregates)
             .field("clustered_aggregates", &self.clustered_aggregates)
             .field("shared_subplans", &self.shared_subplans)

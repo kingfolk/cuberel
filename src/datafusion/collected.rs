@@ -19,7 +19,7 @@
 //! became 330K behind the 1830 batches of the next join's build, which used
 //! 24 GB on Q18. [`share_views`] puts a [`SharedViewsExec`] under such builds,
 //! which concatenates them itself and lists every buffer once.
-use super::{estimate, exec::execution};
+use super::{estimate, exec::execution, key_filter};
 use ::datafusion::{
     common::{
         Result,
@@ -59,18 +59,30 @@ const SWAP_FACTOR: f64 = 2.0;
 #[derive(Debug)]
 struct CollectBuilds {
     max_rows: u64,
+    /// Build rows from which a key set may shrink it; 0: never.
+    key_filter_rows: u64,
 }
 
 /// Run [`CollectBuilds`] right after DataFusion's join selection. A caller
 /// that removed join selection keeps its joins as they are.
-pub(super) fn install(mut builder: SessionStateBuilder, max_rows: u64) -> SessionStateBuilder {
+pub(super) fn install(
+    mut builder: SessionStateBuilder,
+    max_rows: u64,
+    key_filter_rows: u64,
+) -> SessionStateBuilder {
     let mut rules = builder
         .physical_optimizers()
         .take()
         .unwrap_or_default()
         .rules;
     if let Some(at) = rules.iter().position(|r| r.name() == "join_selection") {
-        rules.insert(at + 1, Arc::new(CollectBuilds { max_rows }));
+        rules.insert(
+            at + 1,
+            Arc::new(CollectBuilds {
+                max_rows,
+                key_filter_rows,
+            }),
+        );
     }
     builder.with_physical_optimizer_rules(rules)
 }
@@ -119,6 +131,16 @@ impl PhysicalOptimizerRule for CollectBuilds {
             return Ok(plan);
         }
         plan.transform_up(|node| {
+            if self.key_filter_rows > 0
+                && let Some(join) = key_filter::rebuild(
+                    &node,
+                    self.key_filter_rows,
+                    self.max_rows,
+                    config.optimizer.join_reordering,
+                )?
+            {
+                return Ok(Transformed::yes(join));
+            }
             let chosen = match node.downcast_ref::<HashJoinExec>() {
                 Some(join) => self.choose(join, config.optimizer.join_reordering)?,
                 None => None,
@@ -454,7 +476,7 @@ mod tests {
             .hash_join_single_partition_threshold_rows = 0;
         let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
         if let Some(max) = max_rows {
-            builder = install(builder, max);
+            builder = install(builder, max, 0);
         }
         let ctx = SessionContext::new_with_state(builder.build());
         ctx.register_table("small", table(2_000, 1_000)).unwrap();

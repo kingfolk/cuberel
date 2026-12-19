@@ -130,7 +130,7 @@ fn filter_groups(
 
 /// A join-free, filtered subtree holding every value of `plan`'s column
 /// `key`, and the key's column there.
-fn key_source(
+pub(super) fn key_source(
     plan: &Arc<dyn ExecutionPlan>,
     key: usize,
     depth: usize,
@@ -178,7 +178,8 @@ fn key_source(
     (!joined && filtered(plan) && plan.fetch().is_none()).then(|| (plan.clone(), key))
 }
 
-/// Whether `plan` has a filter and none of its filters is a dynamic filter.
+/// Whether `plan` has a filter and none of its filters is a dynamic filter or
+/// volatile: evaluated twice, `random() < 0.5` keeps two different sets.
 /// A dynamic filter is filled at run time by a join, possibly the very join
 /// whose GROUP BY input the set would filter; and the set would then differ
 /// from the same subtree read elsewhere, which can no longer be shared.
@@ -192,7 +193,7 @@ fn filtered(plan: &Arc<dyn ExecutionPlan>) -> bool {
             any = true;
             filter
                 .predicate()
-                .exists(|e| Ok(e.is::<DynamicFilterPhysicalExpr>()))
+                .exists(|e| Ok(e.is::<DynamicFilterPhysicalExpr>() || e.is_volatile_node()))
         })
         .unwrap_or(true);
     any && !dynamic
@@ -235,16 +236,7 @@ fn push(plan: Arc<dyn ExecutionPlan>) -> Result<Transformed<Arc<dyn ExecutionPla
             let Some((source, column)) = key_source(other, other_key, 0) else {
                 continue;
             };
-            let field = source.schema().field(column).clone();
-            let set = Set {
-                plan: if source.output_partitioning().partition_count() > 1 {
-                    Arc::new(CoalescePartitionsExec::new(source))
-                } else {
-                    source
-                },
-                key: Arc::new(Column::new(field.name(), column)),
-                data_type: field.data_type().clone(),
-            };
+            let set = Set::new(source, column);
             let Some(filtered) = filter_groups(groups, group_key, &set, 0)? else {
                 continue;
             };

@@ -79,6 +79,35 @@ pub(super) struct Set {
     pub(super) data_type: DataType,
 }
 
+impl Set {
+    /// The values of `plan`'s column `column`.
+    pub(super) fn new(plan: Arc<dyn ExecutionPlan>, column: usize) -> Self {
+        let field = plan.schema().field(column).clone();
+        Self {
+            plan: if plan.output_partitioning().partition_count() > 1 {
+                Arc::new(CoalescePartitionsExec::new(plan))
+            } else {
+                plan
+            },
+            key: Arc::new(Column::new(field.name(), column)),
+            data_type: field.data_type().clone(),
+        }
+    }
+}
+
+/// `plan` keeping only rows whose column `key` is in the set: below the joins
+/// `key` comes through, or on top of a `plan` without any.
+pub(super) fn filter_by(
+    plan: &Arc<dyn ExecutionPlan>,
+    key: usize,
+    set: &Set,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    match sink(plan, key, set, 0, false)? {
+        Some(filtered) => Ok(Some(filtered)),
+        None => leaf(plan, key, set),
+    }
+}
+
 /// `plan` keeping only rows whose column `key` is in the set, with the same
 /// schema and output partitioning; `None` when that cannot be built. The
 /// filter is placed only below at least one inner join (`below_join`):
