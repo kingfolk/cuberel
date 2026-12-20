@@ -29,14 +29,18 @@ use ::datafusion::{
         compute::cast,
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
-    catalog::{Session, TableProvider},
+    catalog::{DynamicFileCatalog, Session, TableProvider, TableProviderFactory, UrlTableFactory},
     common::{Constraints, DataFusionError, Result, exec_datafusion_err, exec_err},
     datasource::{
+        dynamic_file::DynamicListTableFactory,
         file_format::parquet::ParquetFormat,
         listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
+        listing_table_factory::ListingTableFactory,
         memory::MemorySourceConfig,
     },
-    logical_expr::{Expr, TableProviderFilterPushDown, TableType, dml::InsertOp},
+    logical_expr::{
+        CreateExternalTable, Expr, TableProviderFilterPushDown, TableType, dml::InsertOp,
+    },
     object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, path::Path},
     parquet::{
         arrow::{
@@ -133,6 +137,9 @@ pub struct ColumnCacheStats {
 pub struct ColumnCache {
     capacity: u64,
     state: Arc<Mutex<State>>,
+    /// One query decodes at a time, in parallel itself: the next one finds
+    /// its columns cached.
+    decoding: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl fmt::Debug for ColumnCache {
@@ -148,6 +155,7 @@ impl ColumnCache {
         Self {
             capacity: capacity_bytes,
             state: Arc::default(),
+            decoding: Arc::default(),
         }
     }
 
@@ -249,8 +257,6 @@ pub struct ParquetTable {
     cache: ColumnCache,
     /// Footers of the files of the last scan.
     footers: Mutex<HashMap<Version, ArrowReaderMetadata>>,
-    /// One query decodes at a time: the next one finds its columns cached.
-    decoding: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for ParquetTable {
@@ -288,7 +294,6 @@ impl ParquetTable {
             files,
             cache,
             footers: Mutex::default(),
-            decoding: tokio::sync::Mutex::default(),
         })
     }
 
@@ -379,6 +384,8 @@ impl ParquetTable {
             || names.len() != projected.fields().len()
             || projected.fields().iter().any(|f| f.data_type().is_nested())
             || !self.files.options().table_partition_cols.is_empty()
+            // A declared order plans merges the memory scan would not offer.
+            || !self.files.options().file_sort_order.is_empty()
         {
             return Ok(None);
         }
@@ -419,7 +426,7 @@ impl ParquetTable {
             if limit.is_some() || estimate > self.cache.capacity {
                 return Ok(None);
             }
-            let _decoding = self.decoding.lock().await;
+            let _decoding = self.cache.decoding.lock().await;
             columns = lookup(&self.cache);
             if !complete(&columns) {
                 let missing: Vec<(usize, usize)> = (0..files.len())
@@ -711,4 +718,82 @@ pub async fn register_parquet(
     let table = ParquetTable::try_new(&ctx.state(), url, cache.clone()).await?;
     ctx.register_table(name, Arc::new(table))?;
     Ok(())
+}
+
+/// Tables of Parquet files read through `cache`; other providers unchanged.
+fn through(table: Arc<dyn TableProvider>, cache: &ColumnCache) -> Result<Arc<dyn TableProvider>> {
+    match table.downcast_ref::<ListingTable>() {
+        Some(listing) if listing.options().format.get_ext() == "parquet" => Ok(Arc::new(
+            ParquetTable::from_listing(listing.clone(), cache.clone())?,
+        )),
+        _ => Ok(table),
+    }
+}
+
+/// `CREATE EXTERNAL TABLE ... STORED AS PARQUET` through a column cache.
+#[derive(Debug)]
+struct ExternalTables {
+    inner: Arc<dyn TableProviderFactory>,
+    cache: ColumnCache,
+}
+
+#[async_trait::async_trait]
+impl TableProviderFactory for ExternalTables {
+    async fn create(
+        &self,
+        state: &dyn Session,
+        command: &CreateExternalTable,
+    ) -> Result<Arc<dyn TableProvider>> {
+        through(self.inner.create(state, command).await?, &self.cache)
+    }
+}
+
+/// `SELECT ... FROM 'file.parquet'` through a column cache.
+#[derive(Debug)]
+struct UrlTables {
+    inner: DynamicListTableFactory,
+    cache: ColumnCache,
+}
+
+#[async_trait::async_trait]
+impl UrlTableFactory for UrlTables {
+    async fn try_new(&self, url: &str) -> Result<Option<Arc<dyn TableProvider>>> {
+        self.inner
+            .try_new(url)
+            .await?
+            .map(|table| through(table, &self.cache))
+            .transpose()
+    }
+}
+
+/// Read every Parquet file of `ctx` through `cache`: tables made by
+/// `CREATE EXTERNAL TABLE ... STORED AS PARQUET`, and paths or URLs used as
+/// table names, as in `SELECT * FROM 'data/*.parquet'`. Paths to other file
+/// formats this build reads work as table names too.
+pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContext {
+    let urls = Arc::new(UrlTables {
+        inner: DynamicListTableFactory::new(SessionStore::new()),
+        cache: cache.clone(),
+    });
+    let state = ctx.state();
+    let catalogs = Arc::new(DynamicFileCatalog::new(
+        state.catalog_list().clone(),
+        urls.clone(),
+    ));
+    let mut builder = ctx.into_state_builder().with_catalog_list(catalogs);
+    let factories = builder.table_factories().get_or_insert_default();
+    let inner = factories
+        .get("PARQUET")
+        .cloned()
+        .unwrap_or_else(|| Arc::new(ListingTableFactory::new()));
+    factories.insert(
+        "PARQUET".into(),
+        Arc::new(ExternalTables {
+            inner,
+            cache: cache.clone(),
+        }),
+    );
+    let ctx = SessionContext::from(builder.build());
+    urls.inner.session_store().with_state(ctx.state_weak_ref());
+    ctx
 }

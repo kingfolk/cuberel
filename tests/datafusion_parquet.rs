@@ -1,7 +1,7 @@
 //! Parquet tables through the column cache: the same rows as DataFusion's own
 //! scan, reuse across queries, eviction, and files that change.
 #![cfg(feature = "parquet")]
-use cuberel::datafusion::{ColumnCache, register_parquet};
+use cuberel::datafusion::{ColumnCache, enable_parquet, register_parquet};
 use datafusion::{
     arrow::{
         array::{ArrayRef, Date32Array, Int32Array, Int64Array, RecordBatch, StringArray},
@@ -232,4 +232,53 @@ async fn files_with_other_columns_and_types_follow_the_table() {
         assert_eq!(query(&ctx, sql).await, query(&oracle, sql).await, "{sql}");
     }
     assert!(cache.stats().entries > 0);
+}
+
+#[tokio::test]
+async fn sql_reads_files_through_the_cache() {
+    let directory = Directory::new("sql");
+    write(&directory.file("a.parquet"), &batch(0, 3_000), 1_000);
+    write(&directory.file("b.parquet"), &batch(3_000, 1_000), 1_000);
+    let url = directory.0.to_str().unwrap();
+    let cache = ColumnCache::new(1 << 30);
+    let ctx = enable_parquet(context(), &cache);
+    let sum = |from: &str| format!("SELECT COUNT(id) AS n, SUM(id) AS s FROM {from}");
+    let expected = query(&ctx, &sum(&format!("'{url}/a.parquet'"))).await;
+    assert!(expected.contains("| 3000 | 4498500 |"), "{expected}");
+    assert_eq!(cache.stats().entries, 1);
+    let both = query(&ctx, &sum(&format!("'{url}/*.parquet'"))).await;
+    assert!(both.contains("| 4000 | 7998000 |"), "{both}");
+    assert_eq!(cache.stats().entries, 2);
+
+    query(
+        &ctx,
+        &format!("CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '{url}'"),
+    )
+    .await;
+    let hits = cache.stats().hits;
+    assert_eq!(query(&ctx, &sum("t")).await, both);
+    assert!(cache.stats().hits >= hits + 2);
+    query(
+        &ctx,
+        &format!("CREATE TABLE m AS SELECT * FROM '{url}/a.parquet'"),
+    )
+    .await;
+    assert_eq!(query(&ctx, &sum("m")).await, expected);
+
+    // A declared order keeps DataFusion's own ordered scan.
+    query(
+        &ctx,
+        &format!(
+            "CREATE EXTERNAL TABLE o STORED AS PARQUET WITH ORDER (id) LOCATION '{url}/a.parquet'"
+        ),
+    )
+    .await;
+    let ordered = plan(&ctx, "SELECT id FROM o ORDER BY id").await;
+    assert!(ordered.contains("file_type=parquet"), "{ordered}");
+    assert!(!ordered.contains("SortExec"), "{ordered}");
+    assert!(
+        ctx.sql(&format!("SELECT * FROM '{url}/missing.parquet'"))
+            .await
+            .is_err()
+    );
 }

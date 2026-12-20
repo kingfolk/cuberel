@@ -33,7 +33,7 @@ mod observation;
 #[cfg(feature = "parquet")]
 mod parquet;
 #[cfg(feature = "parquet")]
-pub use parquet::{ColumnCache, ColumnCacheStats, ParquetTable, register_parquet};
+pub use parquet::{ColumnCache, ColumnCacheStats, ParquetTable, enable_parquet, register_parquet};
 mod prepared;
 pub use prepared::SnapshotQuery;
 mod profile;
