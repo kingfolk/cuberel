@@ -8,9 +8,15 @@
 mod compact;
 pub(super) mod grouped;
 use super::{
-    CubeExec, clustered::ClusteredAggregateExec, global::CubeAggregateExec,
-    group::CubeGroupAggregateExec, join::CubeHashJoinExec, join::detached,
-    resources::batch_buffers, shared::SharedSubplanExec,
+    CubeExec,
+    clustered::ClusteredAggregateExec,
+    global::CubeAggregateExec,
+    group::CubeGroupAggregateExec,
+    join::CubeHashJoinExec,
+    join::detached,
+    pool::{Charge, Evict, QueryPool, Rank},
+    resources::batch_buffers,
+    shared::SharedSubplanExec,
 };
 use ::datafusion::{
     common::{Result, tree_node::TreeNodeRecursion},
@@ -50,7 +56,7 @@ use arrow_schema::{DataType, SchemaRef};
 use futures::StreamExt;
 use std::{
     fmt,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 /// Bounded cross-query cache of complete join results, shared by clones.
@@ -75,7 +81,27 @@ use std::{
 #[derive(Clone)]
 pub struct JoinResultCache {
     state: Arc<Mutex<State>>,
+    pool: Arc<OnceLock<QueryPool>>,
     compact: bool,
+}
+
+impl Evict for Mutex<State> {
+    fn evict(&self, bytes: u64) {
+        let mut freed = 0;
+        while freed < bytes {
+            let mut state = self.lock().unwrap();
+            if state.entries.is_empty() {
+                return;
+            }
+            let old = state.entries.remove(0);
+            state.stats.host_bytes -= old.host;
+            state.stats.entries = state.entries.len();
+            state.stats.evictions += 1;
+            freed += old.host;
+            drop(state);
+            drop(old);
+        }
+    }
 }
 
 /// Cumulative counters and current occupancy (logical bytes, not RSS).
@@ -107,6 +133,7 @@ struct Entry {
     key: Arc<Key>,
     partitions: Vec<Vec<RecordBatch>>,
     host: u64,
+    _charge: Option<Charge>,
 }
 
 #[derive(Clone)]
@@ -738,7 +765,15 @@ impl JoinResultCache {
                 },
                 entries: vec![],
             })),
+            pool: Arc::default(),
             compact,
+        }
+    }
+    /// Count entries against the limit of `pool`; the first one attached stays.
+    pub(crate) fn attach(&self, pool: &QueryPool) {
+        if self.pool.set(pool.clone()).is_ok() {
+            let cache: Weak<dyn Evict> = Arc::downgrade(&self.state) as _;
+            pool.watch(Rank::Join, cache);
         }
     }
     pub fn stats(&self) -> JoinResultCacheStats {
@@ -819,10 +854,20 @@ impl JoinResultCache {
                 state.stats.evictions += 1;
                 removed.push(old);
             }
+            let charge = match self.pool.get().map(|pool| pool.cache(host)) {
+                None => None,
+                Some(Some(charge)) => Some(charge),
+                Some(None) => {
+                    state.stats.refused += 1;
+                    state.stats.entries = state.entries.len();
+                    return;
+                }
+            };
             state.entries.push(Arc::new(Entry {
                 key,
                 partitions,
                 host,
+                _charge: charge,
             }));
             state.stats.host_bytes += host;
             state.stats.entries = state.entries.len();

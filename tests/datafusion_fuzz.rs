@@ -32,7 +32,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use query_gen::{Generator, Query, Table};
-use settings::{OFF, SETTINGS, assert_distinct, executors, sound};
+use settings::{OFF, SETTINGS, assert_distinct, executors, limited, sound};
 use std::{collections::BTreeMap, time::Duration};
 
 const PARTITIONS: usize = 4;
@@ -41,12 +41,20 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Column names and types, then the rows (sorted unless the query orders them).
 type Answer = (Vec<String>, Vec<String>);
 
-fn context(tables: &[Table], partitions: usize, options: Option<AdapterOptions>) -> SessionContext {
+fn context(
+    tables: &[Table],
+    partitions: usize,
+    options: Option<(&str, AdapterOptions)>,
+) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(partitions);
     let ctx = match options {
-        Some(options) => SessionContext::new_with_state(
+        Some((name, options)) => SessionContext::new_with_state(
             register(
-                SessionStateBuilder::new_with_default_features().with_config(config),
+                limited(
+                    name,
+                    3,
+                    SessionStateBuilder::new_with_default_features().with_config(config),
+                ),
                 options,
             )
             .build(),
@@ -189,7 +197,7 @@ async fn random_queries_match_datafusion() {
         let mut subjects = Vec::new();
         for (backend, executor) in &executors {
             for (name, set) in SETTINGS.iter().filter(|(name, _)| picked(name)) {
-                let ctx = context(&tables, PARTITIONS, Some(set(options(executor))));
+                let ctx = context(&tables, PARTITIONS, Some((name, set(options(executor)))));
                 subjects.push((*backend, executor, *name, *set, ctx));
             }
         }
@@ -217,7 +225,11 @@ async fn random_queries_match_datafusion() {
             nonempty += u64::from(!expected.1.is_empty());
             for (backend, executor, name, set, ctx) in &subjects {
                 // A second run reads what the first one cached.
-                for _ in 0..if *name == "cached" { 2 } else { 1 } {
+                for _ in 0..if matches!(*name, "cached" | "tight") {
+                    2
+                } else {
+                    1
+                } {
                     checked += 1;
                     let actual = run(ctx, &query.sql, query.ordered).await;
                     if actual.as_ref() == Ok(&expected) {
@@ -232,7 +244,11 @@ async fn random_queries_match_datafusion() {
                     }
                     let mut fixes = Vec::new();
                     for (off, unset) in OFF {
-                        let ctx = context(&tables, PARTITIONS, Some(unset(set(options(executor)))));
+                        let ctx = context(
+                            &tables,
+                            PARTITIONS,
+                            Some((name, unset(set(options(executor))))),
+                        );
                         if run(&ctx, &query.sql, query.ordered).await.as_ref() == Ok(&expected) {
                             fixes.push(*off);
                         }
@@ -325,7 +341,7 @@ async fn found_queries_match_datafusion() {
                     executor.clone(),
                     SharedResources::default(),
                 ));
-                let ctx = context(&[], partitions, Some(options));
+                let ctx = context(&[], partitions, Some((name, options)));
                 subjects.push((format!("{name} on {backend}"), ctx));
             }
         }

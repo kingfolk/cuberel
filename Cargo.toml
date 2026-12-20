@@ -21,9 +21,9 @@ arrow = [
     "dep:cubecl-common",
 ]
 # SQL planning remains opt-in and does not require a CubeCL runtime.
-datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment", "dep:chrono"]
+datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment", "dep:chrono", "dep:async-trait"]
 # Parquet files as tables, with decoded columns cached in memory.
-parquet = ["datafusion", "datafusion/parquet", "dep:async-trait"]
+parquet = ["datafusion", "datafusion/parquet"]
 
 [dependencies]
 # kingfolk/cubecl: `main` mirrors upstream, `main-rel` carries cuberel's changes.

@@ -14,8 +14,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     error::Error,
     fmt,
+    panic::RefUnwindSafe,
     ptr::NonNull,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::Semaphore;
 
@@ -134,6 +135,8 @@ struct State {
     /// Base addresses of memory-source buffers that placed plans hold, by
     /// registration count; see [`BorrowedSources`].
     borrowed: HashMap<usize, u64>,
+    /// The memory limit these bytes count against, and how many it has.
+    pool: Option<(super::QueryPool, u64)>,
 }
 impl State {
     fn host(&self) -> u64 {
@@ -157,6 +160,13 @@ impl State {
             .snapshot
             .peak_requests
             .max(self.snapshot.active_requests);
+        let held = self.snapshot.host_bytes + self.snapshot.device_bytes;
+        if let Some((pool, charged)) = &mut self.pool
+            && *charged != held
+        {
+            pool.adapter(*charged, held);
+            *charged = held;
+        }
     }
     fn extra(&self, buffers: &BTreeMap<usize, u64>) -> Result<u64> {
         buffers.iter().try_fold(0, |sum, (id, bytes)| {
@@ -187,6 +197,8 @@ impl State {
 }
 struct Inner {
     limits: SharedLimits,
+    /// The limit of the attached [`QueryPool`](super::QueryPool).
+    total: OnceLock<u64>,
     state: Mutex<State>,
     /// FIFO admission of device requests: `max_device_requests` permits.
     gate: Arc<Semaphore>,
@@ -257,6 +269,7 @@ impl SharedResources {
     pub fn new(limits: SharedLimits) -> Self {
         Self(Arc::new(Inner {
             limits,
+            total: OnceLock::new(),
             state: Mutex::new(State::default()),
             gate: Arc::new(Semaphore::new(limits.max_device_requests.max(1) as usize)),
             lanes: Arc::new(Lanes(Mutex::new(
@@ -267,11 +280,28 @@ impl SharedResources {
             ))),
         }))
     }
+    /// The limits in force: of a [`QueryPool`](super::QueryPool), device
+    /// requests take at most an eighth in device and a quarter in host bytes.
     pub fn limits(&self) -> SharedLimits {
-        self.0.limits
+        let mut limits = self.0.limits;
+        if let Some(total) = self.0.total.get() {
+            limits.max_device_bytes = limits.max_device_bytes.min(total / 8);
+            limits.max_host_bytes = limits.max_host_bytes.min(total / 4);
+        }
+        limits
     }
     pub fn snapshot(&self) -> ResourceSnapshot {
         self.0.state.lock().unwrap().snapshot
+    }
+    /// Count these bytes against the limit of `pool` as well; the first one
+    /// attached stays.
+    pub(crate) fn attach(&self, pool: &super::QueryPool) {
+        let mut state = self.0.state.lock().unwrap();
+        if state.pool.is_none() {
+            state.pool = Some((pool.clone(), 0));
+            let _ = self.0.total.set(pool.limit());
+            state.update();
+        }
     }
     pub(crate) fn gate(&self) -> Arc<Semaphore> {
         self.0.gate.clone()
@@ -292,7 +322,7 @@ impl SharedResources {
     /// Unreserved room under the shared limits right now.
     pub(crate) fn headroom(&self) -> Headroom {
         let state = self.0.state.lock().unwrap();
-        let limits = self.0.limits;
+        let limits = self.limits();
         Headroom {
             host_bytes: limits
                 .max_host_bytes
@@ -327,19 +357,19 @@ impl SharedResources {
                 check(
                     "streams",
                     add(state.snapshot.active_streams, 1)?,
-                    self.0.limits.max_streams,
+                    self.limits().max_streams,
                 )?;
             } else {
                 check(
                     "requests",
                     add(state.snapshot.active_requests, 1)?,
-                    self.0.limits.max_requests,
+                    self.limits().max_requests,
                 )?;
             }
             check(
                 "host_bytes",
                 add(add(state.host(), state.extra(buffers)?)?, scratch)?,
-                self.0.limits.max_host_bytes,
+                self.limits().max_host_bytes,
             )
         })();
         if let Err(e) = result {
@@ -435,7 +465,7 @@ impl SharedResources {
             if let Err(e) = check(
                 "host_bytes",
                 add(state.host(), extra)?,
-                self.0.limits.max_host_bytes,
+                self.limits().max_host_bytes,
             ) {
                 state.snapshot.rejected_reservations += 1;
                 return Err(e);
@@ -564,7 +594,7 @@ impl StreamLease {
         if let Err(e) = check(
             "device_bytes",
             required,
-            self.resources.0.limits.max_device_bytes,
+            self.resources.limits().max_device_bytes,
         ) {
             state.snapshot.rejected_reservations += 1;
             return Err(e);
@@ -582,7 +612,7 @@ impl StreamLease {
         if let Err(e) = check(
             "host_bytes",
             add(state.host(), bytes)?,
-            self.resources.0.limits.max_host_bytes,
+            self.resources.limits().max_host_bytes,
         ) {
             state.snapshot.rejected_reservations += 1;
             return Err(e);
@@ -653,7 +683,7 @@ impl DeviceHold {
         if let Err(e) = check(
             "device_bytes",
             required,
-            self.resources.0.limits.max_device_bytes,
+            self.resources.limits().max_device_bytes,
         ) {
             state.snapshot.rejected_reservations += 1;
             return Err(e);
@@ -699,7 +729,7 @@ impl RequestLease {
         if let Err(e) = check(
             "device_bytes",
             required,
-            self.resources.0.limits.max_device_bytes,
+            self.resources.limits().max_device_bytes,
         ) {
             state.snapshot.rejected_reservations += 1;
             return Err(e);
@@ -777,11 +807,11 @@ fn add_buffers(buffers: &mut BTreeMap<usize, u64>, batch: &RecordBatch) {
 }
 // The owner pins both original allocation and reservation. Rebuilding ArrayData
 // preserves concrete Arrow array types, offsets and validity without copies.
-struct BufferOwner {
+struct BufferOwner<T> {
     _buffer: Buffer,
-    _lease: Arc<OutputLease>,
+    _lease: Arc<T>,
 }
-fn wrap_buffer(buffer: Buffer, lease: &Arc<OutputLease>) -> Buffer {
+fn wrap_buffer<T: Send + Sync + RefUnwindSafe + 'static>(buffer: Buffer, lease: &Arc<T>) -> Buffer {
     let ptr: NonNull<u8> = buffer.data_ptr();
     let len = buffer.len();
     let offset = buffer.ptr_offset();
@@ -795,7 +825,11 @@ fn wrap_buffer(buffer: Buffer, lease: &Arc<OutputLease>) -> Buffer {
     unsafe { Buffer::from_custom_allocation(ptr, offset + len, owner) }
         .slice_with_length(offset, len)
 }
-fn wrap_data(data: ArrayData, lease: &Arc<OutputLease>) -> Result<ArrayData> {
+/// `data` over the same bytes, keeping `lease` until the last buffer is freed.
+pub(crate) fn wrap_data<T: Send + Sync + RefUnwindSafe + 'static>(
+    data: ArrayData,
+    lease: &Arc<T>,
+) -> Result<ArrayData> {
     let buffers = data
         .buffers()
         .iter()

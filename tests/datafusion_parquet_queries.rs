@@ -18,7 +18,7 @@ use datafusion::{
     physical_plan::{collect, displayable},
     prelude::{ParquetReadOptions, SessionConfig, SessionContext},
 };
-use settings::{SETTINGS, assert_distinct, executors, sound};
+use settings::{SETTINGS, assert_distinct, executors, limited, sound};
 use std::path::PathBuf;
 
 const PARTITIONS: usize = 4;
@@ -124,7 +124,11 @@ async fn compare(files: &[(String, String)], setup: &[&str], queries: &[String])
                 ));
                 let cache = ColumnCache::new(capacity);
                 let state = register(
-                    SessionStateBuilder::new_with_default_features().with_config(config()),
+                    limited(
+                        name,
+                        8,
+                        SessionStateBuilder::new_with_default_features().with_config(config()),
+                    ),
                     options,
                 );
                 let ctx = enable_parquet(SessionContext::new_with_state(state.build()), &cache);
@@ -151,7 +155,19 @@ async fn compare(files: &[(String, String)], setup: &[&str], queries: &[String])
                     }
                 }
                 let stats = cache.stats();
-                assert_eq!(stats.entries > 0, capacity > 0, "{stats:?}");
+                assert!(capacity > 0 || stats.entries == 0, "{stats:?}");
+                assert!(
+                    stats.entries > 0 || capacity == 0 || *name == "tight",
+                    "{stats:?}"
+                );
+                if *name == "tight" {
+                    let env = ctx.runtime_env();
+                    eprintln!(
+                        "{:?}",
+                        env.memory_pool
+                            .downcast_ref::<cuberel::datafusion::QueryPool>()
+                    );
+                }
             }
         }
     }

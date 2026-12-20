@@ -27,7 +27,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use futures::{StreamExt, stream};
-use settings::{SETTINGS, assert_distinct, executors, sound};
+use settings::{SETTINGS, assert_distinct, executors, limited, sound};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -135,14 +135,18 @@ fn parse(path: &Path, records: &mut Vec<Record>) {
     }
 }
 
-fn context(file: &Path, partitions: usize, options: Option<AdapterOptions>) -> SessionContext {
+fn context(
+    file: &Path,
+    partitions: usize,
+    options: Option<(&str, AdapterOptions)>,
+) -> SessionContext {
     let builder = SessionStateBuilder::new()
         .with_config(SessionConfig::new().with_target_partitions(partitions))
         .with_default_features();
     #[cfg(feature = "parquet")]
     let adapted = options.is_some();
     let builder = match options {
-        Some(options) => register(builder, options),
+        Some((name, options)) => register(limited(name, 8, builder), options),
         None => sound(builder),
     };
     let ctx = SessionContext::new_with_state(builder.build());
@@ -220,7 +224,7 @@ async fn run_file(
     file: &Path,
     records: &[Record],
     partitions: usize,
-    options: Option<AdapterOptions>,
+    options: Option<(&str, AdapterOptions)>,
 ) -> Vec<Outcome> {
     let name = file.strip_prefix("test_files").unwrap().with_extension("");
     let scratch = Path::new("test_files/scratch").join(name);
@@ -347,7 +351,7 @@ fn shown(outcome: &Outcome) -> String {
     text.chars().take(900).collect()
 }
 
-type AdapterFactory = Box<dyn Fn() -> AdapterOptions + Send + Sync>;
+type AdapterFactory = Box<dyn Fn() -> (&'static str, AdapterOptions) + Send + Sync>;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn datafusion_sql_tests_match_datafusion() {
@@ -381,10 +385,11 @@ async fn datafusion_sql_tests_match_datafusion() {
             settings.push((
                 format!("{name} on {backend}"),
                 Box::new(move || {
-                    set(AdapterOptions::throughput_with_resources(
+                    let options = AdapterOptions::throughput_with_resources(
                         executor.clone(),
                         SharedResources::default(),
-                    ))
+                    );
+                    (*name, set(options))
                 }),
             ));
         }

@@ -2,11 +2,15 @@
 //! every rewrite, shared by the tests that compare against DataFusion.
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, InputCache, JoinBuildCache, JoinResultCache, Placement},
+    datafusion::{
+        AdapterOptions, InputCache, JoinBuildCache, JoinResultCache, Placement, QueryPool,
+    },
 };
 use datafusion::{
-    execution::session_state::SessionStateBuilder, optimizer::Optimizer,
-    physical_optimizer::optimizer::PhysicalOptimizer, physical_plan::ExecutionPlan,
+    execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
+    optimizer::Optimizer,
+    physical_optimizer::optimizer::PhysicalOptimizer,
+    physical_plan::ExecutionPlan,
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -62,7 +66,20 @@ pub const SETTINGS: &[(&str, Set)] = &[
     ("cpu", cpu),
     ("device", device),
     ("cached", cached),
+    ("tight", cached),
 ];
+
+/// `builder` with the memory limit of the setting `name`: too little for many
+/// queries, which then spill.
+pub fn limited(name: &str, megabytes: u64, builder: SessionStateBuilder) -> SessionStateBuilder {
+    if name != "tight" {
+        return builder;
+    }
+    let megabytes = std::env::var("CUBEREL_TIGHT_MB").map_or(megabytes, |mb| mb.parse().unwrap());
+    let pool = Arc::new(QueryPool::new(megabytes << 20));
+    let env = RuntimeEnvBuilder::new().with_memory_pool(pool);
+    builder.with_runtime_env(env.build_arc().unwrap())
+}
 
 /// One setting turned off at a time, to find which one changes an answer.
 pub const OFF: &[(&str, Set)] = &[

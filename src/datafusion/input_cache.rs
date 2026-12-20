@@ -53,6 +53,7 @@
 //! - An entry is inserted only after its whole window completed successfully.
 //!   Any window error or panic removes every entry that window used or was
 //!   about to insert, before later requests can see it.
+use super::pool::{Charge, Evict, QueryPool, Rank};
 use super::{
     dictionary::Dictionary,
     global::{GlobalPlan, Snapshot},
@@ -63,7 +64,7 @@ use std::{
     collections::HashMap,
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 /// Shared handle to one input cache; clones share entries and statistics.
@@ -86,13 +87,42 @@ pub struct InputCacheStats {
     pub evictions: u64,
     /// Entries removed because a window that used them failed.
     pub invalidations: u64,
-    /// Uploads not retained because they alone exceed the capacity.
+    /// Uploads not retained because they alone exceed the capacity, or because
+    /// queries use the rest of the [`QueryPool`](super::QueryPool).
     pub oversized: u64,
 }
 
 struct Inner {
     capacity: u64,
     state: Mutex<State>,
+    pool: OnceLock<QueryPool>,
+}
+
+impl Inner {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        // Entries are only ever inserted or removed whole; a panic while the
+        // lock was held cannot leave a partially built entry behind.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Evict for Inner {
+    fn evict(&self, bytes: u64) {
+        let mut freed = 0;
+        while freed < bytes {
+            let mut state = self.lock();
+            let Some(oldest) = state.oldest().cloned() else {
+                return;
+            };
+            let entry = state.entries.remove(&oldest).expect("present");
+            state.bytes -= entry.bytes;
+            state.stats.evictions += 1;
+            freed += entry.bytes;
+            // Freed outside the lock: it may hold the last use of its source.
+            drop(state);
+            drop(entry);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -116,6 +146,7 @@ struct Entry {
     batch: DeviceBatch,
     bytes: u64,
     last_use: u64,
+    _charge: Option<Charge>,
     /// Keeps the keyed buffers alive and immutable; see the module docs.
     _pins: Vec<ArrayRef>,
 }
@@ -331,7 +362,15 @@ impl InputCache {
                     },
                     ..State::default()
                 }),
+                pool: OnceLock::new(),
             }),
+        }
+    }
+    /// Count entries against the limit of `pool`; the first one attached stays.
+    pub(crate) fn attach(&self, pool: &QueryPool) {
+        if self.inner.pool.set(pool.clone()).is_ok() {
+            let cache: Weak<dyn Evict> = Arc::downgrade(&self.inner) as _;
+            pool.watch(Rank::Upload, cache);
         }
     }
     pub(crate) fn capacity(&self) -> u64 {
@@ -353,9 +392,7 @@ impl InputCache {
         state.bytes = 0;
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        // Entries are only ever inserted or removed whole; a panic while the
-        // lock was held cannot leave a partially built entry behind.
-        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock()
     }
 
     /// Key the named columns of `input` as `executor` would upload them.
@@ -498,6 +535,15 @@ impl InputCache {
             state.bytes -= entry.bytes;
             state.stats.evictions += 1;
         }
+        let charge = match self.inner.pool.get().map(|pool| pool.cache(bytes)) {
+            None => None,
+            Some(Some(charge)) => Some(charge),
+            // Queries need the memory more.
+            Some(None) => {
+                state.stats.oversized += 1;
+                return;
+            }
+        };
         state.tick += 1;
         let tick = state.tick;
         state.bytes += bytes;
@@ -508,6 +554,7 @@ impl InputCache {
                 batch,
                 bytes,
                 last_use: tick,
+                _charge: charge,
                 _pins: pinned.arrays,
             },
         );
