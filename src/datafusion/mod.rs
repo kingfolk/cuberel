@@ -28,6 +28,7 @@ mod group;
 mod input_cache;
 mod join;
 mod key_bitmap;
+mod late_columns;
 pub use key_bitmap::{KeyBitmapJoinExec, KeyFilterExec};
 mod key_filter;
 mod lineage;
@@ -138,6 +139,7 @@ impl AdapterOptions {
             .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
+            .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
     }
 
@@ -195,6 +197,9 @@ impl AdapterOptions {
     /// - the [`THROUGHPUT_KEY_BITMAP_ROWS`] probe rows or more of a CPU hash
     ///   join tested against a bitmap of its build's keys first, where few of
     ///   them match ([`Self::with_key_bitmaps`]);
+    /// - GROUP BY over [`THROUGHPUT_LATE_COLUMN_ROWS`] rows or more below a
+    ///   limit on the key alone, where it determines string columns that are
+    ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - CPU GROUP BY on one integer key over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
@@ -616,6 +621,17 @@ impl AdapterOptions {
         self.rewrites.key_bitmaps = min_rows;
         self
     }
+    /// Group by an integer key alone, without the columns it determines, when
+    /// a limit of at most 4096 rows follows a GROUP BY of `min_rows` estimated
+    /// input rows or more (default: 0, never), and look the columns up for the
+    /// rows within the limit (TPC-H Q10's customer names and addresses). The
+    /// columns must come, through inner joins, from memory snapshots in which
+    /// the key is proven unique and never NULL, and some must be strings.
+    /// Applies to sessions registered with these options.
+    pub fn with_late_columns(mut self, min_rows: u64) -> Self {
+        self.rewrites.late_columns = min_rows;
+        self
+    }
     /// Address a CPU hash join build on one integer key directly by the key,
     /// without a hash table, from `density` build rows per value of the key's
     /// range (default: 0, the session's own setting); below it, where the
@@ -658,10 +674,10 @@ impl AdapterOptions {
     /// becomes a projection of it (TPC-H Q11's two partsupp joins); after
     /// placement, equal subtrees over the same memory snapshots read one
     /// execution through [`SharedSubplanExec`] (Q15's two revenue
-    /// aggregates). Only fixed-width output whose row bound fits the budget
-    /// qualifies. Buffered batches share a per-group, per-execution limit
-    /// across partitions. Larger backing allocations can exhaust the limit
-    /// at runtime. Reservations are released when the last reader closes.
+    /// aggregates). Only fixed-width output estimated to fit `max_bytes`
+    /// qualifies. Batches are buffered until every reader has read them. If
+    /// they exceed the limit, a reader that has not started runs its subtree
+    /// on its own instead.
     /// See `docs/experiments/tpch-g26-shared-subplans.md`. Rebuild queries to
     /// apply it.
     pub fn with_shared_subplans(mut self, max_bytes: u64) -> Self {
@@ -692,6 +708,11 @@ pub const THROUGHPUT_KEY_FILTERED_BUILD_ROWS: u64 = 1 << 17;
 /// Probe rows from which [`AdapterOptions::throughput`] tests a join's keys
 /// against a bitmap ([`AdapterOptions::with_key_bitmaps`]).
 pub const THROUGHPUT_KEY_BITMAP_ROWS: u64 = 1 << 20;
+
+/// Estimated GROUP BY input rows from which [`AdapterOptions::throughput`]
+/// looks up the columns the key determines after the limit
+/// ([`AdapterOptions::with_late_columns`]).
+pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 
 /// Build rows per key value from which [`AdapterOptions::throughput`]
 /// addresses a CPU hash join build directly
@@ -768,6 +789,9 @@ pub fn register(
         builder = scalar::install(builder);
     }
     let rewrites = &options.rewrites;
+    if rewrites.late_columns > 0 {
+        builder = late_columns::install(builder, rewrites.late_columns);
+    }
     if rewrites.collected_builds > 0 {
         builder = collected::install(
             builder,
@@ -942,6 +966,7 @@ mod preset_tests {
             super::THROUGHPUT_DIRECT_JOIN_DENSITY
         );
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
+        assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

@@ -127,6 +127,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let key_filtered = !args.iter().any(|a| a == "--no-key-filtered-builds");
     let direct_joins = !args.iter().any(|a| a == "--no-direct-joins");
     let key_bitmaps = !args.iter().any(|a| a == "--no-key-bitmaps");
+    let late_columns = !args.iter().any(|a| a == "--no-late-columns");
     let radix = !args.iter().any(|a| a == "--no-radix-aggregates");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
     let shared = !args.iter().any(|a| a == "--no-shared-subplans");
@@ -146,7 +147,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-late-columns] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -232,6 +233,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })
         .with_key_bitmaps(if key_bitmaps {
             cuberel::datafusion::THROUGHPUT_KEY_BITMAP_ROWS
+        } else {
+            0
+        })
+        .with_late_columns(if late_columns {
+            cuberel::datafusion::THROUGHPUT_LATE_COLUMN_ROWS
         } else {
             0
         })

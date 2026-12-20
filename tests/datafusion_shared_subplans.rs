@@ -159,7 +159,7 @@ fn adapter(
     partitions: usize,
     partitioned: bool,
     joins: Placement,
-    share: bool,
+    max_bytes: u64,
 ) -> SessionContext {
     let ctx = SessionContext::new_with_state(
         register(
@@ -174,7 +174,7 @@ fn adapter(
                 .with_partitioned_joins(true)
                 .with_row_fragment_placement(Placement::Device)
                 .with_group_aggregate_placement(Placement::Device)
-                .with_shared_subplans(if share { 64 << 20 } else { 0 }),
+                .with_shared_subplans(max_bytes),
         )
         .build(),
     );
@@ -276,7 +276,7 @@ fn groups(plan: &Arc<dyn ExecutionPlan>) -> Vec<Group> {
 #[allow(dead_code)]
 async fn probe(executor: Executor) {
     let resources = SharedResources::default();
-    let ctx = adapter(&executor, &resources, 1, false, Placement::Device, true);
+    let ctx = adapter(&executor, &resources, 1, false, Placement::Device, 64 << 20);
     let plan = ctx
         .sql(QUERIES[0].0)
         .await
@@ -319,8 +319,15 @@ async fn semantics(executor: Executor) {
         let cpu = SessionContext::new_with_config(config(partitions, partitioned));
         register_tables(&cpu, partitions);
         let resources = SharedResources::default();
-        let shared = adapter(&executor, &resources, partitions, partitioned, joins, true);
-        let plain = adapter(&executor, &resources, partitions, partitioned, joins, false);
+        let shared = adapter(
+            &executor,
+            &resources,
+            partitions,
+            partitioned,
+            joins,
+            64 << 20,
+        );
+        let plain = adapter(&executor, &resources, partitions, partitioned, joins, 0);
         for (sql, shares) in QUERIES {
             let ordered = sql.contains("ORDER BY");
             let (_, mut expected) = run(&cpu, sql).await;
@@ -372,11 +379,43 @@ async fn semantics(executor: Executor) {
     }
 }
 
+/// Limits that the output turns out to exceed, or not: some consumers then run
+/// copies of their own, and the rows stay the same.
+async fn limits(executor: Executor) {
+    let cpu = SessionContext::new_with_config(config(4, false));
+    register_tables(&cpu, 4);
+    let mut expected = vec![];
+    for (sql, _) in QUERIES {
+        let (_, mut rows) = run(&cpu, sql).await;
+        rows.sort_unstable();
+        expected.push(rows);
+    }
+    let resources = SharedResources::default();
+    for joins in [Placement::Cpu, Placement::Device] {
+        let mut shared = 0;
+        for limit in (8..=20).map(|bits| 1 << bits) {
+            let ctx = adapter(&executor, &resources, 4, false, joins, limit);
+            for ((sql, _), expected) in QUERIES.iter().zip(&expected) {
+                let (plan, mut got) = tokio::time::timeout(Duration::from_secs(60), run(&ctx, sql))
+                    .await
+                    .expect("consumers must not wait on each other");
+                got.sort_unstable();
+                let shown = displayable(plan.as_ref()).indent(true).to_string();
+                assert_eq!(&got, expected, "{limit} {sql}\n{shown}");
+                shared += groups(&plan).len();
+                drop(plan);
+                assert_eq!(ctx.runtime_env().memory_pool.reserved(), 0, "{limit} {sql}");
+            }
+        }
+        assert!(shared > 0);
+    }
+}
+
 /// An error in the shared subtree reaches every consumer once; nothing
 /// waits for a consumer that stopped.
 async fn errors(executor: Executor) {
     let resources = SharedResources::default();
-    let ctx = adapter(&executor, &resources, 4, false, Placement::Device, true);
+    let ctx = adapter(&executor, &resources, 4, false, Placement::Device, 64 << 20);
     let sql = "WITH a AS (SELECT o_cust, sum(o_price / (o_price - o_price)) AS p FROM ord \
                GROUP BY o_cust) SELECT x.o_cust, x.p, y.p FROM a x JOIN a y ON x.o_cust = y.o_cust";
     let cpu = SessionContext::new_with_config(config(4, false));
@@ -427,6 +466,10 @@ mod cpu {
         semantics(executor()).await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn limits_cpu() {
+        limits(executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn errors_cpu() {
         errors(executor()).await;
     }
@@ -441,6 +484,10 @@ mod metal {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn semantics_metal() {
         semantics(executor()).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn limits_metal() {
+        limits(executor()).await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn errors_metal() {

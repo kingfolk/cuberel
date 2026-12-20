@@ -24,6 +24,9 @@ pub(crate) struct Rewrites {
     /// Probe rows from which a join may test them against a bitmap of its
     /// build's keys first; 0: never.
     pub(crate) key_bitmaps: u64,
+    /// Estimated input rows from which a limited GROUP BY looks up the
+    /// columns its key determines after the limit; 0: never.
+    pub(crate) late_columns: u64,
     /// Build rows per key value from which a collected build is addressed
     /// directly; 0: the session's setting.
     pub(crate) direct_join_density: f64,

@@ -2,6 +2,8 @@
 
 TPC-H Q11 的主查询按 `ps_partkey` 分组，HAVING 中的标量子查询求总和，两者都执行同一个 nation ⋈ supplier ⋈ partsupp 三表连接；Q15 的 `revenue0` 视图在主查询和 `max(total_revenue)` 子查询中各聚合一次 600 万行 lineitem。G26 让这样的重复子树在一次执行里只跑一遍。由 `AdapterOptions::with_shared_subplans(max_bytes)` 开启（默认 0，关闭）；`examples/tpch` 默认以 64 MiB 开启，可用 `--no-shared-subplans` 关闭。
 
+> 2026-12-20 更新：是否共享改为按估计字节数判断，不再因超出上限而报错，尚未开始的消费者自己执行一份。见 [roadmap-2026-12.md](roadmap-2026-12.md) 的“晚取列和共享子树”一节。
+
 ## 1. 放置之前：把较窄的副本改写为较宽副本的投影
 
 DataFusion 的投影下推让 Q11 的两份连接只差携带的列：子查询那份不需要 `ps_partkey`，从 partsupp 扫描起每一层的列序号都不同，结构上并不相等。`shared::widen` 对每对等大的哈希连接子树逐层证明：子树 `y` 的第 `j` 列就是子树 `x` 的第 `map[j]` 列，并且行和重数都相同。
