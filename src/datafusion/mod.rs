@@ -200,7 +200,7 @@ impl AdapterOptions {
     /// - GROUP BY over [`THROUGHPUT_LATE_COLUMN_ROWS`] rows or more below a
     ///   limit on the key alone, where it determines string columns that are
     ///   looked up after the limit ([`Self::with_late_columns`]);
-    /// - CPU GROUP BY on one integer key over a million rows or more as a
+    /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
     ///   and semi and anti without a join filter) and global aggregates over
@@ -646,10 +646,13 @@ impl AdapterOptions {
         self.rewrites.direct_join_density = density;
         self
     }
-    /// Run a two-phase CPU GROUP BY on one integer key (SUM, COUNT, MIN and
-    /// MAX of integers and of decimals up to 18 digits) as one radix
-    /// partitioned aggregate when its input has no proven bound below
-    /// `min_rows` rows (default: 0, never). Its output keeps the hash
+    /// Run a two-phase CPU GROUP BY as one radix partitioned aggregate when
+    /// its input has no proven bound below `min_rows` rows (default: 0,
+    /// never). Its keys are integers, decimals, booleans, dates, timestamps
+    /// and strings, up to 64 bytes a row, where a string takes 16 and its hash
+    /// another 8. It computes SUM, COUNT, MIN and MAX of integers and of
+    /// decimals up to 18 digits, AVG of integers up to 32 bits, or nothing
+    /// (DISTINCT). Its output keeps the hash
     /// partitioning. It holds its partial groups in memory; a query whose
     /// memory limit may be too low for them runs DataFusion's own aggregate,
     /// which can spill.
@@ -721,7 +724,7 @@ pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 pub const THROUGHPUT_DIRECT_JOIN_DENSITY: f64 = 0.04;
 
 /// Input rows from which [`AdapterOptions::throughput`] runs a CPU GROUP BY on
-/// one integer key as a radix aggregate
+/// integer or string keys as a radix aggregate
 /// ([`AdapterOptions::with_radix_aggregates`]).
 pub const THROUGHPUT_RADIX_AGGREGATE_ROWS: u64 = 1 << 20;
 

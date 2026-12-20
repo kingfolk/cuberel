@@ -75,4 +75,4 @@ cargo build --release --locked --features parquet,metal --example parquet_querie
 scripts/bench_parquet.py tpch data/tpch
 ```
 
-ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。真实数据集还没有测过。
+ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。没有真实数据时，`benchmarks/clickbench/synthetic.py hits.parquet` 生成 1000 万行列类型相同的合成数据（需要 duckdb 包）。真实数据集还没有测过。
