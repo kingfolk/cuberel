@@ -1,0 +1,379 @@
+//! DataFusion's own SQL tests with the adapter registered
+//! (`docs/differential-tests.md`).
+//!
+//! Every statement of a file runs with and without the adapter, and the two
+//! have to agree: on the rows, or on failing. Comparing with DataFusion rather
+//! than with the expected text covers the files whose functions or formats this
+//! build leaves out, and lets `EXPLAIN` differ.
+//!
+//! `CUBEREL_SLT_DIR` names the `datafusion/sqllogictest` directory of a
+//! DataFusion checkout at the pinned version; without it there is nothing to
+//! run. `CUBEREL_SLT_FILES` selects files by parts of their path and
+//! `CUBEREL_SLT_SETTINGS` settings by name, both separated by commas.
+#![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
+#[path = "support/settings.rs"]
+#[allow(dead_code)]
+mod settings;
+
+use cuberel::datafusion::{AdapterOptions, SharedResources, register};
+use datafusion::{
+    arrow::util::display::{ArrayFormatter, FormatOptions},
+    execution::session_state::SessionStateBuilder,
+    physical_plan::collect,
+    prelude::{SessionConfig, SessionContext},
+};
+use futures::{StreamExt, stream};
+use settings::{SETTINGS, executors};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const PARTITIONS: usize = 4;
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// One statement of a file.
+struct Record {
+    /// File and line, for reports.
+    place: String,
+    sql: String,
+    /// The file compares its rows in any order.
+    sorted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Outcome {
+    Rows(Vec<String>, Vec<String>),
+    Error(String),
+}
+
+/// How an adapter's outcome relates to DataFusion's.
+#[derive(Debug, PartialEq)]
+enum Match {
+    Same,
+    /// The same rows in another order.
+    Order,
+    Different,
+}
+
+fn list(path: &Path, found: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for entry in entries {
+        if entry.file_name().unwrap() == "scratch" {
+            continue;
+        }
+        if entry.is_dir() {
+            list(&entry, found);
+        } else if entry.extension().is_some_and(|e| e == "slt") {
+            found.push(entry);
+        }
+    }
+}
+
+/// The files `pattern` names in `directory`: at most one `*`, in the name.
+fn included(directory: &Path, pattern: &str) -> Vec<PathBuf> {
+    let path = directory.join(pattern);
+    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+    let Some((start, end)) = name.split_once('*') else {
+        return vec![path];
+    };
+    let mut found: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.len() >= start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The statements of a sqllogictest file this engine runs, in order.
+fn parse(path: &Path, records: &mut Vec<Record>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().enumerate().peekable();
+    let mut skip = false;
+    while let Some((number, line)) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.first() {
+            Some(&"include") => {
+                for file in included(path.parent().unwrap(), words[1]) {
+                    parse(&file, records);
+                }
+            }
+            Some(&"onlyif") => skip |= words[1] != "datafusion",
+            Some(&"skipif") => skip |= words[1] == "datafusion",
+            Some(&("statement" | "query")) => {
+                let mut sql = Vec::new();
+                let mut results = false;
+                while let Some((_, line)) = lines.next_if(|(_, l)| !l.trim().is_empty()) {
+                    results |= line.trim_end() == "----";
+                    if !results {
+                        sql.push(line);
+                    }
+                }
+                if !std::mem::take(&mut skip) {
+                    records.push(Record {
+                        place: format!("{}:{}", path.display(), number + 1),
+                        sql: sql.join("\n"),
+                        sorted: words.iter().any(|w| *w == "rowsort" || *w == "valuesort"),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn context(file: &Path, partitions: usize, options: Option<AdapterOptions>) -> SessionContext {
+    let mut builder = SessionStateBuilder::new()
+        .with_config(SessionConfig::new().with_target_partitions(partitions))
+        .with_default_features();
+    if let Some(options) = options {
+        builder = register(builder, options);
+    }
+    let ctx = SessionContext::new_with_state(builder.build());
+    if file.ends_with("dynamic_file.slt") {
+        ctx.enable_url_table()
+    } else {
+        ctx
+    }
+}
+
+async fn run(ctx: &SessionContext, sql: &str) -> Outcome {
+    let (ctx, sql) = (ctx.clone(), sql.to_string());
+    let work = tokio::spawn(async move {
+        let frame = ctx.sql(&sql).await.map_err(|e| e.to_string())?;
+        let task = Arc::new(frame.task_ctx());
+        let plan = frame
+            .create_physical_plan()
+            .await
+            .map_err(|e| e.to_string())?;
+        let schema = plan.schema();
+        let batches = collect(plan, task).await.map_err(|e| e.to_string())?;
+        let options = FormatOptions::default().with_null("NULL");
+        let mut rows = Vec::new();
+        for batch in &batches {
+            let columns = batch
+                .columns()
+                .iter()
+                .map(|c| ArrayFormatter::try_new(c.as_ref(), &options))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            for row in 0..batch.num_rows() {
+                let cells: Vec<_> = columns
+                    .iter()
+                    .map(|c| c.value(row).try_to_string())
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| e.to_string())?;
+                rows.push(cells.join("|"));
+            }
+        }
+        let names = schema
+            .fields()
+            .iter()
+            .map(|f| format!("{}:{}", f.name(), f.data_type()))
+            .collect();
+        Ok::<_, String>(Outcome::Rows(names, rows))
+    });
+    match tokio::time::timeout(TIMEOUT, work).await {
+        Ok(Ok(Ok(outcome))) => outcome,
+        Ok(Ok(Err(error))) => Outcome::Error(error),
+        Ok(Err(join)) => Outcome::Error(format!("panicked: {join}")),
+        Err(_) => Outcome::Error("timed out".into()),
+    }
+}
+
+/// Every record of `file` in a new session and an empty scratch directory.
+async fn run_file(
+    file: &Path,
+    records: &[Record],
+    partitions: usize,
+    options: Option<AdapterOptions>,
+) -> Vec<Outcome> {
+    let name = file.strip_prefix("test_files").unwrap().with_extension("");
+    let scratch = Path::new("test_files/scratch").join(name);
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let ctx = context(file, partitions, options);
+    let mut outcomes = Vec::with_capacity(records.len());
+    for record in records {
+        outcomes.push(run(&ctx, &record.sql).await);
+    }
+    outcomes
+}
+
+fn compare(expected: &Outcome, actual: &Outcome) -> Match {
+    match (expected, actual) {
+        (Outcome::Error(_), Outcome::Error(b)) if !b.starts_with("panicked") => Match::Same,
+        (Outcome::Error(a), Outcome::Error(_)) if a.starts_with("panicked") => Match::Same,
+        (Outcome::Rows(a, x), Outcome::Rows(b, y)) if a == b => {
+            if x == y {
+                return Match::Same;
+            }
+            let sorted = |rows: &[String]| {
+                let mut rows = rows.to_vec();
+                rows.sort_unstable();
+                rows
+            };
+            if sorted(x) == sorted(y) {
+                Match::Order
+            } else {
+                Match::Different
+            }
+        }
+        _ => Match::Different,
+    }
+}
+
+/// Plans and the time they took are the adapter's to change.
+fn explains(sql: &str) -> bool {
+    sql.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("--"))
+        .is_some_and(|l| l.to_ascii_lowercase().starts_with("explain"))
+}
+
+#[derive(Default)]
+struct Report {
+    compared: u64,
+    failed: u64,
+    reordered: u64,
+    ambiguous: u64,
+    mismatches: Vec<String>,
+}
+
+async fn check(file: PathBuf, settings: Arc<Vec<(String, AdapterFactory)>>) -> Report {
+    let mut records = Vec::new();
+    parse(&file, &mut records);
+    let mut report = Report::default();
+    let expected = run_file(&file, &records, PARTITIONS, None).await;
+    // DataFusion's own answers under other partitionings, when needed.
+    let mut others: Option<[Vec<Outcome>; 3]> = None;
+    for (name, options) in settings.iter() {
+        let actual = run_file(&file, &records, PARTITIONS, Some(options())).await;
+        for (i, record) in records.iter().enumerate() {
+            if explains(&record.sql) {
+                continue;
+            }
+            report.compared += 1;
+            report.failed += u64::from(matches!(expected[i], Outcome::Error(_)));
+            let ordered = !record.sorted && record.sql.to_ascii_lowercase().contains("order by");
+            match compare(&expected[i], &actual[i]) {
+                Match::Same => continue,
+                Match::Order if !ordered => {
+                    report.reordered += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if others.is_none() {
+                others = Some([
+                    run_file(&file, &records, PARTITIONS, None).await,
+                    run_file(&file, &records, 1, None).await,
+                    run_file(&file, &records, 7, None).await,
+                ]);
+            }
+            let stable = others
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|o| compare(&expected[i], &o[i]) == Match::Same);
+            if !stable {
+                report.ambiguous += 1;
+                continue;
+            }
+            report.mismatches.push(format!(
+                "{} with {name}\n{}\nexpected {}\nactual   {}",
+                record.place,
+                record.sql,
+                shown(&expected[i]),
+                shown(&actual[i])
+            ));
+        }
+    }
+    report
+}
+
+fn shown(outcome: &Outcome) -> String {
+    let text = match outcome {
+        Outcome::Error(e) => format!("error: {e}"),
+        Outcome::Rows(schema, rows) => {
+            format!("{} rows of {schema:?}: {:?}", rows.len(), {
+                &rows[..rows.len().min(8)]
+            })
+        }
+    };
+    text.chars().take(900).collect()
+}
+
+type AdapterFactory = Box<dyn Fn() -> AdapterOptions + Send + Sync>;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn datafusion_sql_tests_match_datafusion() {
+    let Some(directory) = std::env::var_os("CUBEREL_SLT_DIR") else {
+        eprintln!("CUBEREL_SLT_DIR is not set: nothing to run");
+        return;
+    };
+    std::env::set_current_dir(&directory).unwrap();
+    let picked = |variable: &str| -> Option<Vec<String>> {
+        let value = std::env::var(variable).ok()?;
+        Some(value.split(',').map(Into::into).collect())
+    };
+    let mut files = Vec::new();
+    list(Path::new("test_files"), &mut files);
+    if let Some(parts) = picked("CUBEREL_SLT_FILES") {
+        files.retain(|f| {
+            parts
+                .iter()
+                .any(|p| f.to_str().unwrap().contains(p.as_str()))
+        });
+    }
+    assert!(!files.is_empty(), "no test files");
+    let names = picked("CUBEREL_SLT_SETTINGS");
+    let mut settings: Vec<(String, AdapterFactory)> = Vec::new();
+    for (backend, executor) in executors() {
+        for (name, set) in SETTINGS {
+            if names.as_ref().is_some_and(|n| !n.iter().any(|n| n == name)) {
+                continue;
+            }
+            let executor = executor.clone();
+            settings.push((
+                format!("{name} on {backend}"),
+                Box::new(move || {
+                    set(AdapterOptions::throughput_with_resources(
+                        executor.clone(),
+                        SharedResources::default(),
+                    ))
+                }),
+            ));
+        }
+    }
+    let settings = Arc::new(settings);
+    let count = files.len();
+    let reports: Vec<Report> = stream::iter(files)
+        .map(|file| check(file, settings.clone()))
+        .buffered(4)
+        .collect()
+        .await;
+    let sum = |f: fn(&Report) -> u64| reports.iter().map(f).sum::<u64>();
+    let mismatches: Vec<&String> = reports.iter().flat_map(|r| &r.mismatches).collect();
+    for mismatch in &mismatches {
+        eprintln!("{mismatch}\n");
+    }
+    let (compared, failed) = (sum(|r| r.compared), sum(|r| r.failed));
+    eprintln!(
+        "{count} files: {compared} statements compared, {failed} of them errors, {} in another \
+         order, {} that DataFusion answers in several ways, {} mismatches",
+        sum(|r| r.reordered),
+        sum(|r| r.ambiguous),
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{} mismatches", mismatches.len());
+}
