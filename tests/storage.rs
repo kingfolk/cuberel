@@ -156,6 +156,32 @@ fn types_and_values_are_kept() {
     );
 }
 
+/// `tests/storage_v1/db` was written by 0.1.0. Every later version opens it:
+/// never write it anew. A new format gets its own directory and test.
+#[test]
+fn the_first_format_opens() {
+    let place = Place::new("v1");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/storage_v1/db");
+    fs::create_dir_all(place.0.join("data")).unwrap();
+    let data = [4, 7, 9].map(|n| format!("data/{n:010}.parquet"));
+    for file in data.iter().map(String::as_str).chain(["manifest.json"]) {
+        fs::copy(from.join(file), place.0.join(file)).unwrap();
+    }
+    let db = place.open();
+    let table = db.sql("SELECT * FROM every").unwrap().table().unwrap();
+    for value in [
+        "| true | -1 ",
+        "| 12345.6789 | größe | 00ff | 2024-02-29 | 12:34:56 | 2024-02-29T12:34:56.789 |",
+        "| 2024-02-29T10:34:56Z | [1, , 3] |",
+    ] {
+        assert!(table.contains(value), "{table}");
+    }
+    db.execute("INSERT INTO \"Two files\" VALUES (5); INSERT INTO empty VALUES (1)")
+        .unwrap();
+    let total = "SELECT s || ' ' || n || ' ' || (SELECT count(*) FROM empty) FROM total";
+    assert_eq!(rows(&db, total), ["15 5 1"]);
+}
+
 #[test]
 fn one_writer_or_many_readers() {
     let place = Place::new("lock");

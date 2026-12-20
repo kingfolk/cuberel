@@ -3,7 +3,7 @@
 //! A [`DeviceGroupTable`] keeps one open-addressing table on the device for its
 //! whole lifetime: every accumulated batch updates it in place with atomics, and
 //! nothing is read back until [`DeviceGroupTable::materialize`]. See
-//! [`crate::group_kernel`] for the table layout and `docs/gpu-group-by.md` for
+//! [`crate::group_kernel`] for the table layout and `docs/design/gpu-group-by.md` for
 //! the contract.
 use crate::completion::{ExitContext, check_all, synchronize};
 use crate::{
@@ -44,18 +44,18 @@ pub const MAX_GROUP_KEYS: usize = 16;
 /// parameters) jumped to 76-690 ms against 41-50 ms: past that size the
 /// expression inside the hash kernel's probe and tile loops compiles badly.
 /// Larger programs take the planes path. See
-/// `docs/benchmarks/gpu-group-by-e3.md`.
+/// `docs/experiments/benchmarks/gpu-group-by-e3.md`.
 const MAX_FUSED_NODES: usize = 384;
 
 /// Largest local table. On M1, tables of 64 / 128 slots for up to 32 / 64
 /// groups cut 1-64 group batches from 13-58 ms to 9-10 ms per 8M rows, while
 /// from 128 groups on the global table is as fast (contention is spread) and
 /// larger local tables only add per-cube initialization and merge work. See
-/// `docs/benchmarks/gpu-group-by-gb3.md`.
+/// `docs/experiments/benchmarks/gpu-group-by-gb3.md`.
 const LOCAL_MAX_SLOTS: u32 = 128;
 /// Smallest local table. Every cube initializes and merges all its slots, so
 /// with wide states (TPC-H Q1: 16 aggregates) a 64-slot floor cost more than
-/// the probes a fuller table adds; see `docs/gpudb-roadmap.md` (#5).
+/// the probes a fuller table adds; see `docs/experiments/gpudb-roadmap.md` (#5).
 const LOCAL_MIN_SLOTS: u32 = 16;
 /// Shared memory one cube's local table may use.
 const LOCAL_BUDGET: u64 = 16 * 1024;

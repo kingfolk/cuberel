@@ -40,11 +40,11 @@ use crate::datafusion::{
 };
 use ::datafusion::{
     arrow::util::pretty::pretty_format_batches_with_schema,
-    common::{DFSchema, DataFusionError, stats::Precision},
+    common::{DFSchema, DataFusionError, TableReference, stats::Precision},
     dataframe::DataFrame,
     datasource::MemTable,
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
-    logical_expr::{EmptyRelation, LogicalPlan, Statement},
+    logical_expr::{DdlStatement, EmptyRelation, LogicalPlan, Statement},
     physical_plan::{
         ExecutionPlan, displayable, execute_stream,
         statistics::{StatisticsArgs, StatisticsContext},
@@ -57,6 +57,7 @@ use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::{mpsc, oneshot},
 };
+use statements::refuse_ignored;
 use std::{
     fmt,
     panic::AssertUnwindSafe,
@@ -558,7 +559,10 @@ async fn answer(
         None => None,
     };
     let state = context.state();
-    let logical = state.create_logical_plan(&task.sql).await;
+    let dialect = state.config_options().sql_parser.dialect;
+    let statement = state.sql_to_statement(&task.sql, &dialect)?;
+    refuse_ignored(&statement)?;
+    let logical = state.statement_to_plan(statement).await;
     let mut logical = logical.map_err(no_such_file)?;
     if let Some(values) = &task.values {
         logical = logical.with_param_values(values.clone())?;
@@ -579,8 +583,19 @@ async fn answer(
             }),
         };
     }
+    let filled = match &logical {
+        LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(create))
+            if !matches!(create.input.as_ref(), LogicalPlan::EmptyRelation(_)) =>
+        {
+            Some(create.name.clone())
+        }
+        _ => None,
+    };
     let prepared = matches!(logical, LogicalPlan::Statement(Statement::Execute(_)));
     let mut frame = context.execute_logical_plan(logical).await?;
+    if let Some(name) = filled {
+        accept_nulls(context, name).await?;
+    }
     if let Some(store) = task.store.as_ref().filter(|_| prepared) {
         let (state, plan) = frame.into_parts();
         let _pinned = store.pinned().await;
@@ -622,6 +637,37 @@ async fn answer(
             return Ok(());
         }
     }
+    Ok(())
+}
+
+/// That a query had no NULL in a column is no promise about later rows.
+async fn accept_nulls(
+    context: &SessionContext,
+    name: TableReference,
+) -> ::datafusion::error::Result<()> {
+    let table = context.table_provider(name.clone()).await?;
+    let schema = table.schema();
+    let Some(table) = table.downcast_ref::<MemTable>() else {
+        return Ok(());
+    };
+    if schema.fields().iter().all(|f| f.is_nullable()) {
+        return Ok(());
+    }
+    let fields = schema.fields().iter();
+    let fields: Vec<_> = fields
+        .map(|f| f.as_ref().clone().with_nullable(true))
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    let mut partitions = Vec::new();
+    for partition in &table.batches {
+        let batches = partition.read().await;
+        let batches = batches
+            .iter()
+            .map(|batch| batch.clone().with_schema(schema.clone()));
+        partitions.push(batches.collect::<std::result::Result<_, _>>()?);
+    }
+    context.deregister_table(name.clone())?;
+    context.register_table(name, Arc::new(MemTable::try_new(schema, partitions)?))?;
     Ok(())
 }
 

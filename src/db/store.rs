@@ -659,10 +659,6 @@ impl Store {
         let Some(name) = self.local(state, &create.name) else {
             return plan_err!("a database on disk has one schema, {SCHEMA}");
         };
-        // Silently not enforcing what was asked for would be worse.
-        if !create.constraints.is_empty() {
-            return not_impl_err!("PRIMARY KEY and UNIQUE in a database on disk");
-        }
         if !create.column_defaults.is_empty() {
             return not_impl_err!("DEFAULT in a database on disk");
         }

@@ -1,4 +1,4 @@
-//! TPC-H Q6 at L2 (`docs/tpch-plan.md`, B1 -> B2 -> C1): scan, Date32 and
+//! TPC-H Q6 at L2 (`docs/experiments/tpch-plan.md`, B1 -> B2 -> C1): scan, Date32 and
 //! decimal filters and the decimal SUM run in one device aggregate region, and
 //! every result equals DataFusion's CPU result exactly. Related shapes cover
 //! grouped and Int64 wide sums, decimal rescaling and unprovable ranges.

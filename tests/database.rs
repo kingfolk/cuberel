@@ -113,6 +113,53 @@ fn values_for_placeholders() {
 }
 
 #[test]
+fn nothing_is_ignored() {
+    let db = small().connect().unwrap();
+    for (sql, with) in [
+        ("CREATE TABLE k (a INT PRIMARY KEY)", "PRIMARY KEY"),
+        ("CREATE TABLE k (a INT, b INT, UNIQUE (a, b))", "UNIQUE"),
+        ("CREATE TABLE k (a INT CHECK (a > 0))", "CHECK"),
+        ("CREATE TABLE k (a INT REFERENCES z (a))", "REFERENCES"),
+        (
+            "CREATE TABLE k (a INT GENERATED ALWAYS AS (1))",
+            "GENERATED",
+        ),
+        ("CREATE TABLE k (a VARCHAR COLLATE NOCASE)", "COLLATE"),
+        (
+            "CREATE TABLE k (a INT NOT NULL) AS SELECT NULL AS a",
+            "NOT NULL",
+        ),
+        (
+            "SELECT * FROM generate_series(1, 9) TABLESAMPLE (50 PERCENT)",
+            "TABLESAMPLE",
+        ),
+        (
+            "EXPLAIN SELECT (SELECT count(*) FROM t TABLESAMPLE (5 ROWS))",
+            "TABLESAMPLE",
+        ),
+        (
+            "COPY (SELECT * FROM t TABLESAMPLE (5 ROWS)) TO 'x.csv'",
+            "TABLESAMPLE",
+        ),
+    ] {
+        let error = db.sql(sql).expect_err(sql);
+        assert_eq!(error.kind(), ErrorKind::User, "{sql}: {error}");
+        assert!(error.to_string().contains(with), "{sql}: {error}");
+    }
+    // NOT NULL is kept where it is declared, not where a query implies it.
+    db.execute("CREATE TABLE a (v INT NOT NULL DEFAULT 4, w INT); INSERT INTO a (w) VALUES (1)")
+        .unwrap();
+    assert!(db.execute("INSERT INTO a VALUES (NULL, 1)").is_err());
+    db.execute("CREATE TABLE b AS SELECT 1 AS v; INSERT INTO b VALUES (NULL)")
+        .unwrap();
+    let table = db
+        .sql("SELECT sum(a.v), count(*) FROM a, b")
+        .unwrap()
+        .table();
+    assert!(table.unwrap().contains("| 8 "));
+}
+
+#[test]
 fn timestamps_keep_their_zone() {
     let db = small().connect().unwrap();
     for (zone, shown) in [("UTC", "10:00:00Z"), ("Europe/Berlin", "11:00:00+01:00")] {

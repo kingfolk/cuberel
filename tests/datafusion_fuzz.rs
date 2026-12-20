@@ -1,5 +1,5 @@
 //! Random queries over random tables against DataFusion without the adapter
-//! (`docs/differential-tests.md`).
+//! (`docs/design/differential-tests.md`).
 //!
 //! Plan rewrites that go wrong return wrong rows rather than errors, and the
 //! other tests only cover the shapes they were written for. Every query runs

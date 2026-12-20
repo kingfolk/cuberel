@@ -1,4 +1,4 @@
-//! Collected hash join builds (`docs/roadmap-2026-12.md`, CPU 侧).
+//! Collected hash join builds (`docs/experiments/roadmap-2026-12.md`, CPU 侧).
 //!
 //! DataFusion hashes both inputs of a join into `target_partitions` unless its
 //! build has fewer than 128K rows. With every partition in one process that

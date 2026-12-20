@@ -1,4 +1,4 @@
-"""Run from the repository root on macOS. See docs/tpch-g28.md."""
+"""Run from the repository root on macOS. See docs/experiments/tpch-g28.md."""
 import importlib.metadata
 import json
 import os

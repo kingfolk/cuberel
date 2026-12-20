@@ -1,5 +1,5 @@
 //! DataFusion's own SQL tests with the adapter registered
-//! (`docs/differential-tests.md`).
+//! (`docs/design/differential-tests.md`).
 //!
 //! Every statement of a file runs with and without the adapter, and the two
 //! have to agree: on the rows, or on failing. Comparing with DataFusion rather

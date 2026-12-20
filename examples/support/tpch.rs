@@ -1,5 +1,5 @@
 //! TPC-H data, queries and plan coverage shared by `examples/tpch.rs` and
-//! `tests/tpch.rs`. See `docs/tpch-plan.md`.
+//! `tests/tpch.rs`. See `docs/experiments/tpch-plan.md`.
 #![allow(dead_code)]
 
 use cuberel::datafusion::{AdapterOptions, Placement, placement_report};

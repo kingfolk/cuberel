@@ -1,6 +1,6 @@
 //! Joins built on an input filtered by another table's keys, and collected
 //! builds addressed directly, against DataFusion's own results
-//! (`docs/roadmap-2026-12.md`, Q9).
+//! (`docs/experiments/roadmap-2026-12.md`, Q9).
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};

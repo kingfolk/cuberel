@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cuberel, DataFusion, DuckDB and gpudb on TPC-H from the same in-memory rows.
 
-The method is in docs/benchmark-method.md. In short:
+The method is in docs/experiments/benchmark-method.md. In short:
 
 * Every engine starts from the same projected rows, exported once from the
   TPC-H DuckDB database to Arrow IPC and loaded before timing starts.
@@ -216,7 +216,7 @@ def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, e
     """`seq`: [(q, variant)]; `refs`: {(q, variant): reference file}."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('TPCH_')}
     env.update(TPCH_IPC_DIR=str(ipc), TPCH_RESULTS_DIR=str(proc_dir))
-    # Until phase 0 of docs/roadmap-2026-12.md, Q7, Q12 and Q19 with 8
+    # Until phase 0 of docs/experiments/roadmap-2026-12.md, Q7, Q12 and Q19 with 8
     # partitions failed at the 512 MiB default host limit. They now run, with
     # fewer device nodes; 1024 MiB keeps runs comparable with 2026-12-16.
     env['TPCH_HOST_MIB'] = '1024'

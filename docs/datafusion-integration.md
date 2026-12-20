@@ -36,7 +36,7 @@ The final sanity check is deliberate: appended custom rules must also be checked
 `AdapterOptions::with_executor(executor)` to explicitly enable the supported
 filter/project device path. SQL parsing, catalog, binding and optimization remain
 DataFusion responsibilities. Planner execution never uploads or launches work.
-See [SQL semantics](sql-semantics.md) and [execution/lifetime limits](sql-execution.md).
+See [SQL semantics](design/sql-semantics.md) and [execution/lifetime limits](design/sql-execution.md).
 
 ## Checks
 

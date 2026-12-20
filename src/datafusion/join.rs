@@ -20,8 +20,8 @@
 //! Outer joins and joins with a filter (D4) read their pairs back, filter
 //! them on the host, and mark matched build rows in a host bitmap.
 //!
-//! See `docs/tpch-d1-join.md`, `docs/tpch-d3-semi-anti.md` and
-//! `docs/tpch-d4-outer-filters.md`.
+//! See `docs/experiments/tpch-d1-join.md`, `docs/experiments/tpch-d3-semi-anti.md` and
+//! `docs/experiments/tpch-d4-outer-filters.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
