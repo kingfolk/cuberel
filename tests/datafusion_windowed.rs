@@ -485,7 +485,7 @@ async fn budgets_and_errors(base: Executor) {
 
 #[cfg(feature = "cpu")]
 fn cpu() -> Executor {
-    Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap()
+    Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()
 }
 #[cfg(feature = "metal")]
 fn metal() -> Executor {

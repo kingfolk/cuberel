@@ -3320,10 +3320,8 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_aggregate_cancel_waiting_admission() {
-        waiting_cancel(
-            crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        waiting_cancel(crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap())
+            .await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]

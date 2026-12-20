@@ -239,9 +239,7 @@ fn conformance(executor: cuberel::Executor) {
 #[cfg(feature = "cpu")]
 #[test]
 fn cpu_ir_matches_bound_datafusion_expressions() {
-    conformance(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-    );
+    conformance(cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap());
 }
 #[cfg(feature = "metal")]
 #[test]

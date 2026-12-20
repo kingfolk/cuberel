@@ -118,7 +118,7 @@ async fn cpu_oracle_across_session_batch_sizes() {
 #[tokio::test]
 async fn cubecl_cpu_aggregate_across_session_batch_sizes() {
     exercise(Some(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap(),
     ))
     .await;
 }

@@ -49,10 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build every test
-        run: cargo test --locked --profile ci --features datafusion --lib --tests --no-run
       - name: Test on CubeCL CPU
-        run: cargo test --locked --profile ci --features datafusion --lib --tests
+        run: cargo test --locked --profile ci --features datafusion --lib --tests --no-fail-fast
       - name: Documentation examples
         run: cargo test --locked --profile ci --features datafusion --doc
 

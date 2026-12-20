@@ -339,7 +339,7 @@ fn find_cube(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_sql_fragments_and_stream_lifetimes() {
-    let executor = Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    let executor = Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     exercise(executor.clone()).await;
     lifecycle(executor).await;
 }

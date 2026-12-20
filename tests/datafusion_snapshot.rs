@@ -208,8 +208,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_export_preserves_partitions_failures_and_work() {
-        exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap())
-            .await;
+        exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread")]

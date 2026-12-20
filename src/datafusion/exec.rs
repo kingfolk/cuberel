@@ -1671,10 +1671,7 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_concurrent_requests_run_on_their_own_lanes() {
-        concurrent_requests(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        concurrent_requests(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]
@@ -1691,10 +1688,7 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_detached_worker_keeps_reservations_until_drain() {
-        detached_worker(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        detached_worker(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]
@@ -1798,8 +1792,7 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_cancel_waiting_and_submitted_work() {
-        cancellation(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap())
-            .await;
+        cancellation(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(feature = "metal")]
     #[tokio::test(flavor = "multi_thread")]
@@ -1949,10 +1942,8 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_cancel_exchange_between_fragments() {
-        exchange_cancellation(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        exchange_cancellation(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap())
+            .await;
     }
     #[cfg(feature = "metal")]
     #[tokio::test(flavor = "multi_thread")]
@@ -2126,10 +2117,7 @@ mod tests {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_window_worker_owns_both_leases_until_drain() {
-        window_lifetime(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        window_lifetime(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(feature = "metal")]
     #[tokio::test(flavor = "multi_thread")]

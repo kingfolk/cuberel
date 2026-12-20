@@ -34,10 +34,7 @@ fn executor(backend: &str) -> Result<Option<Executor>> {
             .into());
         }
     };
-    Ok(Some(Executor::with_cube_size(
-        device.client(),
-        if backend == "cpu" { 8 } else { 64 },
-    )?))
+    Ok(Some(Executor::new(device.client())?))
 }
 #[cfg(not(any(feature = "cpu", feature = "metal")))]
 fn executor(backend: &str) -> Result<Option<Executor>> {

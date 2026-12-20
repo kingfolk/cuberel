@@ -172,8 +172,7 @@ mod runtime {
             "metal" => cubecl::Device::metal(Default::default())?,
             _ => return Err(format!("backend {backend} not enabled").into()),
         };
-        let tile = if backend == "cpu" { 8 } else { 64 };
-        let executor = Executor::with_cube_size(device.client(), tile)?;
+        let executor = Executor::new(device.client())?;
         let config = SessionConfig::new().with_target_partitions(1);
         let ctx = SessionContext::new_with_config(config.clone());
         let state = register(

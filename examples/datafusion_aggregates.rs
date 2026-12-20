@@ -23,8 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "metal" => cubecl::Device::metal(Default::default())?,
         _ => return Err(format!("backend {backend} is not enabled").into()),
     };
-    let executor =
-        Executor::with_cube_size(device.client(), if backend == "cpu" { 8 } else { 64 })?;
+    let executor = Executor::new(device.client())?;
     let config = SessionConfig::new().with_target_partitions(2);
     let mut options = AdapterOptions::with_executor(executor.clone());
     if let Some(rows) = std::env::args().nth(2) {

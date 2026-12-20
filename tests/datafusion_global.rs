@@ -706,7 +706,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_global_wide_sum() {
-        sums(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap()).await;
+        sums(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]
@@ -723,8 +723,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_global_count_min_max() {
-        exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap())
-            .await;
+        exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]

@@ -799,7 +799,7 @@ async fn barriers_and_empty(executor: &Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_contiguous_fragments() {
-    exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap()).await;
+    exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
 }
 #[cfg(feature = "metal")]
 #[tokio::test(flavor = "multi_thread")]

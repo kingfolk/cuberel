@@ -215,8 +215,7 @@ async fn child_error_cases(executor: crate::Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn cpu_window_staging_defers_child_error_and_preserves_checked_error_precedence() {
-    let executor =
-        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    let executor = crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     child_error_cases(executor).await;
 }
 
@@ -536,8 +535,7 @@ async fn fair_window_cases(executor: crate::Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn cpu_extended_window_leaves_a_base_window_for_other_streams() {
-    let executor =
-        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    let executor = crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     fair_window_cases(executor).await;
 }
 
@@ -555,8 +553,7 @@ async fn metal_extended_window_leaves_a_base_window_for_other_streams() {
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn cpu_extended_window_grows_within_shared_limits() {
-    let executor =
-        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    let executor = crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     extended_window_cases(executor).await;
 }
 
@@ -817,8 +814,7 @@ async fn cache_invalidation_cases(executor: crate::Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn cpu_failed_window_invalidates_cached_inputs() {
-    let executor =
-        crate::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap();
+    let executor = crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     cache_invalidation_cases(executor).await;
 }
 
