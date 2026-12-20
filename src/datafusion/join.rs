@@ -47,7 +47,7 @@ use ::datafusion::{
         },
     },
     common::{
-        JoinSide, JoinType, NullEquality, Result,
+        DataFusionError, JoinSide, JoinType, NullEquality, Result,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::source::DataSourceExec,
@@ -279,12 +279,26 @@ pub(crate) struct Build {
 #[derive(Debug)]
 struct BuildState {
     task: Weak<TaskContext>,
-    table: OnceCell<Arc<Build>>,
+    /// Also an error: another partition must not run the input again.
+    table: OnceCell<Result<Arc<Build>, Arc<DataFusionError>>>,
     // Never replay into a different task, even if a caller has kept a
     // previous build alive while beginning another execution.
     reuse: Option<(Weak<TaskContext>, Arc<TaskContext>)>,
 }
 type SharedBuild = Arc<BuildState>;
+
+impl BuildState {
+    /// The build, or why it failed; `collect` runs for the first that asks.
+    async fn get<F: Future<Output = Result<Arc<Build>>>>(
+        &self,
+        collect: impl FnOnce() -> F,
+    ) -> Result<Arc<Build>> {
+        let table = self
+            .table
+            .get_or_init(|| async { collect().await.map_err(Arc::new) });
+        table.await.clone().map_err(DataFusionError::Shared)
+    }
+}
 
 /// The latest build of one build partition.
 #[derive(Debug, Default)]
@@ -621,10 +635,8 @@ impl CubeHashJoinExec {
         let engine = self.engine.clone();
         async move {
             shared
-                .table
-                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0, None))
+                .get(|| Self::collect_build(source, engine, context, cancel, 0, None))
                 .await
-                .cloned()
         }
     }
 
@@ -1169,8 +1181,7 @@ impl ProbeState {
         }
         let build = self
             .shared
-            .table
-            .get_or_try_init(|| {
+            .get(|| {
                 CubeHashJoinExec::collect_build(
                     self.source.clone(),
                     self.engine.clone(),
@@ -1180,8 +1191,7 @@ impl ProbeState {
                     Some(self.observation.clone()),
                 )
             })
-            .await?
-            .clone();
+            .await?;
         // A duplicate build needs the original many-match implementation.
         if let Some(mut selected) = self.selected.take()
             && build.table.unique()

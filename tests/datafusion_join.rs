@@ -528,6 +528,21 @@ async fn partitions_in_turn(executor: Executor) {
             assert_eq!(rows, expected.len(), "{sql}\n{shown}");
         }
     }
+    // A build that fails does so once, for every partition.
+    let sql = "SELECT f_val FROM (SELECT d_key / (sum(d_k2) - sum(d_k2)) AS k FROM dim GROUP BY d_key) t \
+               JOIN fact ON f_key = t.k";
+    let frame = device.sql(sql).await.unwrap();
+    let task = Arc::new(frame.task_ctx());
+    let plan = frame.create_physical_plan().await.unwrap();
+    let mut found = Vec::new();
+    joins(&plan, &mut found);
+    assert!(find::<RepartitionExec>(&plan) > 0);
+    for partition in 0..found[0].output_partitioning().partition_count() {
+        let stream = found[0].execute(partition, task.clone()).unwrap();
+        let result: Result<Vec<RecordBatch>, _> = stream.try_collect().await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Divide by zero"), "{error}");
+    }
 }
 
 /// Left semi/anti joins that mark build rows on the device concatenate only
