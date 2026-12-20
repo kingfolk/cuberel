@@ -16,8 +16,7 @@
 use super::{QueryPool, SharedResourceError, pool::Admitted};
 use ::datafusion::{
     common::{
-        DataFusionError, Result, config::ConfigOptions, exec_err, internal_err,
-        tree_node::TreeNodeRecursion,
+        DataFusionError, Result, config::ConfigOptions, internal_err, tree_node::TreeNodeRecursion,
     },
     execution::{
         SendableRecordBatchStream, SessionState, SessionStateBuilder, TaskContext,
@@ -240,6 +239,18 @@ impl Output {
     }
 }
 
+/// The error of a query stopped by [`QueryPool::with_timeout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeLimit;
+
+impl std::fmt::Display for TimeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the query reached its time limit")
+    }
+}
+
+impl Error for TimeLimit {}
+
 /// `future`, unless `deadline` comes first.
 async fn until<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -> Result<T> {
     let Some(deadline) = deadline else {
@@ -247,7 +258,7 @@ async fn until<T>(deadline: Option<Instant>, future: impl Future<Output = T>) ->
     };
     match tokio::time::timeout_at(deadline, future).await {
         Ok(value) => Ok(value),
-        Err(_) => exec_err!("the query reached its time limit"),
+        Err(_) => Err(DataFusionError::External(Box::new(TimeLimit))),
     }
 }
 

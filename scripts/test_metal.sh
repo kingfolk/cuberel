@@ -6,5 +6,5 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { echo "Metal tests need macOS" >&2; exit 2; }
-exec cargo test --locked --profile ci --no-default-features \
-  --features metal,parquet --lib --tests "$@"
+exec cargo test --locked --profile ci \
+  --features metal --lib --tests "$@"

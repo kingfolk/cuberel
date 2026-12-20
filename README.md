@@ -1,6 +1,16 @@
 # Cuberel
 
-A Rust query compiler targeting portable compute kernels through CubeCL.
+An embedded analytical SQL database in Rust, with a query compiler that targets
+portable compute kernels through CubeCL.
+
+```rust,no_run
+let db = cuberel::connect()?;
+println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
+```
+
+It reads Parquet, CSV and JSON files, uses every processor and, on a Mac, the
+GPU, and stays under one memory limit. See [the connection](docs/database.md).
+The rest of this page is about the layers below it.
 
 The library builds and validates runtime expressions, lowers nullable `f32`
 arithmetic, checked I32 arithmetic and nullable boolean predicates to CubeCL IR, and executes on a selected CPU or native
@@ -80,7 +90,7 @@ Empty batches validate inputs but allocate and launch nothing. The temporary hos
 interpreter has been removed; numerical tests assert independent expected results.
 
 ```sh
-cargo run --locked --example runtime_expr -- cpu
+cargo run --locked --features cpu --example runtime_expr -- cpu
 cargo run --locked --no-default-features --features metal --example runtime_expr -- metal
 cargo test --locked --features metal --test runtime_expr
 # Frontend construction/validation still works without a linked runtime.
@@ -106,7 +116,7 @@ Decimal128 (unscaled, narrowed to I64). With range proofs and exact wide SUM thi
 places TPC-H Q6 on the device; see [TPC-H B1/B2/C1](docs/tpch-b1-b2-c1.md).
 
 ```sh
-cargo run --locked --example checked_i32 -- cpu
+cargo run --locked --features cpu --example checked_i32 -- cpu
 cargo run --locked --no-default-features --features metal --example checked_i32 -- metal
 ```
 
@@ -124,7 +134,7 @@ APIs below to reuse uploads and export compacted data columns. See [selection se
 algorithm and costs](docs/stable-selection.md).
 
 ```sh
-cargo run --locked --example stable_selection -- cpu
+cargo run --locked --features cpu --example stable_selection -- cpu
 cargo run --locked --no-default-features --features metal --example stable_selection -- metal
 ```
 
@@ -141,7 +151,7 @@ For `a * scale + bias`, `a=[1, NULL, 3]`, `scale=2`, `bias=1`, the result is
 See [nullable projection semantics and ABI](docs/nullable-projection.md).
 
 ```sh
-cargo run --locked --example nullable_projection -- cpu
+cargo run --locked --features cpu --example nullable_projection -- cpu
 cargo run --locked --no-default-features --features metal --example nullable_projection -- metal
 ```
 
@@ -160,7 +170,7 @@ For `(a * scale) > limit AND a < upper`, input `[1, 3, 5]` with parameters
 [predicate types, semantics and ABI](docs/predicates.md).
 
 ```sh
-cargo run --locked --example predicate_mask -- cpu
+cargo run --locked --features cpu --example predicate_mask -- cpu
 cargo run --locked --no-default-features --features metal --example predicate_mask -- metal
 ```
 
@@ -169,7 +179,7 @@ WHERE mask is `[0, 0, 1]`. `false AND NULL` is false, `true OR NULL` is true, an
 NOT preserves NULL. See [three-valued predicate rules and APIs](docs/three-valued-predicates.md).
 
 ```sh
-cargo run --locked --example nullable_predicate -- cpu
+cargo run --locked --features cpu --example nullable_predicate -- cpu
 cargo run --locked --no-default-features --features metal --example nullable_predicate -- metal
 ```
 
@@ -186,7 +196,7 @@ bit offsets. The adapter borrows F32 values and expands input validity to the cu
 U32 ABI; execution still uploads and reads back. See [Arrow API and memory costs](docs/arrow-adapter.md).
 
 ```sh
-cargo run --locked --features arrow --example arrow_expr -- cpu
+cargo run --locked --features cpu --example arrow_expr -- cpu
 cargo run --locked --no-default-features --features arrow,metal --example arrow_expr -- metal
 ```
 
@@ -262,8 +272,8 @@ missing native libraries rather than replacing the pinned dependencies.
 
 ```sh
 cargo build --locked
-cargo test --locked
-cargo run --locked --example backend_smoke -- cpu
+cargo test --locked --features cpu
+cargo run --locked --features cpu --example backend_smoke -- cpu
 
 # macOS / native Metal, with no CPU runtime
 cargo build --locked --no-default-features --features metal
@@ -271,7 +281,7 @@ cargo test --locked --no-default-features --features metal
 cargo run --locked --no-default-features --features metal --example backend_smoke -- metal
 
 # Both backends, and compile-only with neither runtime
-cargo test --locked --features metal
+cargo test --locked --features cpu,metal
 cargo check --locked --no-default-features --all-targets
 cargo fmt --all -- --check
 ```
@@ -286,8 +296,8 @@ Use a fresh target directory instead of deleting an existing build:
 ```sh
 validation_target=$(mktemp -d /private/tmp/cuberel-build.XXXXXX)
 cargo build --locked --target-dir "$validation_target"
-cargo test --locked --target-dir "$validation_target"
-cargo run --locked --target-dir "$validation_target" --example backend_smoke -- cpu
+cargo test --locked --features cpu --target-dir "$validation_target"
+cargo run --locked --features cpu --target-dir "$validation_target" --example backend_smoke -- cpu
 ```
 
 Sharing downloaded source packages or an LLVM toolchain cache is fine. This
@@ -363,7 +373,7 @@ the [compute-operator plan](docs/compute-operators-plan.md) and
 `DeviceBatch`, with an inspectable stage graph and unified completion. Eligible
 aggregate fragments fuse their first stage; `FusionMode::Unfused` keeps an
 executable reference path. See [stage graphs, fusion and completion](docs/device-pipeline.md)
-and run `cargo run --locked --example device_pipeline -- cpu` (or native `metal`).
+and run `cargo run --locked --features cpu --example device_pipeline -- cpu` (or native `metal`).
 
 Selections retire private masks and scan workspace after their final consumers
 are queued, while retaining count/error checks. See [selection-only residency](docs/selection-residency.md)

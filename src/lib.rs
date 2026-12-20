@@ -1,6 +1,8 @@
-//! Cuberel compiles runtime query expressions into portable CubeCL kernels.
+//! An embedded analytical SQL database. [`connect`] opens one; [`db`] has the
+//! rest of it.
 //!
-//! Build expressions with [`col`] and [`param`], bind them with [`prepare`], and
+//! Below it, Cuberel compiles runtime query expressions into portable CubeCL
+//! kernels. Build expressions with [`col`] and [`param`], bind them with [`prepare`], and
 //! execute them on a selected CubeCL client with [`Executor::execute`].
 //! Expressions lower directly to IR at runtime, without generating Rust source.
 //! Supports nullable `f32` and checked `i32` arithmetic and nullable boolean predicates; use
@@ -25,13 +27,15 @@
 //! allocation. [`Executor::estimate_pipeline`] exposes conservative plan costs;
 //! [`Executor::execute_pipeline_host`] budgets upload and execution atomically.
 //!
-//! Backend features:
-//! - `cpu` (default): CubeCL's LLVM-based CPU runtime.
+//! Features:
+//! - `database` (default): [`connect`], SQL over files and tables, with the
+//!   Metal device of a Mac and no CubeCL runtime elsewhere.
+//! - `cpu`: CubeCL's LLVM-based CPU runtime.
 //! - `metal`: CubeCL's native Metal runtime on Apple platforms.
 //! - `arrow`: Arrow 59.2 host array/RecordBatch adapters, independent of runtimes.
 //! - `datafusion`: optional DataFusion 55.2 SQL adapter, implying `arrow`.
 //!
-//! Both features can be enabled together. Backend selection must be explicit in
+//! `cpu` and `metal` can be enabled together. Backend selection must be explicit in
 //! examples and tests, so a missing GPU cannot silently fall back to the CPU.
 
 /// Host Arrow 59.2 adapters, available with the `arrow` feature.
@@ -41,6 +45,12 @@ pub mod arrow;
 /// Opt-in DataFusion SQL integration. Independent of CubeCL runtime features.
 #[cfg(feature = "datafusion")]
 pub mod datafusion;
+
+/// An embedded database: connections, SQL and its results.
+#[cfg(feature = "database")]
+pub mod db;
+#[cfg(feature = "database")]
+pub use db::{Config, Connection, connect};
 
 /// Bounded opt-in host timelines, available with SQL integration.
 #[cfg(feature = "datafusion")]
