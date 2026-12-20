@@ -19,6 +19,8 @@ supported filter/project `CubeExec` fragments. Registration preserves the
 standard optimizer rules and appends a final property check. CPU planning works
 without a CubeCL runtime. See the [registration contract](docs/datafusion-integration.md),
 [semantic allow-list](docs/sql-semantics.md) and [execution limits](docs/sql-execution.md).
+The `parquet` feature reads [Parquet files as tables](docs/parquet.md), decoding
+each column once into a bounded cache.
 Bounded global COUNT, Int32 MIN/MAX and widening Int32 SUM are described in
 [SQL aggregation](docs/sql-global-aggregates.md), including cross-batch and
 partition merge contracts.

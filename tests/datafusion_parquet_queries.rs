@@ -3,6 +3,7 @@
 //! and once from the files, as when they do not fit it.
 #![cfg(all(feature = "parquet", any(feature = "cpu", feature = "metal")))]
 #[path = "support/settings.rs"]
+#[allow(dead_code)]
 mod settings;
 #[path = "../examples/support/tpch.rs"]
 mod tpch;

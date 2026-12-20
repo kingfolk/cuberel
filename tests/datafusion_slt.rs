@@ -139,12 +139,21 @@ fn context(file: &Path, partitions: usize, options: Option<AdapterOptions>) -> S
     let builder = SessionStateBuilder::new()
         .with_config(SessionConfig::new().with_target_partitions(partitions))
         .with_default_features();
+    #[cfg(feature = "parquet")]
+    let adapted = options.is_some();
     let builder = match options {
         Some(options) => register(builder, options),
         None => sound(builder),
     };
     let ctx = SessionContext::new_with_state(builder.build());
-    if file.ends_with("dynamic_file.slt") {
+    let urls = file.ends_with("dynamic_file.slt");
+    // External tables and files named in queries read through a column cache.
+    #[cfg(feature = "parquet")]
+    if adapted {
+        let cache = cuberel::datafusion::ColumnCache::new(64 << 20);
+        return cuberel::datafusion::enable_parquet(ctx, &cache);
+    }
+    if urls || cfg!(feature = "parquet") {
         ctx.enable_url_table()
     } else {
         ctx

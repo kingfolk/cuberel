@@ -265,6 +265,25 @@ async fn sql_reads_files_through_the_cache() {
     .await;
     assert_eq!(query(&ctx, &sum("m")).await, expected);
 
+    // Where a row comes from is only known to a scan of the files.
+    let source = query(
+        &ctx,
+        "SELECT MAX(file_row_index()) AS i, MAX(id) AS m FROM t",
+    )
+    .await;
+    assert!(source.contains("| 2999 | 3999 |"), "{source}");
+
+    query(
+        &ctx,
+        &format!(
+            "CREATE EXTERNAL TABLE d (a INT, b INT DEFAULT 7) STORED AS PARQUET LOCATION '{url}/d/'"
+        ),
+    )
+    .await;
+    query(&ctx, "INSERT INTO d (a) VALUES (1), (2)").await;
+    let defaults = query(&ctx, "SELECT SUM(b) AS s FROM d").await;
+    assert!(defaults.contains("| 14 |"), "{defaults}");
+
     // A declared order keeps DataFusion's own ordered scan.
     query(
         &ctx,

@@ -26,28 +26,35 @@
 use ::datafusion::{
     arrow::{
         array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, new_null_array},
-        compute::cast,
+        compute::{CastOptions, cast_with_options},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
     catalog::{DynamicFileCatalog, Session, TableProvider, TableProviderFactory, UrlTableFactory},
-    common::{Constraints, DataFusionError, Result, exec_datafusion_err, exec_err},
+    common::{
+        Constraints, DataFusionError, Result, exec_datafusion_err, exec_err,
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+    },
     datasource::{
         dynamic_file::DynamicListTableFactory,
         file_format::parquet::ParquetFormat,
         listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
         listing_table_factory::ListingTableFactory,
         memory::MemorySourceConfig,
+        provider_as_source, source_as_provider,
     },
     logical_expr::{
-        CreateExternalTable, Expr, TableProviderFilterPushDown, TableType, dml::InsertOp,
+        CreateExternalTable, Expr, LogicalPlan, TableProviderFilterPushDown, TableType,
+        dml::InsertOp,
     },
     object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, path::Path},
+    optimizer::{OptimizerConfig, OptimizerRule},
     parquet::{
         arrow::{
             ParquetRecordBatchStreamBuilder, ProjectionMask,
             arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions},
             async_reader::AsyncFileReader,
         },
+        basic::Type,
         errors::ParquetError,
         file::metadata::{ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData},
     },
@@ -574,8 +581,15 @@ async fn footer(
         size: meta.size,
     };
     let metadata = ArrowReaderMetadata::load_async(&mut reader, ArrowReaderOptions::new()).await?;
-    // Decode strings straight into the table's view types.
-    let mut views = false;
+    // Decode strings straight into the table's view types, and INT96 into its
+    // unit: in nanoseconds, years after 2262 wrap around.
+    let int96 = |name: &str| {
+        let columns = metadata.parquet_schema().columns().iter();
+        columns
+            .filter(|c| c.path().parts() == [name])
+            .any(|c| c.physical_type() == Type::INT96)
+    };
+    let mut changed = false;
     let fields: Vec<Field> = metadata
         .schema()
         .fields()
@@ -589,13 +603,18 @@ async fn footer(
                 (DataType::Binary | DataType::LargeBinary, Ok(DataType::BinaryView)) => {
                     DataType::BinaryView
                 }
+                (DataType::Timestamp(..), Ok(wanted @ DataType::Timestamp(..)))
+                    if int96(field.name()) =>
+                {
+                    wanted.clone()
+                }
                 _ => return field.as_ref().clone(),
             };
-            views = true;
+            changed = true;
             field.as_ref().clone().with_data_type(decoded)
         })
         .collect();
-    if !views {
+    if !changed {
         return Ok(metadata);
     }
     let schema = Schema::new_with_metadata(fields, metadata.schema().metadata().clone());
@@ -643,7 +662,12 @@ async fn decode_group(
             if array.data_type() == field.data_type() {
                 Ok(array.clone())
             } else {
-                Ok(cast(array, field.data_type())?)
+                // Not a NULL where the table's type cannot hold the value.
+                let options = CastOptions {
+                    safe: false,
+                    ..Default::default()
+                };
+                Ok(cast_with_options(array, field.data_type(), &options)?)
             }
         })
         .collect()
@@ -715,6 +739,14 @@ impl TableProvider for ParquetTable {
 
     fn table_type(&self) -> TableType {
         TableType::Base
+    }
+
+    fn get_table_definition(&self) -> Option<&str> {
+        self.files.get_table_definition()
+    }
+
+    fn get_column_default(&self, column: &str) -> Option<&Expr> {
+        self.files.get_column_default(column)
     }
 
     async fn scan(
@@ -811,6 +843,50 @@ impl UrlTableFactory for UrlTables {
     }
 }
 
+/// Scan the files directly in a query that asks where its rows come from.
+#[derive(Debug)]
+struct SourceFunctions;
+
+impl OptimizerRule for SourceFunctions {
+    fn name(&self) -> &str {
+        "cuberel_source_functions"
+    }
+
+    fn rewrite(
+        &self,
+        plan: LogicalPlan,
+        _: &dyn OptimizerConfig,
+    ) -> Result<Transformed<LogicalPlan>> {
+        let asks = |expr: &Expr| {
+            matches!(expr, Expr::ScalarFunction(f)
+                if matches!(f.name(), "file_row_index" | "input_file_name"))
+        };
+        let mut found = false;
+        plan.apply_with_subqueries(|node| {
+            node.apply_expressions(|expr| {
+                found |= expr.exists(|e| Ok(asks(e)))?;
+                Ok(TreeNodeRecursion::Continue)
+            })
+        })?;
+        if !found {
+            return Ok(Transformed::no(plan));
+        }
+        plan.transform_up_with_subqueries(|node| {
+            let LogicalPlan::TableScan(mut scan) = node else {
+                return Ok(Transformed::no(node));
+            };
+            let provider = source_as_provider(&scan.source)?;
+            let table = provider.downcast_ref::<ParquetTable>();
+            let Some(table) = table.filter(|table| table.cache.capacity > 0) else {
+                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+            };
+            let direct = ParquetTable::from_listing(table.files.clone(), ColumnCache::new(0))?;
+            scan.source = provider_as_source(Arc::new(direct));
+            Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+        })
+    }
+}
+
 /// Read every Parquet file of `ctx` through `cache`: tables made by
 /// `CREATE EXTERNAL TABLE ... STORED AS PARQUET`, and paths or URLs used as
 /// table names, as in `SELECT * FROM 'data/*.parquet'`. Paths to other file
@@ -820,6 +896,8 @@ pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContex
         inner: DynamicListTableFactory::default(),
         cache: cache.clone(),
     });
+    // `file_row_index()` and `input_file_name()` exist only in file scans.
+    ctx.add_optimizer_rule(Arc::new(SourceFunctions));
     let state = ctx.state();
     let catalogs = Arc::new(DynamicFileCatalog::new(
         state.catalog_list().clone(),

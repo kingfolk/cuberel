@@ -5,16 +5,21 @@
 //! ```sh
 //! cargo run --release --locked --features parquet,metal --example parquet_queries -- \
 //!   cpu|metal|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
-//!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both]
+//!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
+//!   [--device-groups]
 //! ```
 //!
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
 //! with one query per line or a directory of `.sql` files. The operating
 //! system's file cache is not cleared: "first" includes decoding the columns,
-//! not reading them from a cold disk. One JSON line per query and engine.
+//! not reading them from a cold disk. `--reasons` lists why aggregates stayed on
+//! CPU, `--device-groups` lets the cost model place GROUP BY on the device. One JSON line per query and engine.
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, ColumnCache, InputCache, enable_parquet, register},
+    datafusion::{
+        AdapterOptions, ColumnCache, InputCache, Placement, enable_parquet, placement_report,
+        register,
+    },
 };
 use datafusion::{
     arrow::{
@@ -25,7 +30,7 @@ use datafusion::{
     physical_plan::{ExecutionPlan, collect},
     prelude::{SessionConfig, SessionContext},
 };
-use std::{error::Error, path::Path, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, error::Error, path::Path, sync::Arc, time::Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -136,6 +141,7 @@ async fn main() -> Result<()> {
         _ => return Err(usage.into()),
     };
     let runs = number("--runs", 3)?;
+    let show_reasons = args.iter().any(|a| a == "--reasons");
     let engine = option("--engine").unwrap_or("both".into());
     let partitions = number(
         "--partitions",
@@ -149,13 +155,19 @@ async fn main() -> Result<()> {
     let cache = ColumnCache::new(number("--cache-mib", 8192)? << 20);
     let adapted = executor.map(|executor| {
         let inputs = InputCache::new(number("--input-cache-mib", 1024).unwrap() << 20);
-        let options = AdapterOptions::throughput(executor).with_input_cache(inputs);
-        let state = register(builder(), options).build();
-        enable_parquet(SessionContext::new_with_state(state), &cache)
+        let mut options = AdapterOptions::throughput(executor).with_input_cache(inputs);
+        if args.iter().any(|a| a == "--device-groups") {
+            options = options
+                .with_min_device_rows(0)
+                .with_group_aggregate_placement(Placement::Device);
+        }
+        let state = register(builder(), options.clone()).build();
+        let ctx = enable_parquet(SessionContext::new_with_state(state), &cache);
+        (ctx, options)
     });
     for statement in &setup {
         plain.sql(statement).await?.collect().await?;
-        if let Some(ctx) = &adapted {
+        if let Some((ctx, _)) = &adapted {
             ctx.sql(statement).await?.collect().await?;
         }
     }
@@ -181,13 +193,14 @@ async fn main() -> Result<()> {
                     "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min)})
             );
         }
-        let Some(ctx) = adapted.as_ref().filter(|_| engine != "datafusion") else {
+        let Some((ctx, options)) = adapted.as_ref().filter(|_| engine != "datafusion") else {
             continue;
         };
         cache.clear();
         let mut times = Vec::new();
         let mut same = None;
         let mut nodes = Vec::new();
+        let mut reasons = BTreeSet::new();
         for _ in 0..=runs {
             let (ms, batches, plan) = run(ctx, sql).await?;
             times.push(ms);
@@ -197,12 +210,20 @@ async fn main() -> Result<()> {
             }
             nodes.clear();
             device_nodes(&plan, &mut nodes);
+            if show_reasons {
+                reasons = placement_report(plan, options)?
+                    .decisions
+                    .into_iter()
+                    .filter(|d| d.placement == Placement::Cpu && d.node.contains("Aggregate"))
+                    .map(|d| format!("{}: {}: {}", d.node, d.reason.code, d.reason.detail))
+                    .collect();
+            }
         }
         println!(
             "{}",
             serde_json::json!({"query": n, "engine": "cuberel", "first_ms": times[0],
                 "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
-                "same_rows": same, "device_nodes": nodes,
+                "same_rows": same, "device_nodes": nodes, "cpu_reasons": reasons,
                 "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans})
         );
     }
