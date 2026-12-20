@@ -50,6 +50,7 @@ mod result_cache;
 mod rewrites;
 mod scan;
 mod snapshot;
+mod yields;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 mod magic_set;
 mod scalar;
@@ -753,6 +754,7 @@ pub fn register(
         options = options.with_direct_join_density(0.0);
     }
     builder = fixes::install(builder);
+    builder = builder.with_physical_optimizer_rule(Arc::new(yields::YieldRule));
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
     }
