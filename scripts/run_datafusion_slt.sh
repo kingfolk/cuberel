@@ -16,8 +16,8 @@ if [ ! -e "$checkout/complete" ]; then
   touch "$checkout/complete"
 fi
 
-features=parquet
-[ "$(uname)" = Darwin ] && features=parquet,metal
+features=cpu
+[ "$(uname)" = Darwin ] && features=cpu,metal
 CUBEREL_SLT_DIR=$checkout/datafusion/sqllogictest \
   cargo test --locked --profile ci --features "${FEATURES:-$features}" \
   --test datafusion_slt -- --nocapture

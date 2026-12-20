@@ -1,0 +1,225 @@
+//! `cuberel::connect()` from the outside: files, tables, errors, limits and
+//! stopping.
+#![cfg(feature = "database")]
+use cuberel::{
+    Config, Connection, connect,
+    db::{DeviceChoice, ErrorKind},
+};
+use datafusion::arrow::{
+    array::{AsArray, Int64Array, RecordBatch},
+    datatypes::Int64Type,
+};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// A directory of its own, removed at the end.
+struct Directory(PathBuf);
+impl Directory {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("cuberel-db-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn small() -> Config {
+    Config::new()
+        .device(DeviceChoice::Cpu)
+        .threads(2)
+        .memory_limit(256 << 20)
+}
+
+fn number(db: &Connection, sql: &str) -> i64 {
+    let batches: Vec<RecordBatch> = db.sql(sql).unwrap().collect::<Result<_, _>>().unwrap();
+    let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
+    batch.column(0).as_primitive::<Int64Type>().value(0)
+}
+
+const ENDLESS: &str = "SELECT COUNT(*) FROM generate_series(1, 1000000) a(x), \
+                       generate_series(1, 1000000) b(y) WHERE (x * y) % 7 < 3";
+
+#[test]
+fn files_and_tables() {
+    let directory = Directory::new("files");
+    let db = connect().unwrap();
+    assert!(!db.device().reason.is_empty(), "{db:?}");
+    let file = directory.0.join("t.parquet");
+    let file = file.display();
+    db.execute(&format!(
+        "CREATE TABLE t AS SELECT v AS id, v % 10 AS k, 'n' || (v % 3) AS s \
+         FROM generate_series(1, 100000) g(v);
+         COPY t TO '{file}' STORED AS PARQUET; -- done"
+    ))
+    .unwrap();
+    assert_eq!(
+        number(&db, &format!("SELECT COUNT(*) FROM '{file}'")),
+        100_000
+    );
+    let rows = db
+        .sql(&format!(
+            "SELECT s, COUNT(*) AS n, SUM(id) AS v FROM '{file}' WHERE k < 3 GROUP BY s ORDER BY s"
+        ))
+        .unwrap();
+    assert_eq!(rows.schema().field(1).name(), "n");
+    assert_eq!(
+        rows.table().unwrap(),
+        "+----+-------+-----------+\n\
+         | s  | n     | v         |\n\
+         +----+-------+-----------+\n\
+         | n0 | 9999  | 499959999 |\n\
+         | n1 | 10001 | 500060000 |\n\
+         | n2 | 10000 | 499960001 |\n\
+         +----+-------+-----------+"
+    );
+    // Takes effect without reading its rows.
+    drop(db.sql("INSERT INTO t VALUES (0, 0, 'x')").unwrap());
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM t"), 100_001);
+    let tables = db.sql("SHOW TABLES").unwrap().table().unwrap();
+    assert!(tables.contains(" t "), "{tables}");
+}
+
+#[test]
+fn registered_batches() {
+    let db = small().connect().unwrap();
+    let values = Arc::new(Int64Array::from_iter_values(0..50_000));
+    let batch = RecordBatch::try_from_iter([("v", values as _)]).unwrap();
+    for _ in 0..2 {
+        db.register("t", batch.schema(), vec![batch.clone()])
+            .unwrap();
+        assert_eq!(number(&db, "SELECT SUM(v) FROM t"), 1_249_975_000);
+        assert_eq!(number(&db, "SELECT COUNT(*) FROM t"), 50_000);
+    }
+    db.register("none", batch.schema(), vec![]).unwrap();
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM none"), 0);
+}
+
+#[test]
+fn errors_say_who_can_fix_them() {
+    let db = small().connect().unwrap();
+    let kind = |sql: &str| {
+        let error = match db.sql(sql) {
+            Err(e) => e,
+            Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_err(),
+        };
+        (error.kind(), error.to_string())
+    };
+    for (sql, says) in [
+        ("SELEC 1", "SELEC"),
+        ("SELECT * FROM missing", "missing"),
+        (
+            "SELECT * FROM 'no/such.parquet'",
+            "no file or table 'no/such.parquet'",
+        ),
+        ("SELECT 1 / x FROM (VALUES (0)) t(x)", "Divide by zero"),
+        ("SELECT CAST(x AS INT) FROM (VALUES ('a')) t(x)", "'a'"),
+        ("SET datafusion.runtime.memory_limit = '1G'", "opened"),
+    ] {
+        let (kind, text) = kind(sql);
+        assert_eq!(kind, ErrorKind::User, "{sql}: {text}");
+        assert!(text.contains(says), "{sql}: {text}");
+    }
+    let tight = small().memory_limit(1 << 20).connect().unwrap();
+    let wide = "SELECT array_agg(v || 'some more text') FROM generate_series(1, 1000000) t(v)";
+    let error = match tight.sql(wide) {
+        Err(e) => e,
+        Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_err(),
+    };
+    assert_eq!(error.kind(), ErrorKind::Resource, "{error}");
+    assert_eq!(
+        small().threads(0).connect().unwrap_err().kind(),
+        ErrorKind::User
+    );
+}
+
+#[test]
+fn queries_stop() {
+    let db = small()
+        .timeout(Duration::from_millis(300))
+        .connect()
+        .unwrap();
+    let start = Instant::now();
+    let error = match db.sql(ENDLESS) {
+        Err(e) => e,
+        Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_err(),
+    };
+    assert_eq!(error.kind(), ErrorKind::Resource, "{error}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+
+    let db = small().connect().unwrap();
+    let other = db.clone();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        other.interrupt();
+    });
+    let start = Instant::now();
+    let error = match db.sql(ENDLESS) {
+        Err(e) => e,
+        Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_err(),
+    };
+    stop.join().unwrap();
+    assert_eq!(error.kind(), ErrorKind::Interrupted, "{error}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    // The connection still works, and rows nobody reads stop on their own.
+    let rows = db
+        .sql("SELECT * FROM generate_series(1, 10000000)")
+        .unwrap();
+    drop(rows);
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM generate_series(1, 5)"), 5);
+    let start = Instant::now();
+    while db.memory().query_bytes > 0 && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(db.memory().query_bytes, 0);
+}
+
+#[test]
+fn rows_outlive_their_connection() {
+    let rows = {
+        let db = small().connect().unwrap();
+        db.sql("SELECT * FROM generate_series(1, 1000000)").unwrap()
+    };
+    let progress = rows.progress();
+    let count: usize = rows.map(|b| b.unwrap().num_rows()).sum();
+    assert_eq!(count, 1_000_000);
+    assert_eq!(progress.share(), None);
+}
+
+/// Inside another runtime, blocking and not.
+#[tokio::test]
+async fn in_a_runtime() {
+    let db = small().connect().unwrap();
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM generate_series(1, 9)"), 9);
+    let mut rows = db
+        .sql_async("SELECT * FROM generate_series(1, 100000)")
+        .await
+        .unwrap();
+    let mut count = 0;
+    while let Some(batch) = rows.next_batch().await {
+        count += batch.unwrap().num_rows();
+    }
+    assert_eq!(count, 100_000);
+    drop((rows, db));
+}
+
+#[test]
+fn profiles() {
+    let db = small().connect().unwrap();
+    db.execute("CREATE TABLE t AS SELECT v FROM generate_series(1, 1000) g(v)")
+        .unwrap();
+    let plan = db.explain("SELECT SUM(v) FROM t").unwrap();
+    assert_eq!(plan.json()["mode"], "explain");
+    let (batches, profile) = db.profile("SELECT SUM(v) FROM t").unwrap();
+    assert_eq!(batches[0].num_rows(), 1);
+    assert_eq!(profile.json()["output_rows"], 1);
+    let error = db.explain("SELECT nope FROM t").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::User, "{error}");
+}

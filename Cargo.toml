@@ -8,7 +8,24 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
-default = ["cpu"]
+default = ["database"]
+# `cuberel::connect()`: SQL over files and tables, on the Metal device of a Mac
+# and without any CubeCL runtime elsewhere.
+database = [
+    "parquet",
+    # Empty except on Apple platforms.
+    "cubecl/metal",
+    "dep:libc",
+    "datafusion/compression",
+    "datafusion/crypto_expressions",
+    "datafusion/encoding_expressions",
+    "datafusion/math_expressions",
+    "datafusion/nested_expressions",
+    "datafusion/recursive_protection",
+]
+# The `cuberel` command.
+cli = ["database", "dep:rustyline", "tokio/signal"]
+# CubeCL's CPU runtime, which builds LLVM. For tests of device code.
 cpu = ["cubecl/cpu"]
 # CubeCL's native Metal runtime (`wgpu-msl` would be wgpu compiling MSL).
 metal = ["cubecl/metal"]
@@ -53,6 +70,14 @@ async-trait = { version = "0.1", optional = true }
 # Forward the vendor optimizer's query clock without changing its type or value.
 chrono = { version = "0.4", default-features = false, optional = true }
 serde_json = { version = "=1.0.154", optional = true }
+rustyline = { version = "19.0", default-features = false, features = ["with-file-history"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[[bin]]
+name = "cuberel"
+required-features = ["cli"]
 
 [[example]]
 name = "arrow_expr"

@@ -4,7 +4,7 @@
 //! explicitly supplied executor enables supported device fragments.
 
 mod admission;
-pub use admission::AdmissionExec;
+pub use admission::{AdmissionExec, TimeLimit};
 mod batch_policy;
 mod capability;
 mod capture;

@@ -36,7 +36,7 @@ DataFusion 55.2 有两条规则会让部分查询返回错误的行：过滤下�
 CI 用固定种子跑默认规模。更长的运行用环境变量控制：
 
 ```bash
-CUBEREL_FUZZ_SEED=1000 CUBEREL_FUZZ_SETS=200 CUBEREL_FUZZ_QUERIES=100 CUBEREL_FUZZ_SETTINGS=cpu cargo test --locked --profile ci --features datafusion --test datafusion_fuzz -- --nocapture
+CUBEREL_FUZZ_SEED=1000 CUBEREL_FUZZ_SETS=200 CUBEREL_FUZZ_QUERIES=100 CUBEREL_FUZZ_SETTINGS=cpu cargo test --locked --profile ci --features cpu --test datafusion_fuzz -- --nocapture
 ```
 
 `CUBEREL_FUZZ_VERBOSE=1` 会打印 DataFusion 自己拒绝的查询。`CUBEREL_FUZZ_SQL` 用给定的查询（分号分隔）代替随机查询，在种子对应的表上运行，适合逐步化简出错的查询。

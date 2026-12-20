@@ -36,8 +36,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build without a runtime
         run: cargo check --locked --no-default-features --all-targets
+      - name: Build the database alone
+        run: cargo clippy --locked --lib --bins --test database -- -D warnings
       - name: Clippy
-        run: cargo clippy --locked --features parquet --all-targets --keep-going -- -D warnings
+        run: cargo clippy --locked --features cpu,cli --all-targets --keep-going -- -D warnings
 
   test:
     runs-on: ubuntu-24.04
@@ -50,13 +52,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
-        run: cargo test --locked --profile ci --features parquet --lib --tests --no-fail-fast
+        run: cargo test --locked --profile ci --features cpu,cli --lib --bins --tests --no-fail-fast
       - name: DataFusion's SQL tests
         run: scripts/run_datafusion_slt.sh
         env:
-          FEATURES: parquet
+          FEATURES: cpu
       - name: Documentation examples
-        run: cargo test --locked --profile ci --features parquet --doc
+        run: cargo test --locked --profile ci --features cpu --doc
 
   # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
   # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
@@ -71,4 +73,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build for Metal
-        run: cargo check --locked --no-default-features --features metal,parquet --all-targets
+        run: cargo check --locked --features metal --all-targets
+      # Their GPU is refused, so this also tests the fallback to the CPU.
+      - name: Open a database
+        run: cargo test --locked --profile ci --features cli --test database --test cli

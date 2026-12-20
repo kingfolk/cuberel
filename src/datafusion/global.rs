@@ -17,7 +17,7 @@ use crate::{
 };
 use ::datafusion::{
     common::{
-        Result, ScalarValue,
+        Result, ScalarValue, exec_datafusion_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
@@ -659,7 +659,7 @@ impl OutputColumn {
                 },
             ) => {
                 let limit = pow10(u32::from(*precision)).ok_or_else(state)?;
-                let overflow = || execution("Arithmetic Overflow in AvgAccumulator");
+                let overflow = || exec_datafusion_err!("Arithmetic Overflow in AvgAccumulator");
                 let averages = (0..rows)
                     .map(|r| {
                         total
