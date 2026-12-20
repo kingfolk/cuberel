@@ -103,6 +103,10 @@ name = "query_timeline"
 required-features = ["datafusion"]
 
 [[example]]
+name = "parquet_queries"
+required-features = ["parquet"]
+
+[[example]]
 name = "tpch"
 required-features = ["datafusion"]
 
