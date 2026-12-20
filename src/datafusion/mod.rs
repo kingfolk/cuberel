@@ -19,6 +19,7 @@ mod dictionary;
 mod distinct;
 mod estimate;
 mod exec;
+mod fixes;
 mod fragment;
 mod global;
 mod group;
@@ -737,6 +738,7 @@ pub fn register(
     if !unlimited_memory(&mut builder) || own_direct_joins(&mut builder) {
         options = options.with_direct_join_density(0.0);
     }
+    builder = fixes::install(builder);
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
     }

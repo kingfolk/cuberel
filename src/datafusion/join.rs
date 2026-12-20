@@ -423,6 +423,15 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
+        // DataFusion sorts a Right join's probe side instead of its output and
+        // counts on the join to keep that order. Unmatched probe rows come
+        // after the matched ones of their request here.
+        if *join.join_type() == JoinType::Right && plan.output_ordering().is_some() {
+            return Err(reject(
+                "output_order",
+                "Right join has to keep its probe order",
+            ));
+        }
         // A cost model weighs the joins it covers itself (see
         // `exec::rewrite_at`), in place of the rules below.
         let costed = engine.cost_model.is_some() && super::cost::covers_join(join).is_some();

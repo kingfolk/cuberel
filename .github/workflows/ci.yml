@@ -51,6 +51,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
         run: cargo test --locked --profile ci --features datafusion --lib --tests --no-fail-fast
+      - name: DataFusion's SQL tests
+        run: scripts/run_datafusion_slt.sh
+        env:
+          FEATURES: datafusion
       - name: Documentation examples
         run: cargo test --locked --profile ci --features datafusion --doc
 

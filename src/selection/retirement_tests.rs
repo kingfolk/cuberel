@@ -20,7 +20,18 @@ fn probe(role: &'static str, handle: &Handle) {
             let id = handle.memory.clone().binding().id();
             trace.push(Probe {
                 role,
-                released: Box::new(move || weak.upgrade().is_none()),
+                // The runtime's threads may drop their last reference just after
+                // the results of their work can be read.
+                released: Box::new(move || {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while weak.upgrade().is_some() {
+                        if std::time::Instant::now() > deadline {
+                            return false;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    true
+                }),
                 owned: Box::new(move |handles| {
                     handles
                         .iter()

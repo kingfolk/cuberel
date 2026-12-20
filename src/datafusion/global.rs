@@ -1822,6 +1822,14 @@ impl GlobalPlan {
                     return Err(reject("semantic_mismatch", "MIN/MAX result type"));
                 }
                 let (program, range) = translate(&arg, name.clone(), None)?;
+                // Float32 is a device type too, but its states are not I32 and
+                // its NaNs sort differently in SQL.
+                if !matches!(
+                    program.output_type(),
+                    crate::DataType::I32 | crate::DataType::I64
+                ) {
+                    return Err(reject("unsupported_type", "MIN/MAX argument type"));
+                }
                 roots.push(arg);
                 let (program, offset) = if program.output_type() == crate::DataType::I64 {
                     // x in [lo, lo + 2^32): low_word_biased(x - lo) = x - lo - 2^31
@@ -2193,10 +2201,9 @@ impl GlobalPlan {
             .into_iter()
             .map(|(rows, columns)| self.input_arrays(&columns, rows))
             .collect::<Result<Vec<_>>>()?;
-        match &parts[..] {
-            [one] => Ok(one.clone()),
-            _ => self.concat_input(&parts),
-        }
+        // One part too: only a request of the device schema is known not to
+        // need its strings encoded again.
+        self.concat_input(&parts)
     }
 
     /// `batch` with each column named in [`Self::stored`] as U8 / U16 encoded

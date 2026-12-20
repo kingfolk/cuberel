@@ -447,8 +447,10 @@ mod tests {
             |i: usize| span(i)["end_ns"].as_u64().unwrap() - span(i)["start_ns"].as_u64().unwrap();
         assert!(span(0)["cpu_ns"].is_null(), "async spans may cross threads");
         let busy = span(1)["cpu_ns"].as_u64().unwrap();
-        assert!(busy * 10 >= wall(1) * 7, "busy {busy} of wall {}", wall(1));
         let sleep = span(2)["cpu_ns"].as_u64().unwrap();
+        // Other tests may take the CPU from a busy thread, never give it time.
+        assert!(busy <= wall(1) * 11 / 10, "busy {busy} of wall {}", wall(1));
+        assert!(busy > 5 * sleep, "busy {busy}, sleep {sleep}");
         assert!(sleep * 10 < wall(2), "sleep {sleep} of wall {}", wall(2));
         // Default captures keep their previous shape.
         let plain = QueryTrace::new(4);
