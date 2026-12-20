@@ -39,6 +39,7 @@ mod datafusion_join;
 mod datafusion_join_chains;
 mod datafusion_key_bitmaps;
 mod datafusion_key_filtered_builds;
+mod datafusion_late_columns;
 mod datafusion_lifecycle;
 mod datafusion_magic_sets;
 mod datafusion_memory;

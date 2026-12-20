@@ -13,18 +13,27 @@ use ::datafusion::{
     arrow::compute::{cast, filter_record_batch, max, min},
     common::JoinType,
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
-    physical_expr::expressions::Column,
+    physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ExecutionPlan, aggregates::AggregateExec, coalesce_partitions::CoalescePartitionsExec,
-        displayable, filter::FilterExec, joins::HashJoinExec, projection::ProjectionExec,
-        repartition::RepartitionExec, sorts::sort::SortExec,
+        ExecutionPlan,
+        aggregates::AggregateExec,
+        coalesce_partitions::CoalescePartitionsExec,
+        displayable,
+        filter::FilterExec,
+        joins::HashJoinExec,
+        projection::ProjectionExec,
+        repartition::RepartitionExec,
+        sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
     },
 };
 use arrow_array::{
     Array, BooleanArray, RecordBatch, RecordBatchOptions, cast::AsArray, types::Int64Type,
 };
 use arrow_schema::DataType;
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, Weak},
+};
 
 /// Snapshot batches a sample reads, spread evenly over the snapshot.
 const SAMPLE_BATCHES: usize = 16;
@@ -42,25 +51,35 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
     if depth > MAX_DEPTH {
         return None;
     }
-    if let Some((batches, scale)) = sample(plan, depth) {
-        let kept: usize = batches.iter().map(RecordBatch::num_rows).sum();
-        // No sampled row passing says only "fewer than one in the sample".
-        let kept = if kept == 0 { 0.5 } else { kept as f64 };
-        return Some(kept * scale);
-    }
-    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
-        return rows_at(&fragment.source_plan(), depth + 1);
+    if plan.is::<DataSourceExec>() {
+        return row_bound(plan, depth).ok().map(|b| b as f64);
     }
     if plan.is::<ProjectionExec>()
         || plan.is::<RepartitionExec>()
         || plan.is::<CoalescePartitionsExec>()
-        || plan.is::<SortExec>()
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
         || plan.is::<super::DirectBuildExec>()
     {
         return rows_at(plan.children()[0], depth + 1);
+    }
+    if let Some(rows) = Passing::remembered(plan) {
+        return Some(rows);
+    }
+    if let Some((batches, scale)) = sample(plan, depth) {
+        let kept: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        // No sampled row passing says only "fewer than one in the sample".
+        let kept = if kept == 0 { 0.5 } else { kept as f64 };
+        Passing::remember(plan, kept * scale);
+        return Some(kept * scale);
+    }
+    if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
+        return rows_at(&fragment.source_plan(), depth + 1);
+    }
+    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
+        let limit = plan.fetch().map_or(f64::INFINITY, |n| n as f64);
+        return rows_at(plan.children()[0], depth + 1).map(|rows| rows.min(limit));
     }
     if let Some(join) = lineage::hash_join(plan) {
         let join: &HashJoinExec = join.downcast_ref().expect("hash join");
@@ -210,6 +229,70 @@ fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
     })
 }
 
+/// The estimated rows of a filter over a snapshot. Each of a dozen rewrites
+/// and placement decisions asks for the same few filters again.
+struct Passing {
+    predicate: Arc<dyn PhysicalExpr>,
+    /// The columns it reads, in the snapshot's first and last batch.
+    arrays: Vec<Weak<dyn Array>>,
+    batches: usize,
+    source_rows: usize,
+    rows: f64,
+}
+
+static PASSING: Mutex<VecDeque<Passing>> = Mutex::new(VecDeque::new());
+const PASSING_ENTRIES: usize = 64;
+
+impl Passing {
+    /// Of a filter directly over a memory snapshot; its estimate is unset.
+    fn new(plan: &Arc<dyn ExecutionPlan>) -> Option<Self> {
+        let filter = plan.downcast_ref::<FilterExec>()?;
+        let memory = (filter.input().downcast_ref::<DataSourceExec>()?)
+            .data_source()
+            .downcast_ref::<MemorySourceConfig>()?;
+        let all = || memory.partitions().iter().flatten();
+        let (first, last) = (all().next()?, all().next_back()?);
+        let columns = dictionary::columns(filter.predicate());
+        let mut arrays = vec![];
+        for batch in [first, last] {
+            for &c in &columns {
+                let c = memory.projection().as_ref().map_or(c, |p| p[c]);
+                arrays.push(Arc::downgrade(batch.columns().get(c)?));
+            }
+        }
+        (!arrays.is_empty()).then(|| Self {
+            predicate: filter.predicate().clone(),
+            arrays,
+            batches: all().count(),
+            source_rows: all().map(RecordBatch::num_rows).sum(),
+            rows: 0.0,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.batches == other.batches
+            && self.source_rows == other.source_rows
+            && self.arrays.len() == other.arrays.len()
+            // `other` is of a live plan, and a weak handle keeps an address
+            // from being used again.
+            && (self.arrays.iter().zip(&other.arrays)).all(|(a, b)| a.ptr_eq(b))
+            && self.predicate.as_ref() == other.predicate.as_ref()
+    }
+
+    fn remembered(plan: &Arc<dyn ExecutionPlan>) -> Option<f64> {
+        let new = Self::new(plan)?;
+        let known = PASSING.lock().unwrap();
+        known.iter().find(|p| p.same(&new)).map(|p| p.rows)
+    }
+
+    fn remember(plan: &Arc<dyn ExecutionPlan>, rows: f64) {
+        let Some(new) = Self::new(plan) else { return };
+        let mut known = PASSING.lock().unwrap();
+        known.truncate(PASSING_ENTRIES - 1);
+        known.push_front(Self { rows, ..new });
+    }
+}
+
 /// Sampled output batches of `plan` and the source rows each sampled row
 /// stands for, when `plan` is a chain of filters and projections over an
 /// immutable memory snapshot.
@@ -226,11 +309,11 @@ fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatc
             .iter()
             .step_by(step)
             .map(|b| {
-                let b = b.slice(0, b.num_rows().min(SAMPLE_ROWS));
-                match memory.projection() {
-                    Some(cols) => b.project(cols).ok(),
-                    None => Some(b),
-                }
+                let b = match memory.projection() {
+                    Some(cols) => b.project(cols).ok()?,
+                    None => (*b).clone(),
+                };
+                Some(b.slice(0, b.num_rows().min(SAMPLE_ROWS)))
             })
             .collect::<Option<Vec<_>>>()?;
         let taken: usize = batches.iter().map(RecordBatch::num_rows).sum();

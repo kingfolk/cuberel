@@ -22,6 +22,7 @@ fn rewrites(options: AdapterOptions) -> AdapterOptions {
         .with_cost_model(None)
         .with_min_device_rows(0)
         .with_key_bitmaps(1)
+        .with_late_columns(1)
         .with_key_filtered_builds(1)
         .with_radix_aggregates(1)
         .with_direct_join_density(0.01)
@@ -91,6 +92,7 @@ pub fn limited(name: &str, megabytes: u64, builder: SessionStateBuilder) -> Sess
 /// One setting turned off at a time, to find which one changes an answer.
 pub const OFF: &[(&str, Set)] = &[
     ("key_bitmaps", |o| o.with_key_bitmaps(0)),
+    ("late_columns", |o| o.with_late_columns(0)),
     ("key_filtered_builds", |o| o.with_key_filtered_builds(0)),
     ("radix_aggregates", |o| o.with_radix_aggregates(0)),
     ("direct_join_density", |o| o.with_direct_join_density(0.0)),

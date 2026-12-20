@@ -25,7 +25,7 @@ use super::{
     semi_pushdown::{changes_between_reads, reads_dynamic_filter},
 };
 use ::datafusion::{
-    arrow::compute::BatchCoalescer,
+    arrow::compute::{BatchCoalescer, filter_record_batch},
     common::{
         JoinType, NullEquality, Result,
         cast::as_boolean_array,
@@ -68,6 +68,8 @@ const MAX_MATCHED: f64 = 0.5;
 /// fraction from which it stops testing.
 const TRIAL_ROWS: usize = 64 << 10;
 const USELESS: f64 = 0.7;
+/// The passing fraction up to which the keys are tested before the filter.
+const SELECTIVE: f64 = 0.125;
 /// How many times fewer bytes the other input must have to build on it.
 const TURN_GAIN: f64 = 1.5;
 
@@ -380,9 +382,85 @@ impl NoteKeys {
     }
 }
 
+/// A filter's predicate.
+struct Predicate {
+    expr: Arc<dyn PhysicalExpr>,
+    /// The input columns it reads, and itself over only these.
+    columns: Vec<usize>,
+    narrow: Arc<dyn PhysicalExpr>,
+}
+
+impl Predicate {
+    fn new(filter: &FilterExec) -> Self {
+        let expr = filter.predicate().clone();
+        let schema = filter.input().schema();
+        let columns: Vec<usize> = super::dictionary::columns(&expr).into_iter().collect();
+        let mut places = vec![usize::MAX; schema.fields().len()];
+        for (to, &from) in columns.iter().enumerate() {
+            places[from] = to;
+        }
+        let narrow = schema
+            .project(&columns)
+            .ok()
+            .and_then(|schema| super::shared::remap(&expr, &places, &schema));
+        match narrow {
+            Some(narrow) => Self {
+                expr,
+                columns,
+                narrow,
+            },
+            None => Self {
+                narrow: expr.clone(),
+                columns: (0..schema.fields().len()).collect(),
+                expr,
+            },
+        }
+    }
+
+    /// Where `batch` passes, a bit per row.
+    fn passing(expr: &Arc<dyn PhysicalExpr>, batch: &RecordBatch) -> Result<Vec<u64>> {
+        let rows = batch.num_rows();
+        let mask = expr.evaluate(batch)?.into_array(rows)?;
+        let mask = as_boolean_array(&mask)?;
+        let mask = match mask.nulls() {
+            Some(nulls) => mask.values() & nulls.inner(),
+            None => mask.values().clone(),
+        };
+        // The bits from the first on, whatever the mask's offset.
+        let words = mask.bit_chunks().iter_padded();
+        Ok(words.take(rows.div_ceil(64)).collect())
+    }
+
+    /// Clear the bits of `selected`, `left` in all, whose row does not pass,
+    /// looking at no other row.
+    fn retain(&self, batch: &RecordBatch, selected: &mut [u64], left: usize) -> Result<()> {
+        let rows = batch.num_rows();
+        let mask = BooleanBuffer::new(Buffer::from_vec(selected.to_vec()), 0, rows);
+        let few = filter_record_batch(
+            &batch.project(&self.columns)?,
+            &BooleanArray::new(mask, None),
+        )?;
+        debug_assert_eq!(few.num_rows(), left);
+        let passing = Self::passing(&self.narrow, &few)?;
+        let mut at = 0;
+        for word in selected {
+            let mut left = *word;
+            while left != 0 {
+                let bit = left & left.wrapping_neg();
+                left ^= bit;
+                if (passing[at >> 6] >> (at & 63)) & 1 == 0 {
+                    *word ^= bit;
+                }
+                at += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Probe {
     input: SendableRecordBatchStream,
-    predicate: Option<Arc<dyn PhysicalExpr>>,
+    predicate: Option<Predicate>,
     projection: Option<Vec<usize>>,
     /// With the key's column in the input, and the rows tested and passed.
     tests: Vec<(KeyTest, usize, usize)>,
@@ -395,25 +473,15 @@ struct Probe {
 impl Probe {
     fn push(&mut self, batch: RecordBatch) -> Result<()> {
         let rows = batch.num_rows();
-        let predicate = match &self.predicate {
-            Some(p) => {
-                let mask = p.evaluate(&batch)?.into_array(rows)?;
-                let mask = as_boolean_array(&mask)?;
-                Some(match mask.nulls() {
-                    Some(nulls) => mask.values() & nulls.inner(),
-                    None => mask.values().clone(),
-                })
-            }
-            None => None,
-        };
-        // The bits from the first on, whatever the mask's offset.
-        let mut words = match &predicate {
-            Some(mask) => mask
-                .bit_chunks()
-                .iter_padded()
-                .take(rows.div_ceil(64))
-                .collect(),
-            None => all(rows),
+        // Once the keys have shown to drop most rows, they are tested first:
+        // the predicate's columns are then read for the others only.
+        let last = self
+            .predicate
+            .as_ref()
+            .filter(|_| self.tests.iter().any(|(_, t, p)| selective(*t, *p)));
+        let mut words = match &self.predicate {
+            Some(p) if last.is_none() => Predicate::passing(&p.expr, &batch)?,
+            _ => all(rows),
         };
         let mut left = ones(&words);
         for (test, tested, passed) in &mut self.tests {
@@ -441,6 +509,12 @@ impl Probe {
             self.dropped.add(left - kept);
             left = kept;
         }
+        if let Some(predicate) = last
+            && left > 0
+        {
+            predicate.retain(&batch, &mut words, left)?;
+            left = ones(&words);
+        }
         if left == 0 {
             return Ok(());
         }
@@ -457,6 +531,11 @@ impl Probe {
         }
         Ok(())
     }
+}
+
+/// Whether a test that let `passed` of `tested` rows through drops most rows.
+fn selective(tested: usize, passed: usize) -> bool {
+    tested >= TRIAL_ROWS && passed as f64 <= tested as f64 * SELECTIVE
 }
 
 fn ones(words: &[u64]) -> usize {
@@ -484,7 +563,7 @@ impl KeyFilterExec {
         let size = context.session_config().batch_size();
         let probe = Probe {
             input: input.execute(partition, context.clone())?,
-            predicate: filter.map(|f| f.predicate().clone()),
+            predicate: filter.map(Predicate::new),
             tests: self
                 .tests
                 .iter()

@@ -18,11 +18,14 @@
 //!    drive, so consumers that wait on each other (a join's build and probe)
 //!    cannot deadlock, and a dropped consumer leaves the stream to the next.
 //!
-//! Buffers hold at most a proven row bound times the row width, checked at
-//! plan time, are reserved in the query's memory pool, and are released when
-//! every consumer of a partition dropped its stream.
+//! Sharing is worth it when the estimated output fits the byte limit. What a
+//! consumer still has to read is buffered, reserved in the query's memory
+//! pool, and released once every consumer has read it. An output that turns
+//! out larger than the limit is not held for a consumer that has read none of
+//! it: that one runs its own copy of the subplan, for all of its partitions,
+//! and the others read on.
 use super::{
-    CubeAggregateExec, CubeGroupAggregateExec, clustered::ClusteredAggregateExec,
+    CubeAggregateExec, CubeGroupAggregateExec, clustered::ClusteredAggregateExec, estimate,
     join::CubeHashJoinExec, radix::RadixAggregateExec, result_cache,
 };
 use ::datafusion::{
@@ -42,6 +45,7 @@ use ::datafusion::{
         SendableRecordBatchStream,
         aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
+        execution_plan::reset_plan_states,
         filter::FilterExec,
         joins::{HashJoinExec, utils::ColumnIndex},
         metrics::{ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
@@ -54,7 +58,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 use futures::{StreamExt, lock::Mutex as AsyncMutex};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex, Weak},
 };
@@ -70,20 +74,25 @@ fn expensive(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<RadixAggregateExec>()
 }
 
-/// Preflight only fixed-width output. Slices can pin larger allocations,
-/// so Part::push also checks the actual memory across all partitions.
-fn bound_bytes(plan: &Arc<dyn ExecutionPlan>) -> Option<u64> {
-    let rows = super::global::row_bound(plan, 0).ok()?;
-    let width = plan.schema().fields().iter().try_fold(1u64, |w, f| {
-        w.checked_add(f.data_type().primitive_width()? as u64)
-    })?;
-    rows.checked_mul(width)
+/// Whether the output, of fixed-width columns, is estimated to fit. The
+/// actual memory decides while it runs ([`Part::push`]).
+fn fits(plan: &Arc<dyn ExecutionPlan>, max_bytes: u64) -> bool {
+    let width = plan
+        .schema()
+        .fields()
+        .iter()
+        .try_fold(1, |w, f| Some(w + f.data_type().primitive_width()?));
+    // The rows of a limit or an unknown operator are not estimated.
+    width
+        .zip(estimate::rows(plan))
+        .is_some_and(|(width, rows)| rows * width as f64 <= max_bytes as f64)
 }
 
 // --- Pass 1: widen ---------------------------------------------------------
 
-/// Rewrite `e`, an expression over `y`'s input, to `x`'s input via `map`.
-fn remap(
+/// Rewrite `e`, an expression over `y`'s input, to `x`'s input via `map`;
+/// `None` when it reads a column that `map` takes past `schema`.
+pub(super) fn remap(
     e: &Arc<dyn PhysicalExpr>,
     map: &[usize],
     schema: &Schema,
@@ -400,7 +409,7 @@ pub(super) fn widen(
                     result_cache::subtree_key(x)?;
                     result_cache::subtree_key(y)?;
                     let new = replacement(x, y, &map)?;
-                    (bound_bytes(x)? <= max_bytes).then(|| (y.clone(), new))
+                    fits(x, max_bytes).then(|| (y.clone(), new))
                 });
                 let Some((old, new)) = found else {
                     continue;
@@ -430,7 +439,8 @@ pub(super) fn widen(
 // --- Pass 2: share ---------------------------------------------------------
 
 struct Group {
-    key: result_cache::Key,
+    /// Taken by the group's [`Shared`] state.
+    key: Option<result_cache::Key>,
     ordering: String,
     members: Vec<Arc<dyn ExecutionPlan>>,
 }
@@ -466,12 +476,12 @@ fn groups(plan: &Arc<dyn ExecutionPlan>, max_bytes: u64) -> Result<Vec<Group>> {
         let ordering = format!("{:?}", candidate.output_ordering());
         if let Some(g) = groups
             .iter_mut()
-            .find(|g| g.ordering == ordering && g.key.same(&key))
+            .find(|g| g.ordering == ordering && g.key.as_ref().is_some_and(|k| k.same(&key)))
         {
             g.members.push(candidate);
-        } else if bound_bytes(&candidate).is_some_and(|b| b <= max_bytes) {
+        } else if fits(&candidate, max_bytes) {
             groups.push(Group {
-                key,
+                key: Some(key),
                 ordering,
                 members: vec![candidate],
             });
@@ -527,18 +537,18 @@ fn wrap(
         .unwrap_or(plan))
 }
 
-/// Wrappers per group in `plan`.
-fn wrapped(plan: &Arc<dyn ExecutionPlan>, groups: usize) -> Vec<usize> {
-    let mut count = vec![0; groups];
+/// The consumer slots of each group in `plan`.
+fn wrapped(plan: &Arc<dyn ExecutionPlan>, groups: usize) -> Vec<Vec<usize>> {
+    let mut slots = vec![vec![]; groups];
     let _ = plan.apply(|p| {
         if let Some(s) = p.downcast_ref::<SharedSubplanExec>()
-            && let Some(c) = count.get_mut(s.shared.id)
+            && let Some(slots) = slots.get_mut(s.shared.id)
         {
-            *c += 1;
+            slots.push(s.slot);
         }
         Ok(TreeNodeRecursion::Continue)
     });
-    count
+    slots
 }
 
 /// Wrap the outermost repeated join and aggregate subtrees. Copies nested
@@ -548,29 +558,29 @@ pub(super) fn share(
     plan: Arc<dyn ExecutionPlan>,
     max_bytes: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let groups = groups(&plan, max_bytes)?;
+    let mut groups = groups(&plan, max_bytes)?;
     if groups.is_empty() {
         return Ok(plan);
     }
     let states: Vec<_> = groups
-        .iter()
+        .iter_mut()
         .enumerate()
-        .map(|(id, g)| Arc::new(Shared::new(id, g.members.len(), max_bytes)))
+        .map(|(id, g)| Arc::new(Shared::new(id, g.members.len(), max_bytes, g.key.take())))
         .collect();
     let mut next = vec![0; groups.len()];
     let plan = wrap(plan, &groups, &states, &mut next)?;
     // A parent may refuse a wrapper; a lone wrapper would only buffer.
-    let count = wrapped(&plan, groups.len());
-    for (g, s) in states.iter().enumerate() {
-        s.set_consumers(count[g]);
+    let slots = wrapped(&plan, groups.len());
+    for (state, slots) in states.iter().zip(&slots) {
+        *state.consumers.lock().unwrap() = slots.clone();
     }
-    if count.iter().all(|&c| c != 1) {
+    if slots.iter().all(|s| s.len() != 1) {
         return Ok(plan);
     }
     Ok(plan
         .transform_up(|p| {
             Ok(match p.downcast_ref::<SharedSubplanExec>() {
-                Some(s) if count[s.shared.id] == 1 => Transformed::yes(s.input.clone()),
+                Some(s) if slots[s.shared.id].len() == 1 => Transformed::yes(s.input.clone()),
                 _ => Transformed::no(p),
             })
         })?
@@ -581,12 +591,14 @@ pub(super) fn share(
 
 /// The state of one group of equal subtrees, shared by its wrappers.
 struct Shared {
+    /// What every input computes; `None`: nothing else may replace one.
+    key: Option<result_cache::Key>,
     max_bytes: u64,
     id: usize,
     /// Consumer slots handed out; some may have been refused.
     slots: usize,
-    /// Wrappers in the plan: the readers of every partition.
-    consumers: Mutex<usize>,
+    /// Slots of the wrappers in the plan: the readers of every partition.
+    consumers: Mutex<Vec<usize>>,
     rounds: Mutex<Vec<Round>>,
     /// The latest input of each slot. A round runs the lowest live one, so
     /// every execution of the plan runs the same copy whoever polls first:
@@ -608,18 +620,40 @@ enum Driver {
     Done,
 }
 
+/// How a consumer reads, the same for all of its partitions: rows partitioned
+/// by batch timing must not mix two executions.
+#[derive(Clone)]
+enum Reads {
+    /// It has not polled any partition yet.
+    Undecided,
+    Shared,
+    /// The output did not fit: it runs this copy, made when it first polls.
+    Alone(Option<Arc<dyn ExecutionPlan>>),
+}
+
+/// What the partitions of a round have in common.
+struct Budget {
+    /// Negative while consumers that have started need more than the limit.
+    remaining: i64,
+    /// By slot.
+    reads: Vec<Reads>,
+}
+
 struct Buffer {
-    batches: Vec<RecordBatch>,
+    /// The batches some consumer has not read, and how many were released
+    /// before them.
+    batches: VecDeque<(RecordBatch, usize)>,
+    released: usize,
     done: bool,
     error: Option<Arc<DataFusionError>>,
     reservation: MemoryReservation,
-    /// Consumers that have not dropped their stream yet.
-    open: usize,
+    /// How many batches each slot has read; `None` once it reads no more.
+    read: Vec<Option<usize>>,
 }
 
 /// One partition of one execution.
 struct Part {
-    remaining: Arc<Mutex<u64>>,
+    budget: Arc<Mutex<Budget>>,
     partition: usize,
     driver: AsyncMutex<Driver>,
     buffer: Mutex<Buffer>,
@@ -634,17 +668,42 @@ enum Ready {
 impl Drop for Part {
     fn drop(&mut self) {
         // An incomplete round can be discarded before every slot opens.
-        *self.remaining.lock().unwrap() += self.buffer.get_mut().unwrap().reservation.size() as u64;
+        self.budget.lock().unwrap().remaining +=
+            self.buffer.get_mut().unwrap().reservation.size() as i64;
+    }
+}
+
+impl Buffer {
+    /// Release the batches every consumer has read.
+    fn release(&mut self, budget: &mut Budget) {
+        for (read, reads) in self.read.iter_mut().zip(&budget.reads) {
+            if matches!(reads, Reads::Alone(_)) {
+                *read = None;
+            }
+        }
+        let read = self.read.iter().flatten().min().copied();
+        while read.is_none_or(|read| self.released < read)
+            && let Some((_, bytes)) = self.batches.pop_front()
+        {
+            self.released += 1;
+            self.reservation.shrink(bytes);
+            budget.remaining += bytes as i64;
+        }
     }
 }
 
 impl Part {
-    fn ready(&self, index: usize) -> Option<Ready> {
+    fn ready(&self, slot: usize) -> Option<Ready> {
         // Batches before an error come first, as from an unshared input: a
         // consumer that stops early (LIMIT) never sees the error.
-        let b = self.buffer.lock().unwrap();
-        if let Some(batch) = b.batches.get(index) {
-            return Some(Ready::Batch(batch.clone()));
+        let mut budget = self.budget.lock().unwrap();
+        let mut b = self.buffer.lock().unwrap();
+        let index = b.read[slot]? - b.released;
+        if let Some((batch, _)) = b.batches.get(index) {
+            let batch = batch.clone();
+            b.read[slot] = Some(b.released + index + 1);
+            b.release(&mut budget);
+            return Some(Ready::Batch(batch));
         }
         if let Some(e) = &b.error {
             return Some(Ready::Error(e.clone()));
@@ -655,25 +714,58 @@ impl Part {
         self.buffer.lock().unwrap().error = Some(Arc::new(error));
     }
     fn push(&self, batch: RecordBatch) -> Result<()> {
+        let mut budget = self.budget.lock().unwrap();
         let mut b = self.buffer.lock().unwrap();
         let bytes = batch.get_array_memory_size();
-        let mut remaining = self.remaining.lock().unwrap();
-        let after = remaining.checked_sub(bytes as u64).ok_or_else(|| {
-            DataFusionError::ResourcesExhausted("shared subplan exceeds its byte limit".into())
-        })?;
-        b.reservation.try_grow(bytes)?;
-        *remaining = after;
-        b.batches.push(batch);
+        if bytes as i64 > budget.remaining || b.reservation.try_grow(bytes).is_err() {
+            // Too large to hold for a consumer that has not started.
+            for reads in &mut budget.reads {
+                if matches!(reads, Reads::Undecided) {
+                    *reads = Reads::Alone(None);
+                }
+            }
+            b.release(&mut budget);
+            // The last reader takes the batch right away, as from an unshared
+            // input.
+            if b.read.iter().flatten().count() <= 1 {
+                b.batches.push_back((batch, 0));
+                return Ok(());
+            }
+            // Consumers that have started need the rest, whatever its size.
+            b.reservation.try_grow(bytes)?;
+        }
+        budget.remaining -= bytes as i64;
+        b.batches.push_back((batch, bytes));
         Ok(())
     }
-    /// A consumer dropped its stream; the last one releases the buffer.
-    fn close(&self) {
+    /// The copy of `input` the consumer runs on its own, if it does not read
+    /// this part.
+    fn alone(
+        &self,
+        slot: usize,
+        input: &Arc<dyn ExecutionPlan>,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        let mut budget = self.budget.lock().unwrap();
+        Ok(match &mut budget.reads[slot] {
+            reads @ Reads::Undecided => {
+                *reads = Reads::Shared;
+                None
+            }
+            Reads::Shared => None,
+            Reads::Alone(Some(copy)) => Some(copy.clone()),
+            // The shared execution may run this very plan.
+            Reads::Alone(copy) => Some(copy.insert(reset_plan_states(input.clone())?).clone()),
+        })
+    }
+    /// A consumer reads no more; the last one ends the execution.
+    fn close(&self, slot: usize) {
+        let mut budget = self.budget.lock().unwrap();
         let mut b = self.buffer.lock().unwrap();
-        b.open = b.open.saturating_sub(1);
-        if b.open == 0 {
-            b.batches = vec![];
-            *self.remaining.lock().unwrap() += b.reservation.free() as u64;
+        b.read[slot] = None;
+        b.release(&mut budget);
+        if b.read.iter().all(Option::is_none) {
             drop(b);
+            drop(budget);
             // Nobody reads on: stop the execution now, not with the plan.
             // A driver holding the lock is a consumer that has not closed.
             if let Some(mut driver) = self.driver.try_lock() {
@@ -681,20 +773,21 @@ impl Part {
             }
         }
     }
-    /// The next item for the consumer at `index`, driving the one execution
+    /// The next item for the consumer at `slot`, driving the one execution
     /// of this partition when nothing buffered is ready.
-    async fn next(&self, index: usize, task: &Arc<TaskContext>) -> Option<Result<RecordBatch>> {
+    async fn next(&self, slot: usize, task: &Arc<TaskContext>) -> Option<Result<RecordBatch>> {
+        let given = |r| match r {
+            Ready::Batch(b) => Some(Ok(b)),
+            Ready::End => None,
+            Ready::Error(e) => Some(Err(DataFusionError::Shared(e))),
+        };
         loop {
-            if let Some(r) = self.ready(index) {
-                return match r {
-                    Ready::Batch(b) => Some(Ok(b)),
-                    Ready::End => None,
-                    Ready::Error(e) => Some(Err(DataFusionError::Shared(e))),
-                };
+            if let Some(r) = self.ready(slot) {
+                return given(r);
             }
             let mut driver = self.driver.lock().await;
-            if self.ready(index).is_some() {
-                continue;
+            if let Some(r) = self.ready(slot) {
+                return given(r);
             }
             if let Driver::Pending(plan) = &*driver {
                 match plan.execute(self.partition, task.clone()) {
@@ -735,21 +828,59 @@ struct Consumer {
     // must not prevent removal of abandoned rounds on the next execution.
     task: Arc<TaskContext>,
     part: Arc<Part>,
+    slot: usize,
 }
 
 impl Drop for Consumer {
     fn drop(&mut self) {
-        self.part.close();
+        self.part.close(self.slot);
+    }
+}
+
+/// Where a consumer's stream reads one partition.
+enum Reader {
+    Open(Consumer, Arc<dyn ExecutionPlan>),
+    Shared(Consumer),
+    Alone(SendableRecordBatchStream),
+}
+
+impl Reader {
+    /// The next item, and where to read on unless it was an error.
+    async fn next(self) -> Option<(Result<RecordBatch>, Option<Self>)> {
+        let reader = match self {
+            Self::Open(consumer, input) => match consumer.part.alone(consumer.slot, &input) {
+                Ok(None) => Self::Shared(consumer),
+                Ok(Some(copy)) => {
+                    match copy.execute(consumer.part.partition, consumer.task.clone()) {
+                        Ok(stream) => Self::Alone(stream),
+                        Err(e) => return Some((Err(e), None)),
+                    }
+                }
+                Err(e) => return Some((Err(e), None)),
+            },
+            reader => reader,
+        };
+        let (item, reader) = match reader {
+            Self::Alone(mut stream) => (stream.next().await?, Self::Alone(stream)),
+            Self::Shared(consumer) => (
+                consumer.part.next(consumer.slot, &consumer.task).await?,
+                Self::Shared(consumer),
+            ),
+            Self::Open(..) => unreachable!("opened above"),
+        };
+        let reader = item.is_ok().then_some(reader);
+        Some((item, reader))
     }
 }
 
 impl Shared {
-    fn new(id: usize, slots: usize, max_bytes: u64) -> Self {
+    fn new(id: usize, slots: usize, max_bytes: u64, key: Option<result_cache::Key>) -> Self {
         Self {
+            key,
             max_bytes,
             id,
             slots,
-            consumers: Mutex::new(slots),
+            consumers: Mutex::new((0..slots).collect()),
             rounds: Mutex::new(vec![]),
             inputs: Mutex::new(vec![]),
         }
@@ -770,9 +901,6 @@ impl Shared {
             .find_map(|i| i.as_ref()?.upgrade())
             .unwrap_or_else(|| caller.clone())
     }
-    fn set_consumers(&self, n: usize) {
-        *self.consumers.lock().unwrap() = n;
-    }
     /// The part a consumer slot reads for one partition. Every partition of
     /// a round runs from one plan, so rows partitioned by batch timing never
     /// mix two executions.
@@ -783,7 +911,7 @@ impl Shared {
         plan: &Arc<dyn ExecutionPlan>,
         task: &Arc<TaskContext>,
     ) -> Arc<Part> {
-        let consumers = *self.consumers.lock().unwrap();
+        let consumers = self.consumers.lock().unwrap().clone();
         let slots = self.slots.max(slot + 1);
         let partitions = plan.output_partitioning().partition_count();
         let mut rounds = self.rounds.lock().unwrap();
@@ -802,15 +930,19 @@ impl Shared {
         // A repeated partition starts a new execution of this task.
         rounds.retain(|r| r.task.as_ptr() != Arc::as_ptr(task));
         let plan = self.driver(plan);
-        let remaining = Arc::new(Mutex::new(self.max_bytes));
+        let budget = Arc::new(Mutex::new(Budget {
+            remaining: i64::try_from(self.max_bytes).unwrap_or(i64::MAX),
+            reads: vec![Reads::Undecided; slots],
+        }));
         let parts: Vec<_> = (0..partitions)
             .map(|p| {
                 Arc::new(Part {
-                    remaining: remaining.clone(),
+                    budget: budget.clone(),
                     partition: p,
                     driver: AsyncMutex::new(Driver::Pending(plan.clone())),
                     buffer: Mutex::new(Buffer {
-                        batches: vec![],
+                        batches: VecDeque::new(),
+                        released: 0,
                         done: false,
                         error: None,
                         reservation: MemoryConsumer::new(format!(
@@ -818,7 +950,9 @@ impl Shared {
                             self.id
                         ))
                         .register(task.memory_pool()),
-                        open: consumers.max(1),
+                        read: (0..slots)
+                            .map(|s| (s == slot || consumers.contains(&s)).then_some(0))
+                            .collect(),
                     }),
                 })
             })
@@ -907,15 +1041,15 @@ impl ExecutionPlan for SharedSubplanExec {
         }
         let input = children.remove(0);
         // Another subtree may compute something else: run it on its own.
-        match (
-            result_cache::subtree_key(&input),
-            result_cache::subtree_key(&self.input),
-        ) {
-            (Some(a), Some(b)) if a.same(&b) && input.schema() == self.input.schema() => {
-                Ok(Arc::new(Self::new(input, self.shared.clone(), self.slot)))
-            }
-            _ => Ok(input),
-        }
+        let same = input.schema() == self.input.schema()
+            && (self.shared.key.as_ref())
+                .zip(result_cache::subtree_key(&input))
+                .is_some_and(|(key, new)| key.same(&new));
+        Ok(if same {
+            Arc::new(Self::new(input, self.shared.clone(), self.slot))
+        } else {
+            input
+        })
     }
     fn metrics(&self) -> Option<MetricsSet> {
         Some(self.metrics.clone_inner())
@@ -929,27 +1063,23 @@ impl ExecutionPlan for SharedSubplanExec {
             .shared
             .part(self.slot, partition, &self.input, &context);
         let rows = MetricBuilder::new(&self.metrics).output_rows(partition);
+        let consumer = Consumer {
+            part,
+            task: context,
+            slot: self.slot,
+        };
         // Ends after the first error.
         let stream = futures::stream::unfold(
-            (
-                Some(Consumer {
-                    part,
-                    task: context,
-                }),
-                0usize,
-                rows,
-            ),
-            |(consumer, index, rows)| async move {
-                let reader = consumer.as_ref()?;
-                let item = reader.part.next(index, &reader.task).await?;
-                let consumer = match &item {
-                    Ok(batch) => {
+            Some(Reader::Open(consumer, self.input.clone())),
+            move |reader| {
+                let rows = rows.clone();
+                async move {
+                    let (item, reader) = reader?.next().await?;
+                    if let Ok(batch) = &item {
                         rows.add(batch.num_rows());
-                        consumer
                     }
-                    Err(_) => None,
-                };
-                Some((item, (consumer, index + 1, rows)))
+                    Some((item, reader))
+                }
             },
         );
         Ok(Box::pin(RecordBatchStreamAdapter::new(
@@ -1044,35 +1174,19 @@ mod tests {
     }
 
     fn consumers(plan: &Arc<dyn ExecutionPlan>) -> [SharedSubplanExec; 2] {
-        let shared = Arc::new(Shared::new(0, 2, u64::MAX));
-        [0, 1].map(|slot| SharedSubplanExec::new(plan.clone(), shared.clone(), slot))
+        limited(plan, usize::MAX)
     }
 
-    #[tokio::test]
-    async fn quota_is_shared_across_partitions_and_released() {
-        let (plan, _) = input(false);
-        let task = SessionContext::new().task_ctx();
-        let batch = RecordBatch::try_new(
-            plan.schema(),
-            vec![Arc::new(Int64Array::from(vec![1; 100]))],
-        )
-        .unwrap();
-        let bytes = batch.get_array_memory_size();
-        let shared = Shared::new(0, 2, bytes as u64);
-        let a = shared.part(0, 0, &plan, &task);
-        let b = shared.part(0, 1, &plan, &task);
-        a.push(batch.clone()).unwrap();
-        a.close();
-        assert!(matches!(
-            b.push(batch.clone()),
-            Err(DataFusionError::ResourcesExhausted(_))
-        ));
-        assert_eq!(task.memory_pool().reserved(), bytes);
-        a.close();
-        b.push(batch).unwrap();
-        b.close();
-        b.close();
-        assert_eq!(task.memory_pool().reserved(), 0);
+    /// The memory of `n` batches of [`input`].
+    fn batches(n: usize) -> usize {
+        let values = Arc::new(Int64Array::from_iter_values(0..100));
+        let batch = RecordBatch::try_from_iter([("v", values as _)]).unwrap();
+        n * batch.get_array_memory_size()
+    }
+
+    fn limited(plan: &Arc<dyn ExecutionPlan>, max_bytes: usize) -> [SharedSubplanExec; 2] {
+        let shared = Arc::new(Shared::new(0, 2, max_bytes as u64, None));
+        [0, 1].map(|slot| SharedSubplanExec::new(plan.clone(), shared.clone(), slot))
     }
 
     async fn drain(mut s: SendableRecordBatchStream) -> Result<Vec<i64>> {
@@ -1177,6 +1291,61 @@ mod tests {
             assert!(s.next().await.unwrap().is_err());
             assert!(s.next().await.is_none());
         }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(task.memory_pool().reserved(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_late_consumer_of_a_large_output_runs_its_own_copy() {
+        let ctx = SessionContext::new();
+        // Room for four of the six batches.
+        let (plan, calls) = input(false);
+        let [a, b] = limited(&plan, batches(4));
+        let task = ctx.task_ctx();
+        let (b0, b1) = (
+            b.execute(0, task.clone()).unwrap(),
+            b.execute(1, task.clone()).unwrap(),
+        );
+        for p in 0..2 {
+            let got = drain(a.execute(p, task.clone()).unwrap()).await.unwrap();
+            assert_eq!(got, expected(p));
+        }
+        // It did not fit: nothing is held once each stream is open.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(drain(b1).await.unwrap(), expected(1));
+        assert_eq!(drain(b0).await.unwrap(), expected(0));
+        // Both partitions, also the one that had fitted.
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(task.memory_pool().reserved(), 0);
+        // With room it reads what was held.
+        let [a, b] = limited(&plan, batches(6));
+        for c in [&a, &b] {
+            for p in 0..2 {
+                let got = drain(c.execute(p, task.clone()).unwrap()).await.unwrap();
+                assert_eq!(got, expected(p));
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn consumers_that_started_finish_beyond_the_limit() {
+        let ctx = SessionContext::new();
+        let (plan, calls) = input(false);
+        let [a, b] = limited(&plan, batches(1));
+        let task = ctx.task_ctx();
+        let (mut sa, mut sb) = (
+            a.execute(0, task.clone()).unwrap(),
+            b.execute(0, task.clone()).unwrap(),
+        );
+        for s in [&mut sa, &mut sb] {
+            assert_eq!(s.next().await.unwrap().unwrap().num_rows(), 100);
+        }
+        // What both have read is gone.
+        assert_eq!(task.memory_pool().reserved(), 0);
+        assert_eq!(drain(sa).await.unwrap(), expected(0)[100..]);
+        assert_eq!(task.memory_pool().reserved(), batches(2));
+        assert_eq!(drain(sb).await.unwrap(), expected(0)[100..]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(task.memory_pool().reserved(), 0);
     }
