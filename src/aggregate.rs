@@ -1048,7 +1048,7 @@ mod window_tests {
     #[cfg(feature = "cpu")]
     #[test]
     fn cpu_window_scalar_checks_counts_null_high_and_retained_fault() {
-        check(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap());
+        check(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap());
     }
     #[cfg(feature = "metal")]
     #[test]

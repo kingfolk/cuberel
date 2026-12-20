@@ -325,7 +325,7 @@ async fn planning_only_has_no_profiling_mode_or_runtime() {
 #[tokio::test]
 async fn cpu_profiles_all_modes_with_host_results_and_stats() {
     exercise(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap(),
         false,
     )
     .await;

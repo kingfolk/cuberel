@@ -116,7 +116,7 @@ async fn datafusion_cpu_acceptance_oracle() {
 #[tokio::test]
 async fn cubecl_cpu_acceptance() {
     exercise(Some(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap(),
     ))
     .await;
 }

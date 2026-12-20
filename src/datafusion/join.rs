@@ -688,14 +688,14 @@ impl CubeHashJoinExec {
             unfinished: AtomicUsize::new(probe_streams),
             _lease: Mutex::new(lease),
         });
-        if !cancel.load(Ordering::Acquire) {
-            if let (Some(cache), Some(key)) = (&engine.resident_build_cache, cache_key) {
-                cache.insert(
-                    key,
-                    &build,
-                    cached_batch.expect("cache key pins raw payload"),
-                );
-            }
+        if !cancel.load(Ordering::Acquire)
+            && let (Some(cache), Some(key)) = (&engine.resident_build_cache, cache_key)
+        {
+            cache.insert(
+                key,
+                &build,
+                cached_batch.expect("cache key pins raw payload"),
+            );
         }
         Ok(build)
     }
@@ -1131,13 +1131,13 @@ impl ProbeState {
             })
             .await?
             .clone();
-        if let Some(mut selected) = self.selected.take() {
-            if build.table.unique() {
-                let result = selected.step(self, &build).await;
-                self.selected = Some(selected);
-                return result;
-            }
-            // A duplicate build needs the original many-match implementation.
+        // A duplicate build needs the original many-match implementation.
+        if let Some(mut selected) = self.selected.take()
+            && build.table.unique()
+        {
+            let result = selected.step(self, &build).await;
+            self.selected = Some(selected);
+            return result;
         }
         let input_start = std::time::Instant::now();
         let mut pending = Vec::new();

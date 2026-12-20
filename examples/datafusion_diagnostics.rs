@@ -32,8 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "metal" => cubecl::Device::metal(Default::default())?,
         _ => return Err(format!("backend {backend} not enabled").into()),
     };
-    let executor =
-        Executor::with_cube_size(device.client(), if backend == "cpu" { 8 } else { 64 })?;
+    let executor = Executor::new(device.client())?;
     let resources = SharedResources::default();
     let options = AdapterOptions::with_resources(executor.clone(), resources.clone())
         .with_placement_mode(mode);

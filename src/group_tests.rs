@@ -152,6 +152,7 @@ enum Plan {
     Global,
     Local(u32, u32),
 }
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
 const PLANS: [Plan; 4] = [
     Plan::Auto,
     Plan::Global,

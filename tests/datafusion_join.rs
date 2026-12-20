@@ -1071,7 +1071,7 @@ async fn selected_filter_probe(executor: Executor) {
         cols
     })
     .unwrap();
-    let facts = vec![
+    let facts = [
         RecordBatch::new_empty(schema.clone()),
         batch.slice(1, 4096),
         RecordBatch::new_empty(schema.clone()),

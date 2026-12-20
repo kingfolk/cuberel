@@ -251,7 +251,7 @@ async fn exercise_bounded_workloads(executor: cuberel::Executor) {
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_batch_policy_bounds_aggregate_and_project() {
     exercise_bounded_workloads(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap(),
     )
     .await;
 }
@@ -388,7 +388,7 @@ async fn exercise_cap_rejection_and_clone_isolation(executor: cuberel::Executor)
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_cap_rejection_precedes_reservation_and_options_clones_are_isolated() {
     exercise_cap_rejection_and_clone_isolation(
-        cuberel::Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
+        cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap(),
     )
     .await;
 }

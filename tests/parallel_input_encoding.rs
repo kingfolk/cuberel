@@ -179,7 +179,7 @@ async fn exercise(executor: Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn cpu_parallel_input_encoding_matches_oracle_and_profile_bytes() {
-    exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap()).await;
+    exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]

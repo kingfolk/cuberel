@@ -462,11 +462,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             if measured_placement && *ordinal == 2 {
                 prepared.remove(&key);
             }
-            if !prepared.contains_key(&key) {
-                prepared.insert(
-                    key,
-                    cuberel::datafusion::SnapshotQuery::prepare(&device_ctx, sql).await?,
-                );
+            if let std::collections::btree_map::Entry::Vacant(entry) = prepared.entry(key) {
+                entry.insert(cuberel::datafusion::SnapshotQuery::prepare(&device_ctx, sql).await?);
             }
             if let Some(query) = prepared.get(&key).and_then(|q| q.as_ref()) {
                 let plan = query.execution_plan()?;

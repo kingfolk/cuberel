@@ -556,10 +556,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_small_inputs_stay_on_cpu_by_policy() {
-        small_inputs_on_cpu(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        small_inputs_on_cpu(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]
@@ -576,10 +573,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_row_fragments_stay_on_cpu_by_policy() {
-        row_fragments_on_cpu(
-            Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap(),
-        )
-        .await;
+        row_fragments_on_cpu(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]
@@ -596,8 +590,7 @@ mod runtime {
     #[cfg(feature = "cpu")]
     #[tokio::test(flavor = "multi_thread")]
     async fn cpu_placement_and_metrics() {
-        exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap())
-            .await;
+        exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     #[tokio::test(flavor = "multi_thread")]

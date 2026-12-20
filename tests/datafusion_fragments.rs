@@ -657,7 +657,7 @@ async fn sparse_snapshot(executor: &Executor) {
         );
         let matches = |i: usize| match mode {
             0 => i % 1000 == 1,
-            1 => i >= 1 << 18 && i < 5 << 18,
+            1 => (1 << 18..5 << 18).contains(&i),
             _ => true,
         };
         let keys: Int64Array = (0..n)
@@ -799,7 +799,7 @@ async fn barriers_and_empty(executor: &Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_contiguous_fragments() {
-    exercise(Executor::with_cube_size(cubecl::Device::cpu().unwrap().client(), 8).unwrap()).await;
+    exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
 }
 #[cfg(feature = "metal")]
 #[tokio::test(flavor = "multi_thread")]

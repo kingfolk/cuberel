@@ -60,7 +60,7 @@ fn aggregate_shape(p: &Arc<dyn ExecutionPlan>) -> (usize, usize) {
         distinct += a.aggr_expr().iter().filter(|e| e.is_distinct()).count();
     }
     for c in p.children() {
-        let (n, d) = aggregate_shape(&c);
+        let (n, d) = aggregate_shape(c);
         nodes += n;
         distinct += d;
     }

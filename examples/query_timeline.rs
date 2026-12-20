@@ -37,12 +37,10 @@ fn executor(backend: &str) -> support::Result<Executor> {
         "metal" => cubecl::Device::metal(Default::default())?,
         _ => return Err("requested runtime not enabled; no substitution".into()),
     };
-    Ok(
-        Executor::with_cube_size(device.client(), if backend == "cpu" { 8 } else { 64 })?
-            .with_aggregate_readback_mode(AggregateReadbackMode::Batched)
-            .with_input_upload_mode(InputUploadMode::Batched)
-            .with_input_validity_mode(InputValidityMode::Compact),
-    )
+    Ok(Executor::new(device.client())?
+        .with_aggregate_readback_mode(AggregateReadbackMode::Batched)
+        .with_input_upload_mode(InputUploadMode::Batched)
+        .with_input_validity_mode(InputValidityMode::Compact))
 }
 #[cfg(not(any(feature = "cpu", feature = "metal")))]
 fn executor(_backend: &str) -> support::Result<Executor> {
