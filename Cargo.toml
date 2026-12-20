@@ -115,6 +115,17 @@ required-features = ["datafusion"]
 name = "bench_group_keys"
 required-features = ["datafusion"]
 
+# Tests in CI: checks stay on, dependencies run optimized, and this crate
+# compiles quickly. Every file in tests/ links a binary of its own.
+[profile.ci]
+inherits = "dev"
+debug = 0
+incremental = false
+strip = "debuginfo"
+
+[profile.ci.package."*"]
+opt-level = 2
+
 [dev-dependencies]
 # TPC-H data for tests/tpch.rs and examples/tpch.rs. `arrow_59` builds the
 # generator against the pinned Arrow release instead of its default Arrow 60.

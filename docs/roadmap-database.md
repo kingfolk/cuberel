@@ -50,7 +50,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 ### 2.3 测试没有守住主干
 
-- CI 只跑 `sql_matrix` 的 48 个用例，而且只在 CubeCL CPU 上。仓库约有 476 个测试，包括 22 题 TPC-H 的结果对照，都只在本地跑。
+- CI 只跑 `sql_matrix` 的 48 个用例，而且只在 CubeCL CPU 上。仓库约有 476 个测试函数（按参数展开后更多），包括 22 题 TPC-H 的结果对照，都只在本地跑。
 - 没有随机差分测试，也没有 sqllogictest。
 - 近期的优化（key mask、magic set、共享子计划、按过滤后的输入建 join）都会改写计划。这类错误通常不报错，只是结果不对。
 

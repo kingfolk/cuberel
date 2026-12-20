@@ -2,10 +2,6 @@
 
 A Rust query compiler targeting portable compute kernels through CubeCL.
 
-The canonical development directory is `/Users/devilhill/Codes/cuberel`.
-Product source, tests, configuration and documentation belong in this repository;
-temporary build directories may live under `/private/tmp`.
-
 The library builds and validates runtime expressions, lowers nullable `f32`
 arithmetic, checked I32 arithmetic and nullable boolean predicates to CubeCL IR, and executes on a selected CPU or native
 Metal client. No `#[cube]`, Rust source generation or runtime rustc invocation is
@@ -231,9 +227,9 @@ See [identity, observation and failure guarantees](docs/kernel-identity.md).
 - Rust edition 2024; declared minimum Rust version: 1.95 (not yet tested at the minimum).
 - Development toolchain: `rustc 1.99.0 (b940084d7 2026-09-28)` and Cargo 1.99.0.
 - CubeCL: [kingfolk/cubecl](https://github.com/kingfolk/cubecl), pinned to
-  `5037c0639ce3b1205392bdbe43dcf25e2ea09e29` (workspace version 0.11.0).
-- This is the fork revision used by the original design investigation, not a
-  claim that the same commit exists in the upstream repository.
+  `60096bcc6fbf2808047b4c449d15b8749d0234e6` (workspace version 0.12.0-pre.3).
+  The revision is on the fork's `main-rel` branch, which carries changes that
+  are not in an upstream release; `Cargo.toml` lists them.
 - `Cargo.lock` is part of the project and should be committed. Use `--locked`
   for repeatable dependency resolution. No absolute local dependency paths or
   prebuilt cubeql artifacts are required.
@@ -398,3 +394,12 @@ the no-NULL control, its independent follow-up and the remaining CPU gap.
 The [current completion attribution](docs/benchmarks/sql-completion-attribution.md)
 compares host queue/wait scopes with native Metal command-buffer execution and
 records perturbation, raw traces and the remaining CPU gap.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or
+the [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
