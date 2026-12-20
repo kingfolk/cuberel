@@ -1,5 +1,8 @@
 //! Exact semijoin domains from small immutable memory relations.
-use super::lineage::{Origin, join_origins};
+use super::{
+    lineage::{Origin, join_origins},
+    semi_pushdown::reduces,
+};
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result, ScalarValue,
@@ -10,6 +13,7 @@ use ::datafusion::{
     physical_expr::{
         PhysicalExpr,
         expressions::{BinaryExpr, CastExpr, Column, InListExpr, Literal},
+        split_conjunction,
     },
     physical_plan::{
         ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
@@ -30,6 +34,9 @@ pub(super) fn pure(e: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
         return c.cast_type() == &DataType::Int64
             && matches!(c.expr().data_type(schema), Ok(DataType::Int32))
             && pure(c.expr(), schema);
+    }
+    if let Some(list) = e.downcast_ref::<InListExpr>() {
+        return pure(list.expr(), schema) && list.list().iter().all(|v| v.is::<Literal>());
     }
     e.downcast_ref::<BinaryExpr>().is_some_and(|b| {
         // For an integer remainder a positive constant excludes both
@@ -202,6 +209,14 @@ fn push(
             return Ok(p);
         }
         let input_col = f.projection().as_ref().map_or(c, |cols| cols[c]);
+        // Already there: the rewrite may run before and after distribution.
+        let domain: Arc<dyn PhysicalExpr> = in_list(f.input(), input_col, values)?;
+        if split_conjunction(f.predicate())
+            .into_iter()
+            .any(|e| e.as_ref() == domain.as_ref())
+        {
+            return Ok(p);
+        }
         let child = push(f.input().clone(), input_col, values, depth + 1)?;
         return p.replace_children(
             vec![child],
@@ -224,13 +239,21 @@ fn push(
     if !p.is::<DataSourceExec>() || p.fetch().is_some() {
         return Ok(p);
     }
-    let expr = Arc::new(InListExpr::try_new(
-        Arc::new(Column::new(p.schema().field(c).name(), c)),
+    Ok(Arc::new(FilterExec::try_new(in_list(&p, c, values)?, p)?))
+}
+/// `column c of plan IN (values)`.
+fn in_list(
+    plan: &Arc<dyn ExecutionPlan>,
+    c: usize,
+    values: &[Arc<dyn PhysicalExpr>],
+) -> Result<Arc<dyn PhysicalExpr>> {
+    let schema = plan.schema();
+    Ok(Arc::new(InListExpr::try_new(
+        Arc::new(Column::new(schema.field(c).name(), c)),
         values.to_vec(),
         false,
-        &p.schema(),
-    )?);
-    Ok(Arc::new(FilterExec::try_new(expr, p)?))
+        &schema,
+    )?))
 }
 pub(super) fn safe_join(j: &HashJoinExec) -> bool {
     j.fetch().is_none()
@@ -244,7 +267,9 @@ pub(super) fn safe_join(j: &HashJoinExec) -> bool {
 
 /// Only inner joins can transmit a domain without preserving unmatched rows.
 pub(super) fn rewrite(p: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
-    Ok(p.transform_up(|p| {
+    // Top down: a domain that filters a dimension narrows the domain that
+    // dimension passes on (region, then nation, then supplier).
+    Ok(p.transform_down(|p| {
         let Some(j) = p.downcast_ref::<HashJoinExec>() else {
             return Ok(Transformed::no(p));
         };
@@ -262,6 +287,11 @@ pub(super) fn rewrite(p: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan
                 // A domain crossing another join can eliminate earlier materialization.
                 let target = children[side].clone();
                 if !contains_join(&target) {
+                    continue;
+                }
+                // Every key of an unfiltered dimension filters nothing a
+                // foreign key could miss.
+                if !reduces(a) {
                     continue;
                 }
                 if let Some(values) = domain(a, source_key) {

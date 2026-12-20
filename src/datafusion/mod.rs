@@ -13,6 +13,8 @@ mod completion_mode;
 mod cost;
 pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, ScanSides, Sides};
 mod diagnostics;
+mod direct_join;
+pub use direct_join::DirectBuildExec;
 mod dictionary;
 mod distinct;
 mod estimate;
@@ -23,6 +25,7 @@ mod group;
 mod input_cache;
 mod join;
 mod key_filter;
+mod key_mask;
 mod lineage;
 mod observation;
 mod prepared;
@@ -155,6 +158,9 @@ impl AdapterOptions {
     /// - hash join builds on an integer key with
     ///   [`THROUGHPUT_DIRECT_JOIN_DENSITY`] rows per key value addressed
     ///   directly ([`Self::with_direct_join_density`]);
+    /// - filters under a CPU hash join's probe side of
+    ///   [`THROUGHPUT_KEY_MASK_ROWS`] rows or more evaluated in the join key
+    ///   where few of their rows match ([`Self::with_key_masks`]);
     /// - CPU GROUP BY on one integer key over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
@@ -199,6 +205,7 @@ impl AdapterOptions {
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
             .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
+            .with_key_masks(THROUGHPUT_KEY_MASK_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
@@ -582,13 +589,27 @@ impl AdapterOptions {
         }
         self
     }
+    /// Evaluate the filter under a CPU hash join's probe side in the join key,
+    /// as `CASE WHEN filter THEN key END`, when that side reads `min_rows`
+    /// rows or more and at most half of the rows the filter keeps are
+    /// estimated to match (default: 0, never). Only the matching rows are
+    /// then copied. Rebuild queries to apply it.
+    pub fn with_key_masks(mut self, min_rows: u64) -> Self {
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).key_masks = min_rows;
+        }
+        self
+    }
     /// Address a CPU hash join build on one integer key directly by the key,
     /// without a hash table, from `density` build rows per value of the key's
-    /// range (default: 0, the session's own setting). The table takes 4 bytes
-    /// per value. Sets DataFusion's
+    /// range (default: 0, the session's own setting); below it, where the
+    /// probe side is estimated large enough to pay for the table
+    /// ([`DirectBuildExec`]). The table takes 4 bytes per value, up to 256 MB
+    /// below `density`. Sets DataFusion's
     /// `execution.perfect_hash_join_min_key_density` for sessions registered
-    /// with these options, unless it was changed from its default or the
-    /// session's memory pool is limited: the table must fit the pool.
+    /// with these options. Ignored when the session changed that option or
+    /// `execution.perfect_hash_join_small_build_threshold`, or when its memory
+    /// pool is limited: the table must fit the pool.
     pub fn with_direct_join_density(mut self, density: f64) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).direct_join_density = density;
@@ -660,6 +681,10 @@ pub const THROUGHPUT_COLLECTED_BUILD_ROWS: u64 = 16 << 20;
 /// ([`AdapterOptions::with_key_filtered_builds`]).
 pub const THROUGHPUT_KEY_FILTERED_BUILD_ROWS: u64 = 1 << 17;
 
+/// Probe rows from which [`AdapterOptions::throughput`] moves a filter into
+/// the join key ([`AdapterOptions::with_key_masks`]).
+pub const THROUGHPUT_KEY_MASK_ROWS: u64 = 1 << 20;
+
 /// Build rows per key value from which [`AdapterOptions::throughput`]
 /// addresses a CPU hash join build directly
 /// ([`AdapterOptions::with_direct_join_density`]): at most 100 bytes of table
@@ -701,9 +726,15 @@ pub const THROUGHPUT_LARGE_GROUP_ROWS: u64 = 8;
 
 /// Add the adapter after the builder's standard physical optimizer rules, then
 /// validate the resulting properties. Does not replace the default rule set.
-pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> SessionStateBuilder {
+pub fn register(
+    mut builder: SessionStateBuilder,
+    mut options: AdapterOptions,
+) -> SessionStateBuilder {
     if !options.enabled {
         return builder;
+    }
+    if !unlimited_memory(&mut builder) || own_direct_joins(&mut builder) {
+        options = options.with_direct_join_density(0.0);
     }
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
@@ -720,21 +751,22 @@ pub fn register(mut builder: SessionStateBuilder, options: AdapterOptions) -> Se
     if let Some(engine) = &options.engine
         && engine.collected_builds > 0
     {
-        builder = collected::install(builder, engine.collected_builds, engine.key_filtered_builds);
+        builder = collected::install(
+            builder,
+            engine.collected_builds,
+            engine.key_filtered_builds,
+            engine.joins == Placement::Device,
+            engine.direct_join_density,
+        );
     }
     if let Some(engine) = &options.engine
         && engine.direct_join_density > 0.0
-        && unlimited_memory(&mut builder)
     {
         let mut config = builder.config().take().unwrap_or_default();
-        let default = ::datafusion::common::config::ExecutionOptions::default();
-        let density = &mut config
+        config
             .options_mut()
             .execution
-            .perfect_hash_join_min_key_density;
-        if *density == default.perfect_hash_join_min_key_density {
-            *density = engine.direct_join_density;
-        }
+            .perfect_hash_join_min_key_density = engine.direct_join_density;
         builder = builder.with_config(config);
     }
     if let Some(policy) = options.batch_policy {
@@ -755,6 +787,17 @@ fn unlimited_memory(builder: &mut SessionStateBuilder) -> bool {
         .runtime_env()
         .as_ref()
         .is_none_or(|env| matches!(env.memory_pool.memory_limit(), MemoryLimit::Infinite))
+}
+
+/// Whether the session already chose which builds to address directly.
+fn own_direct_joins(builder: &mut SessionStateBuilder) -> bool {
+    let default = ::datafusion::common::config::ExecutionOptions::default();
+    builder.config().as_ref().is_some_and(|config| {
+        let own = &config.options().execution;
+        own.perfect_hash_join_min_key_density != default.perfect_hash_join_min_key_density
+            || own.perfect_hash_join_small_build_threshold
+                != default.perfect_hash_join_small_build_threshold
+    })
 }
 
 #[derive(Debug)]
@@ -882,6 +925,7 @@ mod preset_tests {
             engine.direct_join_density,
             super::THROUGHPUT_DIRECT_JOIN_DENSITY
         );
+        assert_eq!(engine.key_masks, super::THROUGHPUT_KEY_MASK_ROWS);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

@@ -410,7 +410,7 @@ impl Builder {
         if let Some(s) = plan.downcast_ref::<SharedSubplanExec>() {
             return self.walk(s.input());
         }
-        if plan.is::<super::SharedViewsExec>() {
+        if plan.is::<super::SharedViewsExec>() || plan.is::<super::DirectBuildExec>() {
             return self.walk(plan.children()[0]);
         }
         if let Some(c) = plan.downcast_ref::<CachedJoinResultExec>() {
@@ -1129,7 +1129,9 @@ impl ExecutionPlan for CachedJoinResultExec {
             ));
         }
         let input = children.remove(0);
-        Ok(match replay_key(&input, &self.cache) {
+        // The key's rules look for the joins under these wrappers.
+        let joins = super::direct_join::unwrapped(&input)?;
+        Ok(match replay_key(&joins, &self.cache) {
             Some(k) => Arc::new(Self::new(input, self.cache.clone(), k)),
             None => input,
         })

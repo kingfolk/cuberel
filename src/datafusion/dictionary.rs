@@ -663,6 +663,7 @@ pub(crate) fn snapshot_arrays(
             || plan.is::<super::CachedJoinResultExec>()
             || plan.is::<super::SharedSubplanExec>()
             || plan.is::<super::SharedViewsExec>()
+            || plan.is::<super::DirectBuildExec>()
         {
             plan = plan.children()[0].clone();
             continue;

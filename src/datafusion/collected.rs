@@ -19,7 +19,7 @@
 //! became 330K behind the 1830 batches of the next join's build, which used
 //! 24 GB on Q18. [`share_views`] puts a [`SharedViewsExec`] under such builds,
 //! which concatenates them itself and lists every buffer once.
-use super::{estimate, exec::execution, key_filter};
+use super::{estimate, exec::execution, key_filter, lineage, semijoin};
 use ::datafusion::{
     common::{
         Result,
@@ -55,12 +55,20 @@ const PROBE_PER_BUILD: f64 = 1.0;
 /// How many times larger than the probe a build must be estimated before the
 /// inputs are swapped: estimates are rough, and DataFusion chose the order.
 const SWAP_FACTOR: f64 = 2.0;
+/// How many times cheaper building on the larger input must be estimated.
+const LARGER_GAIN: f64 = 1.5;
 
 #[derive(Debug)]
 struct CollectBuilds {
     max_rows: u64,
     /// Build rows from which a key set may shrink it; 0: never.
     key_filter_rows: u64,
+    /// Filter the joins' inputs by small dimensions' keys first, so that the
+    /// estimates know them.
+    domains: bool,
+    /// Build rows per key value from which a build is addressed directly; 0:
+    /// unknown.
+    direct_density: f64,
 }
 
 /// Run [`CollectBuilds`] right after DataFusion's join selection. A caller
@@ -69,6 +77,8 @@ pub(super) fn install(
     mut builder: SessionStateBuilder,
     max_rows: u64,
     key_filter_rows: u64,
+    domains: bool,
+    direct_density: f64,
 ) -> SessionStateBuilder {
     let mut rules = builder
         .physical_optimizers()
@@ -81,6 +91,8 @@ pub(super) fn install(
             Arc::new(CollectBuilds {
                 max_rows,
                 key_filter_rows,
+                domains,
+                direct_density,
             }),
         );
     }
@@ -88,6 +100,25 @@ pub(super) fn install(
 }
 
 impl CollectBuilds {
+    /// Estimated nanoseconds of a join collecting `build` rows of one side.
+    /// Measured on TPC-H SF 10 (Apple M1, Q7 and Q21): a directly addressed
+    /// build took about 6 ns per row on its one thread and 10 ns per probe
+    /// row, a hash table 35 and 28; the probe runs on every thread.
+    fn cost(&self, join: &HashJoinExec, left: bool, build: f64, probe: f64) -> f64 {
+        const PROBE_THREADS: f64 = 5.0;
+        let side = if left { join.left() } else { join.right() };
+        let direct = self.direct_density > 0.0
+            && match lineage::key_columns(join, left).as_deref() {
+                Some(&[key]) if side.schema().field(key).data_type().is_integer() => {
+                    estimate::key_range(side, key)
+                        .is_some_and(|range| build > range * self.direct_density)
+                }
+                _ => false,
+            };
+        let (per_build, per_probe) = if direct { (6.0, 10.0) } else { (35.0, 28.0) };
+        build * per_build + probe * per_probe / PROBE_THREADS
+    }
+
     fn choose(&self, join: &HashJoinExec, reorder: bool) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         // A null-aware anti join needs its sides and its mode.
         if join.null_aware || *join.partition_mode() == PartitionMode::Auto {
@@ -105,11 +136,24 @@ impl CollectBuilds {
                 PartitionMode::Partitioned
             }
         };
-        if reorder && join.join_type().supports_swap() && build > probe * SWAP_FACTOR {
-            return join.swap_inputs(mode(probe, build)).map(Some);
+        // The larger input may be the cheaper build: directly addressed,
+        // where the smaller one needs a hash table.
+        let cheaper_larger = |left: bool, larger: f64, smaller: f64| {
+            larger <= self.max_rows as f64
+                && self.cost(join, left, larger, smaller) * LARGER_GAIN
+                    < self.cost(join, !left, smaller, larger)
+        };
+        if reorder && join.join_type().supports_swap() {
+            if build > probe * SWAP_FACTOR && !cheaper_larger(true, build, probe) {
+                return join.swap_inputs(mode(probe, build)).map(Some);
+            }
+            if probe > build && cheaper_larger(false, probe, build) {
+                return join.swap_inputs(PartitionMode::CollectLeft).map(Some);
+            }
         }
         if *join.partition_mode() == PartitionMode::Partitioned
-            && mode(build, probe) == PartitionMode::CollectLeft
+            && (mode(build, probe) == PartitionMode::CollectLeft
+                || build > probe && cheaper_larger(true, build, probe))
         {
             return Ok(Some(Arc::new(
                 join.builder()
@@ -130,6 +174,11 @@ impl PhysicalOptimizerRule for CollectBuilds {
         if config.execution.target_partitions <= 1 {
             return Ok(plan);
         }
+        let plan = if self.domains {
+            semijoin::rewrite(plan)?
+        } else {
+            plan
+        };
         plan.transform_up(|node| {
             if self.key_filter_rows > 0
                 && let Some(join) = key_filter::rebuild(
@@ -476,7 +525,7 @@ mod tests {
             .hash_join_single_partition_threshold_rows = 0;
         let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
         if let Some(max) = max_rows {
-            builder = install(builder, max, 0);
+            builder = install(builder, max, 0, false, 0.0);
         }
         let ctx = SessionContext::new_with_state(builder.build());
         ctx.register_table("small", table(2_000, 1_000)).unwrap();

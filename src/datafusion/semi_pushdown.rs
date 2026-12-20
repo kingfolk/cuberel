@@ -27,7 +27,7 @@ use ::datafusion::{
     },
     physical_expr::{
         PhysicalExpr,
-        expressions::{Column, UnKnownColumn},
+        expressions::{Column, DynamicFilterPhysicalExpr, UnKnownColumn},
     },
     physical_plan::{
         ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, Partitioning,
@@ -70,6 +70,13 @@ fn semi(join: &HashJoinExec) -> Option<(bool, usize, Arc<dyn PhysicalExpr>)> {
         kept.downcast_ref::<Column>()?.index(),
         other.clone(),
     ))
+}
+
+/// Whether `expr` changes between evaluations: a volatile function, or a
+/// dynamic filter some operator fills at run time.
+pub(super) fn changes_between_reads(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    expr.exists(|e| Ok(e.is::<DynamicFilterPhysicalExpr>() || e.is_volatile_node()))
+        .unwrap_or(true)
 }
 
 /// The set side of the semi join and its key.
