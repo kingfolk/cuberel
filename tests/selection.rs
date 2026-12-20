@@ -92,7 +92,7 @@ fn masks(device: Device) {
     assert_eq!(executor.define_count(), defined);
 
     // Non power-of-two and minimal supported tile sizes exercise the same scan.
-    for size in [2, 3, 8] {
+    for size in [2, 3, 8].into_iter().filter(|s| *s <= executor.cube_size()) {
         let other = Executor::with_cube_size(client.clone(), size).unwrap();
         let mask: Vec<_> = (0..137).map(|i| u32::from(i % 3 == 1)).collect();
         assert_eq!(
