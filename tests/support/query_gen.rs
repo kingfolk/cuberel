@@ -525,8 +525,61 @@ impl Generator {
         call + &filter
     }
 
+    /// Rows of one table, each joined to at most one other row and ordered by
+    /// its ID alone: DataFusion sorts below such joins and counts on them to
+    /// keep the order.
+    fn ordered_rows(&mut self) -> Query {
+        let (table, _) = *self.rng.pick(&self.sizes.clone());
+        let first = Relation {
+            alias: self.alias(),
+            columns: COLUMNS.iter().map(|(c, k)| (c.to_string(), *k)).collect(),
+            rows: 0,
+        };
+        let id = format!("{}.id", first.alias);
+        let mut from = format!("{table} {}", first.alias);
+        let mut scope = vec![first];
+        for _ in 0..self.rng.within(0, 2) {
+            let (table, _) = *self.rng.pick(&self.sizes.clone());
+            let alias = self.alias();
+            let (key, _) = self.column(&scope, &[Int32, Int64]).unwrap();
+            let kind = self.rng.pick(&["LEFT JOIN", "LEFT JOIN", "JOIN"]);
+            let _ = write!(from, " {kind} {table} {alias} ON {key} = {alias}.id");
+            let columns = scope[0].columns.clone();
+            scope.push(Relation {
+                alias,
+                columns,
+                rows: 0,
+            });
+        }
+        let mut tail = String::new();
+        if self.rng.one_in(2) {
+            let _ = write!(tail, " WHERE {}", self.predicate(&scope, 1));
+        }
+        let mut outputs = vec![id.clone()];
+        for _ in 0..self.rng.within(1, 4) {
+            outputs.push(self.number(&scope, 0));
+        }
+        let direction = self.rng.pick(&["", " DESC"]);
+        let _ = write!(tail, " ORDER BY {id}{direction}");
+        if self.rng.one_in(3) {
+            let _ = write!(tail, " LIMIT {}", self.rng.within(1, 200));
+        }
+        let outputs: Vec<_> = outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| format!("{o} AS c{i}"))
+            .collect();
+        Query {
+            sql: format!("SELECT {} FROM {from}{tail}", outputs.join(", ")),
+            ordered: true,
+        }
+    }
+
     pub fn query(&mut self) -> Query {
         self.aliases = 0;
+        if self.rng.one_in(8) {
+            return self.ordered_rows();
+        }
         let (mut from, first) = self.relation();
         let mut scope = vec![first];
         for _ in 0..*self.rng.pick(&[0, 0, 1, 1, 1, 2, 2, 3]) {

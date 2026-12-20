@@ -31,6 +31,6 @@ CUBEREL_FUZZ_SEED=1000 CUBEREL_FUZZ_SETS=200 CUBEREL_FUZZ_QUERIES=100 CUBEREL_FU
 
 报告包含种子、查询、差异和物理计划，并列出“单独关掉哪一项设置，结果就变正确”，通常直接指向出错的改写。用报告里的种子可以重现：把它设为 `CUBEREL_FUZZ_SEED`，`CUBEREL_FUZZ_SETS` 设为 1。
 
-修复后，把缩小后的查询写成对应模块的普通测试，不要只依赖随机种子。
+修复后，把缩小后的建表语句和查询加进同一文件的 `FOUND`，它在所有设置下固定运行，不依赖随机种子。
 
 DataFusion 自己在不同分区数下结果不一致的查询会单独打印，不算失败。

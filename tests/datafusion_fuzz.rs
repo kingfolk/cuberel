@@ -248,3 +248,61 @@ async fn random_queries_match_datafusion() {
         "the generator no longer produces useful queries"
     );
 }
+
+/// Queries that once gave another answer, over tables they create.
+const FOUND: &[(&str, &[&str], &str)] = &[
+    (
+        "MIN and MAX of Float32 failed on a device with floats",
+        &[
+            "CREATE TABLE t (f FLOAT)",
+            "INSERT INTO t VALUES (2.5), (NULL), (-1.0)",
+        ],
+        "SELECT MIN(f), MAX(f), COUNT(f) FROM t",
+    ),
+    (
+        "a device join put unmatched rows last although its input was sorted for it",
+        &[
+            "CREATE TABLE l (lid INT, ls VARCHAR) AS VALUES \
+             (11, 'a'), (22, 'b'), (33, 'c'), (44, 'd'), (77, 'e')",
+            "CREATE TABLE r (rid INT, rs VARCHAR) AS VALUES \
+             (11, 'z'), (22, 'y'), (44, 'x'), (55, 'w')",
+        ],
+        "SELECT lid, ls, rs FROM l LEFT JOIN r ON lid = rid ORDER BY lid",
+    ),
+    (
+        "a cached request of one batch encoded its strings twice",
+        &["CREATE TABLE t (v BIGINT, s VARCHAR) AS VALUES (7, 'a'), (NULL, 'b'), (9, 'c')"],
+        "SELECT SUM(v), COUNT(*) FROM t WHERE s <> 'b'",
+    ),
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn found_queries_match_datafusion() {
+    for (what, statements, sql) in FOUND {
+        let oracle = context(&[], PARTITIONS, None);
+        let mut subjects = vec![("DataFusion".to_string(), oracle)];
+        for (backend, executor) in executors() {
+            for (name, set) in SETTINGS {
+                let options = set(AdapterOptions::throughput_with_resources(
+                    executor.clone(),
+                    SharedResources::default(),
+                ));
+                let ctx = context(&[], PARTITIONS, Some(options));
+                subjects.push((format!("{name} on {backend}"), ctx));
+            }
+        }
+        let mut expected = None;
+        for (name, ctx) in subjects {
+            for statement in *statements {
+                ctx.sql(statement).await.unwrap().collect().await.unwrap();
+            }
+            for _ in 0..2 {
+                let answer = run(&ctx, sql, true).await.unwrap_or_else(|e| {
+                    panic!("{what}: {name} failed: {e}");
+                });
+                let expected = expected.get_or_insert_with(|| answer.clone());
+                assert_eq!(&answer, expected, "{what}: {name}");
+            }
+        }
+    }
+}

@@ -10,6 +10,7 @@
 //! DataFusion checkout at the pinned version; without it there is nothing to
 //! run. `CUBEREL_SLT_FILES` selects files by parts of their path and
 //! `CUBEREL_SLT_SETTINGS` settings by name, both separated by commas.
+//! `CUBEREL_SLT_VERBOSE` prints the statements DataFusion itself rejects.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 #[path = "support/settings.rs"]
 #[allow(dead_code)]
@@ -17,7 +18,10 @@ mod settings;
 
 use cuberel::datafusion::{AdapterOptions, SharedResources, register};
 use datafusion::{
-    arrow::util::display::{ArrayFormatter, FormatOptions},
+    arrow::{
+        error::ArrowError,
+        util::display::{ArrayFormatter, FormatOptions},
+    },
     execution::session_state::SessionStateBuilder,
     physical_plan::collect,
     prelude::{SessionConfig, SessionContext},
@@ -169,8 +173,18 @@ async fn run(ctx: &SessionContext, sql: &str) -> Outcome {
             for row in 0..batch.num_rows() {
                 let cells: Vec<_> = columns
                     .iter()
-                    .map(|c| c.value(row).try_to_string())
-                    .collect::<Result<_, _>>()
+                    .zip(batch.schema_ref().fields())
+                    .map(|(c, field)| {
+                        let cell = c.value(row).try_to_string()?;
+                        // The last digits depend on the order of a sum.
+                        Ok(match cell.parse::<f64>() {
+                            Ok(v) if field.data_type().is_floating() && v.is_finite() => {
+                                format!("{v:.11e}")
+                            }
+                            _ => cell,
+                        })
+                    })
+                    .collect::<Result<_, ArrowError>>()
                     .map_err(|e| e.to_string())?;
                 rows.push(cells.join("|"));
             }
@@ -232,12 +246,13 @@ fn compare(expected: &Outcome, actual: &Outcome) -> Match {
     }
 }
 
-/// Plans and the time they took are the adapter's to change.
-fn explains(sql: &str) -> bool {
+/// Plans and settings are the adapter's to change.
+fn internal(sql: &str) -> bool {
     sql.lines()
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with("--"))
-        .is_some_and(|l| l.to_ascii_lowercase().starts_with("explain"))
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|l| l.starts_with("explain") || l.starts_with("show all"))
 }
 
 #[derive(Default)]
@@ -254,12 +269,20 @@ async fn check(file: PathBuf, settings: Arc<Vec<(String, AdapterFactory)>>) -> R
     parse(&file, &mut records);
     let mut report = Report::default();
     let expected = run_file(&file, &records, PARTITIONS, None).await;
+    if std::env::var_os("CUBEREL_SLT_VERBOSE").is_some() {
+        for (record, outcome) in records.iter().zip(&expected) {
+            if let Outcome::Error(error) = outcome {
+                let error: String = error.lines().next().unwrap_or_default().into();
+                eprintln!("{} fails without the adapter: {error}", record.place);
+            }
+        }
+    }
     // DataFusion's own answers under other partitionings, when needed.
     let mut others: Option<[Vec<Outcome>; 3]> = None;
     for (name, options) in settings.iter() {
         let actual = run_file(&file, &records, PARTITIONS, Some(options())).await;
         for (i, record) in records.iter().enumerate() {
-            if explains(&record.sql) {
+            if internal(&record.sql) {
                 continue;
             }
             report.compared += 1;
