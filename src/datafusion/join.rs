@@ -278,7 +278,6 @@ pub(crate) struct Build {
 
 #[derive(Debug)]
 struct BuildState {
-    task: Weak<TaskContext>,
     /// Also an error: another partition must not run the input again.
     table: OnceCell<Result<Arc<Build>, Arc<DataFusionError>>>,
     // Never replay into a different task, even if a caller has kept a
@@ -300,9 +299,13 @@ impl BuildState {
     }
 }
 
-/// The latest build of one build partition.
-#[derive(Debug, Default)]
+/// The build of one build partition in one task.
+#[derive(Debug)]
 struct BuildSlot {
+    /// Of the build side.
+    partition: usize,
+    /// One plan may run in several tasks at once, each with its own build.
+    task: Weak<TaskContext>,
     state: Weak<BuildState>,
     /// Probe partitions that asked for it.
     opened: Vec<bool>,
@@ -566,27 +569,31 @@ impl CubeHashJoinExec {
         context: &Arc<TaskContext>,
     ) -> SharedBuild {
         let mut builds = self.builds.lock().unwrap();
-        if builds.len() <= partition {
-            builds.resize_with(partition + 1, BuildSlot::default);
-        }
-        let slot = &mut builds[partition];
-        let opened = |slot: &BuildSlot| probe.is_some_and(|p| slot.opened.get(p) == Some(&true));
-        if let Some(shared) = slot.state.upgrade()
-            && shared.task.as_ptr() == Arc::as_ptr(context)
+        builds.retain(|slot| {
+            slot.task.strong_count() > 0 && (slot.held.is_some() || slot.state.strong_count() > 0)
+        });
+        let mine = builds.iter().position(|slot| {
+            slot.partition == partition && slot.task.as_ptr() == Arc::as_ptr(context)
+        });
+        if let Some(i) = mine {
+            let slot = &mut builds[i];
+            let opened = probe.and_then(|p| slot.opened.get_mut(p));
             // A partition opened twice starts this task's build again.
-            && !opened(slot)
-        {
-            if let Some(opened) = probe.and_then(|p| slot.opened.get_mut(p)) {
-                *opened = true;
+            if !opened.as_ref().is_some_and(|opened| **opened)
+                && let Some(shared) = slot.state.upgrade()
+            {
+                if let Some(opened) = opened {
+                    *opened = true;
+                }
+                if slot.opened.iter().all(|opened| *opened) {
+                    slot.held = None;
+                }
+                return shared;
             }
-            if slot.opened.iter().all(|opened| *opened) {
-                slot.held = None;
-            }
-            return shared;
+            builds.swap_remove(i);
         }
         let (shared, reused) = self.engine.join_build_cache.get(self, context, || {
             Arc::new(BuildState {
-                task: Arc::downgrade(context),
                 table: OnceCell::new(),
                 reuse: FilterReuse::context(self, context)
                     .map(|scoped| (Arc::downgrade(context), scoped)),
@@ -614,11 +621,13 @@ impl CubeHashJoinExec {
         if let Some(opened) = probe.and_then(|p| opened.get_mut(p)) {
             *opened = true;
         }
-        *slot = BuildSlot {
+        builds.push(BuildSlot {
+            partition,
+            task: Arc::downgrade(context),
             state: Arc::downgrade(&shared),
             held: (!opened.iter().all(|opened| *opened)).then(|| shared.clone()),
             opened,
-        };
+        });
         shared
     }
 

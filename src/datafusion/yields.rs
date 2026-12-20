@@ -10,6 +10,7 @@ use ::datafusion::{
         Result, Statistics,
         config::ConfigOptions,
         internal_err,
+        stats::Precision,
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
     },
     execution::{SendableRecordBatchStream, TaskContext},
@@ -19,7 +20,7 @@ use ::datafusion::{
         DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, RecordBatchStream,
         execution_plan::CardinalityEffect,
         joins::{CrossJoinExec, NestedLoopJoinExec},
-        statistics::{ChildStats, StatisticsArgs},
+        statistics::{ChildStats, StatisticsArgs, StatisticsContext},
     },
 };
 use arrow_array::RecordBatch;
@@ -47,12 +48,12 @@ impl PhysicalOptimizerRule for YieldRule {
         _: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         plan.transform_up(|plan| {
-            Ok(
-                match plan.is::<NestedLoopJoinExec>() || plan.is::<CrossJoinExec>() {
-                    true => Transformed::yes(Arc::new(YieldExec { input: plan }) as _),
-                    false => Transformed::no(plan),
-                },
-            )
+            let multiplies = (plan.is::<NestedLoopJoinExec>() || plan.is::<CrossJoinExec>())
+                && !plan.children().into_iter().any(one_row);
+            Ok(match multiplies {
+                true => Transformed::yes(Arc::new(YieldExec { input: plan }) as _),
+                false => Transformed::no(plan),
+            })
         })
         .data()
     }
@@ -64,6 +65,14 @@ impl PhysicalOptimizerRule for YieldRule {
     fn schema_check(&self) -> bool {
         true
     }
+}
+
+/// Whether `plan` has at most one row, as an aggregate without groups does.
+/// Joined with it, a batch stays one batch.
+fn one_row(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    StatisticsContext::new()
+        .compute(plan.as_ref(), &StatisticsArgs::new())
+        .is_ok_and(|s| matches!(s.num_rows, Precision::Exact(0 | 1)))
 }
 
 /// Its input, which gives its thread back now and then.

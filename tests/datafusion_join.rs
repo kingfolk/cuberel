@@ -527,6 +527,21 @@ async fn partitions_in_turn(executor: Executor) {
             let shown = displayable(plan.as_ref()).indent(false).to_string();
             assert_eq!(rows, expected.len(), "{sql}\n{shown}");
         }
+        if find::<RepartitionExec>(&plan) > 0 {
+            continue;
+        }
+        // Two tasks that open the partitions of one plan by turns, the second
+        // one not all of them.
+        let mut rows = 0;
+        let other = device.task_ctx();
+        for partition in 0..partitions {
+            let second = join.execute(partition, other.clone()).unwrap();
+            let stream = join.execute(partition, task.clone()).unwrap();
+            let batches: Vec<RecordBatch> = stream.try_collect().await.unwrap();
+            rows += batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+            drop(second);
+        }
+        assert_eq!(rows, expected.len(), "{sql}");
     }
     // A build that fails does so once, for every partition.
     let sql = "SELECT f_val FROM (SELECT d_key / (sum(d_k2) - sum(d_k2)) AS k FROM dim GROUP BY d_key) t \
