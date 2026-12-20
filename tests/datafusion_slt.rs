@@ -27,7 +27,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use futures::{StreamExt, stream};
-use settings::{SETTINGS, executors, sound};
+use settings::{SETTINGS, assert_distinct, executors, sound};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -160,6 +160,7 @@ async fn run(ctx: &SessionContext, sql: &str) -> Outcome {
             .create_physical_plan()
             .await
             .map_err(|e| e.to_string())?;
+        assert_distinct(&plan);
         let schema = plan.schema();
         let batches = collect(plan, task).await.map_err(|e| e.to_string())?;
         let options = FormatOptions::default().with_null("NULL");

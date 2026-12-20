@@ -32,7 +32,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use query_gen::{Generator, Query, Table};
-use settings::{OFF, SETTINGS, executors, sound};
+use settings::{OFF, SETTINGS, assert_distinct, executors, sound};
 use std::{collections::BTreeMap, time::Duration};
 
 const PARTITIONS: usize = 4;
@@ -100,6 +100,7 @@ async fn run(ctx: &SessionContext, sql: &str, ordered: bool) -> Result<Answer, S
             .create_physical_plan()
             .await
             .map_err(|e| e.to_string())?;
+        assert_distinct(&plan);
         let schema = plan
             .schema()
             .fields()

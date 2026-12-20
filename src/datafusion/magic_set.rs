@@ -33,6 +33,7 @@ use ::datafusion::{
         ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
+        execution_plan::reset_plan_states,
         filter::FilterExec,
         joins::HashJoinExec,
         projection::ProjectionExec,
@@ -175,7 +176,12 @@ pub(super) fn key_source(
     let joined = plan
         .exists(|p| Ok(p.is::<HashJoinExec>() || p.is::<AggregateExec>()))
         .unwrap_or(true);
-    (!joined && filtered(plan) && plan.fetch().is_none()).then(|| (plan.clone(), key))
+    if joined || !filtered(plan) || plan.fetch().is_some() {
+        return None;
+    }
+    // The plan runs the subtree where it is as well, and a repartition hands
+    // out each of its partitions once.
+    Some((reset_plan_states(plan.clone()).ok()?, key))
 }
 
 /// Whether `plan` has a filter and none of its filters is a dynamic filter or

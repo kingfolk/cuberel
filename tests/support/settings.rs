@@ -6,8 +6,9 @@ use cuberel::{
 };
 use datafusion::{
     execution::session_state::SessionStateBuilder, optimizer::Optimizer,
-    physical_optimizer::optimizer::PhysicalOptimizer,
+    physical_optimizer::optimizer::PhysicalOptimizer, physical_plan::ExecutionPlan,
 };
+use std::{collections::HashSet, sync::Arc};
 
 pub type Set = fn(AdapterOptions) -> AdapterOptions;
 
@@ -122,4 +123,20 @@ pub fn sound(builder: SessionStateBuilder) -> SessionStateBuilder {
     builder
         .with_optimizer_rules(rules.collect())
         .with_physical_optimizer_rules(physical.collect())
+}
+
+/// No operator may be in a plan twice: repartitions, joins and caches of one
+/// node hand out each partition once. Sources have no such state.
+pub fn assert_distinct(plan: &Arc<dyn ExecutionPlan>) {
+    fn walk(plan: &Arc<dyn ExecutionPlan>, seen: &mut HashSet<*const ()>) {
+        for child in plan.children() {
+            walk(child, seen);
+        }
+        assert!(
+            plan.children().is_empty() || seen.insert(Arc::as_ptr(plan).cast()),
+            "{} is in the plan twice",
+            plan.name()
+        );
+    }
+    walk(plan, &mut HashSet::new());
 }

@@ -46,17 +46,20 @@ use ::datafusion::{
         arrow::{
             ParquetRecordBatchStreamBuilder, ProjectionMask,
             arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions},
-            async_reader::ParquetObjectReader,
+            async_reader::AsyncFileReader,
         },
-        file::metadata::RowGroupMetaData,
+        errors::ParquetError,
+        file::metadata::{ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData},
     },
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
 };
-use futures::{StreamExt, TryStreamExt, stream};
+use bytes::Bytes;
+use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -344,21 +347,23 @@ impl ParquetTable {
     ) -> Result<Vec<File>> {
         let known = std::mem::take(&mut *self.footers.lock().unwrap());
         let schema = self.files.schema();
-        let read = stream::iter(files.iter().map(|meta| {
+        let mut reads = Vec::with_capacity(files.len());
+        for meta in files {
             let version = Version::of(name, meta);
             let known = known.get(&version).cloned();
             let (store, schema) = (store.clone(), schema.clone());
-            async move {
+            reads.push(async move {
                 let metadata = match known {
                     Some(metadata) => metadata,
                     None => footer(store, meta, &schema).await?,
                 };
                 Ok::<_, DataFusionError>(File { version, metadata })
-            }
-        }))
-        .buffered(concurrency)
-        .try_collect::<Vec<_>>()
-        .await?;
+            });
+        }
+        let read = stream::iter(reads)
+            .buffered(concurrency)
+            .try_collect::<Vec<_>>()
+            .await?;
         *self.footers.lock().unwrap() = read
             .iter()
             .map(|f| (f.version.clone(), f.metadata.clone()))
@@ -477,22 +482,23 @@ impl ParquetTable {
                 (0..files[*f].metadata.metadata().num_row_groups()).map(move |g| (m, g))
             })
             .collect();
-        let parts: Vec<Vec<ArrayRef>> = stream::iter(groups.iter().map(|&(m, group)| {
-            let (f, c) = missing[m];
-            let (store, file) = (store.clone(), files[f].clone());
-            let (schema, column) = (schema.clone(), c);
+        let mut tasks = Vec::with_capacity(groups.len());
+        for &(m, group) in &groups {
+            let (f, column) = missing[m];
+            let (store, file, schema) = (store.clone(), files[f].clone(), schema.clone());
+            let task = async move { decode_group(store, file, &schema, column, group).await };
             // A task of its own: decoding is CPU work, and `buffered` alone
             // would run all of it on the planning thread.
-            let task = async move { decode_group(store, file, &schema, column, group).await };
-            async move {
+            tasks.push(async move {
                 ::datafusion::common::runtime::SpawnedTask::spawn(task)
                     .await
                     .map_err(|e| exec_datafusion_err!("Parquet decode task failed: {e}"))?
-            }
-        }))
-        .buffered(concurrency)
-        .try_collect()
-        .await?;
+            });
+        }
+        let parts: Vec<Vec<ArrayRef>> = stream::iter(tasks)
+            .buffered(concurrency)
+            .try_collect()
+            .await?;
         let mut columns: Vec<Vec<ArrayRef>> = vec![Vec::new(); missing.len()];
         for ((m, _), part) in groups.into_iter().zip(parts) {
             columns[m].extend(part);
@@ -519,9 +525,42 @@ impl ParquetTable {
 /// The listing options of a table of Parquet files in this session.
 fn options(state: &dyn Session) -> ListingOptions {
     let format = ParquetFormat::new().with_options(state.table_options().parquet.clone());
-    ListingOptions::new(Arc::new(format))
-        .with_file_extension(".parquet")
-        .with_target_partitions(state.config().target_partitions())
+    ListingOptions::new(Arc::new(format)).with_file_extension(".parquet")
+}
+
+/// One file of an object store.
+struct Reader {
+    store: Arc<dyn ObjectStore>,
+    path: Path,
+    size: u64,
+}
+
+impl AsyncFileReader for Reader {
+    fn get_bytes(&mut self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, ParquetError>> {
+        async move { Ok(self.store.get_range(&self.path, range).await?) }.boxed()
+    }
+
+    fn get_byte_ranges(
+        &mut self,
+        ranges: Vec<Range<u64>>,
+    ) -> BoxFuture<'_, Result<Vec<Bytes>, ParquetError>> {
+        async move { Ok(self.store.get_ranges(&self.path, &ranges).await?) }.boxed()
+    }
+
+    fn get_metadata<'a>(
+        &'a mut self,
+        options: Option<&'a ArrowReaderOptions>,
+    ) -> BoxFuture<'a, Result<Arc<ParquetMetaData>, ParquetError>> {
+        async move {
+            let size = self.size;
+            let reader = ParquetMetaDataReader::new()
+                .with_metadata_options(options.map(|o| o.metadata_options().clone()))
+                // Most footers fit, which saves a second request.
+                .with_prefetch_hint(Some(64 * 1024));
+            Ok(Arc::new(reader.load_and_finish(self, size).await?))
+        }
+        .boxed()
+    }
 }
 
 async fn footer(
@@ -529,8 +568,11 @@ async fn footer(
     meta: &ObjectMeta,
     table: &Schema,
 ) -> Result<ArrowReaderMetadata> {
-    let mut reader =
-        ParquetObjectReader::new(store, meta.location.clone()).with_file_size(meta.size);
+    let mut reader = Reader {
+        store,
+        path: meta.location.clone(),
+        size: meta.size,
+    };
     let metadata = ArrowReaderMetadata::load_async(&mut reader, ArrowReaderOptions::new()).await?;
     // Decode strings straight into the table's view types.
     let mut views = false;
@@ -581,8 +623,11 @@ async fn decode_group(
             .map(|start| new_null_array(field.data_type(), DECODE_ROWS.min(rows - start)))
             .collect());
     };
-    let reader = ParquetObjectReader::new(store, file.version.path.clone())
-        .with_file_size(file.version.size);
+    let reader = Reader {
+        store,
+        path: file.version.path.clone(),
+        size: file.version.size,
+    };
     let mask = ProjectionMask::roots(metadata.parquet_schema(), [root]);
     let batches = ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone())
         .with_projection(mask)
@@ -772,7 +817,7 @@ impl UrlTableFactory for UrlTables {
 /// formats this build reads work as table names too.
 pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContext {
     let urls = Arc::new(UrlTables {
-        inner: DynamicListTableFactory::new(SessionStore::new()),
+        inner: DynamicListTableFactory::default(),
         cache: cache.clone(),
     });
     let state = ctx.state();
