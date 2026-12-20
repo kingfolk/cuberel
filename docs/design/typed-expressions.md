@@ -86,7 +86,7 @@ run real CPU/Metal kernels and assert explicit expected results rather than
 maintaining a second AST execution engine.
 
 ```sh
-cargo test --locked --no-default-features --test expressions
-cargo test --locked --no-default-features --test binding_layout
-cargo test --locked --features metal --test runtime_expr
+cargo test --locked --no-default-features --test all expressions::
+cargo test --locked --no-default-features --test all binding_layout::
+cargo test --locked --features metal --test all runtime_expr::
 ```

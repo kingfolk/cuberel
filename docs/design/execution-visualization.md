@@ -252,13 +252,11 @@ outside this feature's supported scope.
 ### Verification commands
 
 ```sh
-cargo test --locked --all-features --test datafusion_snapshot \
-  --test datafusion_stage_capture --test datafusion_diagnostics \
-  --test datafusion_execution --test datafusion_profiling -- --test-threads=1
+cargo test --locked --all-features --test all -- datafusion_snapshot:: datafusion_stage_capture:: datafusion_diagnostics:: datafusion_execution:: datafusion_profiling:: --test-threads=1
 cargo test --locked --all-features --lib datafusion::snapshot
 cargo check --locked --no-default-features --features datafusion --lib
 cargo clippy --locked --all-features --example execution_snapshot \
-  --test datafusion_snapshot --test datafusion_stage_capture -- -D warnings
+  --test all -- -D warnings
 python3 -B -m unittest scripts/test_execution_viewer.py -v
 ```
 

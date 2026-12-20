@@ -85,9 +85,9 @@ interpreter has been removed; numerical tests assert independent expected result
 ```sh
 cargo run --locked --features cpu --example runtime_expr -- cpu
 cargo run --locked --no-default-features --features metal --example runtime_expr -- metal
-cargo test --locked --features metal --test runtime_expr
+cargo test --locked --features metal --test all runtime_expr::
 # Frontend construction/validation still works without a linked runtime.
-cargo test --locked --no-default-features --test expressions
+cargo test --locked --no-default-features --test all expressions::
 ```
 
 See [the expression API and semantics](typed-expressions.md) for preparation
@@ -205,8 +205,8 @@ body still requires an unsafe caller contract.
 
 ```sh
 cargo run --locked --no-default-features --example binding_layout
-cargo test --locked --no-default-features --test binding_layout
-cargo test --locked --features metal --test binding_device
+cargo test --locked --no-default-features --test all binding_layout::
+cargo test --locked --features metal --test all binding_device::
 ```
 
 See [the binding ABI and validation report](binding-layout.md). Its device

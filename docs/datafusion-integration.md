@@ -41,7 +41,7 @@ See [SQL semantics](design/sql-semantics.md) and [execution/lifetime limits](des
 ## Checks
 
 ```sh
-cargo test --locked --no-default-features --features datafusion --test datafusion_registration
+cargo test --locked --no-default-features --features datafusion --test all datafusion_registration::
 cargo test --locked --no-default-features --features arrow
 cargo test --locked --all-features
 cargo tree --locked --no-default-features -e normal

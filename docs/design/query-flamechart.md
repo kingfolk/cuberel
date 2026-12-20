@@ -162,9 +162,7 @@ Focused checks:
 
 ```sh
 cargo test --locked --all-features --lib trace::tests
-cargo test --locked --all-features --test datafusion_trace \
-  --test datafusion_profiling --test datafusion_stage_capture \
-  --test datafusion_snapshot -- --test-threads=1
+cargo test --locked --all-features --test all -- datafusion_trace:: datafusion_profiling:: datafusion_stage_capture:: datafusion_snapshot:: --test-threads=1
 python3 -B -m unittest scripts/test_query_flamechart.py -v
 ```
 

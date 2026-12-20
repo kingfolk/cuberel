@@ -71,9 +71,9 @@ matched configuration and the larger 1M-batch memory cost.
 ```sh
 # Tiny correctness/EXPLAIN example, not a performance measurement.
 cargo run --locked --all-features --example datafusion_aggregates -- metal 65536
-cargo test --locked --all-features --test datafusion_batch_policy
+cargo test --locked --all-features --test all datafusion_batch_policy::
 cargo test --locked --no-default-features --features datafusion \
-  --test datafusion_batch_policy
+  --test all datafusion_batch_policy::
 ```
 
 Ordinary F8 harness batch-size selection uses native SessionConfig directly for

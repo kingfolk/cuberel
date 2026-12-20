@@ -58,6 +58,6 @@ CubeGroupAggregateExec: keys=1, string_keys=0, aggregates=5, filters=1, input_up
 性能见 [GB2 报告](../experiments/benchmarks/gpu-group-by-gb2.md)、[GB4 报告](../experiments/benchmarks/gpu-group-by-gb4.md)、[E3 报告](../experiments/benchmarks/gpu-group-by-e3.md) 和[流水线报告](../experiments/benchmarks/gpu-group-by-pipeline.md)。
 
 ```sh
-cargo test --release --locked --all-features --test datafusion_group
-cargo test --release --locked --all-features --test datafusion_strings
+cargo test --release --locked --all-features --test all datafusion_group::
+cargo test --release --locked --all-features --test all datafusion_strings::
 ```

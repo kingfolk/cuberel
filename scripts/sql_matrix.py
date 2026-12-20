@@ -121,9 +121,9 @@ The renderer reads the contract and lockfile and never changes expectations.
 
 ```sh
 python3 scripts/sql_matrix.py --check
-cargo test --locked --release --features datafusion --test sql_matrix -- --test-threads=1
+cargo test --locked --release --features datafusion --test all sql_matrix:: -- --test-threads=1
 # Apple hardware with Metal
-cargo test --locked --release --all-features --test sql_matrix -- --test-threads=1
+cargo test --locked --release --all-features --test all sql_matrix:: -- --test-threads=1
 ```
 
 The [v1 cases](../../tests/sql_matrix/v1.tsv) pin the expected stage or physical

@@ -63,5 +63,5 @@ GROUP BY l_returnflag, l_linestatus
 - `CubeExec`（过滤 / 投影片段）不读字符串列。
 
 ```sh
-cargo test --release --locked --all-features --test datafusion_strings
+cargo test --release --locked --all-features --test all datafusion_strings::
 ```

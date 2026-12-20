@@ -184,7 +184,7 @@ time ends. See [resource ownership and cancellation](sql-lifecycle.md).
 cargo run --locked --all-features --example datafusion_diagnostics -- cpu
 cargo run --locked --all-features --example datafusion_diagnostics -- metal require
 cargo run --locked --all-features --example datafusion_diagnostics -- cpu cpu-only
-cargo test --locked --all-features --test datafusion_diagnostics
+cargo test --locked --all-features --test all datafusion_diagnostics::
 ```
 
 The example uses `[10,NULL,30,40]`, returns value `[30,40]` and missing

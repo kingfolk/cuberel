@@ -20,4 +20,4 @@ features=cpu
 [ "$(uname)" = Darwin ] && features=cpu,metal
 CUBEREL_SLT_DIR=$checkout/datafusion/sqllogictest \
   cargo test --locked --profile ci --features "${FEATURES:-$features}" \
-  --test datafusion_slt -- --nocapture
+  --test all datafusion_slt:: -- --nocapture

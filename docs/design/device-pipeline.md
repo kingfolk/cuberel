@@ -100,7 +100,7 @@ fusion; neither change adds a custom allocator.
 ```sh
 cargo run --locked --example device_pipeline -- cpu
 cargo run --locked --no-default-features --features metal --example device_pipeline -- metal
-cargo test --locked --all-features --test pipeline
+cargo test --locked --all-features --test all pipeline::
 ```
 
 For `x=[10,NULL,30,40]`, `WHERE x>=30`, COUNT(*), COUNT(x), SUM(x), MIN(x), MAX(x):

@@ -77,9 +77,14 @@ update or delete single rows.
 
 ```sh
 cargo test --features cpu,cli        # everything, on CubeCL's CPU runtime (builds LLVM)
-cargo test --test database           # the database alone
+cargo test --test all database::           # the database alone
 scripts/test_metal.sh                # everything, on the GPU of a Mac
 ```
+
+All files of `tests/` build into one binary: list a new file in `tests/all.rs`.
+Add `--profile ci` for a faster build: dependencies are optimized, this crate is
+not, and a rebuild is incremental. The script for the GPU uses it already.
+Older documents write `--test NAME` for what is now `--test all NAME::`.
 
 CI has no usable GPU: run the last one before merging changes to device code.
 [The layers below the database](docs/design/compiler.md) describes the query

@@ -79,7 +79,7 @@ tradeoffs; no automatic threshold or general GPU speedup is installed.
 # One existing SQL fixture, including all checks and host input/export:
 cargo run --locked --release --all-features --example sql_acceptance -- \
   metal sql aggregate 1048576 50 20 1 1 10 65536 batched
-cargo test --locked --all-features --test aggregate_readback
+cargo test --locked --all-features --test all aggregate_readback::
 ```
 
 F32 behavior is tested through the existing direct DSL; this does not extend SQL

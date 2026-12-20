@@ -105,8 +105,8 @@ cannot hide or change argument overflow. Other Int64/F32/F64 arguments are rejec
 ```sh
 cargo run --locked --all-features --example datafusion_aggregates -- cpu
 cargo run --locked --all-features --example datafusion_aggregates -- metal
-cargo test --locked --all-features --test datafusion_global
-cargo test --locked --no-default-features --features datafusion --test datafusion_global
+cargo test --locked --all-features --test all datafusion_global::
+cargo test --locked --no-default-features --features datafusion --test all datafusion_global::
 ```
 
 The integration tests compare exact schema/NULL values with DataFusion across

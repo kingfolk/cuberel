@@ -90,7 +90,7 @@ host-pointer caches and adaptive rebatching are not implemented.
 ```sh
 cargo run --locked --features datafusion --example datafusion_sql -- cpu
 cargo run --locked --no-default-features --features datafusion,metal --example datafusion_sql -- metal
-cargo test --locked --all-features --test datafusion_execution
+cargo test --locked --all-features --test all datafusion_execution::
 ```
 
 The tests compare SQL/schema/NULL results with DataFusion CPU, exercise multiple

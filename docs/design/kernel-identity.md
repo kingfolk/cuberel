@@ -123,7 +123,7 @@ invalid cold invocations define nothing. Counters are validated after readback.
 
 ```sh
 cargo test --locked --offline --all-features
-cargo test --locked --offline --all-features --test kernel_identity -- --nocapture
+cargo test --locked --offline --all-features --test all kernel_identity:: -- --nocapture
 cargo test --locked --offline --no-default-features
 cargo clippy --locked --offline --all-features --all-targets -- -D warnings
 cargo rustdoc --locked --offline --no-default-features --lib -- -D warnings

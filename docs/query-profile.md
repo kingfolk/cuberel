@@ -79,7 +79,7 @@ mkdir profiles
 TPCH_PROFILE_DIR=profiles cargo run --release --locked --all-features \
   --example tpch -- metal 0.01 4 --sequence
 python3 -B scripts/query_profile.py profiles/q04v0-1.json --out q04.html
-cargo test --release --locked --all-features --test tpch --test datafusion_profile -- --test-threads=1
+cargo test --release --locked --all-features --test all -- tpch:: datafusion_profile:: --test-threads=1
 python3 -B -m unittest discover -s scripts -p test_query_profile.py
 ```
 
