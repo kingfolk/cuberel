@@ -40,7 +40,7 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 - 缓存的是解码后的数据，通常是文件的数倍：TPC-H SF10 的 `lineitem` 前七列约 6 GB。工作集明显大于内存时，多数查询会落到直接扫描。
 - 第一次查询要解码整列，即使谓词能剪掉大部分 row group。
-- 缓存还没有接入 DataFusion 的内存池，容量要自己设。阶段 2 会统一。
+- 没有设 [`QueryPool`](memory.md) 时，缓存容量要自己定。
 
 ## 验证
 

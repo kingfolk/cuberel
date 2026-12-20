@@ -306,14 +306,23 @@ impl QueryPool {
         self.inner.state.lock().unwrap().retried += 1;
     }
 
-    /// Wait until the tasks of a failed attempt have given their memory back.
+    /// Wait until the tasks of a failed attempt have given their memory back:
+    /// none is left, or no more comes. Tables made from device results keep
+    /// theirs.
     pub(crate) async fn settle(&self) {
-        for _ in 0..400 {
+        let held = || {
             let stats = self.stats();
-            if stats.query_bytes + stats.adapter_bytes == 0 {
+            stats.query_bytes + stats.adapter_bytes
+        };
+        let (mut last, mut same) = (held(), 0);
+        for _ in 0..400 {
+            if last == 0 || same == 20 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = held();
+            same = if now == last { same + 1 } else { 0 };
+            last = now;
         }
     }
 

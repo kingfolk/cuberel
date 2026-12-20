@@ -19,6 +19,7 @@ DataFusion 55.2 有两条规则会让部分查询返回错误的行：过滤下�
 |`cpu`|所有算子留在 CPU，所有计划改写打开，阈值降到小表也能触发|
 |`device`|所有支持的算子放到设备，改写同上|
 |`cached`|在 `device` 上再打开输入、build 和结果缓存，每条查询运行两次|
+|`tight`|在 `cached` 上设一个很小的 [`QueryPool`](memory.md)，许多查询要落盘或重跑；随机查询 3 MB，TPC-H 与 ClickBench 8 MB，SQL 用例 32 MB，可用 `CUBEREL_TIGHT_MB` 修改|
 
 ## 随机查询
 
@@ -50,6 +51,8 @@ DataFusion 自己在不同分区数下结果不一致的查询会单独打印，
 ## DataFusion 的 SQL 用例
 
 每个文件的语句在有、无适配器的会话里各跑一遍，两边必须给出相同的行，或者都报错。比的是 DataFusion 本身而不是文件里的期望文本，所以这个构建没有带上的函数和格式不会误报，`EXPLAIN` 也可以不同。浮点列比较前 12 位有效数字，因为末位取决于求和顺序。
+
+语句超过 60 秒算超时，并打印位置。`aggregate_memory_spill.slt` 的两条语句偶尔超时，不带适配器时也一样：DataFusion 55.2 在自己的小内存上限下落盘时会死锁。
 
 用例需要同版本的 DataFusion 仓库：
 

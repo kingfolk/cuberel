@@ -35,7 +35,8 @@ use std::{
 };
 
 const PARTITIONS: usize = 4;
-const TIMEOUT: Duration = Duration::from_secs(300);
+const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMED_OUT: &str = "timed out";
 
 /// One statement of a file.
 struct Record {
@@ -146,7 +147,7 @@ fn context(
     #[cfg(feature = "parquet")]
     let adapted = options.is_some();
     let builder = match options {
-        Some((name, options)) => register(limited(name, 8, builder), options),
+        Some((name, options)) => register(limited(name, 32, builder), options),
         None => sound(builder),
     };
     let ctx = SessionContext::new_with_state(builder.build());
@@ -215,7 +216,7 @@ async fn run(ctx: &SessionContext, sql: &str) -> Outcome {
         Ok(Ok(Ok(outcome))) => outcome,
         Ok(Ok(Err(error))) => Outcome::Error(error),
         Ok(Err(join)) => Outcome::Error(format!("panicked: {join}")),
-        Err(_) => Outcome::Error("timed out".into()),
+        Err(_) => Outcome::Error(TIMED_OUT.into()),
     }
 }
 
@@ -230,16 +231,24 @@ async fn run_file(
     let scratch = Path::new("test_files/scratch").join(name);
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
+    let setting = options.as_ref().map(|(name, _)| name.to_string());
     let ctx = context(file, partitions, options);
     let mut outcomes = Vec::with_capacity(records.len());
     for record in records {
-        outcomes.push(run(&ctx, &record.sql).await);
+        let outcome = run(&ctx, &record.sql).await;
+        if matches!(&outcome, Outcome::Error(e) if e == TIMED_OUT) {
+            eprintln!("{} timed out with setting {setting:?}", record.place);
+        }
+        outcomes.push(outcome);
     }
     outcomes
 }
 
 fn compare(expected: &Outcome, actual: &Outcome) -> Match {
     match (expected, actual) {
+        (Outcome::Error(a), Outcome::Error(b)) if (a == TIMED_OUT) != (b == TIMED_OUT) => {
+            Match::Different
+        }
         (Outcome::Error(_), Outcome::Error(b)) if !b.starts_with("panicked") => Match::Same,
         (Outcome::Error(a), Outcome::Error(_)) if a.starts_with("panicked") => Match::Same,
         (Outcome::Rows(a, x), Outcome::Rows(b, y)) if a == b => {
@@ -261,6 +270,14 @@ fn compare(expected: &Outcome, actual: &Outcome) -> Match {
     }
 }
 
+/// Whether a query did not fit the memory limit its setting has. DataFusion
+/// counts the text that many small batches share once for each, so even a few
+/// rows may not. A failed write would change what later statements see.
+fn out_of_memory(sql: &str, outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Error(e) if e.contains("Resources exhausted"))
+        && sql.trim_start().to_ascii_lowercase().starts_with("select")
+}
+
 /// Plans and settings are the adapter's to change.
 fn internal(sql: &str) -> bool {
     sql.lines()
@@ -276,6 +293,7 @@ struct Report {
     failed: u64,
     reordered: u64,
     ambiguous: u64,
+    too_large: u64,
     mismatches: Vec<String>,
 }
 
@@ -310,6 +328,11 @@ async fn check(file: PathBuf, settings: Arc<Vec<(String, AdapterFactory)>>) -> R
                     continue;
                 }
                 _ => {}
+            }
+            if name.starts_with("tight") && out_of_memory(&record.sql, &actual[i]) {
+                eprintln!("{} with {name} does not fit its memory", record.place);
+                report.too_large += 1;
+                continue;
             }
             if others.is_none() {
                 others = Some([
@@ -409,9 +432,11 @@ async fn datafusion_sql_tests_match_datafusion() {
     let (compared, failed) = (sum(|r| r.compared), sum(|r| r.failed));
     eprintln!(
         "{count} files: {compared} statements compared, {failed} of them errors, {} in another \
-         order, {} that DataFusion answers in several ways, {} mismatches",
+         order, {} that DataFusion answers in several ways, {} too large for the \
+         tight setting, {} mismatches",
         sum(|r| r.reordered),
         sum(|r| r.ambiguous),
+        sum(|r| r.too_large),
         mismatches.len()
     );
     assert!(mismatches.is_empty(), "{} mismatches", mismatches.len());

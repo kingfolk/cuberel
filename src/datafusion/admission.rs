@@ -53,6 +53,14 @@ const ATTEMPTS: [(usize, usize); 2] = [(4, 8192), (2, 1024)];
 /// Run every query of the session under `pool`.
 pub(super) fn install(mut builder: SessionStateBuilder, pool: QueryPool) -> SessionStateBuilder {
     let inner = builder.query_planner().take();
+    let mut config = builder.config().take().unwrap_or_default();
+    let execution = &mut config.options_mut().execution;
+    // Every partition of every sort holds this much to merge its runs. The
+    // default of 10 MB, more than a small limit has, would fail any sort.
+    execution.sort_spill_reservation_bytes = execution
+        .sort_spill_reservation_bytes
+        .min(pool.limit() as usize / 64);
+    let builder = builder.with_config(config);
     builder.with_query_planner(Arc::new(Planner { inner, pool }))
 }
 
@@ -137,11 +145,6 @@ impl Retry {
         // A sort-merge join needs two partitions to be chosen at all.
         let target = options.execution.target_partitions;
         options.execution.target_partitions = target.clamp(2, partitions);
-        // Every partition of every sort holds this much to merge its runs.
-        options.execution.sort_spill_reservation_bytes = options
-            .execution
-            .sort_spill_reservation_bytes
-            .min(self.planner.pool.limit() as usize / 64);
         let state = builder
             .with_config(config.with_batch_size(batch))
             .with_physical_optimizer_rules(rules.collect())

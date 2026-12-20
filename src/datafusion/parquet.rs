@@ -765,10 +765,12 @@ async fn decode_group(
         size: file.version.size,
     };
     let mask = ProjectionMask::roots(metadata.parquet_schema(), [root]);
+    // The decoder allocates whole batches, however few rows the group has.
+    let rows = metadata.metadata().row_group(group).num_rows() as usize;
     let batches = ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone())
         .with_projection(mask)
         .with_row_groups(vec![group])
-        .with_batch_size(DECODE_ROWS)
+        .with_batch_size(DECODE_ROWS.min(rows).max(1))
         .build()?
         .try_collect::<Vec<_>>()
         .await?;

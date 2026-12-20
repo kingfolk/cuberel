@@ -23,6 +23,7 @@
 //! The partial groups are held in memory (reserved in the query's pool) and
 //! never spilled. A query with a memory limit that may not hold them runs the
 //! DataFusion aggregate, which can spill.
+use super::QueryPool;
 use ::datafusion::{
     common::{
         DataFusionError, Result, exec_datafusion_err, exec_err,
@@ -738,6 +739,8 @@ pub(crate) struct RadixAggregateExec {
     aggregates: Arc<[Aggregate]>,
     /// Bound on the bytes the first step may hold; `None` when unknown.
     bytes: Option<u64>,
+    /// Estimate of them.
+    likely: Option<f64>,
     rounds: Mutex<Vec<Round>>,
     metrics: ExecutionPlanMetricsSet,
 }
@@ -836,6 +839,7 @@ impl RadixAggregateExec {
             key,
             aggregates,
             bytes: rows.and_then(|rows| rows.checked_mul(width)),
+            likely: super::estimate::rows(first.input()).map(|rows| rows * width as f64),
             rounds: Mutex::default(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
@@ -849,10 +853,15 @@ impl RadixAggregateExec {
         self.source.output_partitioning().partition_count()
     }
 
-    /// Whether `task`'s memory pool surely holds the partial groups.
+    /// Whether to try holding the partial groups in `task`'s memory pool.
     fn fits(&self, task: &TaskContext) -> bool {
         match task.memory_pool().memory_limit() {
             MemoryLimit::Infinite => true,
+            // A query that runs out starts over with DataFusion's aggregate,
+            // so the bound, often far too high, need not fit.
+            MemoryLimit::Finite(limit) if task.memory_pool().is::<QueryPool>() => {
+                self.likely.is_none_or(|b| b <= limit as f64 / 2.0)
+            }
             MemoryLimit::Finite(limit) => self.bytes.is_some_and(|b| b <= limit as u64 / 2),
             MemoryLimit::Unknown => false,
         }
