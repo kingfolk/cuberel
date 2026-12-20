@@ -77,21 +77,25 @@ fn bytes(limit: &Bound<'_, PyAny>) -> PyResult<u64> {
         .ok_or_else(|| PyValueError::new_err(format!("memory_limit cannot be {text:?}")))
 }
 
-/// Open an in-memory database.
+/// Open the database in the directory `path`, or make one there. Without a
+/// path its tables are in memory.
 ///
 /// Every setting has a default that suits the machine: all processors, 60% of
 /// the memory, and the Metal device of a Mac.
 #[pyfunction]
-#[pyo3(signature = (*, memory_limit=None, threads=None, device="auto", timeout=None, spill_directory=None))]
+#[pyo3(signature = (path=None, *, read_only=false, memory_limit=None, threads=None, device="auto", timeout=None, spill_directory=None))]
+#[allow(clippy::too_many_arguments)]
 fn connect(
     py: Python<'_>,
+    path: Option<PathBuf>,
+    read_only: bool,
     memory_limit: Option<&Bound<'_, PyAny>>,
     threads: Option<usize>,
     device: &str,
     timeout: Option<f64>,
     spill_directory: Option<PathBuf>,
 ) -> PyResult<Connection> {
-    let mut config = Config::new().device(match device {
+    let mut config = Config::new().read_only(read_only).device(match device {
         "auto" => DeviceChoice::Auto,
         "cpu" => DeviceChoice::Cpu,
         "metal" => DeviceChoice::Metal,
@@ -115,7 +119,12 @@ fn connect(
     if let Some(path) = spill_directory {
         config = config.spill_directory(path);
     }
-    let database = py.detach(|| config.connect()).map_err(|e| failed(py, e))?;
+    let database = py
+        .detach(|| match path {
+            Some(path) => config.open(path),
+            None => config.connect(),
+        })
+        .map_err(|e| failed(py, e))?;
     Ok(Connection { database })
 }
 
@@ -174,7 +183,8 @@ impl Connection {
     /// Make `data` a table named `name`, in place of a table of that name.
     ///
     /// `data` is anything that exports Arrow: a pyarrow Table or RecordBatch,
-    /// a Polars or pandas DataFrame, or a cuberel Result.
+    /// a Polars or pandas DataFrame, or a cuberel Result. It is gone with the
+    /// connection; `CREATE TABLE ... AS SELECT * FROM name` keeps it.
     fn register(&self, py: Python<'_>, name: &str, data: &Bound<'_, PyAny>) -> PyResult<()> {
         let reader = reader(data)?;
         let schema = reader.schema();

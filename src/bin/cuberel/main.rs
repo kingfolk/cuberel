@@ -25,6 +25,9 @@ terminal, otherwise the piped text. A file path in quotes is a table:
   cuberel \"SELECT count(*) FROM 'data/*.parquet'\"
 
 Options:
+  -d, --database DIRECTORY Keep tables and views there; made if missing
+                           (default in memory)
+      --read-only          Do not change the database
   -c, --command SQL        Run SQL and exit; may be repeated
   -f, --file FILE          Run the statements of FILE and exit; may be repeated
   -o, --output FORMAT      table (default), csv, json or jsonl
@@ -48,6 +51,7 @@ enum Input {
 }
 
 struct Arguments {
+    database: Option<String>,
     config: Config,
     inputs: Vec<Input>,
     format: Format,
@@ -58,6 +62,7 @@ struct Arguments {
 /// None for `--help` and `--version`, which are printed.
 fn arguments(arguments: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
     let mut found = Arguments {
+        database: None,
         config: Config::new(),
         inputs: vec![],
         format: Format::Table,
@@ -78,6 +83,8 @@ fn arguments(arguments: impl Iterator<Item = String>) -> Result<Option<Arguments
         };
         let wrong = |value: &str| format!("{name} cannot be {value:?}");
         match name {
+            "-d" | "--database" => found.database = Some(value()?),
+            "--read-only" => found.config = found.config.read_only(true),
             "-c" | "--command" => found.inputs.push(Input::Text(value()?)),
             "-f" | "--file" => found.inputs.push(Input::File(value()?)),
             "-o" | "--output" => {
@@ -139,7 +146,10 @@ fn run(arguments: Arguments) -> Result<(), Failure> {
         (Some(rows), _) => rows,
         (None, true) => 100,
     };
-    let database = arguments.config.connect()?;
+    let database = match arguments.database {
+        Some(path) => arguments.config.open(path)?,
+        None => arguments.config.connect()?,
+    };
     let mut shell = Shell::new(database, arguments.format, max_rows, arguments.timing);
     shell.stop_on_signal(prompt);
     if prompt {
@@ -189,8 +199,9 @@ mod tests {
 
     #[test]
     fn options() {
-        let found = parse("-o csv --max-rows=5 --timing -c SELECT -f a.sql x").unwrap();
+        let found = parse("-d my.db -o csv --max-rows=5 --timing -c SELECT -f a.sql x").unwrap();
         let found = found.unwrap();
+        assert_eq!(found.database.as_deref(), Some("my.db"));
         assert_eq!(found.format, Format::Csv);
         assert_eq!(found.max_rows, Some(5));
         assert!(found.timing);

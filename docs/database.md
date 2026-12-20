@@ -8,7 +8,9 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 # Ok::<(), cuberel::db::Error>(())
 ```
 
-文件路径可以直接当表名，支持 Parquet、CSV 和 JSON，也支持 `'data/*.parquet'` 这样的通配。表用 `CREATE TABLE ... AS SELECT`、`CREATE EXTERNAL TABLE` 或 `Connection::register` 建立，`COPY ... TO` 写出文件。数据库目前只在内存里，连接关闭后表就没有了。
+文件路径可以直接当表名，支持 Parquet、CSV 和 JSON，也支持 `'data/*.parquet'` 这样的通配。表用 `CREATE TABLE ... AS SELECT`、`CREATE EXTERNAL TABLE` 或 `Connection::register` 建立，`COPY ... TO` 写出文件。
+
+`connect()` 的表只在内存里，连接关闭就没有了。`cuberel::open("my.db")` 打开磁盘上的数据库，表和视图会保留，每条语句是一个事务，见 [storage.md](storage.md)。
 
 ## 语句和结果
 
@@ -18,7 +20,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 |`sql_async`|同上，不阻塞线程，用 `Rows::next_batch` 读取，任何异步运行时都可以|
 |`sql_with`|同 `sql`，为 `$1`、`$2` 或 `$name` 提供值；值不会被当成 SQL|
 |`execute`|执行一段脚本，丢弃结果|
-|`register`|把 Arrow 批次变成表，不复制数据|
+|`register`|把 Arrow 批次变成表，不复制数据；只属于这个连接，不会存盘|
 |`explain`、`profile`|每个算子放在哪里、为什么；执行后的耗时和计数，见 [query-profile.md](query-profile.md)|
 |`interrupt`|停止这个连接正在执行的全部查询|
 |`context`|底层的 DataFusion `SessionContext`|
@@ -36,6 +38,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 |`device`|有可用的 Metal 设备就用，否则用 CPU|
 |`timeout`|不限|
 |`spill_directory`|系统临时目录|
+|`read_only`|否；只对磁盘上的数据库有意义|
 
 带时区的时间默认用 UTC 显示，`SET datafusion.execution.time_zone = 'Europe/Berlin'` 改成别的时区。
 

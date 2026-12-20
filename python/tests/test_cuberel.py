@@ -130,6 +130,22 @@ def test_pyarrow(db):
         db.register("t", [1, 2])
 
 
+def test_on_disk(tmp_path):
+    place = tmp_path / "my.db"
+    db = cuberel.connect(place, device="cpu")
+    db.register("data", db.sql("SELECT 1 AS a"))
+    db.sql("CREATE TABLE t AS SELECT * FROM data")
+    with pytest.raises(cuberel.UserError, match="open elsewhere"):
+        cuberel.connect(str(place))
+    del db
+    db = cuberel.connect(str(place), read_only=True, device="cpu")
+    assert db.sql("SELECT * FROM t").fetchall() == [(1,)]
+    with pytest.raises(cuberel.UserError, match="read-only"):
+        db.sql("DROP TABLE t")
+    with pytest.raises(cuberel.UserError):
+        cuberel.connect(read_only=True)
+
+
 def test_pandas(db):
     pandas = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")

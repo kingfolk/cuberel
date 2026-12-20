@@ -9,9 +9,25 @@
 //! A connection picks its settings itself: all processors, 60% of the memory
 //! and, where there is one, the Metal device ([`Connection::device`] says which
 //! and why). [`Config`] changes them.
+//!
+//! [`connect`] keeps tables in memory. [`open`] keeps them in a directory, as
+//! Parquet files:
+//!
+//! ```
+//! # let directory = std::env::temp_dir().join(format!("cuberel-doc-{}", std::process::id()));
+//! let db = cuberel::open(&directory)?;
+//! db.execute("CREATE TABLE IF NOT EXISTS t (a INT); INSERT INTO t VALUES (1)")?;
+//! drop(db);
+//! let db = cuberel::open(&directory)?;
+//! assert!(db.sql("SELECT * FROM t")?.table()?.contains("1"));
+//! # drop(db);
+//! # std::fs::remove_dir_all(directory).unwrap();
+//! # Ok::<(), cuberel::db::Error>(())
+//! ```
 mod error;
 mod machine;
 mod statements;
+mod store;
 
 pub use ::datafusion::common::{ParamValues, ScalarValue};
 pub use error::{Error, ErrorKind, Result};
@@ -24,10 +40,11 @@ use crate::datafusion::{
 };
 use ::datafusion::{
     arrow::util::pretty::pretty_format_batches_with_schema,
-    common::{DataFusionError, stats::Precision},
+    common::{DFSchema, DataFusionError, stats::Precision},
+    dataframe::DataFrame,
     datasource::MemTable,
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
-    logical_expr::{LogicalPlan, Statement},
+    logical_expr::{EmptyRelation, LogicalPlan, Statement},
     physical_plan::{
         ExecutionPlan, displayable, execute_stream,
         statistics::{StatisticsArgs, StatisticsContext},
@@ -35,7 +52,7 @@ use ::datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::{mpsc, oneshot},
@@ -43,10 +60,11 @@ use futures::{
 use std::{
     fmt,
     panic::AssertUnwindSafe,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
     time::Duration,
 };
+use store::{Step, Store};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
 
 /// Batches of one result waiting to be read.
@@ -57,6 +75,12 @@ const TABLE_BATCH_ROWS: usize = 8192;
 /// Open an in-memory database with the default [`Config`].
 pub fn connect() -> Result<Connection> {
     Config::new().connect()
+}
+
+/// Open the database in the directory `path` with the default [`Config`], or
+/// make one there.
+pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
+    Config::new().open(path)
 }
 
 /// Where a connection runs the operators that can use a device.
@@ -86,6 +110,7 @@ pub struct Config {
     device: DeviceChoice,
     timeout: Option<Duration>,
     spill_directory: Option<PathBuf>,
+    read_only: bool,
 }
 
 impl Config {
@@ -124,8 +149,32 @@ impl Config {
         self
     }
 
+    /// Refuse statements that change a database on disk. Any number of
+    /// read-only connections may have it open, but then no other.
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
     /// Open an in-memory database.
     pub fn connect(self) -> Result<Connection> {
+        if self.read_only {
+            return Err(Error::user("an in-memory database cannot be read-only"));
+        }
+        self.start(None)
+    }
+
+    /// Open the database in the directory `path`, or make one there.
+    ///
+    /// Tables and views are kept; what [`Connection::register`] and `CREATE
+    /// EXTERNAL TABLE` add is there for this connection only. One statement is
+    /// one transaction: after a crash its effect is there as a whole or not at
+    /// all, and queries never see a part of it.
+    pub fn open(self, path: impl AsRef<Path>) -> Result<Connection> {
+        self.start(Some(path.as_ref()))
+    }
+
+    fn start(self, path: Option<&Path>) -> Result<Connection> {
         let threads = match self.threads {
             Some(0) => return Err(Error::user("a connection needs at least one thread")),
             Some(threads) => threads,
@@ -154,11 +203,15 @@ impl Config {
         }
         // Queries take memory back from the cache, so it may grow far.
         let columns = ColumnCache::new(limit / 4 * 3);
-        let context = context(threads, env, options, &columns)?;
+        let store = path
+            .map(|path| Store::open(path, self.read_only, columns.clone()))
+            .transpose()?;
+        let context = context(threads, env, options, &columns, store.as_ref())?;
         Ok(Connection {
             inner: Arc::new(Inner {
                 runtime: Some(runtime),
                 context,
+                store,
                 pool,
                 device,
                 threads,
@@ -173,6 +226,7 @@ fn context(
     env: RuntimeEnvBuilder,
     options: AdapterOptions,
     columns: &ColumnCache,
+    store: Option<&Arc<Store>>,
 ) -> Result<SessionContext> {
     let mut config = SessionConfig::new()
         .with_target_partitions(threads)
@@ -183,10 +237,15 @@ fn context(
         .with_config(config)
         .with_runtime_env(env.build_arc()?);
     let state = register(builder, options).build();
-    Ok(enable_parquet(
-        SessionContext::new_with_state(state),
-        columns,
-    ))
+    let context = SessionContext::new_with_state(state);
+    if let Some(store) = store {
+        store.install(&context)?;
+    }
+    let context = enable_parquet(context, columns);
+    if let Some(store) = store {
+        store.attach(&context);
+    }
+    Ok(context)
 }
 
 /// An open database. Clones share its tables, caches and memory limit, and may
@@ -200,6 +259,8 @@ struct Inner {
     /// Taken when the last clone goes.
     runtime: Option<Runtime>,
     context: SessionContext,
+    /// None for an in-memory database.
+    store: Option<Arc<Store>>,
     pool: QueryPool,
     device: Device,
     threads: usize,
@@ -208,10 +269,20 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // A connection may be dropped inside another runtime, which must not
-        // wait for this one.
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        if self.store.is_none() {
+            // A connection may be dropped inside another runtime, which must
+            // not wait for this one.
+            return runtime.shutdown_background();
+        }
+        // Whoever closes a database expects that it can be opened again, so
+        // its last statements have to end first. They have been stopped. A
+        // thread of its own may wait, also if this one belongs to a runtime.
+        let wait = move || runtime.shutdown_timeout(Duration::from_secs(10));
+        if let Ok(thread) = std::thread::Builder::new().spawn(wait) {
+            let _ = thread.join();
         }
     }
 }
@@ -265,6 +336,7 @@ impl Connection {
         let (batches, rows) = mpsc::channel(AHEAD);
         let task = Task {
             context: self.inner.context.clone(),
+            store: self.inner.store.clone(),
             sql: sql.to_owned(),
             values,
             settings: self.settings(),
@@ -309,6 +381,7 @@ impl Connection {
     }
 
     /// Make `batches` a table named `name`, in place of a table of that name.
+    /// It is gone with the connection, also when the database is on disk.
     pub fn register(&self, name: &str, schema: SchemaRef, batches: Vec<RecordBatch>) -> Result<()> {
         let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
         let share = rows.div_ceil(self.inner.threads).max(TABLE_BATCH_ROWS);
@@ -328,6 +401,9 @@ impl Connection {
             }
         }
         let table = MemTable::try_new(schema, partitions)?;
+        if let Some(store) = &self.inner.store {
+            return Ok(store.register(name, Arc::new(table))?);
+        }
         self.inner.context.deregister_table(name)?;
         self.inner.context.register_table(name, Arc::new(table))?;
         Ok(())
@@ -371,7 +447,8 @@ impl Connection {
     }
 
     /// The DataFusion session, for everything this type has no method for.
-    /// Its queries run on the caller's Tokio runtime.
+    /// Its queries run on the caller's Tokio runtime, and it cannot create or
+    /// drop tables of a database on disk.
     pub fn context(&self) -> &SessionContext {
         &self.inner.context
     }
@@ -427,6 +504,7 @@ struct Head {
 
 struct Task {
     context: SessionContext,
+    store: Option<Arc<Store>>,
     sql: String,
     values: Option<ParamValues>,
     settings: String,
@@ -474,27 +552,59 @@ async fn answer(
     shown: &mut Option<Arc<dyn ExecutionPlan>>,
 ) -> ::datafusion::error::Result<()> {
     let context = &task.context;
-    let logical = context.state().create_logical_plan(&task.sql).await;
+    // All tables of the statement are looked up in one version.
+    let pinned = match &task.store {
+        Some(store) => Some(store.pinned().await),
+        None => None,
+    };
+    let state = context.state();
+    let logical = state.create_logical_plan(&task.sql).await;
     let mut logical = logical.map_err(no_such_file)?;
     if let Some(values) = &task.values {
         logical = logical.with_param_values(values.clone())?;
     }
     refuse(&logical)?;
+    drop(pinned);
+    let mut creates = false;
+    if let Some(store) = &task.store {
+        logical = match store.statement(&state, logical).await? {
+            Step::Run(plan) => plan,
+            Step::Write(plan) => {
+                creates = true;
+                plan
+            }
+            Step::Done => LogicalPlan::EmptyRelation(EmptyRelation {
+                produce_one_row: false,
+                schema: Arc::new(DFSchema::empty()),
+            }),
+        };
+    }
+    let prepared = matches!(logical, LogicalPlan::Statement(Statement::Execute(_)));
+    let mut frame = context.execute_logical_plan(logical).await?;
+    if let Some(store) = task.store.as_ref().filter(|_| prepared) {
+        let (state, plan) = frame.into_parts();
+        let _pinned = store.pinned().await;
+        frame = DataFrame::new(state, store.refreshed(plan)?);
+    }
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(
-        logical,
+        frame.logical_plan(),
         LogicalPlan::Dml(_) | LogicalPlan::Copy(_) | LogicalPlan::Analyze(_)
     );
-    let frame = context.execute_logical_plan(logical).await?;
     let session = Arc::new(frame.task_ctx());
     let plan = frame.create_physical_plan().await?;
     *shown = Some(plan.clone());
-    let schema = plan.schema();
+    let mut schema = plan.schema();
     let weak = Arc::downgrade(&plan);
     let mut stream = execute_stream(plan, session)?;
     let mut ready = Vec::new();
     if now {
         ready = stream.by_ref().try_collect().await?;
+    }
+    if creates {
+        // CREATE TABLE has no rows to show, also in memory.
+        schema = SchemaRef::new(Schema::empty());
+        ready.clear();
     }
     if let Some(head) = head.take() {
         drop(head.send(Ok(Head {

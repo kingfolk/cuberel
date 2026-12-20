@@ -1684,6 +1684,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-schema",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "cubecl",
@@ -1697,6 +1698,7 @@ dependencies = [
  "tokio",
  "tpchgen",
  "tpchgen-arrow",
+ "url",
 ]
 
 [[package]]

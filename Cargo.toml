@@ -21,6 +21,8 @@ database = [
     # Empty except on Apple platforms.
     "cubecl/metal",
     "dep:libc",
+    "dep:base64",
+    "dep:url",
     "datafusion/compression",
     "datafusion/crypto_expressions",
     "datafusion/encoding_expressions",
@@ -75,6 +77,8 @@ async-trait = { version = "0.1", optional = true }
 # Forward the vendor optimizer's query clock without changing its type or value.
 chrono = { version = "0.4", default-features = false, optional = true }
 serde_json = { version = "=1.0.154", optional = true }
+base64 = { version = "0.22", optional = true }
+url = { version = "2.5", optional = true }
 rustyline = { version = "19.0", default-features = false, features = ["with-file-history"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

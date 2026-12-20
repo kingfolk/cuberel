@@ -36,14 +36,18 @@ class InternalError(Error):
 _Parameters = Sequence[Any] | Mapping[str, Any]
 
 def connect(
+    path: str | PathLike[str] | None = None,
     *,
+    read_only: bool = False,
     memory_limit: int | str | None = None,
     threads: int | None = None,
     device: Literal["auto", "cpu", "metal"] = "auto",
     timeout: float | None = None,
     spill_directory: str | PathLike[str] | None = None,
 ) -> Connection:
-    """Open an in-memory database.
+    """Open the database in the directory ``path``, or make one there.
+
+    Without a path its tables are in memory.
 
     Every setting has a default that suits the machine: all processors, 60% of
     the memory, and the Metal device of a Mac.
@@ -69,7 +73,10 @@ class Connection:
         """
 
     def register(self, name: str, data: _ArrowStream | _ArrowArray) -> None:
-        """Make ``data`` a table, in place of a table of that name."""
+        """Make ``data`` a table of this connection, in place of one of that name.
+
+        ``CREATE TABLE ... AS SELECT * FROM name`` keeps it.
+        """
 
     def interrupt(self) -> None:
         """Stop every query of this connection, from another thread."""
