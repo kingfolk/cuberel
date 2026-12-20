@@ -22,6 +22,8 @@ arrow = [
 ]
 # SQL planning remains opt-in and does not require a CubeCL runtime.
 datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment", "dep:chrono"]
+# Parquet files as tables, with decoded columns cached in memory.
+parquet = ["datafusion", "datafusion/parquet", "dep:async-trait"]
 
 [dependencies]
 # kingfolk/cubecl: `main` mirrors upstream, `main-rel` carries cuberel's changes.
@@ -47,6 +49,7 @@ cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "60
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "unicode_expressions"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
 futures = { version = "0.3", optional = true }
+async-trait = { version = "0.1", optional = true }
 # Forward the vendor optimizer's query clock without changing its type or value.
 chrono = { version = "0.4", default-features = false, optional = true }
 serde_json = { version = "=1.0.154", optional = true }
