@@ -47,7 +47,7 @@ use ::datafusion::{
         },
     },
     common::{
-        JoinSide, JoinType, NullEquality, Result,
+        DataFusionError, JoinSide, JoinType, NullEquality, Result,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::source::DataSourceExec,
@@ -279,12 +279,38 @@ pub(crate) struct Build {
 #[derive(Debug)]
 struct BuildState {
     task: Weak<TaskContext>,
-    table: OnceCell<Arc<Build>>,
+    /// Also an error: another partition must not run the input again.
+    table: OnceCell<Result<Arc<Build>, Arc<DataFusionError>>>,
     // Never replay into a different task, even if a caller has kept a
     // previous build alive while beginning another execution.
     reuse: Option<(Weak<TaskContext>, Arc<TaskContext>)>,
 }
 type SharedBuild = Arc<BuildState>;
+
+impl BuildState {
+    /// The build, or why it failed; `collect` runs for the first that asks.
+    async fn get<F: Future<Output = Result<Arc<Build>>>>(
+        &self,
+        collect: impl FnOnce() -> F,
+    ) -> Result<Arc<Build>> {
+        let table = self
+            .table
+            .get_or_init(|| async { collect().await.map_err(Arc::new) });
+        table.await.clone().map_err(DataFusionError::Shared)
+    }
+}
+
+/// The latest build of one build partition.
+#[derive(Debug, Default)]
+struct BuildSlot {
+    state: Weak<BuildState>,
+    /// Probe partitions that asked for it.
+    opened: Vec<bool>,
+    /// Keeps the build until every probe partition asked: one may end before
+    /// the next starts. After that only the streams hold it, so it is freed
+    /// with them, not with the plan.
+    held: Option<SharedBuild>,
+}
 
 /// A left semi/anti join's filter, evaluated in the device mark kernel:
 /// the build-side columns it reads are uploaded once with the table, the
@@ -377,7 +403,7 @@ pub struct CubeHashJoinExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     /// One build per build partition: a single one in `CollectLeft` mode.
-    builds: Mutex<Vec<Weak<BuildState>>>,
+    builds: Mutex<Vec<BuildSlot>>,
     exchange: std::sync::OnceLock<Option<late::Exchange>>,
     borrowed: super::exec::Borrowed,
     /// The placement estimate, when a cost model placed it.
@@ -531,16 +557,31 @@ impl CubeHashJoinExec {
     }
 
     /// The shared build of build partition `partition` in the current
-    /// execution, created by the first stream that asks after the previous
-    /// one ended.
-    fn shared_build(&self, partition: usize, context: &Arc<TaskContext>) -> SharedBuild {
+    /// execution for probe partition `probe`, created by the first that asks.
+    /// Without `probe`, for the one stream of a join with one probe partition.
+    fn shared_build(
+        &self,
+        partition: usize,
+        probe: Option<usize>,
+        context: &Arc<TaskContext>,
+    ) -> SharedBuild {
         let mut builds = self.builds.lock().unwrap();
         if builds.len() <= partition {
-            builds.resize_with(partition + 1, Weak::new);
+            builds.resize_with(partition + 1, BuildSlot::default);
         }
-        if let Some(shared) = builds[partition].upgrade()
+        let slot = &mut builds[partition];
+        let opened = |slot: &BuildSlot| probe.is_some_and(|p| slot.opened.get(p) == Some(&true));
+        if let Some(shared) = slot.state.upgrade()
             && shared.task.as_ptr() == Arc::as_ptr(context)
+            // A partition opened twice starts this task's build again.
+            && !opened(slot)
         {
+            if let Some(opened) = probe.and_then(|p| slot.opened.get_mut(p)) {
+                *opened = true;
+            }
+            if slot.opened.iter().all(|opened| *opened) {
+                slot.held = None;
+            }
             return shared;
         }
         let (shared, reused) = self.engine.join_build_cache.get(self, context, || {
@@ -562,7 +603,22 @@ impl CubeHashJoinExec {
             )
             .add("join_shared_builds", 1);
         }
-        builds[partition] = Arc::downgrade(&shared);
+        let join = self.hash_join();
+        // In `Partitioned` mode every build partition has one probe partition.
+        let mut opened = match probe {
+            Some(_) if !Self::partitioned(join) => {
+                vec![false; join.right().output_partitioning().partition_count()]
+            }
+            _ => Vec::new(),
+        };
+        if let Some(opened) = probe.and_then(|p| opened.get_mut(p)) {
+            *opened = true;
+        }
+        *slot = BuildSlot {
+            state: Arc::downgrade(&shared),
+            held: (!opened.iter().all(|opened| *opened)).then(|| shared.clone()),
+            opened,
+        };
         shared
     }
 
@@ -574,15 +630,13 @@ impl CubeHashJoinExec {
         context: Arc<TaskContext>,
         cancel: Arc<AtomicBool>,
     ) -> impl std::future::Future<Output = Result<Arc<Build>>> + Send + 'static {
-        let shared = self.shared_build(0, &context);
+        let shared = self.shared_build(0, None, &context);
         let source = self.source.clone();
         let engine = self.engine.clone();
         async move {
             shared
-                .table
-                .get_or_try_init(|| Self::collect_build(source, engine, context, cancel, 0, None))
+                .get(|| Self::collect_build(source, engine, context, cancel, 0, None))
                 .await
-                .cloned()
         }
     }
 
@@ -1127,8 +1181,7 @@ impl ProbeState {
         }
         let build = self
             .shared
-            .table
-            .get_or_try_init(|| {
+            .get(|| {
                 CubeHashJoinExec::collect_build(
                     self.source.clone(),
                     self.engine.clone(),
@@ -1138,8 +1191,7 @@ impl ProbeState {
                     Some(self.observation.clone()),
                 )
             })
-            .await?
-            .clone();
+            .await?;
         // A duplicate build needs the original many-match implementation.
         if let Some(mut selected) = self.selected.take()
             && build.table.unique()
@@ -1558,7 +1610,7 @@ impl ExecutionPlan for CubeHashJoinExec {
         }
         let join = self.hash_join();
         let build_partition = Self::build_partition(join, partition);
-        let shared = self.shared_build(build_partition, &context);
+        let shared = self.shared_build(build_partition, Some(partition), &context);
         let context = match &shared.reuse {
             Some((original, scoped)) if original.as_ptr() == Arc::as_ptr(&context) => {
                 scoped.clone()

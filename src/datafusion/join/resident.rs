@@ -2,7 +2,12 @@
 use super::{Build, CubeHashJoinExec};
 use crate::{
     DeviceJoinTable,
-    datafusion::{CubeExec, exec::Engine, resources::batch_buffers},
+    datafusion::{
+        CubeExec,
+        exec::Engine,
+        pool::{Charge, Evict, QueryPool, Rank},
+        resources::batch_buffers,
+    },
 };
 use ::datafusion::arrow::array::ArrayData;
 use ::datafusion::{
@@ -25,7 +30,7 @@ use arrow_schema::SchemaRef;
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 /// Completed immutable inner-join builds, shared by clones of this handle.
@@ -65,6 +70,26 @@ pub struct JoinBuildCacheStats {
 }
 struct Inner {
     state: Mutex<State>,
+    pool: OnceLock<QueryPool>,
+}
+impl Evict for Inner {
+    fn evict(&self, bytes: u64) {
+        let mut freed = 0;
+        while freed < bytes {
+            let mut state = self.state.lock().unwrap();
+            if state.entries.is_empty() {
+                return;
+            }
+            let old = state.entries.remove(0);
+            state.stats.host_bytes -= old.host;
+            state.stats.device_bytes -= old.value.device_bytes;
+            state.stats.entries = state.entries.len();
+            state.stats.evictions += 1;
+            freed += old.host + old.value.device_bytes;
+            drop(state);
+            drop(old);
+        }
+    }
 }
 struct State {
     stats: JoinBuildCacheStats,
@@ -74,6 +99,7 @@ struct Entry {
     key: Key,
     value: Cached,
     host: u64,
+    _charge: Option<Charge>,
 }
 #[derive(Clone)]
 pub(super) struct Cached {
@@ -354,7 +380,15 @@ impl JoinBuildCache {
                 },
                 entries: vec![],
             }),
+            pool: OnceLock::new(),
         }))
+    }
+    /// Count entries against the limit of `pool`; the first one attached stays.
+    pub(crate) fn attach(&self, pool: &QueryPool) {
+        if self.0.pool.set(pool.clone()).is_ok() {
+            let cache: Weak<dyn Evict> = Arc::downgrade(&self.0) as _;
+            pool.watch(Rank::Join, cache);
+        }
     }
     pub fn stats(&self) -> JoinBuildCacheStats {
         self.0.state.lock().unwrap().stats
@@ -426,9 +460,14 @@ impl JoinBuildCache {
             state.stats.device_bytes -= old.value.device_bytes;
             state.stats.evictions += 1;
         }
+        let charge = self.0.pool.get().map(|pool| pool.cache(host + device));
         // Evict and validate both quotas before allocating a detached payload.
         // Serialize this short publication so concurrent copies share the bound.
-        let Some(batch) = detached(&batch) else {
+        let batch = match charge {
+            Some(None) => None,
+            _ => detached(&batch),
+        };
+        let Some(batch) = batch else {
             state.stats.refused += 1;
             state.stats.entries = state.entries.len();
             return;
@@ -441,6 +480,7 @@ impl JoinBuildCache {
                 device_bytes: device,
             },
             host,
+            _charge: charge.flatten(),
         });
         state.stats.host_bytes += host;
         state.stats.device_bytes += device;

@@ -16,7 +16,9 @@ use datafusion::{
     arrow::util::display::{ArrayFormatter, FormatOptions},
     datasource::MemTable,
     execution::session_state::SessionStateBuilder,
-    physical_plan::{ExecutionPlan, collect, displayable, joins::HashJoinExec},
+    physical_plan::{
+        ExecutionPlan, collect, displayable, joins::HashJoinExec, repartition::RepartitionExec,
+    },
     prelude::{SessionConfig, SessionContext},
 };
 use std::sync::Arc;
@@ -477,6 +479,70 @@ async fn semi_anti(executor: Executor) {
         }
     }
     assert_eq!(seen.len(), 4, "{seen:?}");
+}
+
+/// A probe partition may end before the next one starts. They share one build
+/// all the same: building again would run an input twice, which DataFusion's
+/// exchanges refuse, and the last partition would not know that it is the last.
+async fn partitions_in_turn(executor: Executor) {
+    use datafusion::physical_plan::ExecutionPlanProperties;
+    use futures::TryStreamExt;
+    fn joins(plan: &Arc<dyn ExecutionPlan>, found: &mut Vec<Arc<dyn ExecutionPlan>>) {
+        if plan.is::<CubeHashJoinExec>() {
+            found.push(plan.clone());
+        }
+        for child in plan.children() {
+            joins(child, found);
+        }
+    }
+    let cpu = context(4, None);
+    let device = context(4, Some(executor));
+    for sql in [
+        "SELECT d_name FROM dim WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+        "SELECT d_name FROM dim WHERE NOT EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
+        "SELECT d_name, f_val FROM dim LEFT JOIN fact ON f_key = d_key AND f_val < 50",
+        "SELECT a.f_val FROM (SELECT d_key FROM dim GROUP BY d_key) t JOIN fact a ON a.f_key = t.d_key",
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        let frame = device.sql(sql).await.unwrap();
+        let task = Arc::new(frame.task_ctx());
+        let plan = frame.create_physical_plan().await.unwrap();
+        let mut found = Vec::new();
+        joins(&plan, &mut found);
+        let join = &found[0];
+        let partitions = join.output_partitioning().partition_count();
+        // The same plan twice, where its operators allow that: the first run
+        // leaves nothing behind.
+        for _ in 0..if find::<RepartitionExec>(&plan) > 0 {
+            1
+        } else {
+            2
+        } {
+            let mut rows = 0;
+            for partition in 0..partitions {
+                let stream = join.execute(partition, task.clone()).unwrap();
+                let batches: Vec<RecordBatch> = stream.try_collect().await.unwrap();
+                rows += batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+            }
+            let shown = displayable(plan.as_ref()).indent(false).to_string();
+            assert_eq!(rows, expected.len(), "{sql}\n{shown}");
+        }
+    }
+    // A build that fails does so once, for every partition.
+    let sql = "SELECT f_val FROM (SELECT d_key / (sum(d_k2) - sum(d_k2)) AS k FROM dim GROUP BY d_key) t \
+               JOIN fact ON f_key = t.k";
+    let frame = device.sql(sql).await.unwrap();
+    let task = Arc::new(frame.task_ctx());
+    let plan = frame.create_physical_plan().await.unwrap();
+    let mut found = Vec::new();
+    joins(&plan, &mut found);
+    assert!(find::<RepartitionExec>(&plan) > 0);
+    for partition in 0..found[0].output_partitioning().partition_count() {
+        let stream = found[0].execute(partition, task.clone()).unwrap();
+        let result: Result<Vec<RecordBatch>, _> = stream.try_collect().await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Divide by zero"), "{error}");
+    }
 }
 
 /// Left semi/anti joins that mark build rows on the device concatenate only
@@ -1807,6 +1873,7 @@ backends!(
     fused,
     semi_anti,
     semi_anti_segments,
+    partitions_in_turn,
     chains,
     outer_filters,
     partitioned

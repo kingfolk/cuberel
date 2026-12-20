@@ -167,6 +167,22 @@ async fn columns_beyond_the_capacity_are_scanned_and_old_ones_evicted() {
 }
 
 #[tokio::test]
+async fn columns_of_small_row_groups_take_no_more_than_their_rows() {
+    let directory = Directory::new("small-groups");
+    let path = directory.file("t.parquet");
+    write(&path, &batch(0, 20_000), 100);
+    let ctx = context();
+    let cache = ColumnCache::new(100 << 20);
+    register_parquet(&ctx, "t", path.to_str().unwrap(), &cache)
+        .await
+        .unwrap();
+    query(&ctx, "SELECT SUM(id) FROM t").await;
+    let stats = cache.stats();
+    assert_eq!(stats.entries, 1);
+    assert!((160_000..320_000).contains(&stats.bytes), "{stats:?}");
+}
+
+#[tokio::test]
 async fn new_and_replaced_files_are_seen() {
     for capacity in [1 << 30, 0] {
         let directory = Directory::new(&format!("replace-{capacity}"));

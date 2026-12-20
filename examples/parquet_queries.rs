@@ -6,19 +6,24 @@
 //! cargo run --release --locked --features parquet,metal --example parquet_queries -- \
 //!   cpu|metal|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
 //!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
-//!   [--device-groups]
+//!   [--device-groups] [--memory-mib 4096] [--sessions 8] \
+//!   [--timeout-ms 100]
 //! ```
 //!
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
 //! with one query per line or a directory of `.sql` files. The operating
 //! system's file cache is not cleared: "first" includes decoding the columns,
 //! not reading them from a cold disk. `--reasons` lists why aggregates stayed on
-//! CPU, `--device-groups` lets the cost model place GROUP BY on the device. One JSON line per query and engine.
+//! CPU, `--device-groups` lets the cost model place GROUP BY on the device.
+//! `--memory-mib` runs Cuberel under a `QueryPool` of that size. With
+//! `--sessions`, so many sessions each run every query once, starting at
+//! different ones. With `--timeout-ms` every query is stopped after that time
+//! and the line says how much later it ended. One JSON line per query and engine.
 use cuberel::{
     Executor,
     datafusion::{
-        AdapterOptions, ColumnCache, InputCache, Placement, enable_parquet, placement_report,
-        register,
+        AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, QueryPool,
+        enable_parquet, placement_report, register,
     },
 };
 use datafusion::{
@@ -26,11 +31,17 @@ use datafusion::{
         array::RecordBatch,
         util::display::{ArrayFormatter, FormatOptions},
     },
-    execution::session_state::SessionStateBuilder,
+    execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
     physical_plan::{ExecutionPlan, collect},
     prelude::{SessionConfig, SessionContext},
 };
-use std::{collections::BTreeSet, error::Error, path::Path, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -152,6 +163,13 @@ async fn main() -> Result<()> {
     let builder = || SessionStateBuilder::new_with_default_features().with_config(config.clone());
 
     let plain = SessionContext::new_with_state(builder().build());
+    let memory = number("--memory-mib", 0)?;
+    let pool = (memory > 0).then(|| QueryPool::new(memory << 20));
+    let timeout = number("--timeout-ms", 0)?;
+    let pool = match (pool, timeout) {
+        (Some(pool), 1..) => Some(pool.with_timeout(Duration::from_millis(timeout))),
+        (pool, _) => pool,
+    };
     let cache = ColumnCache::new(number("--cache-mib", 8192)? << 20);
     let adapted = executor.map(|executor| {
         let inputs = InputCache::new(number("--input-cache-mib", 1024).unwrap() << 20);
@@ -161,7 +179,12 @@ async fn main() -> Result<()> {
                 .with_min_device_rows(0)
                 .with_group_aggregate_placement(Placement::Device);
         }
-        let state = register(builder(), options.clone()).build();
+        let mut builder = builder();
+        if let Some(pool) = &pool {
+            let env = RuntimeEnvBuilder::new().with_memory_pool(Arc::new(pool.clone()));
+            builder = builder.with_runtime_env(env.build_arc().unwrap());
+        }
+        let state = register(builder, options.clone()).build();
         let ctx = enable_parquet(SessionContext::new_with_state(state), &cache);
         (ctx, options)
     });
@@ -174,11 +197,80 @@ async fn main() -> Result<()> {
     let only: Option<Vec<usize>> = option("--only")
         .map(|list| list.split(',').map(|q| q.parse()).collect())
         .transpose()?;
-    for (i, sql) in queries(Path::new(sql))?.iter().enumerate() {
-        let n = i + 1;
-        if only.as_ref().is_some_and(|only| !only.contains(&n)) {
-            continue;
+    let picked: Vec<(usize, String)> = queries(Path::new(sql))?
+        .into_iter()
+        .enumerate()
+        .map(|(i, sql)| (i + 1, sql))
+        .filter(|(n, _)| only.as_ref().is_none_or(|only| only.contains(n)))
+        .collect();
+    let sessions = number("--sessions", 0)? as usize;
+    if sessions > 0 {
+        let (ctx, _) = adapted.as_ref().ok_or("--sessions needs a device")?;
+        let mut expected = Vec::new();
+        for (_, sql) in &picked {
+            expected.push(match engine.as_str() {
+                "cuberel" => None,
+                _ => Some(rows(&run(&plain, sql).await?.1)?),
+            });
         }
+        let shared = Arc::new((picked, expected));
+        let start = Instant::now();
+        let work: Vec<_> = (0..sessions)
+            .map(|session| {
+                let (ctx, shared) = (ctx.clone(), shared.clone());
+                tokio::spawn(async move {
+                    let mut failed = Vec::new();
+                    let count = shared.0.len();
+                    for i in 0..count {
+                        let at = (i + session * count / sessions) % count;
+                        let (n, sql) = &shared.0[at];
+                        let why = match run(&ctx, sql).await {
+                            Err(e) => e.to_string(),
+                            Ok((_, batches, _)) => match &shared.1[at] {
+                                Some(expected) if rows(&batches).unwrap() != *expected => {
+                                    "other rows".into()
+                                }
+                                _ => continue,
+                            },
+                        };
+                        failed.push(format!("Q{n}: {why}"));
+                    }
+                    failed
+                })
+            })
+            .collect();
+        let mut failed = Vec::new();
+        for work in work {
+            failed.extend(work.await?);
+        }
+        println!(
+            "{}",
+            serde_json::json!({"sessions": sessions, "ms": start.elapsed().as_secs_f64() * 1e3,
+                "failed": failed, "pool": pool.map(|p| format!("{:?}", p.stats()))})
+        );
+        return Ok(());
+    }
+    if timeout > 0 {
+        let (ctx, _) = adapted.as_ref().ok_or("--timeout-ms needs a device")?;
+        for (n, sql) in &picked {
+            let plan = ctx.sql(sql).await?.create_physical_plan().await?;
+            let start = Instant::now();
+            let stopped = collect(plan, ctx.task_ctx()).await.is_err();
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            // Until its tasks are gone and their memory is free.
+            while pool.as_ref().is_some_and(|p| p.stats().query_bytes > 0) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let freed = start.elapsed().as_secs_f64() * 1e3;
+            println!(
+                "{}",
+                serde_json::json!({"query": n, "stopped": stopped,
+                    "late_ms": ms - timeout as f64, "freed_ms": freed - timeout as f64})
+            );
+        }
+        return Ok(());
+    }
+    for (n, sql) in &picked {
         let mut expected = None;
         if engine != "cuberel" {
             let mut times = Vec::new();
@@ -203,6 +295,10 @@ async fn main() -> Result<()> {
         let mut reasons = BTreeSet::new();
         for _ in 0..=runs {
             let (ms, batches, plan) = run(ctx, sql).await?;
+            let plan = match plan.downcast_ref::<AdmissionExec>() {
+                Some(admission) => admission.plan(),
+                None => plan,
+            };
             times.push(ms);
             if let Some(expected) = &expected {
                 let equal = rows(&batches)? == *expected;
@@ -224,7 +320,8 @@ async fn main() -> Result<()> {
             serde_json::json!({"query": n, "engine": "cuberel", "first_ms": times[0],
                 "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
                 "same_rows": same, "device_nodes": nodes, "cpu_reasons": reasons,
-                "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans})
+                "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans,
+                "pool": pool.as_ref().map(|p| format!("{:?}", p.stats()))})
         );
     }
     Ok(())

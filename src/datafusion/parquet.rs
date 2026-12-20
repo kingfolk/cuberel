@@ -23,9 +23,14 @@
 //! Columns of one file are decoded independently, possibly by different
 //! queries. Each is decoded one row group at a time in batches of
 //! [`DECODE_ROWS`], so equal positions always hold the same rows.
+use super::{
+    QueryPool,
+    pool::{Charge, Evict, Rank},
+    resources::wrap_data,
+};
 use ::datafusion::{
     arrow::{
-        array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, new_null_array},
+        array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, make_array, new_null_array},
         compute::{CastOptions, cast_with_options},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
@@ -42,6 +47,7 @@ use ::datafusion::{
         memory::MemorySourceConfig,
         provider_as_source, source_as_provider,
     },
+    execution::memory_pool::MemoryPool,
     logical_expr::{
         CreateExternalTable, Expr, LogicalPlan, TableProviderFilterPushDown, TableType,
         dml::InsertOp,
@@ -67,7 +73,10 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Rows of one decoded batch: large enough that a big table is thousands of
@@ -116,6 +125,27 @@ struct Entry {
     used: u64,
 }
 
+impl Entry {
+    /// Whether a plan still reads the column, so that dropping it frees nothing.
+    fn in_use(&self) -> bool {
+        Arc::strong_count(&self.column) > 1
+            || self.column.arrays.iter().any(|a| Arc::strong_count(a) > 1)
+    }
+}
+
+/// What the buffers of one column owe a [`QueryPool`], until the last is freed.
+struct Held {
+    live: Arc<AtomicU64>,
+    bytes: u64,
+    _charge: Mutex<Charge>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<Key, Entry>,
@@ -142,10 +172,15 @@ pub struct ColumnCacheStats {
 /// Clones share one cache.
 ///
 /// The capacity bounds what the cache itself keeps. Plans and the adapter's
-/// other caches may hold on to columns after they were evicted.
+/// other caches may hold on to columns after they were evicted. In a session
+/// with a [`QueryPool`](super::QueryPool), columns take at most half of its
+/// limit, those held elsewhere included, and leave when queries need memory.
 #[derive(Clone)]
 pub struct ColumnCache {
     capacity: u64,
+    pool: Arc<OnceLock<QueryPool>>,
+    /// Bytes of columns charged to the pool, cached or held elsewhere.
+    live: Arc<AtomicU64>,
     state: Arc<Mutex<State>>,
     /// One query decodes at a time, in parallel itself: the next one finds
     /// its columns cached.
@@ -164,6 +199,8 @@ impl ColumnCache {
     pub fn new(capacity_bytes: u64) -> Self {
         Self {
             capacity: capacity_bytes,
+            pool: Arc::default(),
+            live: Arc::default(),
             state: Arc::default(),
             decoding: Arc::default(),
         }
@@ -221,7 +258,8 @@ impl ColumnCache {
         for old in replaced {
             state.remove(&old);
         }
-        while state.stats.bytes + column.bytes > self.capacity {
+        // With a pool, `make_room` did this before the column was decoded.
+        while self.pool.get().is_none() && state.stats.bytes + column.bytes > self.capacity {
             let oldest = state.entries.iter().min_by_key(|(_, entry)| entry.used);
             let Some(oldest) = oldest.map(|(key, _)| key.clone()) else {
                 // Larger than the estimate admitted: used once, not kept.
@@ -240,8 +278,82 @@ impl ColumnCache {
         column
     }
 
+    /// Count columns against the limit of `pool`; the first one attached stays.
+    fn attach(&self, pool: &Arc<dyn MemoryPool>) {
+        if let Some(pool) = QueryPool::of(pool)
+            && self.pool.set(pool.clone()).is_ok()
+        {
+            let cache: Weak<dyn Evict> = Arc::downgrade(&self.state) as _;
+            pool.watch(Rank::Column, cache);
+        }
+    }
+
+    /// Bytes of decoded columns one scan may use.
+    fn limit(&self) -> u64 {
+        match self.pool.get() {
+            Some(pool) => self.capacity.min(pool.limit() / 2),
+            None => self.capacity,
+        }
+    }
+
+    /// Room for `bytes` more columns: `None` if there is none. Nothing is
+    /// charged without a pool.
+    fn make_room(&self, bytes: u64) -> Option<Option<Charge>> {
+        let Some(pool) = self.pool.get() else {
+            return Some(None);
+        };
+        let missing = || (self.live.load(Ordering::Relaxed) + bytes).saturating_sub(self.limit());
+        if missing() > 0 {
+            self.state.evict(missing());
+        }
+        if missing() > 0 {
+            return None;
+        }
+        pool.cache_evicting(bytes).map(Some)
+    }
+
+    /// Keep `charge` as long as any buffer of `column` lives.
+    fn charged(&self, column: Column, charge: &mut Option<Charge>) -> Result<Column> {
+        let Some(charge) = charge else {
+            return Ok(column);
+        };
+        self.live.fetch_add(column.bytes, Ordering::Relaxed);
+        let held = Arc::new(Held {
+            live: self.live.clone(),
+            bytes: column.bytes,
+            _charge: Mutex::new(charge.split(column.bytes)),
+        });
+        let arrays = column.arrays.iter();
+        Ok(Column {
+            arrays: arrays
+                .map(|a| wrap_data(a.to_data(), &held).map(make_array))
+                .collect::<Result<_>>()?,
+            bytes: column.bytes,
+        })
+    }
+
     fn direct(&self) {
         self.state.lock().unwrap().stats.direct_scans += 1;
+    }
+}
+
+impl Evict for Mutex<State> {
+    fn evict(&self, bytes: u64) {
+        let mut freed = 0;
+        let mut dropped = Vec::new();
+        let mut state = self.lock().unwrap();
+        while freed < bytes {
+            let unused = state.entries.iter().filter(|(_, entry)| !entry.in_use());
+            let oldest = unused.min_by_key(|(_, entry)| entry.used);
+            let Some(oldest) = oldest.map(|(key, _)| key.clone()) else {
+                break;
+            };
+            dropped.push(state.entries[&oldest].column.clone());
+            freed += state.entries[&oldest].column.bytes;
+            state.remove(&oldest);
+        }
+        drop(state);
+        drop(dropped);
     }
 }
 
@@ -427,15 +539,13 @@ impl ParquetTable {
         let mut columns = lookup(&self.cache);
         if !complete(&columns) {
             // A few rows are cheaper to read than whole columns.
-            let estimate: u64 = files
-                .iter()
-                .map(|file| {
-                    (0..width)
-                        .map(|c| decoded_bytes(file, projected.field(c)))
-                        .sum::<u64>()
-                })
-                .sum();
-            if limit.is_some() || estimate > self.cache.capacity {
+            let estimate = |wanted: &dyn Fn(usize, usize) -> bool| -> u64 {
+                let all = (0..files.len()).flat_map(|f| (0..width).map(move |c| (f, c)));
+                all.filter(|&(f, c)| wanted(f, c))
+                    .map(|(f, c)| decoded_bytes(&files[f], projected.field(c)))
+                    .sum()
+            };
+            if limit.is_some() || estimate(&|_, _| true) > self.cache.limit() {
                 return Ok(None);
             }
             let _decoding = self.cache.decoding.lock().await;
@@ -445,10 +555,17 @@ impl ParquetTable {
                     .flat_map(|f| (0..width).map(move |c| (f, c)))
                     .filter(|&(f, c)| columns[f][c].is_none())
                     .collect();
+                let Some(mut charge) = self
+                    .cache
+                    .make_room(estimate(&|f, c| columns[f][c].is_none()))
+                else {
+                    return Ok(None);
+                };
                 let decoded = self
                     .decode(&store, &files, &projected, &missing, partitions)
                     .await?;
                 for ((f, c), column) in missing.into_iter().zip(decoded) {
+                    let column = self.cache.charged(column, &mut charge)?;
                     columns[f][c] = Some(self.cache.insert(key(&files[f], c), Arc::new(column)));
                 }
             }
@@ -648,10 +765,12 @@ async fn decode_group(
         size: file.version.size,
     };
     let mask = ProjectionMask::roots(metadata.parquet_schema(), [root]);
+    // The decoder allocates whole batches, however few rows the group has.
+    let rows = metadata.metadata().row_group(group).num_rows() as usize;
     let batches = ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone())
         .with_projection(mask)
         .with_row_groups(vec![group])
-        .with_batch_size(DECODE_ROWS)
+        .with_batch_size(DECODE_ROWS.min(rows).max(1))
         .build()?
         .try_collect::<Vec<_>>()
         .await?;
@@ -792,6 +911,7 @@ pub async fn register_parquet(
     url: &str,
     cache: &ColumnCache,
 ) -> Result<()> {
+    cache.attach(&ctx.runtime_env().memory_pool);
     let table = ParquetTable::try_new(&ctx.state(), url, cache.clone()).await?;
     ctx.register_table(name, Arc::new(table))?;
     Ok(())
@@ -896,6 +1016,7 @@ pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContex
         inner: DynamicListTableFactory::default(),
         cache: cache.clone(),
     });
+    cache.attach(&ctx.runtime_env().memory_pool);
     // `file_row_index()` and `input_file_name()` exist only in file scans.
     ctx.add_optimizer_rule(Arc::new(SourceFunctions));
     let state = ctx.state();

@@ -3,6 +3,8 @@
 //! Registration preserves DataFusion's default planning pipeline. Only an
 //! explicitly supplied executor enables supported device fragments.
 
+mod admission;
+pub use admission::AdmissionExec;
 mod batch_policy;
 mod capability;
 mod capture;
@@ -34,6 +36,8 @@ mod observation;
 mod parquet;
 #[cfg(feature = "parquet")]
 pub use parquet::{ColumnCache, ColumnCacheStats, ParquetTable, enable_parquet, register_parquet};
+mod pool;
+pub use pool::{QueryPool, QueryPoolStats};
 mod prepared;
 pub use prepared::SnapshotQuery;
 mod profile;
@@ -615,7 +619,7 @@ impl AdapterOptions {
     /// `execution.perfect_hash_join_min_key_density` for sessions registered
     /// with these options. Ignored when the session changed that option or
     /// `execution.perfect_hash_join_small_build_threshold`, or when its memory
-    /// pool is limited: the table must fit the pool.
+    /// pool is limited, unless by a [`QueryPool`]: the table must fit the pool.
     pub fn with_direct_join_density(mut self, density: f64) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).direct_join_density = density;
@@ -739,7 +743,18 @@ pub fn register(
     if !options.enabled {
         return builder;
     }
-    if !unlimited_memory(&mut builder) || own_direct_joins(&mut builder) {
+    let pool = builder
+        .runtime_env()
+        .as_ref()
+        .and_then(|env| QueryPool::of(&env.memory_pool));
+    if let Some(pool) = &pool {
+        builder = admission::install(builder, pool.clone());
+        if let Some(engine) = &options.engine {
+            pool::attach(pool, &engine.resources, engine);
+        }
+    }
+    // Under a QueryPool, a build that does not fit runs again without one.
+    if !(pool.is_some() || unlimited_memory(&mut builder)) || own_direct_joins(&mut builder) {
         options = options.with_direct_join_density(0.0);
     }
     builder = fixes::install(builder);

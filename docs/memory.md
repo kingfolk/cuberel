@@ -1,0 +1,63 @@
+# 内存上限与并发
+
+`QueryPool` 给一个或多个会话一个共同的内存上限，查询和所有缓存都从中扣除：
+
+```rust
+use cuberel::datafusion::{AdapterOptions, QueryPool, register};
+
+let pool = QueryPool::new(4 << 30)             // 4 GB
+    .with_max_queries(4)                       // 同时运行的查询数，默认 4
+    .with_timeout(Duration::from_secs(60));    // 可选
+let env = RuntimeEnvBuilder::new()
+    .with_memory_pool(Arc::new(pool.clone()))
+    .build_arc()?;
+let builder = SessionStateBuilder::new_with_default_features().with_runtime_env(env);
+let ctx = SessionContext::new_with_state(register(builder, options).build());
+```
+
+`register`、`enable_parquet` 和 `register_parquet` 会在会话的运行环境里找到它，不用再配置。`pool.stats()` 给出当前占用、峰值、淘汰量和重跑次数。
+
+## 计入上限的内存
+
+- DataFusion 算子和 Cuberel 的 CPU 算子申请的内存。能落盘的算子平分剩余部分，规则与 DataFusion 的 `FairSpillPool` 相同；另外限制外部排序归并时的占用，它会尽量多占，把其他排序饿死。
+- 设备请求的主机和设备内存。它们不会被拒绝，但自身有上限：设备最多占总上限的 1/8，主机最多 1/4，且不超过 `SharedLimits`。
+- 所有缓存。查询要内存时先淘汰缓存，从重建最便宜的开始：设备输入缓存、join 缓存、解码后的 Parquet 列。列最多占一半，正在被计划使用的不淘汰。
+
+## 内存不够时
+
+查询不会拿着内存等内存，两条这样的查询会互相等死。做法是：
+
+1. 查询先按原计划运行，同时运行的数量有上限，其余按先后顺序排队。
+2. 内存不足时，放弃这次运行并释放内存，等到独占时重新规划：不用设备和 Cuberel 的算子，hash join 换成 sort-merge join（它的排序可以落盘），最多 4 个分区。
+3. 还不够，就用 2 个分区和更小的批次再试一次。
+4. 仍然不够才报错。
+
+这与路线图最初写的“执行前按计划峰值预留”不同。估计偏低仍会失败，偏高则白白排队；“真的用完了”才是准确的信号。代价是用完内存的查询要多跑一次。
+
+重跑要求还没有向调用方交出过结果，所以前 16 MB 结果会先攒着。更晚才用完内存的查询直接报错。
+
+## 限制
+
+- `INSERT` 和 `COPY` 不会自动重跑，因为可能已经写出一部分。
+- `NOT IN` 和没有等值条件的 join 没有可落盘的计划，放不下就报错。
+- 上限太小时，每个排序连一个批次都放不下。测试数据（几千行）需要 2–8 MB；实际使用建议至少 512 MB。
+- 字符串列会多计。许多小批次共用一块文本时，DataFusion 的排序给每个批次都计一整块，所以几百行的查询也可能申请十几 MB。
+- **进程实际内存会超过上限。** DataFusion 有一部分内存不记账（例如 hash join 合并 build 批次时的副本、算子之间传递的批次），系统分配器也会留着已释放的页。下面的并发测试里，上限 4.0 GiB，堆最多 4.8 GiB，进程 5.9 GiB。多条查询并发时，建议上限设为允许进程使用内存的 60% 左右。
+
+## 测量
+
+2026-12-20，Apple M1 16 GB，8 分区，TPC-H 从 Parquet 读取，机器上有其他负载。
+
+|项目|结果|
+|---|---|
+|SF10，上限 4 GiB，逐题运行|22 题全部完成；只有 Q18 重跑（约 5 秒）；进程最多 3.8 GiB|
+|SF10，上限 4 GiB，8 个会话各跑 22 题|176 次全部完成，结果与 DataFusion 逐行一致；12–15 次重跑，共约 160 秒|
+|SF1，上限 10 GiB 对比不设上限|22 题几何平均慢 2.2%，同一配置两次运行本身相差 0.8%；单题最多慢约 2 毫秒|
+|SF10，100 毫秒超时|被中止的 18 题最多晚 77 毫秒返回，251 毫秒内释放全部内存|
+
+复现用 `examples/parquet_queries.rs` 的 `--memory-mib`、`--sessions` 和 `--timeout-ms`。
+
+## 验证
+
+- `tests/datafusion_memory.rs`：落盘、重跑、并发、淘汰、超时，以及同一调用方交替读两个结果。
+- 差分测试的 `tight` 设置：随机查询、TPC-H、ClickBench 和 DataFusion 的 SQL 用例在 3–32 MB 上限下与 DataFusion 比对，其中大量查询会走重跑。放不下而报错的查询单独计数。
