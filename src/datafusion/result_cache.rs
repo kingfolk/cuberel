@@ -413,6 +413,10 @@ impl Builder {
         if plan.is::<super::SharedViewsExec>() || plan.is::<super::DirectBuildExec>() {
             return self.walk(plan.children()[0]);
         }
+        // Runs this join over the same inputs.
+        if let Some(j) = plan.downcast_ref::<super::KeyBitmapJoinExec>() {
+            return self.walk(&j.source_plan());
+        }
         if let Some(c) = plan.downcast_ref::<CachedJoinResultExec>() {
             return self.walk(c.input());
         }

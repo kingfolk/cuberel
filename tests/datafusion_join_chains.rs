@@ -1,6 +1,5 @@
-//! Probe filters evaluated in the join key, key domains passed through a
-//! chain of dimensions, and builds addressed directly for their probe side,
-//! against DataFusion's own results (`docs/roadmap-2026-12.md`, Q5、Q7、Q8).
+//! Key domains passed through a chain of dimensions, and builds addressed
+//! directly for their probe side, against DataFusion's own results (`docs/roadmap-2026-12.md`, Q5、Q7、Q8).
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
@@ -56,13 +55,6 @@ fn shown(plan: &Arc<dyn ExecutionPlan>) -> String {
     displayable(plan.as_ref()).indent(true).to_string()
 }
 
-fn next(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
-
 fn add(ctx: &SessionContext, name: &str, columns: Vec<(&str, Vec<Option<i64>>)>) {
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(
@@ -90,42 +82,6 @@ fn add(ctx: &SessionContext, name: &str, columns: Vec<(&str, Vec<Option<i64>>)>)
     .unwrap();
 }
 
-/// `dim` (1,000 keys), and `fact` of 40,000 rows with NULL keys, keys of no
-/// dim row, and NULL filter columns.
-fn star(ctx: &SessionContext) {
-    let mut state = 0x9e37_79b9u64;
-    add(
-        ctx,
-        "dim",
-        vec![
-            ("d_key", (0..1000).map(Some).collect()),
-            ("d_sub", (0..1000).map(|i| Some(i % 7)).collect()),
-            ("d_tag", (0..1000).map(|i| Some(i % 10)).collect()),
-        ],
-    );
-    let n = 40_000;
-    let mut column = |range: u64| -> Vec<Option<i64>> {
-        (0..n)
-            .map(|_| {
-                let value = (next(&mut state) % range) as i64;
-                (!next(&mut state).is_multiple_of(16)).then_some(value)
-            })
-            .collect()
-    };
-    let (key, sub, day, price) = (column(1200), column(7), column(100), column(1000));
-    add(
-        ctx,
-        "fact",
-        vec![
-            ("f_id", (0..n).map(Some).collect()),
-            ("f_key", key),
-            ("f_sub", sub),
-            ("f_day", day),
-            ("f_price", price),
-        ],
-    );
-}
-
 fn config() -> SessionConfig {
     SessionConfig::new().with_target_partitions(PARTITIONS)
 }
@@ -137,8 +93,7 @@ fn adapter(
 ) -> SessionContext {
     let options =
         AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
-            .with_cost_model(None)
-            .with_key_masks(1);
+            .with_cost_model(None);
     SessionContext::new_with_state(
         register(
             SessionStateBuilder::new_with_default_features().with_config(config),
@@ -146,111 +101,6 @@ fn adapter(
         )
         .build(),
     )
-}
-
-/// (SQL over `star`, whether a key is masked)
-const MASKS: &[(&str, bool)] = &[
-    (
-        "SELECT f_id, f_price, f_sub, d_sub FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND f_day < 50",
-        true,
-    ),
-    // The key is not in the output, the filter's columns partly.
-    (
-        "SELECT f_id, f_sub, f_day FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND f_day BETWEEN 20 AND 70 AND f_price > 100",
-        true,
-    ),
-    // Two keys.
-    (
-        "SELECT f_id, f_price, d_key FROM dim, fact \
-         WHERE d_key = f_key AND d_sub = f_sub AND d_tag < 4 AND f_day < 50",
-        true,
-    ),
-    // A join filter over both sides.
-    (
-        "SELECT f_id, f_price, d_key FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND f_day < 50 AND f_price + d_sub > f_day * 9",
-        true,
-    ),
-    // A filter that is NULL for NULL days, and one that keeps only them.
-    (
-        "SELECT f_id, f_key, f_price, f_sub FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND NOT (f_day >= 50)",
-        true,
-    ),
-    // Only fact rows come out, each once.
-    (
-        "SELECT f_id, f_day, f_price, f_sub FROM fact WHERE f_day < 50 \
-         AND f_key IN (SELECT d_key FROM dim WHERE d_tag = 3)",
-        true,
-    ),
-    // Most filtered rows match: the filter's copy is not the cost.
-    (
-        "SELECT f_id, f_price, f_sub FROM dim, fact \
-         WHERE d_key = f_key AND d_tag < 9 AND f_day < 50",
-        false,
-    ),
-    // The filter keeps few rows.
-    (
-        "SELECT f_id, f_price, f_sub FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND f_day < 2",
-        false,
-    ),
-    // Few bytes per row.
-    (
-        "SELECT f_id FROM dim, fact WHERE d_key = f_key AND d_tag = 3 AND f_id < 20000",
-        false,
-    ),
-    // Volatile (and here always true): not moved.
-    (
-        "SELECT f_id, f_price, f_sub FROM dim, fact \
-         WHERE d_key = f_key AND d_tag = 3 AND f_day < 50 AND f_id * random() < 1e9",
-        false,
-    ),
-    // Unmatched fact rows are kept: their filter has to drop them.
-    (
-        "SELECT f_id, f_price, f_sub, d_key FROM (SELECT * FROM fact WHERE f_day < 50) \
-         LEFT JOIN (SELECT * FROM dim WHERE d_tag = 3) ON d_key = f_key",
-        false,
-    ),
-    (
-        "SELECT f_id, f_price, f_sub FROM fact WHERE f_day < 50 AND NOT EXISTS \
-         (SELECT 1 FROM dim WHERE d_tag = 3 AND d_key = f_key)",
-        false,
-    ),
-];
-
-async fn masks(executor: &Executor) {
-    let cpu = SessionContext::new_with_config(config());
-    star(&cpu);
-    for joins in [Placement::Cpu, Placement::Device] {
-        let on = adapter(executor, config(), |o| {
-            o.with_join_placement(joins).with_min_device_rows(1 << 40)
-        });
-        let off = adapter(executor, config(), |o| {
-            o.with_join_placement(joins)
-                .with_min_device_rows(1 << 40)
-                .with_key_masks(0)
-        });
-        star(&on);
-        star(&off);
-        for (sql, expect) in MASKS {
-            let (_, expected) = run(&cpu, sql).await;
-            assert!(!expected.is_empty(), "{sql}");
-            let (plain, before) = run(&off, sql).await;
-            let (plan, got) = run(&on, sql).await;
-            let context = format!("{joins:?} {sql}\n{}", shown(&plan));
-            assert_eq!(got, expected, "{context}");
-            assert_eq!(before, expected, "{context}");
-            assert!(!shown(&plain).contains("CASE WHEN"), "{context}");
-            assert_eq!(shown(&plan).contains("CASE WHEN"), *expect, "{context}");
-        }
-    }
-    // Too few probe rows.
-    let few = adapter(executor, config(), |o| o.with_key_masks(1 << 20));
-    star(&few);
-    assert!(!shown(&run(&few, MASKS[0].0).await.0).contains("CASE WHEN"));
 }
 
 /// sale (20,000) -> supplier (500) -> nation (25) -> region (5), joined in
@@ -469,19 +319,18 @@ async fn direct_builds(executor: &Executor) {
 }
 
 async fn all(executor: Executor) {
-    masks(&executor).await;
     domains(&executor).await;
     direct_builds(&executor).await;
 }
 
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn key_masks_cpu() {
+async fn join_chains_cpu() {
     all(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn key_masks_metal() {
+async fn join_chains_metal() {
     all(Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap()).await;
 }

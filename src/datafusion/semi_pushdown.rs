@@ -23,7 +23,7 @@ use super::lineage::{Origin, join_origins};
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result,
-        tree_node::{Transformed, TreeNode},
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     physical_expr::{
         PhysicalExpr,
@@ -77,6 +77,26 @@ fn semi(join: &HashJoinExec) -> Option<(bool, usize, Arc<dyn PhysicalExpr>)> {
 pub(super) fn changes_between_reads(expr: &Arc<dyn PhysicalExpr>) -> bool {
     expr.exists(|e| Ok(e.is::<DynamicFilterPhysicalExpr>() || e.is_volatile_node()))
         .unwrap_or(true)
+}
+
+/// Whether an operator of `plan` reads a dynamic filter that another one
+/// fills, perhaps the join above from its build: a rewritten join fills none.
+pub(super) fn reads_dynamic_filter(plan: &Arc<dyn ExecutionPlan>) -> Result<bool> {
+    plan.exists(|p| {
+        let own: Vec<_> = p
+            .dynamic_expressions_produced()
+            .iter()
+            .map(|e| e.expression_id())
+            .collect();
+        let mut found = false;
+        p.apply_expressions(&mut |root| {
+            found |= root.exists(|e| {
+                Ok(e.is::<DynamicFilterPhysicalExpr>() && !own.contains(&e.expression_id()))
+            })?;
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        Ok(found)
+    })
 }
 
 /// The set side of the semi join and its key.

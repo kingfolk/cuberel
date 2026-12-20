@@ -105,6 +105,12 @@ pub(super) fn kept_fraction(plan: &Arc<dyn ExecutionPlan>) -> Option<f64> {
     kept(plan, 0)
 }
 
+/// The estimated fraction of `join`'s probe rows whose key its build has: the
+/// rows its build's filters keep, as if every source row had its own key.
+pub(super) fn matched(join: &HashJoinExec) -> Option<f64> {
+    kept_of_other(join, true, 0)
+}
+
 /// The fraction of the probe-side rows that find their row of the unique
 /// side (the left one when `left`). A key set that already filtered the other
 /// input ([`super::key_filter`]) drops none of its rows again.

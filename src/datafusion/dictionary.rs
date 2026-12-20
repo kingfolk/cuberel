@@ -686,7 +686,6 @@ fn pass_through(
 ) -> Option<(Arc<dyn ExecutionPlan>, usize)> {
     use super::{
         CubeExec, CubeGroupAggregateExec,
-        join::CubeHashJoinExec,
         lineage::{Origin, join_origins},
     };
     use ::datafusion::physical_plan::{
@@ -720,10 +719,7 @@ fn pass_through(
     if let Some(radix) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
         return Some((radix.source_plan(), index));
     }
-    let join = plan
-        .downcast_ref::<CubeHashJoinExec>()
-        .map(CubeHashJoinExec::source_plan)
-        .or_else(|| plan.is::<HashJoinExec>().then(|| plan.clone()));
+    let join = super::lineage::hash_join(plan);
     if let Some(join) = join {
         let join: &HashJoinExec = join.downcast_ref()?;
         return match *join_origins(join).get(index)? {

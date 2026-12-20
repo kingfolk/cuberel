@@ -83,6 +83,9 @@ pub(crate) fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn Executi
     if plan.is::<HashJoinExec>() {
         return Some(plan.clone());
     }
+    if let Some(join) = plan.downcast_ref::<super::KeyBitmapJoinExec>() {
+        return Some(join.source_plan());
+    }
     plan.downcast_ref::<CubeHashJoinExec>()
         .map(CubeHashJoinExec::source_plan)
 }
@@ -93,11 +96,11 @@ pub(crate) fn key_columns(join: &HashJoinExec, left: bool) -> Option<Vec<usize>>
     if join.null_equality() != NullEquality::NullEqualsNothing {
         return None;
     }
-    // A key masked by the probe side's filter drops rows, as the filter did.
-    join.on()
-        .iter()
-        .map(|(l, r)| super::key_mask::masked_column(if left { l } else { r }))
-        .collect()
+    columns(
+        join.on()
+            .iter()
+            .map(|(l, r)| if left { l.clone() } else { r.clone() }),
+    )
 }
 
 /// Column indices of `exprs` when every one is a plain column.
