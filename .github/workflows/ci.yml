@@ -37,7 +37,7 @@ jobs:
       - name: Build without a runtime
         run: cargo check --locked --no-default-features --all-targets
       - name: Build the database alone
-        run: cargo clippy --locked --lib --bins --test database -- -D warnings
+        run: cargo clippy --locked --lib --bins --test database --test storage -- -D warnings
       - name: Clippy
         run: cargo clippy --locked --features cpu,cli --all-targets --keep-going -- -D warnings
 
@@ -99,4 +99,4 @@ jobs:
         run: cargo check --locked --features metal --all-targets
       # Their GPU is refused, so this also tests the fallback to the CPU.
       - name: Open a database
-        run: cargo test --locked --profile ci --features cli --test database --test cli
+        run: cargo test --locked --profile ci --features cli --test database --test storage --test cli

@@ -1,0 +1,193 @@
+//! Kill the process at every step of writing, and look at what is left.
+use crate::{Config, Connection, db::DeviceChoice};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// In a child process: the place of the database.
+const PLACE: &str = "CUBEREL_TEST_STORE";
+/// In a child process: the step that kills it.
+const KILL: &str = "CUBEREL_TEST_STORE_KILL";
+
+pub(super) fn step() {
+    static LAST: OnceLock<u64> = OnceLock::new();
+    static STEPS: AtomicU64 = AtomicU64::new(0);
+    let last = LAST.get_or_init(|| {
+        let last = std::env::var(KILL).ok();
+        last.map_or(u64::MAX, |last| last.parse().unwrap())
+    });
+    if *last != u64::MAX && STEPS.fetch_add(1, Ordering::SeqCst) + 1 == *last {
+        // No destructor runs and no buffer is written.
+        let pid = std::process::id().to_string();
+        let _ = Command::new("kill").args(["-9", &pid]).status();
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+fn statements() -> Vec<String> {
+    let mut all: Vec<String> = [
+        "CREATE TABLE t (a BIGINT, s VARCHAR)",
+        "INSERT INTO t SELECT v, 'x' || v FROM generate_series(1, 20000) g(v)",
+        "CREATE TABLE u AS SELECT a FROM t WHERE a < 10",
+        "INSERT OVERWRITE t SELECT a * 2, s FROM t WHERE a < 100",
+        "CREATE OR REPLACE TABLE u AS SELECT a + 1 AS b FROM u",
+        "CREATE VIEW v AS SELECT sum(b) AS b FROM u",
+        "DROP TABLE u",
+        "DROP VIEW v",
+    ]
+    .map(str::to_owned)
+    .into();
+    // The last but one merges them.
+    all.extend((0..5).map(|i| format!("INSERT INTO t VALUES ({i}, 'small')")));
+    all.push("DROP TABLE t".into());
+    all
+}
+
+fn open(path: &Path) -> Connection {
+    Config::new()
+        .device(DeviceChoice::Cpu)
+        .threads(2)
+        .memory_limit(256 << 20)
+        .open(path)
+        .unwrap()
+}
+
+/// Everything that can be asked of the database.
+fn dump(db: &Connection) -> String {
+    let ask = |sql: &str| match db.sql(sql).and_then(|rows| rows.table()) {
+        Ok(table) => table,
+        Err(e) => format!("{e}\n"),
+    };
+    [
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1",
+        "SELECT count(*), sum(a), min(s), max(s), count(s) FROM t",
+        "SELECT * FROM u ORDER BY 1",
+        "SELECT * FROM v",
+    ]
+    .map(ask)
+    .concat()
+}
+
+/// The child: run the statements and say after each that it is done.
+#[test]
+fn child() {
+    let Some(path) = std::env::var_os(PLACE) else {
+        return;
+    };
+    let db = open(Path::new(&path));
+    for statement in statements() {
+        db.execute(&statement).unwrap();
+        println!("done");
+        std::io::stdout().flush().unwrap();
+    }
+    println!("finished");
+}
+
+fn place(name: &str) -> PathBuf {
+    let path = format!("cuberel-store-{}-{name}", std::process::id());
+    std::env::temp_dir().join(path)
+}
+
+/// Run the child; returns how many statements it finished, and whether it
+/// came to its end.
+fn run(path: &Path, kill: u64) -> (usize, bool) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "db::store::tests::child", "--nocapture"])
+        .env(PLACE, path)
+        .env(KILL, kill.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let lines: Vec<String> = lines.map_while(Result::ok).collect();
+    let status = child.wait().unwrap();
+    let finished = lines.iter().any(|line| line.ends_with("finished"));
+    assert_eq!(status.success(), finished, "killed at {kill}: {lines:#?}");
+    (
+        lines.iter().filter(|line| line.ends_with("done")).count(),
+        finished,
+    )
+}
+
+#[test]
+#[cfg(unix)]
+fn a_crash_leaves_a_whole_version() {
+    let statements = statements();
+    let path = place("crash");
+    let _ = fs::remove_dir_all(&path);
+    let db = open(&path);
+    let mut versions = vec![dump(&db)];
+    for statement in &statements {
+        db.execute(statement).unwrap();
+        versions.push(dump(&db));
+    }
+    drop(db);
+    let _ = fs::remove_dir_all(&path);
+
+    let next = AtomicU64::new(1);
+    let last = AtomicU64::new(u64::MAX);
+    let before_and_after = [AtomicU64::new(0), AtomicU64::new(0)];
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            let (next, last, versions) = (&next, &last, &versions);
+            let (statements, before_and_after) = (&statements, &before_and_after);
+            scope.spawn(move || {
+                let path = place(&format!("crash-{worker}"));
+                loop {
+                    let kill = next.fetch_add(1, Ordering::SeqCst);
+                    if kill > last.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = fs::remove_dir_all(&path);
+                    let (done, finished) = run(&path, kill);
+                    let db = open(&path);
+                    let found = dump(&db);
+                    if finished {
+                        assert_eq!(found, versions[statements.len()]);
+                        last.fetch_min(kill, Ordering::SeqCst);
+                        continue;
+                    }
+                    let later = found != versions[done];
+                    assert!(
+                        !later || found == versions[done + 1],
+                        "killed at {kill} after {done} statements: {found}"
+                    );
+                    before_and_after[usize::from(later)].fetch_add(1, Ordering::SeqCst);
+                    // Nothing is left over, and it can go on.
+                    let version = db
+                        .inner
+                        .store
+                        .as_ref()
+                        .unwrap()
+                        .current
+                        .lock()
+                        .unwrap()
+                        .clone();
+                    let files = fs::read_dir(path.join("data")).unwrap().count();
+                    assert_eq!(files, version.files().count(), "killed at {kill}");
+                    drop(version);
+                    for statement in &statements[done + usize::from(later)..] {
+                        db.execute(statement).unwrap();
+                    }
+                    assert_eq!(dump(&db), versions[statements.len()], "killed at {kill}");
+                }
+                let _ = fs::remove_dir_all(&path);
+            });
+        }
+    });
+    let [before, after] = before_and_after.map(AtomicU64::into_inner);
+    // Some statements had the same result as the one before them, such as
+    // none; most crashes must be told apart.
+    println!("{before} crashes before a commit, {after} after it");
+    assert!(before > 50 && after > 20, "{before} {after}");
+}

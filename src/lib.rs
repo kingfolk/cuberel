@@ -50,7 +50,7 @@ pub mod datafusion;
 #[cfg(feature = "database")]
 pub mod db;
 #[cfg(feature = "database")]
-pub use db::{Config, Connection, connect};
+pub use db::{Config, Connection, connect, open};
 
 /// Bounded opt-in host timelines, available with SQL integration.
 #[cfg(feature = "datafusion")]

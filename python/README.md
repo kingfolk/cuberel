@@ -8,7 +8,7 @@ import cuberel
 
 print(cuberel.sql("SELECT count(*) FROM 'hits.parquet'"))
 
-db = cuberel.connect(memory_limit="4GB")
+db = cuberel.connect("my.db")  # a directory; in memory without a path
 db.register("people", polars_or_pandas_or_pyarrow_data)
 rows = db.sql("SELECT name FROM people WHERE age > $1", [30])
 rows.df()  # or .pl(), .arrow(), .fetchall()
@@ -19,14 +19,16 @@ rows.df()  # or .pl(), .arrow(), .fetchall()
   `pyarrow.RecordBatchReader.from_stream(db.sql(...))`.
 - **Statements that write** (`CREATE TABLE`, `INSERT`, `COPY`) have taken
   effect when `sql` returns.
-- **Limits:** queries and caches stay under `memory_limit` together, 60% of the
+- **Limits:** `connect(memory_limit="4GB")`. Queries and caches stay under `memory_limit` together, 60% of the
   memory by default. Queries that need more use the disk.
 - **Device:** on a Mac with a usable GPU some queries run there.
   `db.device` says what was chosen and why; `device="cpu"` turns it off.
 - **Errors:** `UserError` for the statement or the data, `ResourceError` for
   memory, disk or time, `InternalError` for a bug. Ctrl-C stops a query.
 
-Tables are kept in memory and are gone with the connection.
+- **On disk,** tables are Parquet files in the directory of the database. Each
+  statement takes effect as a whole or not at all, also if the machine fails.
+  One process can write, or many can read with `read_only=True`.
 
 ## Build
 
