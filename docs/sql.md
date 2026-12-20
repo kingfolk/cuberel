@@ -10,7 +10,11 @@
 
 ## 文件
 
-引号里的路径就是表：`'a.parquet'`、`'data/*.parquet'`、`'a.csv'`、`'a.csv.gz'`、`'a.json'`（每行一个对象）。按扩展名判断格式；其他扩展名或需要选项时用 `CREATE EXTERNAL TABLE ... STORED AS CSV LOCATION '...' OPTIONS (...)`。
+引号里的路径就是表：`'a.parquet'`、`'data/*.parquet'`、`'a.csv'`、`'a.csv.gz'`、`'a.json'`（每行一个对象）。按扩展名判断格式；其他扩展名或需要选项时用 `CREATE EXTERNAL TABLE`，例如制表符分隔的文件：
+
+```sql
+CREATE EXTERNAL TABLE t STORED AS CSV LOCATION 't.tsv' OPTIONS ('format.delimiter' E'\t');
+```
 
 `COPY 表或查询 TO 'a.parquet'` 导出，也支持 CSV、JSON 和 `PARTITIONED BY`。
 
@@ -20,7 +24,8 @@
 |---|---|---|
 |`CREATE TABLE`、`AS SELECT`、`OR REPLACE`、`IF NOT EXISTS`、`DROP TABLE`|✓|✓|
 |`CREATE VIEW`、`DROP VIEW`|✓|✓|
-|`INSERT INTO`、`INSERT OVERWRITE`|✓|✓|
+|`INSERT INTO`|✓|✓|
+|`INSERT OVERWRITE`|用 `CREATE OR REPLACE TABLE t AS SELECT ...`|✓|
 |`UPDATE`、`DELETE`|✓|用 `INSERT OVERWRITE t SELECT ...` 重写|
 |列的 `DEFAULT`|✓|—|
 |`NOT NULL`|✓|✓|
