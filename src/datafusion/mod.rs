@@ -24,8 +24,9 @@ mod global;
 mod group;
 mod input_cache;
 mod join;
+mod key_bitmap;
+pub use key_bitmap::{KeyBitmapJoinExec, KeyFilterExec};
 mod key_filter;
-mod key_mask;
 mod lineage;
 mod observation;
 mod prepared;
@@ -158,9 +159,9 @@ impl AdapterOptions {
     /// - hash join builds on an integer key with
     ///   [`THROUGHPUT_DIRECT_JOIN_DENSITY`] rows per key value addressed
     ///   directly ([`Self::with_direct_join_density`]);
-    /// - filters under a CPU hash join's probe side of
-    ///   [`THROUGHPUT_KEY_MASK_ROWS`] rows or more evaluated in the join key
-    ///   where few of their rows match ([`Self::with_key_masks`]);
+    /// - the [`THROUGHPUT_KEY_BITMAP_ROWS`] probe rows or more of a CPU hash
+    ///   join tested against a bitmap of its build's keys first, where few of
+    ///   them match ([`Self::with_key_bitmaps`]);
     /// - CPU GROUP BY on one integer key over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
@@ -205,7 +206,7 @@ impl AdapterOptions {
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
             .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
-            .with_key_masks(THROUGHPUT_KEY_MASK_ROWS)
+            .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
@@ -589,14 +590,14 @@ impl AdapterOptions {
         }
         self
     }
-    /// Evaluate the filter under a CPU hash join's probe side in the join key,
-    /// as `CASE WHEN filter THEN key END`, when that side reads `min_rows`
-    /// rows or more and at most half of the rows the filter keeps are
-    /// estimated to match (default: 0, never). Only the matching rows are
-    /// then copied. Rebuild queries to apply it.
-    pub fn with_key_masks(mut self, min_rows: u64) -> Self {
+    /// Test the probe rows of a CPU hash join against a bitmap of its build's
+    /// keys ([`KeyBitmapJoinExec`]), when there are `min_rows` of them or more
+    /// and at most half are estimated to match (default: 0, never). The test
+    /// runs in the scan the key comes from, below inner joins. Rebuild queries
+    /// to apply it.
+    pub fn with_key_bitmaps(mut self, min_rows: u64) -> Self {
         if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).key_masks = min_rows;
+            Arc::make_mut(engine).key_bitmaps = min_rows;
         }
         self
     }
@@ -681,9 +682,9 @@ pub const THROUGHPUT_COLLECTED_BUILD_ROWS: u64 = 16 << 20;
 /// ([`AdapterOptions::with_key_filtered_builds`]).
 pub const THROUGHPUT_KEY_FILTERED_BUILD_ROWS: u64 = 1 << 17;
 
-/// Probe rows from which [`AdapterOptions::throughput`] moves a filter into
-/// the join key ([`AdapterOptions::with_key_masks`]).
-pub const THROUGHPUT_KEY_MASK_ROWS: u64 = 1 << 20;
+/// Probe rows from which [`AdapterOptions::throughput`] tests a join's keys
+/// against a bitmap ([`AdapterOptions::with_key_bitmaps`]).
+pub const THROUGHPUT_KEY_BITMAP_ROWS: u64 = 1 << 20;
 
 /// Build rows per key value from which [`AdapterOptions::throughput`]
 /// addresses a CPU hash join build directly
@@ -925,7 +926,7 @@ mod preset_tests {
             engine.direct_join_density,
             super::THROUGHPUT_DIRECT_JOIN_DENSITY
         );
-        assert_eq!(engine.key_masks, super::THROUGHPUT_KEY_MASK_ROWS);
+        assert_eq!(engine.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

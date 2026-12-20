@@ -12,7 +12,7 @@
 //! join it hands down a task context with that setting, around the join's
 //! inputs the original one, by whose identity shared subplans and the caches
 //! recognize one execution.
-use super::{estimate, key_mask};
+use super::estimate;
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result,
@@ -60,7 +60,7 @@ fn pays_off(join: &HashJoinExec, density: f64) -> bool {
     {
         return false;
     }
-    let (Some(build), Some(probe)) = (estimate::rows(join.left()), key_mask::probe_rows(join))
+    let (Some(build), Some(probe)) = (estimate::rows(join.left()), estimate::rows(join.right()))
     else {
         return false;
     };
@@ -117,14 +117,18 @@ pub(super) fn rewrite(
     })
 }
 
-/// `plan` without [`DirectBuildExec`]s: the same rows.
+/// `plan` with its joins as they were before [`DirectBuildExec`] and
+/// [`super::KeyBitmapJoinExec`]: the same rows.
 pub(super) fn unwrapped(plan: &Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
-    if !plan.exists(|p| Ok(p.is::<DirectBuildExec>()))? {
+    if !plan.exists(|p| Ok(p.is::<DirectBuildExec>() || p.is::<super::KeyBitmapJoinExec>()))? {
         return Ok(plan.clone());
     }
     Ok(plan
         .clone()
         .transform_up(|p| {
+            if let Some(join) = p.downcast_ref::<super::KeyBitmapJoinExec>() {
+                return Ok(Transformed::yes(join.source_plan()));
+            }
             Ok(match p.downcast_ref::<DirectBuildExec>() {
                 Some(direct) => Transformed::yes(direct.input.clone()),
                 None => Transformed::no(p),
