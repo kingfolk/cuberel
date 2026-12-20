@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Verify the generated SQL matrix
@@ -37,13 +37,13 @@ jobs:
       - name: Build without a runtime
         run: cargo check --locked --no-default-features --all-targets
       - name: Clippy
-        run: cargo clippy --locked --features datafusion --all-targets -- -D warnings
+        run: cargo clippy --locked --features datafusion --all-targets --keep-going -- -D warnings
 
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -56,18 +56,17 @@ jobs:
       - name: Documentation examples
         run: cargo test --locked --profile ci --features datafusion --doc
 
+  # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
+  # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
   metal:
     runs-on: macos-15
-    timeout-minutes: 90
-    continue-on-error: true
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Whether the runner has a usable Metal device
-        run: cargo run --locked --profile ci --no-default-features --features metal --example backend_smoke -- metal
-      - name: Test on Metal
-        run: cargo test --locked --profile ci --no-default-features --features metal,datafusion --test sql_matrix --test tpch
+      - name: Build for Metal
+        run: cargo check --locked --no-default-features --features metal,datafusion --all-targets

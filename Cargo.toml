@@ -115,6 +115,11 @@ required-features = ["datafusion"]
 name = "bench_group_keys"
 required-features = ["datafusion"]
 
+[lints.clippy]
+# Kernel builders and placement rules pass their whole context along.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 # Tests in CI: checks stay on, dependencies run optimized, and this crate
 # compiles quickly. Every file in tests/ links a binary of its own.
 [profile.ci]
