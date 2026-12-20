@@ -657,7 +657,7 @@ async fn sparse_snapshot(executor: &Executor) {
         );
         let matches = |i: usize| match mode {
             0 => i % 1000 == 1,
-            1 => i >= 1 << 18 && i < 5 << 18,
+            1 => (1 << 18..5 << 18).contains(&i),
             _ => true,
         };
         let keys: Int64Array = (0..n)

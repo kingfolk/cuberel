@@ -3,6 +3,7 @@
 mod runtime {
     use arrow_array::{Int32Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
     use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
     use cuberel::{
         Executor,
@@ -145,6 +146,16 @@ mod runtime {
         )?;
         Ok(())
     }
+    /// Only the Metal build of CubeCL stores compilation records.
+    #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
+    fn configure_export(out: &Path, _: &str) -> StudyResult<()> {
+        Ok(fs::create_dir_all(out)?)
+    }
+    #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
+    fn export_records(_: &Path) -> StudyResult<bool> {
+        Ok(false)
+    }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
     fn configure_export(out: &Path, backend: &str) -> StudyResult<()> {
         fs::create_dir_all(out)?;
         if out.join("environment.sqlite").exists() {
@@ -157,6 +168,25 @@ mod runtime {
         CubeClRuntimeConfig::set(config);
         cubecl::environment::set_root(out.join("cache"));
         Ok(())
+    }
+    /// Save the compilation records under `out`, if there are any.
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    fn export_records(out: &Path) -> StudyResult<bool> {
+        if !cubecl::environment::namespaces()
+            .iter()
+            .any(|n| n.namespace == "records/v1/compilation" && n.entry_count != 0)
+        {
+            return Ok(false);
+        }
+        cubecl::environment::bundle().save(
+            out.join("environment.sqlite"),
+            cubecl::bundle::BundleFormat::Sqlite,
+        )?;
+        println!(
+            "full compilation records exported to {}",
+            out.join("environment.sqlite").display()
+        );
+        Ok(true)
     }
     pub async fn run() -> StudyResult<()> {
         let mut args = std::env::args().skip(1);
@@ -248,26 +278,14 @@ mod runtime {
             ],
         )?;
         run_plan("chain", plan, &state, &ctx, &executor, &out).await?;
-        if let Some(out) = out {
-            if !cubecl::environment::namespaces()
-                .iter()
-                .any(|n| n.namespace == "records/v1/compilation" && n.entry_count != 0)
-            {
-                snapshot(
-                    &Some(out),
-                    "records-unavailable.txt",
-                    "No durable compilation records from this backend/build. Text traces are complete. Metal with cubecl/persistence supports the full IR/MSL export on the pinned revision; CPU currently does not use that recording path.",
-                )?;
-                return Ok(());
-            }
-            cubecl::environment::bundle().save(
-                out.join("environment.sqlite"),
-                cubecl::bundle::BundleFormat::Sqlite,
+        if let Some(out) = out
+            && !export_records(&out)?
+        {
+            snapshot(
+                &Some(out),
+                "records-unavailable.txt",
+                "No durable compilation records from this backend/build. Text traces are complete. Metal with cubecl/persistence supports the full IR/MSL export on the pinned revision; CPU currently does not use that recording path.",
             )?;
-            println!(
-                "full compilation records exported to {}",
-                out.join("environment.sqlite").display()
-            );
         }
         Ok(())
     }

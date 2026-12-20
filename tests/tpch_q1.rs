@@ -32,6 +32,7 @@ const Q1: &str = include_str!("../benchmarks/tpch/q01.sql");
 #[derive(Clone, Copy, PartialEq)]
 enum Scale {
     Sf0001,
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     Sf001,
 }
 
