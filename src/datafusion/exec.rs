@@ -80,7 +80,7 @@ pub(crate) struct Engine {
     /// `partitioned_joins` (see [`super::CostModel`]).
     pub(crate) cost_model: Option<super::CostModel>,
     /// Evaluate chains of device joins as row IDs, materializing columns
-    /// only for the rows the top emits (`docs/tpch-g9-join-chains.md`).
+    /// only for the rows the top emits (`docs/experiments/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
     pub(crate) gate: Arc<Semaphore>,
     /// One device stream per gate permit; see [`super::resources::Lanes`].

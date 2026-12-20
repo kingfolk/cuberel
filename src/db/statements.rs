@@ -1,7 +1,78 @@
-use ::datafusion::sql::sqlparser::{
-    dialect::GenericDialect,
-    tokenizer::{Token, Tokenizer},
+use ::datafusion::{
+    common::not_impl_err,
+    error::Result,
+    sql::{
+        parser::{CopyToSource, Statement},
+        sqlparser::{
+            ast::{self, ColumnOption, TableFactor, Visit, Visitor},
+            dialect::GenericDialect,
+            tokenizer::{Token, Tokenizer},
+        },
+    },
 };
+use std::ops::ControlFlow;
+
+/// Refuse what DataFusion would accept and ignore: the rows would be wrong, or
+/// a promise about them not kept.
+pub(super) fn refuse_ignored(statement: &Statement) -> Result<()> {
+    let found = match statement {
+        Statement::Statement(statement) => statement.visit(&mut Ignored),
+        Statement::CopyTo(copy) => match &copy.source {
+            CopyToSource::Query(query) => query.visit(&mut Ignored),
+            CopyToSource::Relation(_) => return Ok(()),
+        },
+        Statement::Explain(explain) => return refuse_ignored(&explain.statement),
+        _ => return Ok(()),
+    };
+    match found {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(what) => not_impl_err!("{what}"),
+    }
+}
+
+struct Ignored;
+
+impl Visitor for Ignored {
+    type Break = String;
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<String> {
+        match factor {
+            TableFactor::Table {
+                sample: Some(_), ..
+            } => ControlFlow::Break("TABLESAMPLE".into()),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    fn pre_visit_statement(&mut self, statement: &ast::Statement) -> ControlFlow<String> {
+        let ast::Statement::CreateTable(create) = statement else {
+            return ControlFlow::Continue(());
+        };
+        if let Some(constraint) = create.constraints.first() {
+            return ControlFlow::Break(format!("{constraint} would not be checked, so it"));
+        }
+        for column in &create.columns {
+            for option in &column.options {
+                let option = &option.option;
+                let kept = match option {
+                    ColumnOption::Null | ColumnOption::Default(_) | ColumnOption::Comment(_) => {
+                        true
+                    }
+                    // The rows of a query are not checked.
+                    ColumnOption::NotNull => create.query.is_none(),
+                    _ => false,
+                };
+                if !kept {
+                    return ControlFlow::Break(format!(
+                        "{option} of column {} would have no effect, so it",
+                        column.name
+                    ));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
 
 /// The complete statements of `text`, those that end with a semicolon, and the
 /// rest. Semicolons in strings, names and comments do not count. The rest is

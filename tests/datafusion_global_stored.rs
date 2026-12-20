@@ -1,4 +1,4 @@
-//! Phase 4 of `docs/roadmap-2026-12.md`: a global aggregate over an immutable
+//! Phase 4 of `docs/experiments/roadmap-2026-12.md`: a global aggregate over an immutable
 //! snapshot uploads its columns in narrow storage, so the input cache keeps
 //! whole columns and a changed literal reuses them (TPC-H Q6 shape).
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]

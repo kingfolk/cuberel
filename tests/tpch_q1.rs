@@ -1,4 +1,4 @@
-//! TPC-H Q1 at L2 (`docs/tpch-plan.md`, B4 + C2 on top of B1 -> B2 -> C1):
+//! TPC-H Q1 at L2 (`docs/experiments/tpch-plan.md`, B4 + C2 on top of B1 -> B2 -> C1):
 //! scan, Date32 filter, the decimal expression chain, exact wide SUMs, decimal
 //! AVGs and the two dictionary string keys run in one device GROUP BY, and the
 //! results equal DataFusion's CPU results exactly. Related shapes cover

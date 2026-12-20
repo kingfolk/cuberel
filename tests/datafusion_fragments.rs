@@ -413,7 +413,7 @@ async fn typed(
 }
 
 /// Outputs the device cannot export are taken on the host at the rows the
-/// device filters selected (G1 in docs/tpch-status.md).
+/// device filters selected (G1 in docs/experiments/tpch-status.md).
 async fn passthrough(executor: &Executor) {
     let (gpu, cpu) = typed(executor, None).await;
     let policy = cuberel::datafusion::BatchPolicy::new(4, 12).unwrap();

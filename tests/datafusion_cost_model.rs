@@ -1,4 +1,4 @@
-//! Phases 3 and 4 of `docs/roadmap-2026-12.md`: GROUP BY regions, hash
+//! Phases 3 and 4 of `docs/experiments/roadmap-2026-12.md`: GROUP BY regions, hash
 //! joins (inner, and most semi and anti joins) and global aggregates placed
 //! by estimated cost, with the estimates in the plan and the placement report, and results unchanged
 //! either way.

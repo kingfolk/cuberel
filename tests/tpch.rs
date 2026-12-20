@@ -1,5 +1,5 @@
 //! TPC-H L0: all 22 queries return DataFusion's exact results with every
-//! device placement enabled (`docs/tpch-plan.md`). SF 0.01, 1 and 4 partitions.
+//! device placement enabled (`docs/experiments/tpch-plan.md`). SF 0.01, 1 and 4 partitions.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 #[path = "../examples/support/tpch.rs"]
 mod tpch;

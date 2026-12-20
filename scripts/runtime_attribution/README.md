@@ -133,5 +133,5 @@ checksum tuples before trusting the build; do not accept a resolver upgrade.
 review and archiving. The normal product sources and pinned Cargo dependency
 are untouched. No performance improvement is asserted by adding these tools.
 
-The [2026-11-29 measured baseline](../../docs/benchmarks/sql-runtime-attribution.md)
+The [2026-11-29 measured baseline](../../docs/experiments/benchmarks/sql-runtime-attribution.md)
 records all variants, perturbation, exact work and the remaining mixed intervals.

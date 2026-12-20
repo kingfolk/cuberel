@@ -12,8 +12,8 @@ import timeline_perfetto as perfetto  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL = [
-    ROOT / "docs/benchmarks/query-flamechart-2026-12-06/source-functions-selected-query.json",
-    ROOT / "docs/benchmarks/2026-12-06-correlated-observation/selected.timeline.json",
+    ROOT / "docs/experiments/benchmarks/query-flamechart-2026-12-06/source-functions-selected-query.json",
+    ROOT / "docs/experiments/benchmarks/2026-12-06-correlated-observation/selected.timeline.json",
 ]
 
 

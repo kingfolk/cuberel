@@ -13,8 +13,8 @@
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
 //! with one query per line or a directory of `.sql` files. The operating
 //! system's file cache is not cleared: "first" includes decoding the columns,
-//! not reading them from a cold disk. `--reasons` lists why aggregates stayed on
-//! CPU. `host` has no device, only the rewrites and operators on the CPU; it
+//! not reading them from a cold disk. `--reasons` lists the CPU time of every
+//! operator of the last run and why it stayed on the CPU. `host` has no device, only the rewrites and operators on the CPU; it
 //! needs no CubeCL runtime. `none` is DataFusion alone. `--cpu-placement` keeps
 //! every operator on the CPU, `--device-groups` lets the cost model place GROUP BY on the device.
 //! `--memory-mib` runs Cuberel under a `QueryPool` of that size. With
@@ -24,8 +24,8 @@
 #[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
 use cuberel::Executor;
 use cuberel::datafusion::{
-    AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, QueryPool, enable_parquet,
-    placement_report, register,
+    AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, PlacementDecision,
+    QueryPool, enable_parquet, placement_report, register,
 };
 use datafusion::{
     arrow::{
@@ -37,7 +37,6 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use std::{
-    collections::BTreeSet,
     error::Error,
     path::Path,
     sync::Arc,
@@ -125,6 +124,29 @@ fn device_nodes(plan: &Arc<dyn ExecutionPlan>, names: &mut Vec<String>) {
     }
     for child in plan.children() {
         device_nodes(child, names);
+    }
+}
+
+/// What each operator cost and, of those that could have run on the device, why
+/// it did not. Decisions are in the order of the plan.
+fn work(
+    plan: &Arc<dyn ExecutionPlan>,
+    decisions: &mut std::iter::Peekable<std::vec::IntoIter<PlacementDecision>>,
+    nodes: &mut Vec<serde_json::Value>,
+) {
+    let decision = decisions
+        .next_if(|d| d.node == plan.name() && d.output_schema == plan.schema())
+        .map(|d| (d.placement == Placement::Cpu).then_some(d.reason));
+    let nanos = plan.metrics().and_then(|m| m.elapsed_compute());
+    nodes.push(serde_json::json!({
+        "node": plan.name(),
+        "cpu_ms": nanos.unwrap_or(0) as f64 / 1e6,
+        "candidate": decision.is_some(),
+        "code": decision.iter().flatten().map(|r| r.code).next(),
+        "detail": decision.iter().flatten().map(|r| r.detail.to_string()).next(),
+    }));
+    for child in plan.children() {
+        work(child, decisions, nodes);
     }
 }
 
@@ -302,7 +324,7 @@ async fn main() -> Result<()> {
         let mut times = Vec::new();
         let mut same = None;
         let mut nodes = Vec::new();
-        let mut reasons = BTreeSet::new();
+        let mut operators = Vec::new();
         for _ in 0..=runs {
             let (ms, batches, plan) = run(ctx, sql).await?;
             let plan = match plan.downcast_ref::<AdmissionExec>() {
@@ -317,19 +339,16 @@ async fn main() -> Result<()> {
             nodes.clear();
             device_nodes(&plan, &mut nodes);
             if show_reasons {
-                reasons = placement_report(plan, options)?
-                    .decisions
-                    .into_iter()
-                    .filter(|d| d.placement == Placement::Cpu && d.node.contains("Aggregate"))
-                    .map(|d| format!("{}: {}: {}", d.node, d.reason.code, d.reason.detail))
-                    .collect();
+                let decisions = placement_report(plan.clone(), options)?.decisions;
+                operators.clear();
+                work(&plan, &mut decisions.into_iter().peekable(), &mut operators);
             }
         }
         println!(
             "{}",
             serde_json::json!({"query": n, "engine": "cuberel", "first_ms": times[0],
                 "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
-                "same_rows": same, "device_nodes": nodes, "cpu_reasons": reasons,
+                "same_rows": same, "device_nodes": nodes, "operators": operators,
                 "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans,
                 "pool": pool.as_ref().map(|p| format!("{:?}", p.stats()))})
         );

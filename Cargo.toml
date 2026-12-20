@@ -8,8 +8,14 @@ name = "cuberel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A Rust query compiler targeting portable compute kernels through CubeCL"
+description = "An embedded analytical SQL database over Parquet, CSV, JSON and Arrow"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/kingfolk/cuberel"
+readme = "README.md"
+keywords = ["sql", "database", "analytics", "parquet", "arrow"]
+categories = ["database-implementations", "command-line-utilities"]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+# See docs/release.md for what publishing needs.
 publish = false
 
 [features]

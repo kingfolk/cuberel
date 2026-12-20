@@ -1,4 +1,4 @@
-//! Snapshot dictionaries for string columns (B4). See `docs/sql-strings.md`.
+//! Snapshot dictionaries for string columns (B4). See `docs/design/sql-strings.md`.
 //!
 //! A string column of an immutable memory snapshot is encoded once into I32
 //! codes: the distinct non-NULL values sorted by bytes get codes `0..n`, so

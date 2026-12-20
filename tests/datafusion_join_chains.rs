@@ -1,5 +1,5 @@
 //! Key domains passed through a chain of dimensions, and builds addressed
-//! directly for their probe side, against DataFusion's own results (`docs/roadmap-2026-12.md`, Q5、Q7、Q8).
+//! directly for their probe side, against DataFusion's own results (`docs/experiments/roadmap-2026-12.md`, Q5、Q7、Q8).
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
