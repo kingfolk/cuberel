@@ -10,7 +10,8 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 
 It reads Parquet, CSV and JSON files, uses every processor and, on a Mac, the
 GPU, and stays under one memory limit. See [the connection](docs/database.md)
-and [the command line](docs/cli.md).
+and [the command line](docs/cli.md). There is a [Python package](python/README.md)
+too, which is built from source for now.
 The rest of this page is about the layers below it.
 
 The library builds and validates runtime expressions, lowers nullable `f32`

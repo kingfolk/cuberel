@@ -13,7 +13,9 @@ mod error;
 mod machine;
 mod statements;
 
+pub use ::datafusion::common::{ParamValues, ScalarValue};
 pub use error::{Error, ErrorKind, Result};
+pub use machine::parse_size;
 pub use statements::split_statements;
 
 use crate::datafusion::{
@@ -172,9 +174,11 @@ fn context(
     options: AdapterOptions,
     columns: &ColumnCache,
 ) -> Result<SessionContext> {
-    let config = SessionConfig::new()
+    let mut config = SessionConfig::new()
         .with_target_partitions(threads)
         .with_information_schema(true);
+    // Without one, TIMESTAMPTZ is a timestamp that forgot its zone.
+    config.options_mut().execution.time_zone = Some("UTC".into());
     let builder = SessionStateBuilder::new_with_default_features()
         .with_config(config)
         .with_runtime_env(env.build_arc()?);
@@ -234,11 +238,35 @@ impl Connection {
     /// [`Self::sql`] without blocking the thread. Read the rows with
     /// [`Rows::next_batch`]. Works on any executor.
     pub async fn sql_async(&self, sql: &str) -> Result<Rows> {
+        self.start(sql, None).await
+    }
+
+    /// [`Self::sql`] with values for `$1` and `$2`, or for `$name` and
+    /// `$other`. They are never read as SQL.
+    ///
+    /// ```
+    /// # let db = cuberel::connect()?;
+    /// let values = vec![cuberel::db::ScalarValue::from(2_i64)];
+    /// let rows = db.sql_with("SELECT $1 + 1 AS n", values)?;
+    /// # assert!(rows.table()?.contains("3"));
+    /// # Ok::<(), cuberel::db::Error>(())
+    /// ```
+    pub fn sql_with(&self, sql: &str, values: impl Into<ParamValues>) -> Result<Rows> {
+        futures::executor::block_on(self.sql_with_async(sql, values))
+    }
+
+    /// [`Self::sql_with`] without blocking the thread.
+    pub async fn sql_with_async(&self, sql: &str, values: impl Into<ParamValues>) -> Result<Rows> {
+        self.start(sql, Some(values.into())).await
+    }
+
+    async fn start(&self, sql: &str, values: Option<ParamValues>) -> Result<Rows> {
         let (head, started) = oneshot::channel();
         let (batches, rows) = mpsc::channel(AHEAD);
         let task = Task {
             context: self.inner.context.clone(),
             sql: sql.to_owned(),
+            values,
             settings: self.settings(),
         };
         let mut last = batches.clone();
@@ -400,6 +428,7 @@ struct Head {
 struct Task {
     context: SessionContext,
     sql: String,
+    values: Option<ParamValues>,
     settings: String,
 }
 
@@ -446,7 +475,10 @@ async fn answer(
 ) -> ::datafusion::error::Result<()> {
     let context = &task.context;
     let logical = context.state().create_logical_plan(&task.sql).await;
-    let logical = logical.map_err(no_such_file)?;
+    let mut logical = logical.map_err(no_such_file)?;
+    if let Some(values) = &task.values {
+        logical = logical.with_param_values(values.clone())?;
+    }
     refuse(&logical)?;
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(

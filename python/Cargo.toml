@@ -1,0 +1,27 @@
+[package]
+name = "cuberel-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Python package of the Cuberel database"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cuberel"
+crate-type = ["cdylib"]
+# Python tests run the module; Rust could not link these.
+test = false
+doctest = false
+
+[dependencies]
+cuberel = { path = ".." }
+arrow-array = { version = "=59.2.0", default-features = false, features = ["ffi"] }
+arrow-schema = { version = "=59.2.0", default-features = false }
+datafusion = { version = "=55.2.0", default-features = false }
+futures = "0.3"
+# One module for every Python from 3.10.
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[lints.clippy]
+type_complexity = "allow"

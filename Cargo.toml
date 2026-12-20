@@ -1,3 +1,8 @@
+[workspace]
+members = ["python"]
+# The Python package needs a Python to build against.
+default-members = ["."]
+
 [package]
 name = "cuberel"
 version = "0.1.0"

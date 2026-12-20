@@ -3,7 +3,10 @@ mod output;
 mod progress;
 mod shell;
 
-use cuberel::{Config, db::DeviceChoice};
+use cuberel::{
+    Config,
+    db::{DeviceChoice, parse_size},
+};
 use output::Format;
 use shell::{Failure, Shell};
 use std::{
@@ -52,23 +55,6 @@ struct Arguments {
     timing: bool,
 }
 
-/// `4GB`, `512 MiB` or a number of bytes. All units are powers of 1024.
-fn size(text: &str) -> Option<u64> {
-    let text = text.trim().to_ascii_lowercase();
-    let digits = text.find(|c: char| !c.is_ascii_digit() && c != '.');
-    let (number, unit) = text.split_at(digits.unwrap_or(text.len()));
-    let shift = match unit.trim() {
-        "" | "b" => 0,
-        "k" | "kb" | "kib" => 10,
-        "m" | "mb" | "mib" => 20,
-        "g" | "gb" | "gib" => 30,
-        "t" | "tb" | "tib" => 40,
-        _ => return None,
-    };
-    let bytes = number.parse::<f64>().ok()? * (1_u64 << shift) as f64;
-    (bytes >= 1.0).then_some(bytes as u64)
-}
-
 /// None for `--help` and `--version`, which are printed.
 fn arguments(arguments: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
     let mut found = Arguments {
@@ -105,7 +91,7 @@ fn arguments(arguments: impl Iterator<Item = String>) -> Result<Option<Arguments
             "--timing" => found.timing = true,
             "--memory-limit" => {
                 let value = value()?;
-                let bytes = size(&value).ok_or(wrong(&value))?;
+                let bytes = parse_size(&value).ok_or(wrong(&value))?;
                 found.config = found.config.memory_limit(bytes);
             }
             "--threads" => {
@@ -199,16 +185,6 @@ mod tests {
 
     fn parse(line: &str) -> Result<Option<Arguments>, String> {
         arguments(line.split(' ').map(String::from))
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(size("4GB"), Some(4 << 30));
-        assert_eq!(size("1.5 MiB"), Some(3 << 19));
-        assert_eq!(size("4096"), Some(4096));
-        for wrong in ["", "GB", "0", "-1", "4XB", "4 GB GB"] {
-            assert_eq!(size(wrong), None, "{wrong}");
-        }
     }
 
     #[test]
