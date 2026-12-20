@@ -4,7 +4,9 @@
 //! executions.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
-    ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float64Array, Int8Array, Int16Array,
+    Int32Array, Int64Array, LargeStringArray, RecordBatch, StringArray, StringViewArray,
+    TimestampMicrosecondArray,
 };
 use arrow_schema::{Field, Schema};
 use cuberel::{
@@ -127,6 +129,63 @@ fn table(partitions: usize) -> MemTable {
                 all.clone().map(|i| format!("s{}", i % 11)),
             )),
         ),
+        // Long strings that share their length and first bytes, short ones,
+        // empty ones and NULLs.
+        (
+            "l",
+            Arc::new(StringViewArray::from_iter(all.clone().map(|i| {
+                let k = random(i) % 20_000;
+                match k % 7 {
+                    0 => None,
+                    1 => Some(format!("{}", k % 900)),
+                    2 if k % 5 == 0 => Some(String::new()),
+                    _ => Some(format!("a long common prefix {k:08}")),
+                }
+            }))),
+        ),
+        (
+            "o",
+            Arc::new(StringArray::from_iter(all.clone().map(|i| {
+                (i % 13 != 0).then(|| format!("{}é", "x".repeat((i % 40) as usize)))
+            }))),
+        ),
+        (
+            "k",
+            Arc::new(LargeStringArray::from_iter_values(
+                all.clone().map(|i| format!("{:013}", i / 3)),
+            )),
+        ),
+        (
+            "i",
+            Arc::new(Int16Array::from_iter(
+                all.clone()
+                    .map(|i| (i % 17 != 0).then_some((random(i) % 60) as i16 - 30)),
+            )),
+        ),
+        (
+            "y",
+            Arc::new(Int8Array::from_iter_values(
+                all.clone().map(|i| (i % 5 - 2) as i8),
+            )),
+        ),
+        (
+            "e",
+            Arc::new(BooleanArray::from_iter(
+                all.clone().map(|i| (i % 3 != 0).then_some(i % 2 == 0)),
+            )),
+        ),
+        (
+            "h",
+            Arc::new(TimestampMicrosecondArray::from_iter(
+                all.clone().map(|i| (i % 19 != 0).then_some(random(i) % 99)),
+            )),
+        ),
+        (
+            "f",
+            Arc::new(Float64Array::from_iter_values(
+                all.clone().map(|i| (i % 9) as f64),
+            )),
+        ),
     ];
     let schema = Arc::new(Schema::new(
         columns
@@ -242,9 +301,54 @@ async fn same_rows_as_datafusion() {
                  JOIN (SELECT n, count(*) AS r FROM g GROUP BY n) y ON x.b = y.n",
                 2,
             ),
+            // More than one column, strings, and no aggregate at all.
+            ("SELECT s, sum(p) FROM g GROUP BY s", 1),
+            ("SELECT a, b, sum(p) FROM g GROUP BY a, b", 1),
+            ("SELECT n, m, c, count(*) FROM g GROUP BY n, m, c", 1),
+            ("SELECT n, e, i, min(i), max(y) FROM g GROUP BY n, e, i", 1),
+            ("SELECT DISTINCT n, i, y, t FROM g", 1),
+            ("SELECT o, count(*) FROM g GROUP BY o", 1),
+            ("SELECT l, count(*), sum(v) FROM g GROUP BY l", 1),
+            ("SELECT k, count(*) FROM g GROUP BY k", 1),
+            ("SELECT DISTINCT l, o, k FROM g", 1),
+            (
+                "SELECT l, n, i, e, o, count(m) FROM g GROUP BY l, n, i, e, o",
+                1,
+            ),
+            ("SELECT h, b, count(*) FROM g GROUP BY h, b", 1),
+            (
+                "SELECT a, count(DISTINCT l), count(DISTINCT n) FROM g GROUP BY a",
+                0,
+            ),
+            ("SELECT e, count(DISTINCT l) FROM g GROUP BY e", 2),
+            // Keys that follow from others.
+            (
+                "SELECT c - 1, c, c * 2, sum(p) FROM g GROUP BY c - 1, c, c * 2",
+                1,
+            ),
+            (
+                "SELECT n + a, n, 7 - n, a, count(*) FROM g GROUP BY n + a, n, 7 - n, a",
+                1,
+            ),
+            ("SELECT n + 1, i, count(*) FROM g GROUP BY n + 1, i", 1),
+            (
+                "SELECT n, n + 1, l, count(*) FROM g GROUP BY n, n + 1, l",
+                1,
+            ),
+            ("SELECT count(DISTINCT o) FROM g", 1),
+            (
+                "SELECT l, avg(i), avg(c), sum(i), count(i) FROM g GROUP BY l",
+                1,
+            ),
+            (
+                "SELECT x.l, x.r, y.r FROM (SELECT l, count(*) AS r FROM g GROUP BY l) x \
+                 JOIN (SELECT l, count(i) AS r FROM g GROUP BY l) y ON x.l = y.l",
+                2,
+            ),
             // Not supported: kept.
-            ("SELECT s, sum(p) FROM g GROUP BY s", 0),
-            ("SELECT a, b, sum(p) FROM g GROUP BY a, b", 0),
+            ("SELECT f, sum(p) FROM g GROUP BY f", 0),
+            ("SELECT b, avg(v) FROM g GROUP BY b", 0),
+            ("SELECT l, o, k, s, count(*) FROM g GROUP BY l, o, k, s", 0),
             ("SELECT b, avg(p) FROM g GROUP BY b", 0),
             ("SELECT b, sum(p) FILTER (WHERE a > 0) FROM g GROUP BY b", 0),
             ("SELECT b, min(s) FROM g GROUP BY b", 0),
@@ -276,9 +380,19 @@ async fn same_rows_as_datafusion() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn partitions_follow_datafusions_hash() {
     let executor = executor();
-    let sql = "SELECT n, count(*) FROM g GROUP BY n";
+    for sql in [
+        "SELECT n, count(*) FROM g GROUP BY n",
+        "SELECT n, i, e, count(*) FROM g GROUP BY n, i, e",
+        "SELECT l, n, count(*) FROM g GROUP BY l, n",
+        "SELECT o, count(*) FROM g GROUP BY o",
+    ] {
+        same_partitions(&executor, sql).await;
+    }
+}
+
+async fn same_partitions(executor: &Executor, sql: &str) {
     let cpu = context(None, 3, None);
-    let ctx = context(Some(&executor), 3, None);
+    let ctx = context(Some(executor), 3, None);
     let (expected, got) = (plan(&cpu, sql).await, plan(&ctx, sql).await);
     assert_eq!(radix(&got), 1);
     let (a, b) = (cpu.task_ctx(), ctx.task_ctx());

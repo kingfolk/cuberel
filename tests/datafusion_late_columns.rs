@@ -145,6 +145,16 @@ async fn run(ctx: &SessionContext, sql: &str) -> (String, String, usize) {
                 keys = a.group_expr().expr().len();
                 TreeNodeRecursion::Stop
             }
+            // It shows the aggregate it runs; these keys are plain columns.
+            None if p.name() == "RadixAggregateExec" => {
+                let shown = displayable(p.as_ref()).one_line().to_string();
+                let groups = shown
+                    .split("gby=[")
+                    .nth(1)
+                    .and_then(|g| g.split(']').next());
+                keys = groups.map_or(0, |g| g.split(", ").count());
+                TreeNodeRecursion::Stop
+            }
             None => TreeNodeRecursion::Continue,
         })
     })

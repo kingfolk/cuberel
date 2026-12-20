@@ -717,6 +717,10 @@ Q7、Q8、Q3 这次都快于 DuckDB。其余 7 题的范围重叠，看不出差
 
 **踩过的坑。** 回表的两个 join 一开始被放到了 GPU 上（20 行建表、150 万行探测），多花约 60 ms：`SortPreservingMergeExec` 没有行数估计，代价模型无法判断。给排序算子补上“最多 fetch 行”的估计后，它们留在 CPU。
 
+#### 多列键和字符串键的基数聚合（2026-12-20）
+
+`RadixAggregateExec` 现在接受最多 64 字节一行的多列键（整数、decimal、布尔、日期、时间戳、字符串）、没有聚合函数的分组（`DISTINCT`）和小整数的 `avg`。ClickBench 43 题重复执行合计 7480 → 2274 ms，首次执行与 DuckDB 的几何平均比 1.40 → 0.99；TPC-H SF10 21 题 5039 → 4881 ms，没有一题确认变慢。详见 [ClickBench：多列键和字符串键的基数聚合](clickbench-radix-2026-12-20.md)。
+
 ## 5. 不做的事
 
 - **不重写 DataFusion 的逻辑规划，也不换成 DuckDB 作宿主。** 差距可以在物理层（放置、改写、执行）解决；换宿主会失去 Arrow 和 DataFusion 的生态，并且要重做所有语义证明。
