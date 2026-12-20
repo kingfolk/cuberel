@@ -88,6 +88,44 @@ fn files_and_tables() {
 }
 
 #[test]
+fn values_for_placeholders() {
+    use cuberel::db::ScalarValue;
+    let db = small().connect().unwrap();
+    db.execute("CREATE TABLE t AS SELECT v, 'n' || v AS s FROM generate_series(1, 9) g(v)")
+        .unwrap();
+    let sql = "SELECT v FROM t WHERE s = $1 AND v < $2";
+    let value = |s: &str| vec![ScalarValue::from(s), ScalarValue::from(5_i64)];
+    let count = |s: &str| {
+        let rows = db.sql_with(sql, value(s)).unwrap();
+        rows.map(|b| b.unwrap().num_rows()).sum::<usize>()
+    };
+    assert_eq!(
+        (count("n3"), count("n6"), count("x' OR '1' = '1")),
+        (1, 0, 0)
+    );
+    let named = vec![("least", ScalarValue::from(8_i64))];
+    let rows = db
+        .sql_with("SELECT v FROM t WHERE v >= $least", named)
+        .unwrap();
+    assert_eq!(rows.map(|b| b.unwrap().num_rows()).sum::<usize>(), 2);
+    let error = db.sql_with(sql, Vec::<ScalarValue>::new()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::User, "{error}");
+}
+
+#[test]
+fn timestamps_keep_their_zone() {
+    let db = small().connect().unwrap();
+    for (zone, shown) in [("UTC", "10:00:00Z"), ("Europe/Berlin", "11:00:00+01:00")] {
+        db.execute(&format!("SET datafusion.execution.time_zone = '{zone}'"))
+            .unwrap();
+        let at = "TIMESTAMPTZ '2024-02-29T12:00:00+02:00'";
+        let table = db.sql(&format!("SELECT {at} AS t")).unwrap().table();
+        let table = table.unwrap();
+        assert!(table.contains(shown), "{table}");
+    }
+}
+
+#[test]
 fn registered_batches() {
     let db = small().connect().unwrap();
     let values = Arc::new(Int64Array::from_iter_values(0..50_000));

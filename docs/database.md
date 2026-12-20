@@ -16,6 +16,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 |---|---|
 |`sql`|执行一条语句，阻塞线程。返回的 `Rows` 是批次的迭代器，边读边算|
 |`sql_async`|同上，不阻塞线程，用 `Rows::next_batch` 读取，任何异步运行时都可以|
+|`sql_with`|同 `sql`，为 `$1`、`$2` 或 `$name` 提供值；值不会被当成 SQL|
 |`execute`|执行一段脚本，丢弃结果|
 |`register`|把 Arrow 批次变成表，不复制数据|
 |`explain`、`profile`|每个算子放在哪里、为什么；执行后的耗时和计数，见 [query-profile.md](query-profile.md)|
@@ -35,6 +36,8 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 |`device`|有可用的 Metal 设备就用，否则用 CPU|
 |`timeout`|不限|
 |`spill_directory`|系统临时目录|
+
+带时区的时间默认用 UTC 显示，`SET datafusion.execution.time_zone = 'Europe/Berlin'` 改成别的时区。
 
 连接打开后不能再改内存上限，`SET datafusion.runtime.memory_limit` 会报错。
 

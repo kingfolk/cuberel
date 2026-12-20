@@ -64,6 +64,23 @@ mod linux {
     }
 }
 
+/// Bytes of `4GB`, `512 MiB` or a plain number. Units are powers of 1024.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim().to_ascii_lowercase();
+    let digits = text.find(|c: char| !c.is_ascii_digit() && c != '.');
+    let (number, unit) = text.split_at(digits.unwrap_or(text.len()));
+    let shift = match unit.trim() {
+        "" | "b" => 0,
+        "k" | "kb" | "kib" => 10,
+        "m" | "mb" | "mib" => 20,
+        "g" | "gb" | "gib" => 30,
+        "t" | "tb" | "tib" => 40,
+        _ => return None,
+    };
+    let bytes = number.parse::<f64>().ok()? * (1_u64 << shift) as f64;
+    (bytes >= 1.0).then_some(bytes as u64)
+}
+
 /// The adapter for `choice`, under a memory limit of `limit` bytes.
 pub(super) fn open(choice: DeviceChoice, limit: u64) -> Result<(AdapterOptions, Device)> {
     let cpu = |reason: String| {
@@ -126,6 +143,16 @@ mod tests {
         assert_eq!(linux::total(meminfo), Some(16318480 << 10));
         assert_eq!(linux::bytes("max\n"), None);
         assert_eq!(linux::bytes("536870912\n"), Some(512 << 20));
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("4GB"), Some(4 << 30));
+        assert_eq!(parse_size("1.5 MiB"), Some(3 << 19));
+        assert_eq!(parse_size("4096"), Some(4096));
+        for wrong in ["", "GB", "0", "-1", "4XB", "4 GB GB"] {
+            assert_eq!(parse_size(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
