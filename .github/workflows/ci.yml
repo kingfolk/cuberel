@@ -15,7 +15,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Test binaries of every file in tests/ with debug info do not fit the runner.
+  # Builds with debug info do not fit the runner.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
 
@@ -37,7 +37,7 @@ jobs:
       - name: Build without a runtime
         run: cargo check --locked --no-default-features --all-targets
       - name: Build the database alone
-        run: cargo clippy --locked --lib --bins --test database -- -D warnings
+        run: cargo clippy --locked --lib --bins --tests -- -D warnings
       - name: Clippy
         run: cargo clippy --locked --features cpu,cli --all-targets --keep-going -- -D warnings
 
@@ -56,9 +56,10 @@ jobs:
       - name: DataFusion's SQL tests
         run: scripts/run_datafusion_slt.sh
         env:
-          FEATURES: cpu
+          # As above: other features would build every dependency again.
+          FEATURES: cpu,cli
       - name: Documentation examples
-        run: cargo test --locked --profile ci --features cpu --doc
+        run: cargo test --locked --profile ci --features cpu,cli --doc
 
   # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
   # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
@@ -76,4 +77,4 @@ jobs:
         run: cargo check --locked --features metal --all-targets
       # Their GPU is refused, so this also tests the fallback to the CPU.
       - name: Open a database
-        run: cargo test --locked --profile ci --features cli --test database --test cli
+        run: cargo test --locked --profile ci --features cli --test all -- database:: cli::

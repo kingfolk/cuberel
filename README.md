@@ -93,9 +93,9 @@ interpreter has been removed; numerical tests assert independent expected result
 ```sh
 cargo run --locked --features cpu --example runtime_expr -- cpu
 cargo run --locked --no-default-features --features metal --example runtime_expr -- metal
-cargo test --locked --features metal --test runtime_expr
+cargo test --locked --features metal --test all runtime_expr::
 # Frontend construction/validation still works without a linked runtime.
-cargo test --locked --no-default-features --test expressions
+cargo test --locked --no-default-features --test all expressions::
 ```
 
 See [the expression API and semantics](docs/typed-expressions.md) for preparation
@@ -213,8 +213,8 @@ body still requires an unsafe caller contract.
 
 ```sh
 cargo run --locked --no-default-features --example binding_layout
-cargo test --locked --no-default-features --test binding_layout
-cargo test --locked --features metal --test binding_device
+cargo test --locked --no-default-features --test all binding_layout::
+cargo test --locked --features metal --test all binding_device::
 ```
 
 See [the binding ABI and validation report](docs/binding-layout.md). Its device
@@ -286,6 +286,18 @@ cargo test --locked --features cpu,metal
 cargo check --locked --no-default-features --all-targets
 cargo fmt --all -- --check
 ```
+
+All integration tests are one binary, so that a change links once. List a new
+file of `tests/` in `tests/all.rs`. While developing, use the `ci` profile, which
+optimizes dependencies and rebuilds this crate incrementally, and skip the examples:
+
+```sh
+# One file, then everything
+cargo test --locked --profile ci --features cpu,metal --test all datafusion_join::
+cargo test --locked --profile ci --features cpu,metal --lib --tests
+```
+
+Older documents name one target per file: read `--test NAME` as `--test all NAME::`.
 
 `--features metal` on a non-Apple host does not establish Metal runtime support.
 The Metal tests run only on Apple targets; a skipped test is not GPU validation.

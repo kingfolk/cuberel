@@ -6,6 +6,8 @@ rust-version = "1.95"
 description = "A Rust query compiler targeting portable compute kernels through CubeCL"
 license = "MIT OR Apache-2.0"
 publish = false
+# tests/all.rs lists the files of tests/; one binary links once.
+autotests = false
 
 [features]
 default = ["database"]
@@ -78,6 +80,9 @@ libc = { version = "0.2", optional = true }
 [[bin]]
 name = "cuberel"
 required-features = ["cli"]
+
+[[test]]
+name = "all"
 
 [[example]]
 name = "arrow_expr"
@@ -152,12 +157,11 @@ required-features = ["datafusion"]
 too_many_arguments = "allow"
 type_complexity = "allow"
 
-# Tests in CI: checks stay on, dependencies run optimized, and this crate
-# compiles quickly. Every file in tests/ links a binary of its own.
+# Tests: checks stay on, dependencies run optimized, and this crate compiles
+# quickly, incrementally outside CI.
 [profile.ci]
 inherits = "dev"
 debug = 0
-incremental = false
 strip = "debuginfo"
 
 [profile.ci.package."*"]

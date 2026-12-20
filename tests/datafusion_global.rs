@@ -299,9 +299,16 @@ mod runtime {
                         "SELECT count(*) AS n, count(x) AS valid, min(x) AS lo, max(x) AS hi FROM t{suffix}"
                     );
                     let (ctx, p) = plan(parts.clone(), &sql, partitions).await;
-                    let stats = executor.stats();
-                    let device = rewrite(p.clone(), &executor);
-                    assert_eq!(executor.stats(), stats, "planning cannot submit");
+                    // Workers of the previous query may still be draining, and
+                    // count their readback meanwhile. Planning that submits
+                    // would change the counters on every attempt.
+                    let device = (0..100)
+                        .find_map(|_| {
+                            let stats = executor.stats();
+                            let device = rewrite(p.clone(), &executor);
+                            (executor.stats() == stats).then_some(device)
+                        })
+                        .expect("planning cannot submit");
                     assert_eq!(
                         count(&device),
                         usize::from(has_aggregate(&p)),
