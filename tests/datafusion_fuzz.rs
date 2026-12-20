@@ -278,8 +278,11 @@ const FOUND: &[(&str, &[&str], &str)] = &[
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn found_queries_match_datafusion() {
-    for (what, statements, sql) in FOUND {
-        let oracle = context(&[], PARTITIONS, None);
+    let cases = FOUND
+        .iter()
+        .flat_map(|case| [(case, 1), (case, PARTITIONS)]);
+    for ((what, statements, sql), partitions) in cases {
+        let oracle = context(&[], partitions, None);
         let mut subjects = vec![("DataFusion".to_string(), oracle)];
         for (backend, executor) in executors() {
             for (name, set) in SETTINGS {
@@ -287,7 +290,7 @@ async fn found_queries_match_datafusion() {
                     executor.clone(),
                     SharedResources::default(),
                 ));
-                let ctx = context(&[], PARTITIONS, Some(options));
+                let ctx = context(&[], partitions, Some(options));
                 subjects.push((format!("{name} on {backend}"), ctx));
             }
         }
