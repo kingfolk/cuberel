@@ -27,7 +27,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use futures::{StreamExt, stream};
-use settings::{SETTINGS, executors, sound};
+use settings::{SETTINGS, assert_distinct, executors, sound};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -139,12 +139,21 @@ fn context(file: &Path, partitions: usize, options: Option<AdapterOptions>) -> S
     let builder = SessionStateBuilder::new()
         .with_config(SessionConfig::new().with_target_partitions(partitions))
         .with_default_features();
+    #[cfg(feature = "parquet")]
+    let adapted = options.is_some();
     let builder = match options {
         Some(options) => register(builder, options),
         None => sound(builder),
     };
     let ctx = SessionContext::new_with_state(builder.build());
-    if file.ends_with("dynamic_file.slt") {
+    let urls = file.ends_with("dynamic_file.slt");
+    // External tables and files named in queries read through a column cache.
+    #[cfg(feature = "parquet")]
+    if adapted {
+        let cache = cuberel::datafusion::ColumnCache::new(64 << 20);
+        return cuberel::datafusion::enable_parquet(ctx, &cache);
+    }
+    if urls || cfg!(feature = "parquet") {
         ctx.enable_url_table()
     } else {
         ctx
@@ -160,6 +169,7 @@ async fn run(ctx: &SessionContext, sql: &str) -> Outcome {
             .create_physical_plan()
             .await
             .map_err(|e| e.to_string())?;
+        assert_distinct(&plan);
         let schema = plan.schema();
         let batches = collect(plan, task).await.map_err(|e| e.to_string())?;
         let options = FormatOptions::default().with_null("NULL");

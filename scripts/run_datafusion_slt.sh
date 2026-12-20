@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run DataFusion's own SQL tests with the adapter registered
 # (docs/differential-tests.md). FEATURES selects the Cargo features, by default
-# the CubeCL CPU runtime, and Metal as well on a Mac.
+# the CubeCL CPU runtime, and Metal as well on a Mac, with Parquet files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,8 +16,8 @@ if [ ! -e "$checkout/complete" ]; then
   touch "$checkout/complete"
 fi
 
-features=datafusion
-[ "$(uname)" = Darwin ] && features=datafusion,metal
+features=parquet
+[ "$(uname)" = Darwin ] && features=parquet,metal
 CUBEREL_SLT_DIR=$checkout/datafusion/sqllogictest \
   cargo test --locked --profile ci --features "${FEATURES:-$features}" \
   --test datafusion_slt -- --nocapture

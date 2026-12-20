@@ -1,0 +1,78 @@
+# Parquet 表
+
+打开 `parquet` 特性后，Cuberel 能直接查询 Parquet 文件：
+
+```rust
+use cuberel::datafusion::{ColumnCache, enable_parquet, register_parquet};
+
+let cache = ColumnCache::new(8 << 30);
+// CREATE EXTERNAL TABLE … STORED AS PARQUET，以及 SELECT … FROM 'x.parquet'
+let ctx = enable_parquet(ctx, &cache);
+// 或者只注册一张表：单个文件、目录或通配路径
+register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
+```
+
+`CREATE TABLE t AS SELECT * FROM 'x.parquet'` 把文件载入普通内存表。
+
+## 原理
+
+值域证明、行数估计、字典和各种缓存都依赖“不可变、比查询活得久的 Arrow 数组”。普通文件扫描每次都解码出新数组，这些优化全部失效。所以查询用到的列只解码一次，放进有上限的 `ColumnCache`，之后按内存表来规划，现有优化原样生效。
+
+- **身份：** 一列属于某个文件的某个版本（路径、大小、修改时间、ETag）。每次扫描都重新列目录，文件换了就重新解码，旧列随即淘汰。文件在解码过程中被替换时，查询报错，不会混用两个版本。
+- **值域：** 来自解码后的数据本身，不信任文件里的统计信息。统计写错的文件不会让结果出错。
+- **计划持有数据：** 已经生成的计划继续用它规划时的版本，不受淘汰或文件变化影响。
+- **并发：** 解码按 row group 并行；同一时刻只有一条查询在解码，其他查询等它完成后直接命中。
+
+## 何时直接扫描文件
+
+以下情况改用 DataFusion 自己的扫描，有谓词下推和 row group 剪枝，但没有上面那些优化：
+
+- 查询需要的列预计放不进缓存；
+- 带 `LIMIT` 且列还没缓存；
+- 列是嵌套类型；
+- 表有分区列，或声明了 `WITH ORDER`；
+- 查询用到 `file_row_index()` 或 `input_file_name()`（需要 `enable_parquet`）；
+- `ColumnCache::new(0)`。
+
+`ColumnCache::stats()` 给出命中、未命中、淘汰和直接扫描的次数。
+
+## 限制
+
+- 缓存的是解码后的数据，通常是文件的数倍：TPC-H SF10 的 `lineitem` 前七列约 6 GB。工作集明显大于内存时，多数查询会落到直接扫描。
+- 第一次查询要解码整列，即使谓词能剪掉大部分 row group。
+- 缓存还没有接入 DataFusion 的内存池，容量要自己设。阶段 2 会统一。
+
+## 验证
+
+- `tests/datafusion_parquet.rs`：缓存、淘汰、文件替换、缺列、列默认值、SQL 入口。
+- `tests/datafusion_parquet_queries.rs`：TPC-H 22 题和 ClickBench 43 题（合成数据），所有适配器设置，缓存和直接扫描各一遍，与 DataFusion 逐行比对。
+- `scripts/run_datafusion_slt.sh`：DataFusion 的全部 SQL 用例，外部 Parquet 表都经过列缓存。
+
+## 性能基线
+
+2026-12-20，Apple M1 16 GB，8 分区，吞吐预设加 1 GiB 输入缓存，文件由 DuckDB 1.5.5 以 ZSTD 写出，操作系统文件缓存是热的。“首次”从空列缓存开始，“重复”取之后几次中最快的一次。测量时机器上还有其他负载，只适合看量级。
+
+|Cuberel 用时 / 对方用时（22 题几何平均）|首次|重复|
+|---|---:|---:|
+|SF1，DuckDB|1.13|0.38|
+|SF1，DataFusion|0.98|0.30|
+|SF10，DuckDB|1.38|0.33|
+|SF10，DataFusion|0.94|0.24|
+
+重复查询快，主要因为 DuckDB 和 DataFusion 每次都重新解码文件，而 Cuberel 用缓存的列，不是同等条件下算子更快。SF10 打开设备分组后，Q1、Q6、Q15 从 Parquet 读也都在 GPU 上执行，重复一次分别约 47、37 和 43 毫秒。
+
+复现：
+
+```bash
+scripts/bench_parquet.py export tpch.duckdb data/tpch
+```
+
+```bash
+cargo build --release --locked --features parquet,metal --example parquet_queries
+```
+
+```bash
+scripts/bench_parquet.py tpch data/tpch
+```
+
+ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。真实数据集还没有测过。
