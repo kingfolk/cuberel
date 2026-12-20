@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! cargo run --release --locked --features parquet,metal --example parquet_queries -- \
-//!   cpu|metal|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
+//!   cpu|metal|host|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
 //!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
 //!   [--device-groups] [--memory-mib 4096] [--sessions 8] \
 //!   [--timeout-ms 100]
@@ -14,17 +14,18 @@
 //! with one query per line or a directory of `.sql` files. The operating
 //! system's file cache is not cleared: "first" includes decoding the columns,
 //! not reading them from a cold disk. `--reasons` lists why aggregates stayed on
-//! CPU, `--device-groups` lets the cost model place GROUP BY on the device.
+//! CPU. `host` has no device, only the rewrites and operators on the CPU; it
+//! needs no CubeCL runtime. `none` is DataFusion alone. `--cpu-placement` keeps
+//! every operator on the CPU, `--device-groups` lets the cost model place GROUP BY on the device.
 //! `--memory-mib` runs Cuberel under a `QueryPool` of that size. With
 //! `--sessions`, so many sessions each run every query once, starting at
 //! different ones. With `--timeout-ms` every query is stopped after that time
 //! and the line says how much later it ended. One JSON line per query and engine.
-use cuberel::{
-    Executor,
-    datafusion::{
-        AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, QueryPool,
-        enable_parquet, placement_report, register,
-    },
+#[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
+use cuberel::Executor;
+use cuberel::datafusion::{
+    AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, QueryPool, enable_parquet,
+    placement_report, register,
 };
 use datafusion::{
     arrow::{
@@ -137,7 +138,7 @@ async fn main() -> Result<()> {
     let number = |name: &str, default: u64| -> Result<u64> {
         Ok(option(name).map_or(Ok(default), |v| v.parse())?)
     };
-    let usage = "usage: parquet_queries cpu|metal|none DATA CREATE.sql QUERIES [options]";
+    let usage = "usage: parquet_queries cpu|metal|host|none DATA CREATE.sql QUERIES [options]";
     let [device, data, create, sql] = args.get(..4).ok_or(usage)? else {
         return Err(usage.into());
     };
@@ -148,7 +149,7 @@ async fn main() -> Result<()> {
         "metal" => Some(Executor::new(
             cubecl::Device::metal(Default::default())?.client(),
         )?),
-        "none" => None,
+        "none" | "host" => None,
         _ => return Err(usage.into()),
     };
     let runs = number("--runs", 3)?;
@@ -171,9 +172,18 @@ async fn main() -> Result<()> {
         (pool, _) => pool,
     };
     let cache = ColumnCache::new(number("--cache-mib", 8192)? << 20);
-    let adapted = executor.map(|executor| {
+    let adapted = (device != "none").then(|| {
         let inputs = InputCache::new(number("--input-cache-mib", 1024).unwrap() << 20);
-        let mut options = AdapterOptions::throughput(executor).with_input_cache(inputs);
+        let mut options = match executor {
+            Some(executor) => AdapterOptions::throughput(executor).with_input_cache(inputs),
+            None => AdapterOptions::throughput_cpu(),
+        };
+        if args.iter().any(|a| a == "--cpu-placement") {
+            options = options
+                .with_min_device_rows(u64::MAX)
+                .with_join_placement(Placement::Cpu)
+                .with_cost_model(None);
+        }
         if args.iter().any(|a| a == "--device-groups") {
             options = options
                 .with_min_device_rows(0)

@@ -1,0 +1,105 @@
+//! Plan rewrites whose operators run on the CPU. They need no executor, so a
+//! build without any CubeCL runtime has them too.
+use super::{JoinResultCache, exec, profile::Capture, result_cache};
+use ::datafusion::{
+    common::{
+        Result,
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+    },
+    physical_plan::ExecutionPlan,
+};
+use std::sync::Arc;
+
+/// What [`super::AdapterOptions`] turned on; nothing by default.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Rewrites {
+    /// Push semi joins to where their key enters the plan (G25).
+    pub(crate) semi_pushdown: bool,
+    pub(crate) magic_sets: bool,
+    /// Estimated rows up to which hash join builds are collected; 0: never.
+    pub(crate) collected_builds: u64,
+    /// Estimated build rows from which a join may build on its other input
+    /// filtered by a key set instead; 0: never.
+    pub(crate) key_filtered_builds: u64,
+    /// Probe rows from which a join may test them against a bitmap of its
+    /// build's keys first; 0: never.
+    pub(crate) key_bitmaps: u64,
+    /// Build rows per key value from which a collected build is addressed
+    /// directly; 0: the session's setting.
+    pub(crate) direct_join_density: f64,
+    /// Input rows bound from which a CPU GROUP BY on one integer key runs as
+    /// a radix aggregate; 0: never.
+    pub(crate) radix_aggregates: u64,
+    /// Stream aggregates over clustered memory snapshots (G25).
+    pub(crate) clustered_aggregates: bool,
+    /// Bytes one shared subplan may buffer; zero disables sharing.
+    pub(crate) shared_subplans: u64,
+    pub(crate) result_cache: Option<JoinResultCache>,
+}
+
+impl Rewrites {
+    /// Rewrite `plan`, placing what `engine` supports on its device.
+    pub(super) fn apply(
+        &self,
+        mut plan: Arc<dyn ExecutionPlan>,
+        engine: Option<&Arc<exec::Engine>>,
+        capture: &mut Capture,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        if self.semi_pushdown {
+            plan = super::semi_pushdown::rewrite(plan)?;
+        }
+        if self.magic_sets {
+            plan = super::magic_set::rewrite(plan)?;
+        }
+        if self.shared_subplans > 0 {
+            plan = super::shared::widen(plan, self.shared_subplans)?;
+        }
+        let cache = self.result_cache.as_ref();
+        plan = match (engine, cache) {
+            (Some(engine), _) => exec::place(plan, engine, cache, capture)?,
+            (None, Some(cache)) => cached_scalars(plan, cache)?,
+            (None, None) => plan,
+        };
+        // After placement: only aggregates left on CPU.
+        if self.radix_aggregates > 0 {
+            plan = super::radix::rewrite(plan, self.radix_aggregates)?;
+        }
+        // The rest are streamed.
+        if self.clustered_aggregates {
+            plan = super::clustered::rewrite(plan)?;
+        }
+        // Before the result cache, which then wraps each shared join.
+        if self.shared_subplans > 0 {
+            plan = super::shared::share(plan, self.shared_subplans)?;
+        }
+        if self.collected_builds > 0 {
+            plan = super::collected::share_views(plan)?;
+        }
+        if let Some(cache) = &self.result_cache {
+            plan = result_cache::wrap(plan, cache)?;
+        }
+        // Last: the rewrites above look for the joins themselves.
+        if self.key_bitmaps > 0 {
+            plan = super::key_bitmap::rewrite(plan, self.key_bitmaps)?;
+        }
+        if self.direct_join_density > 0.0 {
+            plan = super::direct_join::rewrite(plan, self.direct_join_density)?;
+        }
+        Ok(plan)
+    }
+}
+
+/// Read the scalar joins the cache already holds.
+fn cached_scalars(
+    plan: Arc<dyn ExecutionPlan>,
+    cache: &JoinResultCache,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    Ok(plan
+        .transform_down(|plan| {
+            Ok(match result_cache::cached_scalar(&plan, cache) {
+                Some(cached) => Transformed::new(cached, true, TreeNodeRecursion::Jump),
+                None => Transformed::no(plan),
+            })
+        })?
+        .data)
+}

@@ -190,7 +190,9 @@ async fn a_query_stops_at_its_time_limit() {
         .await
         .unwrap_err();
     assert!(error.contains("time limit"), "{error}");
-    assert!(start.elapsed() < Duration::from_secs(5), "{start:?}");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    println!("stopped after {took:?}");
     run(&ctx, "SELECT COUNT(*) FROM a").await.unwrap();
 }
 

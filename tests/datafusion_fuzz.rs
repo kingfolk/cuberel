@@ -283,6 +283,17 @@ async fn random_queries_match_datafusion() {
 /// Queries that once gave another answer, over tables they create.
 const FOUND: &[(&str, &[&str], &str)] = &[
     (
+        "a device GROUP BY did not say that two of its keys are equal, which \
+         the sort above relied on",
+        &[
+            "CREATE TABLE a AS SELECT v % 40 AS j, v FROM generate_series(1, 400) t(v)",
+            "CREATE TABLE b AS SELECT v % 30 AS j, v % 7 AS v FROM generate_series(1, 900) t(v)",
+        ],
+        "SELECT r1.j AS c0, r3.j AS c1, r3.v AS c2 FROM (SELECT j FROM a GROUP BY j) r1 \
+         JOIN b r3 ON r1.j = r3.j GROUP BY r1.j, r3.j, r3.v HAVING COUNT(r3.v) > 3 \
+         ORDER BY 1, 2 DESC, 3 DESC LIMIT 31",
+    ),
+    (
         "a filter on r2.k was moved to r1.k below a join swapped twice",
         &[
             "CREATE TABLE a AS SELECT v AS id, v % 1000 AS v, arrow_cast(v % 70, 'Int32') AS k, \

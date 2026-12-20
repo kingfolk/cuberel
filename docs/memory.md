@@ -55,6 +55,8 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 |SF1，上限 10 GiB 对比不设上限|22 题几何平均慢 2.2%，同一配置两次运行本身相差 0.8%；单题最多慢约 2 毫秒|
 |SF10，100 毫秒超时|被中止的 18 题最多晚 77 毫秒返回，251 毫秒内释放全部内存|
 
+停止只能发生在查询交还线程的时候。DataFusion 在扫描每交出一定数量的批次后让出一次，但没有等值条件的 join 会把一批变成许多批，上面的聚合就一直占着线程。`src/datafusion/yields.rs` 在这类 join 上面加一个节点，每 10 毫秒让出一次。10 万行乘 10 万行的 join，两个线程，300 毫秒超时：加之前 25 秒才停，加之后 0.6 秒。剩下的延迟是这类 join 处理一批的时间，随 build 侧行数增长。
+
 复现用 `examples/parquet_queries.rs` 的 `--memory-mib`、`--sessions` 和 `--timeout-ms`。
 
 ## 验证

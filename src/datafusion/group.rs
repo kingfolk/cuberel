@@ -18,10 +18,10 @@ use crate::{
 use ::datafusion::{
     common::{Result, tree_node::TreeNodeRecursion},
     execution::TaskContext,
-    physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr},
+    physical_expr::{Partitioning, PhysicalExpr},
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
-        PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
         execution_plan::{Boundedness, EmissionType},
         metrics::{ExecutionPlanMetricsSet, MetricsSet},
         stream::RecordBatchStreamAdapter,
@@ -527,9 +527,13 @@ impl CubeGroupAggregateExec {
     ) -> Placement<Self> {
         let plan = GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)?;
         let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
-        let schema = plan.nodes[0].schema();
+        // The same rows in another order: a sort above may rely on two columns
+        // being equal, or on one being constant.
+        let mut equivalences = plan.nodes[0].equivalence_properties().clone();
+        equivalences.clear_orderings();
+        equivalences.clear_per_partition_constants();
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(schema),
+            equivalences,
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,

@@ -1,8 +1,9 @@
 //! Opt-in query profiles. Record placement in the physical rule itself. The
 //! task-local exists only while the caller's planning future is being polled.
 use super::{
-    AdapterOptions, CachedJoinResultExec, CubeAggregateExec, CubeExec, CubeGroupAggregateExec,
-    CubeHashJoinExec, Placement, SharedSubplanExec, Unsupported,
+    AdapterOptions, AdmissionExec, CachedJoinResultExec, CubeAggregateExec, CubeExec,
+    CubeGroupAggregateExec, CubeHashJoinExec, JoinResultCache, Placement, SharedSubplanExec,
+    Unsupported,
     cost::CostEstimate,
     exec::{Admission, Budget, Engine, execution},
     global::COST,
@@ -37,6 +38,7 @@ tokio::task_local! { static CURRENT: RefCell<Scope>; }
 
 struct Journal {
     engine: Option<Arc<Engine>>,
+    results: Option<JoinResultCache>,
     before: Value,
     default_reason: &'static str,
     decisions: BTreeMap<String, Value>,
@@ -50,7 +52,8 @@ impl Capture {
             CURRENT
                 .try_with(|scope| {
                     let mut engine = options.engine.clone();
-                    let before = shared(engine.as_deref());
+                    let results = options.rewrites.result_cache.clone();
+                    let before = shared(engine.as_deref(), results.as_ref());
                     if let Some(engine) = &mut engine
                         && engine.trace.is_none()
                     {
@@ -58,6 +61,7 @@ impl Capture {
                     }
                     Journal {
                         engine,
+                        results,
                         before,
                         default_reason: "native_operator",
                         decisions: BTreeMap::new(),
@@ -195,8 +199,15 @@ impl<'a> Candidate<'a> {
 
 // Cache counters and resource high water marks belong to the shared objects,
 // even when another query runs during the capture interval.
-fn shared(engine: Option<&Engine>) -> Value {
-    let Some(e) = engine else { return Value::Null };
+fn shared(engine: Option<&Engine>, results: Option<&JoinResultCache>) -> Value {
+    let results = results.map(|c| {
+        let s = c.stats();
+        json!({"hits":s.hits,"misses":s.misses,"evictions":s.evictions,"entries":s.entries,
+            "host_bytes":s.host_bytes,"max_host_bytes":s.max_host_bytes})
+    });
+    let Some(e) = engine else {
+        return results.map_or(Value::Null, |results| json!({"result":results}));
+    };
     let r = e.resources.snapshot();
     let l = e.resources.limits();
     json!({
@@ -219,17 +230,15 @@ fn shared(engine: Option<&Engine>) -> Value {
                 "host_bytes":s.host_bytes,"device_bytes":s.device_bytes,
                 "max_host_bytes":s.max_host_bytes,"max_device_bytes":s.max_device_bytes})
         }),
-        "result": e.result_cache.as_ref().map(|c| {
-            let s=c.stats();
-            json!({"hits":s.hits,"misses":s.misses,"evictions":s.evictions,"entries":s.entries,
-                "host_bytes":s.host_bytes,"max_host_bytes":s.max_host_bytes})
-        }),
+        "result": results,
     })
 }
 
 /// One freshly planned query, consumed by either explanation or execution.
 pub struct ProfiledQuery {
     plan: Plan,
+    /// What the rule returned.
+    root: Weak<dyn ExecutionPlan>,
     task: Arc<TaskContext>,
     journal: Journal,
     trace: QueryTrace,
@@ -254,7 +263,7 @@ impl ProfiledQuery {
             trace: trace.clone(),
             result: None,
         };
-        let (plan, journal) = CURRENT
+        let (plan, root, journal) = CURRENT
             .scope(RefCell::new(scope), async {
                 let span = trace.context().span("planning");
                 let plan = ctx
@@ -275,14 +284,15 @@ impl ProfiledQuery {
                         "query profile requires a registered Cuberel adapter",
                     ));
                 };
-                if !root.ptr_eq(&Arc::downgrade(&plan)) {
+                if !root.ptr_eq(&Arc::downgrade(&admitted(&plan))) {
                     return Err(execution("physical plan changed after the Cuberel rule"));
                 }
-                Ok((plan, journal))
+                Ok((plan, root, journal))
             })
             .await?;
         Ok(Self {
             plan,
+            root,
             journal,
             task: ctx.task_ctx(),
             trace,
@@ -310,12 +320,18 @@ impl ProfiledQuery {
         })
     }
 
-    fn report(self, execution: Option<(Duration, usize)>) -> QueryProfile {
+    fn report(mut self, execution: Option<(Duration, usize)>) -> QueryProfile {
         self.trace.seal();
+        // A query that ran out of memory ran as another plan, without the rule.
+        let plan = admitted(&self.plan);
+        if !self.root.ptr_eq(&Arc::downgrade(&plan)) {
+            self.journal.decisions.clear();
+            self.journal.default_reason = "memory_retry";
+        }
         let engine = self.journal.engine.as_deref();
-        let after = shared(engine);
+        let after = shared(engine, self.journal.results.as_ref());
         let mut nodes = Vec::new();
-        let mut pending = vec![(self.plan, "root".to_owned(), "root".to_owned())];
+        let mut pending = vec![(plan, "root".to_owned(), "root".to_owned())];
         while let Some((plan, id, path)) = pending.pop() {
             // Cache/share wrappers are inserted after placement. Device IDs
             // survive rebuilding and a possible hash repartition above GROUP BY.
@@ -376,6 +392,14 @@ impl ProfiledQuery {
             "decisions":self.journal.decisions,"shared_before":self.journal.before,
             "shared_after":after, "trace":self.trace.snapshot()
         }))
+    }
+}
+
+/// The plan that runs under a memory limit, or `plan` itself without one.
+fn admitted(plan: &Plan) -> Plan {
+    match plan.downcast_ref::<AdmissionExec>() {
+        Some(admission) => admission.plan(),
+        None => plan.clone(),
     }
 }
 

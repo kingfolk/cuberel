@@ -1,8 +1,8 @@
 #![cfg(feature = "datafusion")]
 use arrow_array::{Int32Array, RecordBatch};
-use cuberel::datafusion::{AdapterOptions, ProfiledQuery, register};
+use cuberel::datafusion::{AdapterOptions, ProfiledQuery, QueryPool, register};
 use datafusion::{
-    execution::session_state::SessionStateBuilder,
+    execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
     prelude::{SessionConfig, SessionContext},
 };
 use std::sync::Arc;
@@ -170,4 +170,20 @@ async fn metal_placement() {
             .unwrap(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn profiles_show_the_plan_that_ran_under_a_memory_limit() {
+    let pool = Arc::new(QueryPool::new(1 << 30));
+    let env = RuntimeEnvBuilder::new().with_memory_pool(pool);
+    let builder =
+        SessionStateBuilder::new_with_default_features().with_runtime_env(env.build_arc().unwrap());
+    let options = AdapterOptions::throughput_cpu();
+    let ctx = SessionContext::new_with_state(register(builder, options).build());
+    let query = ProfiledQuery::plan(&ctx, "SELECT 1 + x FROM (VALUES (1), (2)) t(x)");
+    let analysis = query.await.unwrap().analyze().await.unwrap();
+    let json = analysis.profile.json();
+    assert_eq!(json["output_rows"], 2);
+    assert_ne!(json["nodes"][0]["name"], "AdmissionExec");
+    assert_eq!(json["nodes"][0]["reason"], "planning_only");
 }
