@@ -47,6 +47,7 @@ mod radix;
 mod range;
 mod resources;
 mod result_cache;
+mod rewrites;
 mod scan;
 mod snapshot;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
@@ -75,6 +76,7 @@ pub use result_cache::{CachedJoinResultExec, JoinResultCache, JoinResultCacheSta
 pub use shared::SharedSubplanExec;
 pub use snapshot::{ExecutionSnapshot, SnapshotMetadata, execution_snapshot};
 
+use rewrites::Rewrites;
 use std::sync::Arc;
 
 use ::datafusion::{
@@ -91,6 +93,7 @@ pub struct AdapterOptions {
     pub(crate) profiling_mode: ProfilingMode,
     pub(crate) batch_policy: Option<BatchPolicy>,
     pub(crate) engine: Option<Arc<exec::Engine>>,
+    pub(crate) rewrites: Rewrites,
     pub(crate) placement_mode: PlacementMode,
     pub(crate) query_cost_model: Option<QueryCostModel>,
     pub(crate) native_grouped_distinct: bool,
@@ -105,6 +108,7 @@ impl AdapterOptions {
             profiling_mode: ProfilingMode::Off,
             batch_policy: None,
             engine: None,
+            rewrites: Rewrites::default(),
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
             native_grouped_distinct: false,
@@ -115,6 +119,25 @@ impl AdapterOptions {
     /// Explicit opt-in. Clones share one in-flight device request across queries.
     pub fn with_executor(executor: crate::Executor) -> Self {
         Self::with_resources(executor, SharedResources::default())
+    }
+
+    /// The CPU part of the throughput preset, for sessions without a device:
+    /// [`Self::throughput`]'s plan rewrites and CPU operators. Needs no CubeCL
+    /// runtime.
+    pub fn throughput_cpu() -> Self {
+        Self::planning_only().with_cpu_preset()
+    }
+
+    /// Settings of the throughput preset that need no executor.
+    fn with_cpu_preset(self) -> Self {
+        self.with_native_grouped_distinct(true)
+            .with_scalar_subquery_joins(true)
+            .with_magic_sets(true)
+            .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
+            .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
+            .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
+            .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
+            .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
     }
 
     /// Throughput preset: the configuration the CPU-win acceptance and later
@@ -199,8 +222,7 @@ impl AdapterOptions {
             .with_aggregate_readback_mode(crate::AggregateReadbackMode::Batched)
             .with_input_upload_mode(upload);
         Self::with_resources(executor, resources)
-            .with_native_grouped_distinct(true)
-            .with_scalar_subquery_joins(true)
+            .with_cpu_preset()
             .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
@@ -211,12 +233,6 @@ impl AdapterOptions {
             .with_partitioned_joins(false)
             .with_partitioned_semi_joins(true)
             .with_scan_semi_joins(false)
-            .with_magic_sets(true)
-            .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
-            .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
-            .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
-            .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
-            .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_cost_model(metal.then(CostModel::default))
     }
 
@@ -249,6 +265,7 @@ impl AdapterOptions {
             profiling_mode: ProfilingMode::Off,
             batch_policy: None,
             engine: Some(Arc::new(exec::Engine::with_resources(executor, resources))),
+            rewrites: Rewrites::default(),
             placement_mode: PlacementMode::OptIn,
             query_cost_model: None,
             native_grouped_distinct: false,
@@ -544,9 +561,7 @@ impl AdapterOptions {
     /// The cache quota is additional to SharedResources. See
     /// [`JoinResultCache`]. Rebuild queries to apply it.
     pub fn with_join_result_cache(mut self, cache: JoinResultCache) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).result_cache = Some(cache);
-        }
+        self.rewrites.result_cache = Some(cache);
         self
     }
     /// Evaluate a semi join on one plain-column key where that key enters
@@ -557,9 +572,7 @@ impl AdapterOptions {
     /// partitioning or ordering would change are left unchanged. See
     /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
     pub fn with_semi_join_pushdown(mut self, push: bool) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).semi_pushdown = push;
-        }
+        self.rewrites.semi_pushdown = push;
         self
     }
     /// Filter a GROUP BY's input by the keys a join looks up (default: off):
@@ -569,9 +582,7 @@ impl AdapterOptions {
     /// filtered `part`). Plans whose schema, partitioning or ordering would
     /// change are left unchanged. Rebuild queries to apply it.
     pub fn with_magic_sets(mut self, filter: bool) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).magic_sets = filter;
-        }
+        self.rewrites.magic_sets = filter;
         self
     }
     /// Collect a hash join's build into one table every probe partition reads
@@ -582,9 +593,7 @@ impl AdapterOptions {
     /// buffers ([`SharedViewsExec`]). The one build is hashed on one thread.
     /// Applies to sessions registered with these options.
     pub fn with_collected_builds(mut self, max_rows: u64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).collected_builds = max_rows;
-        }
+        self.rewrites.collected_builds = max_rows;
         self
     }
     /// Build an inner hash join on one input filtered by the keys of a
@@ -594,9 +603,7 @@ impl AdapterOptions {
     /// [`Self::with_collected_builds`], whose limit applies to the new build.
     /// Applies to sessions registered with these options.
     pub fn with_key_filtered_builds(mut self, min_rows: u64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).key_filtered_builds = min_rows;
-        }
+        self.rewrites.key_filtered_builds = min_rows;
         self
     }
     /// Test the probe rows of a CPU hash join against a bitmap of its build's
@@ -605,9 +612,7 @@ impl AdapterOptions {
     /// runs in the scan the key comes from, below inner joins. Rebuild queries
     /// to apply it.
     pub fn with_key_bitmaps(mut self, min_rows: u64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).key_bitmaps = min_rows;
-        }
+        self.rewrites.key_bitmaps = min_rows;
         self
     }
     /// Address a CPU hash join build on one integer key directly by the key,
@@ -621,9 +626,7 @@ impl AdapterOptions {
     /// `execution.perfect_hash_join_small_build_threshold`, or when its memory
     /// pool is limited, unless by a [`QueryPool`]: the table must fit the pool.
     pub fn with_direct_join_density(mut self, density: f64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).direct_join_density = density;
-        }
+        self.rewrites.direct_join_density = density;
         self
     }
     /// Run a two-phase CPU GROUP BY on one integer key (SUM, COUNT, MIN and
@@ -634,9 +637,7 @@ impl AdapterOptions {
     /// memory limit may be too low for them runs DataFusion's own aggregate,
     /// which can spill.
     pub fn with_radix_aggregates(mut self, min_rows: u64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).radix_aggregates = min_rows;
-        }
+        self.rewrites.radix_aggregates = min_rows;
         self
     }
     /// Stream CPU aggregates grouped by one integer column of a memory
@@ -648,9 +649,7 @@ impl AdapterOptions {
     /// array identity; unclustered data keeps its plan. See
     /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
     pub fn with_clustered_aggregates(mut self, stream: bool) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).clustered_aggregates = stream;
-        }
+        self.rewrites.clustered_aggregates = stream;
         self
     }
     /// Run repeated join and aggregate subtrees of one query once (default:
@@ -665,9 +664,7 @@ impl AdapterOptions {
     /// See `docs/tpch-g26-shared-subplans.md`. Rebuild queries to
     /// apply it.
     pub fn with_shared_subplans(mut self, max_bytes: u64) -> Self {
-        if let Some(engine) = &mut self.engine {
-            Arc::make_mut(engine).shared_subplans = max_bytes;
-        }
+        self.rewrites.shared_subplans = max_bytes;
         self
     }
     /// Use paired query timings for this machine and adapter configuration.
@@ -749,9 +746,7 @@ pub fn register(
         .and_then(|env| QueryPool::of(&env.memory_pool));
     if let Some(pool) = &pool {
         builder = admission::install(builder, pool.clone());
-        if let Some(engine) = &options.engine {
-            pool::attach(pool, &engine.resources, engine);
-        }
+        pool::attach(pool, &options);
     }
     // Under a QueryPool, a build that does not fit runs again without one.
     if !(pool.is_some() || unlimited_memory(&mut builder)) || own_direct_joins(&mut builder) {
@@ -763,32 +758,29 @@ pub fn register(
     }
     if options.scalar_subquery_joins
         && options
-            .engine
+            .rewrites
+            .result_cache
             .as_ref()
-            .and_then(|e| e.result_cache.as_ref())
             .is_some_and(|c| c.enabled())
     {
         builder = scalar::install(builder);
     }
-    if let Some(engine) = &options.engine
-        && engine.collected_builds > 0
-    {
+    let rewrites = &options.rewrites;
+    if rewrites.collected_builds > 0 {
         builder = collected::install(
             builder,
-            engine.collected_builds,
-            engine.key_filtered_builds,
-            engine.joins == Placement::Device,
-            engine.direct_join_density,
+            rewrites.collected_builds,
+            rewrites.key_filtered_builds,
+            (options.engine.as_ref()).is_some_and(|e| e.joins == Placement::Device),
+            rewrites.direct_join_density,
         );
     }
-    if let Some(engine) = &options.engine
-        && engine.direct_join_density > 0.0
-    {
+    if rewrites.direct_join_density > 0.0 {
         let mut config = builder.config().take().unwrap_or_default();
         config
             .options_mut()
             .execution
-            .perfect_hash_join_min_key_density = engine.direct_join_density;
+            .perfect_hash_join_min_key_density = rewrites.direct_join_density;
         builder = builder.with_config(config);
     }
     if let Some(policy) = options.batch_policy {
@@ -852,10 +844,9 @@ impl PhysicalOptimizerRule for CubeRule {
         if self.options.placement_mode == PlacementMode::RequireCandidates {
             diagnostics::require(&placement_report(plan.clone(), &self.options)?)?;
         }
-        let result = match &self.options.engine {
-            Some(engine) => exec::rewrite(plan, &capture.engine(engine), &mut capture)?,
-            None => plan,
-        };
+        let engine = self.options.engine.as_ref().map(|e| capture.engine(e));
+        let rewrites = &self.options.rewrites;
+        let result = rewrites.apply(plan, engine.as_ref(), &mut capture)?;
         if let Some((model, choice)) = measured {
             model.remember_execution(&result, choice);
         }
@@ -902,6 +893,7 @@ mod preset_tests {
                 .with_native_grouped_distinct(false)
                 .native_grouped_distinct
         );
+        let rewrites = options.rewrites.clone();
         let engine = options.engine.as_ref().expect("engine");
         let e = &engine.executor;
         assert_eq!(
@@ -934,20 +926,20 @@ mod preset_tests {
         assert!(!engine.partitioned_joins);
         assert!(engine.partitioned_semi_joins);
         assert!(!engine.scan_semi_joins);
-        assert!(engine.magic_sets);
+        assert!(rewrites.magic_sets);
         assert_eq!(
-            engine.collected_builds,
+            rewrites.collected_builds,
             super::THROUGHPUT_COLLECTED_BUILD_ROWS
         );
         assert_eq!(
-            engine.key_filtered_builds,
+            rewrites.key_filtered_builds,
             super::THROUGHPUT_KEY_FILTERED_BUILD_ROWS
         );
         assert_eq!(
-            engine.direct_join_density,
+            rewrites.direct_join_density,
             super::THROUGHPUT_DIRECT_JOIN_DENSITY
         );
-        assert_eq!(engine.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
+        assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

@@ -38,6 +38,12 @@ fn cpu(options: AdapterOptions) -> AdapterOptions {
         .with_min_device_rows(u64::MAX)
 }
 
+/// No executor at all, as in a build without a CubeCL runtime.
+fn host(_: AdapterOptions) -> AdapterOptions {
+    rewrites(AdapterOptions::throughput_cpu())
+        .with_join_result_cache(JoinResultCache::new(64 << 20, 64))
+}
+
 /// Every supported operator on the device.
 fn device(options: AdapterOptions) -> AdapterOptions {
     rewrites(options)
@@ -64,6 +70,7 @@ fn preset(options: AdapterOptions) -> AdapterOptions {
 pub const SETTINGS: &[(&str, Set)] = &[
     ("preset", preset),
     ("cpu", cpu),
+    ("host", host),
     ("device", device),
     ("cached", cached),
     ("tight", cached),

@@ -17,6 +17,7 @@ DataFusion 55.2 有两条规则会让部分查询返回错误的行：过滤下�
 |---|---|
 |`preset`|吞吐预设，原样|
 |`cpu`|所有算子留在 CPU，所有计划改写打开，阈值降到小表也能触发|
+|`host`|没有执行器，只有 CPU 改写和结果缓存，等同于不带 CubeCL 运行时的构建|
 |`device`|所有支持的算子放到设备，改写同上|
 |`cached`|在 `device` 上再打开输入、build 和结果缓存，每条查询运行两次|
 |`tight`|在 `cached` 上设一个很小的 [`QueryPool`](memory.md)，许多查询要落盘或重跑；随机查询 3 MB，TPC-H 与 ClickBench 8 MB，SQL 用例 32 MB，可用 `CUBEREL_TIGHT_MB` 修改|

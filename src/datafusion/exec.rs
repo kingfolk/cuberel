@@ -93,28 +93,6 @@ pub(crate) struct Engine {
     pub(crate) dictionaries: Arc<super::dictionary::DictionaryCache>,
     pub(crate) join_build_cache: Arc<super::join::BuildCache>,
     pub(crate) resident_build_cache: Option<super::JoinBuildCache>,
-    pub(crate) result_cache: Option<super::JoinResultCache>,
-    /// Push semi joins to where their key enters the plan (G25).
-    pub(crate) semi_pushdown: bool,
-    pub(crate) magic_sets: bool,
-    /// Estimated rows up to which hash join builds are collected; 0: never.
-    pub(crate) collected_builds: u64,
-    /// Estimated build rows from which a join may build on its other input
-    /// filtered by a key set instead; 0: never.
-    pub(crate) key_filtered_builds: u64,
-    /// Probe rows from which a join may test them against a bitmap of its
-    /// build's keys first; 0: never.
-    pub(crate) key_bitmaps: u64,
-    /// Build rows per key value from which a collected build is addressed
-    /// directly; 0: the session's setting.
-    pub(crate) direct_join_density: f64,
-    /// Input rows bound from which a CPU GROUP BY on one integer key runs as
-    /// a radix aggregate; 0: never.
-    pub(crate) radix_aggregates: u64,
-    /// Stream aggregates over clustered memory snapshots (G25).
-    pub(crate) clustered_aggregates: bool,
-    /// Bytes one shared subplan may buffer; zero disables sharing.
-    pub(crate) shared_subplans: u64,
 }
 impl Engine {
     /// Whether [`AdapterOptions::with_max_device_groups`](super::AdapterOptions::with_max_device_groups)
@@ -186,16 +164,6 @@ impl Engine {
             dictionaries: Default::default(),
             join_build_cache: Default::default(),
             resident_build_cache: None,
-            result_cache: None,
-            semi_pushdown: false,
-            magic_sets: false,
-            collected_builds: 0,
-            key_filtered_builds: 0,
-            key_bitmaps: 0,
-            direct_join_density: 0.0,
-            radix_aggregates: 0,
-            clustered_aggregates: false,
-            shared_subplans: 0,
         }
     }
     #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
@@ -447,16 +415,6 @@ impl fmt::Debug for Engine {
             .field("host_timeline", &self.trace.is_some())
             .field("input_cache", &self.input_cache)
             .field("join_build_cache", &self.resident_build_cache)
-            .field("join_result_cache", &self.result_cache)
-            .field("semi_join_pushdown", &self.semi_pushdown)
-            .field("magic_sets", &self.magic_sets)
-            .field("collected_builds", &self.collected_builds)
-            .field("key_filtered_builds", &self.key_filtered_builds)
-            .field("key_bitmaps", &self.key_bitmaps)
-            .field("direct_join_density", &self.direct_join_density)
-            .field("radix_aggregates", &self.radix_aggregates)
-            .field("clustered_aggregates", &self.clustered_aggregates)
-            .field("shared_subplans", &self.shared_subplans)
             .finish()
     }
 }
@@ -970,75 +928,26 @@ impl StreamState {
     }
 }
 
-pub(crate) fn rewrite(
+/// Place what `engine` supports on its device, except scalar joins that
+/// `cache` already holds.
+pub(crate) fn place(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
+    cache: Option<&super::JoinResultCache>,
     capture: &mut super::profile::Capture,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let plan = if engine.semi_pushdown {
-        super::semi_pushdown::rewrite(plan)?
-    } else {
-        plan
-    };
-    let plan = if engine.magic_sets {
-        super::magic_set::rewrite(plan)?
-    } else {
-        plan
-    };
-    let plan = if engine.shared_subplans > 0 {
-        super::shared::widen(plan, engine.shared_subplans)?
-    } else {
-        plan
-    };
     let plan = if engine.joins == super::Placement::Device {
         super::semijoin::rewrite(plan)?
     } else {
         plan
     };
     let budget = Budget::new(engine.resources.limits());
-    let plan = rewrite_at(plan, engine, "root", &budget, capture)?;
-    // After placement: only aggregates left on CPU.
-    let plan = if engine.radix_aggregates > 0 {
-        super::radix::rewrite(plan, engine.radix_aggregates)?
-    } else {
-        plan
-    };
-    // The rest are streamed.
-    let plan = if engine.clustered_aggregates {
-        super::clustered::rewrite(plan)?
-    } else {
-        plan
-    };
-    // Before the result cache, which then wraps each shared join.
-    let plan = if engine.shared_subplans > 0 {
-        super::shared::share(plan, engine.shared_subplans)?
-    } else {
-        plan
-    };
-    let plan = if engine.collected_builds > 0 {
-        super::collected::share_views(plan)?
-    } else {
-        plan
-    };
-    let plan = match &engine.result_cache {
-        Some(cache) => super::result_cache::wrap(plan, cache)?,
-        None => plan,
-    };
-    // Last: the rewrites above look for the joins themselves.
-    let plan = if engine.key_bitmaps > 0 {
-        super::key_bitmap::rewrite(plan, engine.key_bitmaps)?
-    } else {
-        plan
-    };
-    if engine.direct_join_density > 0.0 {
-        super::direct_join::rewrite(plan, engine.direct_join_density)
-    } else {
-        Ok(plan)
-    }
+    rewrite_at(plan, engine, cache, "root", &budget, capture)
 }
 fn rewrite_at(
     plan: Arc<dyn ExecutionPlan>,
     engine: &Arc<Engine>,
+    cache: Option<&super::JoinResultCache>,
     id: &str,
     budget: &Budget,
     capture: &mut super::profile::Capture,
@@ -1051,7 +960,7 @@ fn rewrite_at(
     {
         return Ok(plan);
     }
-    if let Some(cache) = &engine.result_cache
+    if let Some(cache) = cache
         && let Some(cached) = super::result_cache::cached_scalar(&plan, cache)
     {
         return Ok(cached);
@@ -1112,6 +1021,7 @@ fn rewrite_at(
         let input = rewrite_at(
             original_input.clone(),
             engine,
+            cache,
             &format!("{id}.0"),
             budget,
             capture,
@@ -1161,6 +1071,7 @@ fn rewrite_at(
         let input = rewrite_at(
             original_input.clone(),
             engine,
+            cache,
             &format!("{id}.0"),
             budget,
             capture,
@@ -1189,6 +1100,7 @@ fn rewrite_at(
         let input = rewrite_at(
             exec.input.clone(),
             engine,
+            cache,
             &format!("{id}.0"),
             budget,
             capture,
@@ -1220,7 +1132,14 @@ fn rewrite_at(
             .enumerate()
             .map(|(i, child)| {
                 let _phase = phases.as_ref().map(|p| p.enter());
-                rewrite_at(child.clone(), engine, &format!("{id}.{i}"), budget, capture)
+                rewrite_at(
+                    child.clone(),
+                    engine,
+                    cache,
+                    &format!("{id}.{i}"),
+                    budget,
+                    capture,
+                )
             })
             .collect::<Result<Vec<_>>>()?;
         drop(phases);
@@ -1245,7 +1164,7 @@ fn rewrite_at(
             let child_id = format!("{id}.{index}");
             index += 1;
             let _phase = phases.as_ref().map(|p| p.enter());
-            rewrite_at(child, engine, &child_id, budget, capture).map(Transformed::yes)
+            rewrite_at(child, engine, cache, &child_id, budget, capture).map(Transformed::yes)
         })?
         .data;
     drop(phases);
@@ -1432,7 +1351,7 @@ pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
 
 #[cfg(all(test, any(feature = "cpu", feature = "metal")))]
 mod tests {
-    use super::{Engine, rewrite};
+    use super::{Engine, place};
     use crate::Executor;
     use ::datafusion::{
         physical_plan::{collect, execution_plan::reset_plan_states},
@@ -1739,7 +1658,7 @@ mod tests {
             .create_physical_plan()
             .await
             .unwrap();
-        let plan = rewrite(original, &engine, &mut Default::default()).unwrap();
+        let plan = place(original, &engine, None, &mut Default::default()).unwrap();
         let held = engine.gate.clone().acquire_owned().await.unwrap();
         let before = executor.stats();
         let mut stream = plan.execute(0, ctx.task_ctx()).unwrap();
@@ -1865,7 +1784,7 @@ mod tests {
             Arc::new(RepartitionExec::try_new(lower, Partitioning::RoundRobinBatch(2)).unwrap());
         let original: Arc<dyn ExecutionPlan> =
             Arc::new(ProjectionExec::try_new(vec![(column, "y".to_string())], exchange).unwrap());
-        let plan = rewrite(original, &engine, &mut Default::default()).unwrap();
+        let plan = place(original, &engine, None, &mut Default::default()).unwrap();
         assert_eq!(
             displayable(plan.as_ref())
                 .indent(true)

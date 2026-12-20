@@ -30,7 +30,6 @@
 //!
 //! A cache or [`SharedResources`] may call the pool while holding its own lock.
 //! The pool calls caches only while holding none.
-use super::SharedResources;
 use ::datafusion::{
     common::{Result, resources_datafusion_err},
     execution::memory_pool::{MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation},
@@ -510,16 +509,18 @@ impl Drop for Admitted {
     }
 }
 
-/// Charge `resources` and the caches of `options` to `pool`.
-pub(super) fn attach(pool: &QueryPool, resources: &SharedResources, engine: &super::exec::Engine) {
-    resources.attach(pool);
-    if let Some(cache) = &engine.input_cache {
-        cache.attach(pool);
+/// Charge the device requests and caches of `options` to `pool`.
+pub(super) fn attach(pool: &QueryPool, options: &super::AdapterOptions) {
+    if let Some(engine) = &options.engine {
+        engine.resources.attach(pool);
+        if let Some(cache) = &engine.input_cache {
+            cache.attach(pool);
+        }
+        if let Some(cache) = &engine.resident_build_cache {
+            cache.attach(pool);
+        }
     }
-    if let Some(cache) = &engine.resident_build_cache {
-        cache.attach(pool);
-    }
-    if let Some(cache) = &engine.result_cache {
+    if let Some(cache) = &options.rewrites.result_cache {
         cache.attach(pool);
     }
 }
