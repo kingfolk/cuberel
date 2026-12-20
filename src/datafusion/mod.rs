@@ -172,11 +172,11 @@ impl AdapterOptions {
     /// - `Partitioned` hash joins kept on CPU ([`Self::with_partitioned_joins`]):
     ///   DataFusion runs them on every partition in parallel, and on TPC-H
     ///   SF 1 with 4 partitions the device joins were slower (Q18 221 ms on
-    ///   CPU vs 272 ms, Q12 40 vs 60 ms; `docs/tpch-g7-partitioned-joins.md`);
+    ///   CPU vs 272 ms, Q12 40 vs 60 ms; `docs/experiments/tpch-g7-partitioned-joins.md`);
     ///   semi and anti joins among them are placed
     ///   ([`Self::with_partitioned_semi_joins`]): on TPC-H SF 10 with 8
     ///   partitions Q4 took 19% and Q22 8% less time with them on the device
-    ///   (`docs/roadmap-2026-12.md`);
+    ///   (`docs/experiments/roadmap-2026-12.md`);
     /// - other semi and anti joins whose probe input is a table scan kept on
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
@@ -397,7 +397,7 @@ impl AdapterOptions {
     /// [`CubeGroupAggregateExec`], or keep them on CPU (default). Opt-in: on
     /// Apple M1 it takes 0.75-1.31x the time of 4-partition DataFusion,
     /// depending on the number of groups; 1024 groups is still slower
-    /// (`docs/benchmarks/gpu-group-by-pipeline.md`). Rebuild queries to apply
+    /// (`docs/experiments/benchmarks/gpu-group-by-pipeline.md`). Rebuild queries to apply
     /// it.
     pub fn with_group_aggregate_placement(mut self, placement: Placement) -> Self {
         if let Some(engine) = &mut self.engine {
@@ -449,7 +449,7 @@ impl AdapterOptions {
     /// and snapshot dictionaries, plus NULL) when smaller; it is shown as
     /// `groups_upper_bound`. Many groups make the device hash table slower
     /// than DataFusion's (random access, host spills past the table cap; see
-    /// `docs/tpch-group-cardinality.md`). The placement report marks kept
+    /// `docs/experiments/tpch-group-cardinality.md`). The placement report marks kept
     /// aggregates `placement_policy`. Rebuild queries to apply it.
     pub fn with_max_device_groups(mut self, groups: u64) -> Self {
         if let Some(engine) = &mut self.engine {
@@ -495,7 +495,7 @@ impl AdapterOptions {
     /// uploaded request by request, and device probes cost about four times
     /// DataFusion's per row; at TPC-H SF 10 with 8 partitions, keeping them
     /// on CPU took Q20 47%, Q17 22% and Q18 18% less time
-    /// (`docs/roadmap-2026-12.md`, phase 2). Rebuild queries to apply it.
+    /// (`docs/experiments/roadmap-2026-12.md`, phase 2). Rebuild queries to apply it.
     pub fn with_scan_semi_joins(mut self, place: bool) -> Self {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).scan_semi_joins = place;
@@ -571,7 +571,7 @@ impl AdapterOptions {
     /// through inner joins, filters, projections and repartitions, so the
     /// joins above see only matching rows (TPC-H Q18). Plans whose schema,
     /// partitioning or ordering would change are left unchanged. See
-    /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
+    /// `docs/experiments/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
     pub fn with_semi_join_pushdown(mut self, push: bool) -> Self {
         self.rewrites.semi_pushdown = push;
         self
@@ -648,7 +648,7 @@ impl AdapterOptions {
     /// becomes one per-partition aggregate (TPC-H Q18's lineitem GROUP BY
     /// l_orderkey). The proof is scanned from the snapshot and cached by
     /// array identity; unclustered data keeps its plan. See
-    /// `docs/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
+    /// `docs/experiments/tpch-g25-semi-join-pushdown.md`. Rebuild queries to apply it.
     pub fn with_clustered_aggregates(mut self, stream: bool) -> Self {
         self.rewrites.clustered_aggregates = stream;
         self
@@ -662,7 +662,7 @@ impl AdapterOptions {
     /// qualifies. Buffered batches share a per-group, per-execution limit
     /// across partitions. Larger backing allocations can exhaust the limit
     /// at runtime. Reservations are released when the last reader closes.
-    /// See `docs/tpch-g26-shared-subplans.md`. Rebuild queries to
+    /// See `docs/experiments/tpch-g26-shared-subplans.md`. Rebuild queries to
     /// apply it.
     pub fn with_shared_subplans(mut self, max_bytes: u64) -> Self {
         self.rewrites.shared_subplans = max_bytes;
@@ -729,7 +729,7 @@ pub const THROUGHPUT_MAX_DEVICE_GROUPS: u64 = 1 << 20;
 /// partitions, 2M groups over 60M rows (Q17, 30 rows per group) took 27% less
 /// time on the device, and over 8M rows (Q2 and Q11, 4 per group) 15-18%
 /// more; `bench_group_by` had the device slower at 3 rows per group (6M rows,
-/// 2M groups) and faster at 6 (1M groups) (`docs/roadmap-2026-12.md`).
+/// 2M groups) and faster at 6 (1M groups) (`docs/experiments/roadmap-2026-12.md`).
 pub const THROUGHPUT_LARGE_GROUP_ROWS: u64 = 8;
 
 /// Add the adapter after the builder's standard physical optimizer rules, then

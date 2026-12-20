@@ -1,5 +1,5 @@
 //! Calibration samples for the placement cost model
-//! (`docs/roadmap-2026-12.md`, 阶段 3): synthetic GROUP BY and hash join
+//! (`docs/experiments/roadmap-2026-12.md`, 阶段 3): synthetic GROUP BY and hash join
 //! micro queries timed with the operator on the device and on CPU.
 //!
 //! ```sh

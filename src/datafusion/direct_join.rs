@@ -1,5 +1,5 @@
 //! Address one join's build directly by its key
-//! (`docs/roadmap-2026-12.md`, Q5、Q7、Q8).
+//! (`docs/experiments/roadmap-2026-12.md`, Q5、Q7、Q8).
 //!
 //! DataFusion replaces a hash table by an array over the key's range when the
 //! session's density says so. The density that pays off depends on the probe:

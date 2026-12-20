@@ -64,7 +64,7 @@ translation failures are separate reasons. `native_operator` denotes ordinary
 DataFusion boundaries such as scans, exchanges and sorts. `cpu_only`,
 `planning_only` and `measured_cpu` describe whole-plan choices.
 
-The older [placement report](sql-diagnostics.md) remains a candidate inspection
+The older [placement report](design/sql-diagnostics.md) remains a candidate inspection
 API for unmodified plans. Use this profile for actual join and budget decisions.
 The task-local capture is scoped to planning. Concurrent planning futures have
 separate journals. Per-node times can overlap across partitions and nested
@@ -79,7 +79,7 @@ mkdir profiles
 TPCH_PROFILE_DIR=profiles cargo run --release --locked --all-features \
   --example tpch -- metal 0.01 4 --sequence
 python3 -B scripts/query_profile.py profiles/q04v0-1.json --out q04.html
-cargo test --release --locked --all-features --test tpch --test datafusion_profile -- --test-threads=1
+cargo test --release --locked --all-features --test all -- tpch:: datafusion_profile:: --test-threads=1
 python3 -B -m unittest discover -s scripts -p test_query_profile.py
 ```
 

@@ -1,4 +1,4 @@
-//! Phase 2 of `docs/roadmap-2026-12.md`: filter a GROUP BY's input by the
+//! Phase 2 of `docs/experiments/roadmap-2026-12.md`: filter a GROUP BY's input by the
 //! keys a join will look up (a magic set).
 //!
 //! `J(B, Aggregate(T) GROUP BY g) ON b = g` reads only the groups whose key

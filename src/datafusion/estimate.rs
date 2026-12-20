@@ -1,5 +1,5 @@
 //! Plan-time row estimates for the placement cost model
-//! (`docs/roadmap-2026-12.md`, 阶段 3). Unlike [`super::global::row_bound`],
+//! (`docs/experiments/roadmap-2026-12.md`, 阶段 3). Unlike [`super::global::row_bound`],
 //! an estimate may be too low or too high: it only weighs placement, never
 //! sizes a buffer or proves a contract.
 //!

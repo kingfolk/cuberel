@@ -361,7 +361,7 @@ impl Fragment {
                 let field = &output_schema.fields()[index - filter_count];
                 // Projections export only these Arrow types. Any other output
                 // must be a plain input column: the device selects the rows,
-                // the host takes them (G1 in docs/tpch-status.md).
+                // the host takes them (G1 in docs/experiments/tpch-status.md).
                 if !matches!(
                     field.data_type(),
                     arrow_schema::DataType::Int32

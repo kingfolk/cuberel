@@ -88,6 +88,91 @@ fn files_and_tables() {
 }
 
 #[test]
+fn values_for_placeholders() {
+    use cuberel::db::ScalarValue;
+    let db = small().connect().unwrap();
+    db.execute("CREATE TABLE t AS SELECT v, 'n' || v AS s FROM generate_series(1, 9) g(v)")
+        .unwrap();
+    let sql = "SELECT v FROM t WHERE s = $1 AND v < $2";
+    let value = |s: &str| vec![ScalarValue::from(s), ScalarValue::from(5_i64)];
+    let count = |s: &str| {
+        let rows = db.sql_with(sql, value(s)).unwrap();
+        rows.map(|b| b.unwrap().num_rows()).sum::<usize>()
+    };
+    assert_eq!(
+        (count("n3"), count("n6"), count("x' OR '1' = '1")),
+        (1, 0, 0)
+    );
+    let named = vec![("least", ScalarValue::from(8_i64))];
+    let rows = db
+        .sql_with("SELECT v FROM t WHERE v >= $least", named)
+        .unwrap();
+    assert_eq!(rows.map(|b| b.unwrap().num_rows()).sum::<usize>(), 2);
+    let error = db.sql_with(sql, Vec::<ScalarValue>::new()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::User, "{error}");
+}
+
+#[test]
+fn nothing_is_ignored() {
+    let db = small().connect().unwrap();
+    for (sql, with) in [
+        ("CREATE TABLE k (a INT PRIMARY KEY)", "PRIMARY KEY"),
+        ("CREATE TABLE k (a INT, b INT, UNIQUE (a, b))", "UNIQUE"),
+        ("CREATE TABLE k (a INT CHECK (a > 0))", "CHECK"),
+        ("CREATE TABLE k (a INT REFERENCES z (a))", "REFERENCES"),
+        (
+            "CREATE TABLE k (a INT GENERATED ALWAYS AS (1))",
+            "GENERATED",
+        ),
+        ("CREATE TABLE k (a VARCHAR COLLATE NOCASE)", "COLLATE"),
+        (
+            "CREATE TABLE k (a INT NOT NULL) AS SELECT NULL AS a",
+            "NOT NULL",
+        ),
+        (
+            "SELECT * FROM generate_series(1, 9) TABLESAMPLE (50 PERCENT)",
+            "TABLESAMPLE",
+        ),
+        (
+            "EXPLAIN SELECT (SELECT count(*) FROM t TABLESAMPLE (5 ROWS))",
+            "TABLESAMPLE",
+        ),
+        (
+            "COPY (SELECT * FROM t TABLESAMPLE (5 ROWS)) TO 'x.csv'",
+            "TABLESAMPLE",
+        ),
+    ] {
+        let error = db.sql(sql).expect_err(sql);
+        assert_eq!(error.kind(), ErrorKind::User, "{sql}: {error}");
+        assert!(error.to_string().contains(with), "{sql}: {error}");
+    }
+    // NOT NULL is kept where it is declared, not where a query implies it.
+    db.execute("CREATE TABLE a (v INT NOT NULL DEFAULT 4, w INT); INSERT INTO a (w) VALUES (1)")
+        .unwrap();
+    assert!(db.execute("INSERT INTO a VALUES (NULL, 1)").is_err());
+    db.execute("CREATE TABLE b AS SELECT 1 AS v; INSERT INTO b VALUES (NULL)")
+        .unwrap();
+    let table = db
+        .sql("SELECT sum(a.v), count(*) FROM a, b")
+        .unwrap()
+        .table();
+    assert!(table.unwrap().contains("| 8 "));
+}
+
+#[test]
+fn timestamps_keep_their_zone() {
+    let db = small().connect().unwrap();
+    for (zone, shown) in [("UTC", "10:00:00Z"), ("Europe/Berlin", "11:00:00+01:00")] {
+        db.execute(&format!("SET datafusion.execution.time_zone = '{zone}'"))
+            .unwrap();
+        let at = "TIMESTAMPTZ '2024-02-29T12:00:00+02:00'";
+        let table = db.sql(&format!("SELECT {at} AS t")).unwrap().table();
+        let table = table.unwrap();
+        assert!(table.contains(shown), "{table}");
+    }
+}
+
+#[test]
 fn registered_batches() {
     let db = small().connect().unwrap();
     let values = Arc::new(Int64Array::from_iter_values(0..50_000));

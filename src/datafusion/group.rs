@@ -3,7 +3,7 @@
 //! only merges tables spilled at the cap. Keys are Int32 expressions,
 //! dictionary-coded string columns (B4, through joins and filters: G2), and
 //! Date32 / Int64 / decimal columns as one or two I32 words (G2). See
-//! `docs/sql-group-by.md` and `docs/tpch-g2-group-keys.md`.
+//! `docs/design/sql-group-by.md` and `docs/experiments/tpch-g2-group-keys.md`.
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
@@ -758,7 +758,7 @@ impl CubeGroupAggregateExec {
     /// waited for, not the stream's, and its inputs and bytes are released.
     /// Its errors are checked at the next completion, in row order. Without
     /// this, every uncached request waited for its own work, so host and
-    /// device never overlapped (see `docs/gpudb-roadmap.md`, 8a).
+    /// device never overlapped (see `docs/experiments/gpudb-roadmap.md`, 8a).
     fn accumulate(
         plan: &GlobalPlan,
         state: &mut State,

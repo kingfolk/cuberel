@@ -1,5 +1,5 @@
 //! Drop probe rows without a match before a hash join looks at them
-//! (`docs/roadmap-2026-12.md`, Q7).
+//! (`docs/experiments/roadmap-2026-12.md`, Q7).
 //!
 //! DataFusion's hash join hashes every probe row, and a filter below it first
 //! copies every row it keeps. When few of them match, both are wasted: TPC-H

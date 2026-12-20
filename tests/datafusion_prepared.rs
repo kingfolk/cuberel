@@ -3,13 +3,16 @@
 
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
+use cuberel::datafusion::SnapshotQuery;
+#[cfg(any(feature = "cpu", feature = "metal"))]
 use cuberel::datafusion::{
-    AdapterOptions, JoinResultCache, SharedResources, SnapshotQuery, register as register_adapter,
+    AdapterOptions, JoinResultCache, SharedResources, register as register_adapter,
 };
+#[cfg(any(feature = "cpu", feature = "metal"))]
+use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::{
     common::tree_node::{TreeNode, TreeNodeRecursion},
     datasource::MemTable,
-    execution::session_state::SessionStateBuilder,
     physical_plan::displayable,
     prelude::{SessionConfig, SessionContext},
 };

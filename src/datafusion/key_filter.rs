@@ -1,5 +1,5 @@
 //! Build a join on the input another join's key set makes small
-//! (`docs/roadmap-2026-12.md`, Q9).
+//! (`docs/experiments/roadmap-2026-12.md`, Q9).
 //!
 //! In `J(B, T) ON b = t`, `B`'s keys can come from a filtered table `S` that
 //! was joined below: only `T`'s rows whose `t` is in `S` can match. When the

@@ -1,4 +1,4 @@
-//! Placement cost model (`docs/roadmap-2026-12.md`, 阶段 3 and 阶段 4): estimated
+//! Placement cost model (`docs/experiments/roadmap-2026-12.md`, 阶段 3 and 阶段 4): estimated
 //! device and CPU milliseconds of a GROUP BY, a hash join (inner, or semi or
 //! anti without a join filter) or a global aggregate over a streamed input,
 //! from estimated rows ([`super::estimate`]). The operator goes to the device when its device
@@ -196,7 +196,7 @@ const GLOBAL_FEATURES: [&str; 3] = ["rows", "resident_percent", ""];
 /// those that output build rows (`LeftSemi`, `LeftAnti`). For the latter the
 /// calibration puts the CPU ahead at TPC-H Q22's size (420K build, 15M
 /// probe rows), but in Q22 the device join takes about 13 ms less per run
-/// (`docs/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
+/// (`docs/experiments/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
 /// the thresholds.
 pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
     match join.join_type() {

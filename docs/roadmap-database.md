@@ -1,6 +1,6 @@
 # Cuberel 路线图：从查询加速器到嵌入式分析数据库
 
-2026-12-19。本文讲性能以外的工作。性能主线仍是 [roadmap-2026-12.md](roadmap-2026-12.md)，两条线可以并行。
+2026-12-19。本文讲性能以外的工作。性能主线仍是 [roadmap-2026-12.md](experiments/roadmap-2026-12.md)，两条线可以并行。
 
 ## 1. 结论
 
@@ -42,8 +42,8 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 ### 2.2 资源不足时会失败
 
-- 共享资源默认上限是设备 256 MiB、主机 512 MiB。字节数或请求数超限时立即返回 `SharedResourceError`，不等待，也不退回 CPU（[sql-lifecycle.md](sql-lifecycle.md)）。
-- 规划期预算只管单个计划。多个查询并发时仍可能失败，这是[阶段 0 明确保留的边界](roadmap-2026-12.md#阶段-0-实施记录2026-12-16)。
+- 共享资源默认上限是设备 256 MiB、主机 512 MiB。字节数或请求数超限时立即返回 `SharedResourceError`，不等待，也不退回 CPU（[sql-lifecycle.md](design/sql-lifecycle.md)）。
+- 规划期预算只管单个计划。多个查询并发时仍可能失败，这是[阶段 0 明确保留的边界](experiments/roadmap-2026-12.md#阶段-0-实施记录2026-12-16)。
 - 内存上限分散在好几处：DataFusion 内存池、`SharedLimits`，以及输入、build、结果三个缓存各自的容量。没有一个总数。
 - `RadixAggregateExec` 不能落盘，内存可能不够时改用 DataFusion 的聚合。DataFusion 55.2 的聚合、排序和 sort-merge join 能落盘，但 hash join 不能。
 - 设了内存上限，性能会先降一截：内存池有限时，直接寻址的 join 会整个关闭，radix 聚合在预计放不下时也会改走 DataFusion。
@@ -60,7 +60,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 - GitHub 仓库是公开的，`Cargo.toml` 写着 `MIT OR Apache-2.0`，但没有许可证文件。
 - `publish = false`，并且依赖 CubeCL fork 的 git 版本，所以不能发布到 crates.io。
 - README 里的 CubeCL 版本（`5037c06`）已经过期，实际固定在 `60096bc`。
-- **CPU 侧的改写也要有设备执行器才生效。** magic set、key mask、收集 build、直接寻址和 radix 聚合的开关都存在 `Engine` 里，`planning_only()` 没有 `Engine`，所以这些改写全部跳过。没有 GPU 的机器只能带上 CubeCL CPU 运行时和 LLVM，否则就是原样的 DataFusion。而 SF10 上约 2.4 倍的提升正是来自这些 CPU 侧的工作（[对比报告](tpch-compare-2026-12-19.md)）。
+- **CPU 侧的改写也要有设备执行器才生效。** magic set、key mask、收集 build、直接寻址和 radix 聚合的开关都存在 `Engine` 里，`planning_only()` 没有 `Engine`，所以这些改写全部跳过。没有 GPU 的机器只能带上 CubeCL CPU 运行时和 LLVM，否则就是原样的 DataFusion。而 SF10 上约 2.4 倍的提升正是来自这些 CPU 侧的工作（[对比报告](experiments/tpch-compare-2026-12-19.md)）。
 
 ### 2.5 没有持久化
 
@@ -85,7 +85,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 **验收：** 每个 PR 自动跑全量 CPU 测试；差分测试固定种子跑进 CI，随机种子定期跑；累计 10 万条查询没有未解释的差异。故意改坏一条改写规则，测试必须能发现。
 
-**进展（2026-12-20）：完成。** 差分测试见 [differential-tests.md](differential-tests.md)。修正后累计约 10 万条随机查询和 DataFusion 全部 504 个 `.slt` 文件没有差异。过程中修了 5 个问题，其中默认预设会让带两侧条件的 `LEFT JOIN` 返回错误的行；有两个是 DataFusion 55.2 自身的错误，注册时绕过。Metal 在 GitHub 上只能编译，用 `scripts/test_metal.sh` 在本地验证。
+**进展（2026-12-20）：完成。** 差分测试见 [differential-tests.md](design/differential-tests.md)。修正后累计约 10 万条随机查询和 DataFusion 全部 504 个 `.slt` 文件没有差异。过程中修了 5 个问题，其中默认预设会让带两侧条件的 `LEFT JOIN` 返回错误的行；有两个是 DataFusion 55.2 自身的错误，注册时绕过。Metal 在 GitHub 上只能编译，用 `scripts/test_metal.sh` 在本地验证。
 
 ### 阶段 1：Parquet
 
@@ -137,7 +137,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 ### 阶段 3：可用入口
 
-**进展（2026-12-20）：** 第 2 步的拆分完成。CPU 改写在 `src/datafusion/rewrites.rs`，`AdapterOptions::throughput_cpu()` 不需要执行器。不带 CubeCL 运行时的构建与 `--cpu-placement` 相比，TPC-H SF1 的 22 题几何平均相差 0.8%，同一配置两次运行相差 2.2%。第 1、2、3、5 步完成，见 [database.md](database.md) 和 [cli.md](cli.md)：`cuberel::connect()` 自动选择线程、内存上限和设备，默认构建不再含 CubeCL 的 CPU 运行时和 LLVM，错误分为用户、资源、中断和内部四类。`sql` 阻塞线程，异步版本叫 `sql_async`。
+**进展（2026-12-20）：** 第 2 步的拆分完成。CPU 改写在 `src/datafusion/rewrites.rs`，`AdapterOptions::throughput_cpu()` 不需要执行器。不带 CubeCL 运行时的构建与 `--cpu-placement` 相比，TPC-H SF1 的 22 题几何平均相差 0.8%，同一配置两次运行相差 2.2%。五步都已完成，见 [database.md](database.md)、[cli.md](cli.md) 和 [Python 包](../python/README.md)：`cuberel::connect()` 自动选择线程、内存上限和设备，默认构建不再含 CubeCL 的 CPU 运行时和 LLVM，错误分为用户、资源、中断和内部四类。`sql` 阻塞线程，异步版本叫 `sql_async`。
 
 1. **Rust 连接 API。** 目标形态如下，默认用吞吐预设，其余选项收进高级配置：
 
@@ -168,13 +168,18 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 只有测出 Parquet 解码成为重复查询的主要成本，而输入缓存又解决不了，才考虑自研格式。
 
+**状态：** 按第一种方案完成，见 [storage.md](storage.md)。
+
 **验收：** 在写入的每个步骤强行杀掉进程，重新打开后只看到提交前或提交后的完整状态。读取和写入并发时，结果始终来自某一个已提交的版本。
 
 ### 阶段 5：类型与发布
 
 1. **设备类型按 ClickBench 的落选原因排序。** 放置报告已经记录每个算子为什么留在 CPU，按耗时汇总后再决定先补哪个。候选是 Float64 及浮点比较、Int8/Int16、Timestamp、字符串 join 键和更多字符串函数。Metal 没有原生 f64，Float64 可能不值得上设备。
+   **结果：** 目前一个都不补。类型限制影响的查询只占合成数据总时间的 1%，其余时间在高基数分组，见[测量](experiments/clickbench-placement-2026-12-20.md)。还没有用真实数据确认。
 2. **发布 crate。** 需要 CubeCL 的改动进入上游版本，或者以自己的名字发布 fork。两者都先要整理这些改动，哪些能上游要逐项确认。
+   **状态：** 没有发布。包的元数据、变更记录和发布步骤已备好，差 CubeCL 的 fork 进入上游，以及项目所有者授权，见 [release.md](release.md)。
 3. **文档。** README 改成面向使用者：能做什么、怎么装、怎么查。现有的实验记录移到单独目录，并写明支持的类型、限制和兼容承诺。
+   **状态：** 完成，见 [README](../README.md)、[sql.md](sql.md) 和 [CHANGELOG](../CHANGELOG.md)。
 
 **验收：** `cargo add cuberel` 和 `pip install` 都能用；有版本号、变更记录和升级说明。
 

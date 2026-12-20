@@ -1,5 +1,5 @@
 //! Late materialization across chains of device joins (LingoDB's deferred
-//! gathers, `docs/tpch-g9-join-chains.md`).
+//! gathers, `docs/experiments/tpch-g9-join-chains.md`).
 //!
 //! A [`CubeHashJoinExec`] whose input is another one normally receives that
 //! join's output fully materialized: every projected column of every pair

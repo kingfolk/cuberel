@@ -407,6 +407,26 @@ impl ParquetTable {
         Self::from_listing(ListingTable::try_new(config)?, cache)
     }
 
+    /// The files at `urls`, in that order, whose columns are `schema`. What
+    /// `before` knows about files that are also its own is not read again.
+    #[cfg(feature = "database")]
+    pub(crate) fn of_files(
+        urls: Vec<ListingTableUrl>,
+        schema: SchemaRef,
+        cache: ColumnCache,
+        before: Option<&Self>,
+    ) -> Result<Self> {
+        let options = ListingOptions::new(Arc::new(ParquetFormat::new()));
+        let config = ListingTableConfig::new_with_multi_paths(urls)
+            .with_listing_options(options)
+            .with_schema(schema);
+        let table = Self::from_listing(ListingTable::try_new(config)?, cache)?;
+        if let Some(before) = before {
+            *table.footers.lock().unwrap() = before.footers.lock().unwrap().clone();
+        }
+        Ok(table)
+    }
+
     /// Read an existing listing of Parquet files through `cache`.
     pub fn from_listing(files: ListingTable, cache: ColumnCache) -> Result<Self> {
         if files.options().format.get_ext() != "parquet" {

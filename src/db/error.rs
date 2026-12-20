@@ -168,6 +168,12 @@ fn arrow(error: &ArrowError) -> ErrorKind {
         | E::AvroError(_)
         | E::IpcError(_)
         | E::ParquetError(_) => ErrorKind::User,
+        // What an INSERT into a NOT NULL column says.
+        E::InvalidArgumentError(message)
+            if message.contains("declared as non-nullable but contains null values") =>
+        {
+            ErrorKind::User
+        }
         E::MemoryError(_) => ErrorKind::Resource,
         E::IoError(_, e) => io(e),
         E::ExternalError(e) => other(e.as_ref()),

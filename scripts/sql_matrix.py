@@ -11,7 +11,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "tests/sql_matrix/v1.tsv"
-DOC = ROOT / "docs/sql-capabilities.md"
+DOC = ROOT / "docs/design/sql-capabilities.md"
 
 
 def classify(expected):
@@ -62,7 +62,7 @@ DataFusion {package('datafusion')['version']} · Arrow {package('arrow')['versio
 **{len(rows)} cases** · {counts['device']} device · {counts['mixed']} mixed · {counts['CPU']} CPU fallback · {counts['—']} rejected before execution
 
 Each row specifies the expected result for one SQL statement on the
-[test fixture](../tests/sql_matrix.rs). The same contract applies to CubeCL CPU
+[test fixture](../../tests/sql_matrix.rs). The same contract applies to CubeCL CPU
 and Metal. CI runs CubeCL CPU. Verify Metal separately on an Apple device.
 The renderer reads the contract and lockfile and never changes expectations.
 
@@ -77,7 +77,7 @@ The renderer reads the contract and lockfile and never changes expectations.
 - CPU pass requires successful collection by unmodified DataFusion. The adapter
   must return the same schema and typed rows, including NULLs and duplicate
   counts. The sort case also checks row order.
-- The last column follows [N1](query-profile.md) physical tree preorder,
+- The last column follows [N1](../query-profile.md) physical tree preorder,
   omitting memory scans. A device operator must report an accepted decision
   and at least one actual kernel launch. Each CPU operator carries its reason.
   Mixed means both occurred. Host transfers and scalar merges inside device
@@ -126,7 +126,7 @@ cargo test --locked --release --features datafusion --test all sql_matrix:: -- -
 cargo test --locked --release --all-features --test all sql_matrix:: -- --test-threads=1
 ```
 
-The [v1 cases](../tests/sql_matrix/v1.tsv) pin the expected stage or physical
+The [v1 cases](../../tests/sql_matrix/v1.tsv) pin the expected stage or physical
 operators, including CPU reason codes. An unexpected gain also requires review.
 For intentional changes, inspect the N1 profile, update the affected cases,
 run the tests and regenerate with `python3 scripts/sql_matrix.py` (Python 3.11+).

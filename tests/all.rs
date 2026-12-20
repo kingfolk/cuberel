@@ -4,7 +4,7 @@
 //! List new files of this directory here. Run one file's tests with
 //! `cargo test --test all FILE::`.
 // Files include the helpers they share with the examples.
-#![allow(clippy::duplicate_mod)]
+#![allow(clippy::duplicate_mod, clippy::module_inception)]
 
 mod aggregate_arrow;
 mod aggregate_readback;
@@ -80,6 +80,7 @@ mod selected;
 mod selected_arrow;
 mod selection;
 mod sql_matrix;
+mod storage;
 mod sum;
 mod sum_arrow;
 mod three_valued;

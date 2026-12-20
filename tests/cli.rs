@@ -57,6 +57,28 @@ const ROWS: &str =
     "SELECT * FROM (VALUES (1, 'a,b', [1, 2]), (2, NULL, NULL)) t(n, s, l) ORDER BY n";
 
 #[test]
+fn a_database_on_disk() {
+    let place = std::env::temp_dir().join(format!("cuberel-cli-{}-db", std::process::id()));
+    let _ = std::fs::remove_dir_all(&place);
+    let database = place.to_str().unwrap();
+    let made = run(&["-d", database, "CREATE TABLE t AS SELECT 41 AS a"], "");
+    assert!(made.status.success(), "{made:?}");
+    let output = run(
+        &[
+            "--database",
+            database,
+            "--read-only",
+            "-o",
+            "csv",
+            "SELECT a + 1 AS b FROM t",
+        ],
+        "",
+    );
+    assert_eq!(text(&output.stdout), "b\n42\n", "{output:?}");
+    std::fs::remove_dir_all(&place).unwrap();
+}
+
+#[test]
 fn formats() {
     assert_eq!(
         says(&[ROWS], ""),
@@ -148,6 +170,7 @@ fn failures() {
     fails(&["SELECT * FROM missing"], "", 1, "missing");
     fails(&["--nope"], "", 2, "--nope");
     fails(&["--memory-limit", "lots"], "", 2, "lots");
+    fails(&["-d", "/dev/null", "SELECT 1"], "", 1, "is a file");
     fails(&["-f", "/no/such/file.sql"], "", 1, "/no/such/file.sql");
     fails(&[], ".nope", 1, ".nope");
     fails(&["--timeout", "0.2", ENDLESS], "", 1, "time limit");
@@ -207,13 +230,22 @@ fn a_closed_pipe_is_no_error() {
 #[cfg(unix)]
 #[test]
 fn interrupt() {
-    let child = Command::new(env!("CARGO_BIN_EXE_cuberel"))
-        .args(["--device", "cpu", ENDLESS])
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cuberel"))
+        .args(["--device", "cpu", "-o", "csv", "SELECT 1 AS a", ENDLESS])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // It listens once the first statement is done.
+    let mut first = [0; 4];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    assert_eq!(&first, b"a\n1\n");
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let killed = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()

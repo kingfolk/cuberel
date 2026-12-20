@@ -10,7 +10,8 @@
 //!   operators. As in DataFusion's `FairSpillPool`, operators that can spill
 //!   get equal shares of what the others leave. So do the merges of spilled
 //!   sorts, of half the limit: each reads as many runs at once as it can get
-//!   memory for, and would leave none for the other sorts.
+//!   memory for, and would leave none for the other sorts. They may have more
+//!   while a quarter of the limit is free.
 //! - Host and device bytes of device requests ([`SharedResources`]). These are
 //!   charged without a refusal, as they have limits of their own: at most three
 //!   eighths of this one together ([`SharedResources::limits`]).
@@ -305,17 +306,18 @@ impl QueryPool {
         self.inner.state.lock().unwrap().retried += 1;
     }
 
-    /// Wait until the tasks of a failed attempt have given their memory back:
-    /// none is left, or no more comes. Tables made from device results keep
-    /// theirs.
+    /// Wait until the tasks of a failed attempt have given their memory back
+    /// and are gone, as they count for the shares even with none: nothing is
+    /// left, or no more comes. Tables made from device results keep theirs.
     pub(crate) async fn settle(&self) {
         let held = || {
-            let stats = self.stats();
-            stats.query_bytes + stats.adapter_bytes
+            let state = self.inner.state.lock().unwrap();
+            let bytes = state.spillable + state.unspillable + state.adapter;
+            (bytes, state.spillers + state.mergers)
         };
         let (mut last, mut same) = (held(), 0);
         for _ in 0..400 {
-            if last == 0 || same == 20 {
+            if last == (0, 0) || same == 20 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -342,7 +344,11 @@ impl QueryPool {
         if merges(reservation.consumer()) {
             let share = self.inner.limit / 2 / state.mergers.max(1);
             let share = share.max(self.inner.limit / LEAST_SHARE);
-            if reservation.size() as u64 + additional > share {
+            // A merge of spilled runs reads fewer of them when refused. One of
+            // sorted batches in memory needs them all, so it may have more than
+            // its share while enough is left for the others.
+            let free = self.inner.limit.saturating_sub(state.used() + additional);
+            if reservation.size() as u64 + additional > share && free < self.inner.limit / 4 {
                 return Err(Missing::Share(share));
             }
         }
@@ -587,6 +593,30 @@ mod tests {
         assert!(a.try_grow(1).is_err());
         drop(b);
         a.try_grow(30).unwrap();
+    }
+
+    #[test]
+    fn merges_may_exceed_their_share_while_memory_is_free() {
+        let pool: Arc<dyn MemoryPool> = Arc::new(QueryPool::new(160));
+        let merge = || MemoryConsumer::new("ExternalSorterMerge[0]").register(&pool);
+        let (a, b) = (merge(), merge());
+        a.try_grow(120).unwrap();
+        assert!(a.try_grow(1).is_err());
+        b.try_grow(40).unwrap();
+    }
+
+    #[tokio::test]
+    async fn settled_means_no_one_shares() {
+        let pool = QueryPool::new(160);
+        let shared: Arc<dyn MemoryPool> = Arc::new(pool.clone());
+        let late = MemoryConsumer::new("ExternalSorterMerge[0]").register(&shared);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(late);
+        });
+        pool.settle().await;
+        let merge = MemoryConsumer::new("ExternalSorterMerge[0]").register(&shared);
+        merge.try_grow(80).unwrap();
     }
 
     #[tokio::test]

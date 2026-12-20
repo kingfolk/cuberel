@@ -1,4 +1,4 @@
-//! Phase 2 of `docs/roadmap-2026-12.md`: a GROUP BY's input filtered by the
+//! Phase 2 of `docs/experiments/roadmap-2026-12.md`: a GROUP BY's input filtered by the
 //! keys its join looks up, against DataFusion's own results.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int64Array, RecordBatch, StringArray};

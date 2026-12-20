@@ -17,3 +17,4 @@ __pycache__/
 
 # Local execution visualization research, logs and generated demonstrations
 /artifacts/execution-viewer/
+.venv/

@@ -38,6 +38,11 @@
 //! `cpu` and `metal` can be enabled together. Backend selection must be explicit in
 //! examples and tests, so a missing GPU cannot silently fall back to the CPU.
 
+/// Compiles the examples of the README.
+#[cfg(all(doctest, feature = "database"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// Host Arrow 59.2 adapters, available with the `arrow` feature.
 #[cfg(feature = "arrow")]
 pub mod arrow;
@@ -50,7 +55,7 @@ pub mod datafusion;
 #[cfg(feature = "database")]
 pub mod db;
 #[cfg(feature = "database")]
-pub use db::{Config, Connection, connect};
+pub use db::{Config, Connection, connect, open};
 
 /// Bounded opt-in host timelines, available with SQL integration.
 #[cfg(feature = "datafusion")]

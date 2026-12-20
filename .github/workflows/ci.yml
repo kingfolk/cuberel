@@ -37,7 +37,7 @@ jobs:
       - name: Build without a runtime
         run: cargo check --locked --no-default-features --all-targets
       - name: Build the database alone
-        run: cargo clippy --locked --lib --bins --tests -- -D warnings
+        run: cargo clippy --locked --lib --bins --test all -- -D warnings
       - name: Clippy
         run: cargo clippy --locked --features cpu,cli --all-targets --keep-going -- -D warnings
 
@@ -61,6 +61,29 @@ jobs:
       - name: Documentation examples
         run: cargo test --locked --profile ci --features cpu,cli --doc
 
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The oldest one the package supports.
+          python-version: "3.10"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the module
+        run: |
+          python -m venv .venv && . .venv/bin/activate
+          pip install maturin pytest pyarrow pandas polars
+          cargo clippy --locked -p cuberel-python -- -D warnings
+          cd python && maturin develop --locked --profile ci
+      - name: Test
+        run: .venv/bin/python -m pytest python/tests
+
   # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
   # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
   metal:
@@ -77,4 +100,4 @@ jobs:
         run: cargo check --locked --features metal --all-targets
       # Their GPU is refused, so this also tests the fallback to the CPU.
       - name: Open a database
-        run: cargo test --locked --profile ci --features cli --test all -- database:: cli::
+        run: cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::

@@ -1,4 +1,4 @@
-//! TPC-H baseline and device coverage (A1 / A2 in `docs/tpch-plan.md`).
+//! TPC-H baseline and device coverage (A1 / A2 in `docs/experiments/tpch-plan.md`).
 //!
 //! Runs each query on DataFusion alone and with the Cuberel adapter (every
 //! device placement enabled), checks that the results are identical, and
@@ -13,14 +13,14 @@
 //! prints each adapted plan and every candidate left on CPU with its reason;
 //! filter / projection fragments stay on CPU as in the throughput preset,
 //! and `--device-row-fragments` places them on the device (the default until
-//! phase 1 of `docs/roadmap-2026-12.md`; `--cpu-row-fragments` is accepted);
+//! phase 1 of `docs/experiments/roadmap-2026-12.md`; `--cpu-row-fragments` is accepted);
 //! `--partitioned-joins` places `Partitioned` hash joins too (the throughput
 //! preset keeps them on CPU). `--profiling-host` / `--profiling-device` turn on
 //! the adapter's fine-grained profile counters, which `--metrics` prints.
 //! `--cpu-placement` keeps every operator on CPU but applies the adapter's
 //! plan rewrites (magic sets and the semi join pushdown), to tell a plan
 //! gain from a device gain. `--no-magic-sets` and `--device-scan-semi-joins`
-//! undo two preset choices of phase 2 of `docs/roadmap-2026-12.md`, and
+//! undo two preset choices of phase 2 of `docs/experiments/roadmap-2026-12.md`, and
 //! `--no-collected-builds` leaves join modes to DataFusion.
 //! `--no-radix-aggregates` leaves CPU GROUP BYs to DataFusion.
 //! GROUP BY regions and inner hash joins are placed by the preset's cost
