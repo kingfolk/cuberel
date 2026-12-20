@@ -1,7 +1,8 @@
 //! Random tables and SQL for `tests/datafusion_fuzz.rs`.
 //!
 //! Every query has one right answer: no float sums (their order shows), no
-//! LIMIT without a total order, and no arithmetic that can overflow.
+//! float extremes (DataFusion's depend on where a NaN comes), no LIMIT without
+//! a total order, and no arithmetic that can overflow.
 use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array,
     RecordBatch, StringArray,
@@ -111,11 +112,11 @@ impl Generator {
         let tables: Vec<Table> = ["t0", "t1", "t2"]
             .into_iter()
             .map(|name| {
-                let rows = match self.rng.below(12) {
+                let rows = match self.rng.below(24) {
                     0 => 0,
                     1 => 1,
-                    2..4 => self.rng.within(2, 60) as usize,
-                    4..8 => self.rng.within(60, 700) as usize,
+                    2..5 => self.rng.within(2, 60) as usize,
+                    5..12 => self.rng.within(60, 700) as usize,
                     _ => self.rng.within(700, 5000) as usize,
                 };
                 self.table(name, rows, partitions)
@@ -128,7 +129,7 @@ impl Generator {
     fn table(&mut self, name: &'static str, rows: usize, partitions: usize) -> Table {
         let n = rows as i64;
         // Sparse, scattered and sorted IDs all occur.
-        let stride = *self.rng.pick(&[1, 1, 3, 1000]);
+        let stride = *self.rng.pick(&[1, 1, 1, 3, 1000]);
         let mut ids: Vec<i64> = (0..n).map(|i| i * stride - 5).collect();
         if self.rng.one_in(2) {
             for i in (1..ids.len()).rev() {
@@ -324,6 +325,15 @@ impl Generator {
         }
     }
 
+    /// A literal for arithmetic: DataFusion reads `1.50` as a float.
+    fn exact(&mut self, kind: Kind) -> String {
+        let literal = self.literal(kind);
+        match kind {
+            Decimal => format!("CAST({literal} AS DECIMAL(12, 2))"),
+            _ => literal,
+        }
+    }
+
     /// An integer or decimal expression whose value stays small.
     fn number(&mut self, scope: &[Relation], depth: usize) -> String {
         let Some((c, kind)) = self.column(scope, &[Int32, Int64, Decimal]) else {
@@ -333,7 +343,7 @@ impl Generator {
             return c;
         }
         match self.rng.below(8) {
-            0 => format!("({c} + {})", self.literal(kind)),
+            0 => format!("({c} + {})", self.exact(kind)),
             1 => format!("({c} * {})", self.rng.within(-3, 5)),
             2 => {
                 let other = self.number(scope, depth - 1);
@@ -341,15 +351,15 @@ impl Generator {
             }
             3 => {
                 let when = self.predicate(scope, depth - 1);
-                let other = self.literal(kind);
+                let other = self.exact(kind);
                 format!("CASE WHEN {when} THEN {c} ELSE {other} END")
             }
             4 => {
                 let when = self.predicate(scope, depth - 1);
                 format!("CASE WHEN {when} THEN {c} END")
             }
-            5 => format!("COALESCE({c}, {})", self.literal(kind)),
-            6 => format!("NULLIF({c}, {})", self.literal(kind)),
+            5 => format!("COALESCE({c}, {})", self.exact(kind)),
+            6 => format!("NULLIF({c}, {})", self.exact(kind)),
             _ => c,
         }
     }
@@ -361,14 +371,14 @@ impl Generator {
                 self.predicate(scope, depth - 1),
             );
             return match self.rng.below(5) {
-                0..3 => format!("({a} AND {b})"),
-                3 => format!("({a} OR {b})"),
+                0 | 1 => format!("({a} AND {b})"),
+                2 | 3 => format!("({a} OR {b})"),
                 _ => format!("NOT ({a})"),
             };
         }
         let kinds = [Int32, Int64, Decimal, Date, Text, Float, Bool];
         let (c, kind) = self.column(scope, &kinds).expect("every relation has keys");
-        let op = *self.rng.pick(&["=", "<>", "<", "<=", ">", ">="]);
+        let op = *self.rng.pick(&["=", "<>", "<>", "<", "<=", ">", ">="]);
         match (self.rng.below(8), kind) {
             (0, _) => format!("{c} IS NULL"),
             (1, _) => format!("{c} IS NOT NULL"),
@@ -507,7 +517,7 @@ impl Generator {
             4 | 5 => format!("SUM({})", self.number(scope, 2)),
             6 => format!("AVG({})", self.number(scope, 1)),
             _ => {
-                let kinds = [Int32, Int64, Decimal, Date, Text, Float];
+                let kinds = [Int32, Int64, Decimal, Date, Text];
                 let (c, _) = self.column(scope, &kinds).unwrap();
                 format!("{}({c})", self.rng.pick(&["MIN", "MAX"]))
             }
@@ -536,7 +546,7 @@ impl Generator {
             scope = both;
         }
         let mut conditions = Vec::new();
-        for _ in 0..self.rng.below(3) {
+        for _ in 0..*self.rng.pick(&[0, 0, 1, 1, 2]) {
             conditions.push(self.predicate(&scope, 1));
         }
         if self.rng.one_in(3) {
