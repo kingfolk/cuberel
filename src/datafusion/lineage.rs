@@ -93,11 +93,11 @@ pub(crate) fn key_columns(join: &HashJoinExec, left: bool) -> Option<Vec<usize>>
     if join.null_equality() != NullEquality::NullEqualsNothing {
         return None;
     }
-    columns(
-        join.on()
-            .iter()
-            .map(|(l, r)| if left { l.clone() } else { r.clone() }),
-    )
+    // A key masked by the probe side's filter drops rows, as the filter did.
+    join.on()
+        .iter()
+        .map(|(l, r)| super::key_mask::masked_column(if left { l } else { r }))
+        .collect()
 }
 
 /// Column indices of `exprs` when every one is a plain column.
@@ -153,6 +153,7 @@ fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
+        || plan.is::<super::DirectBuildExec>()
 }
 
 /// The interval of output column `column` of `plan`; `None` is unknown. Only

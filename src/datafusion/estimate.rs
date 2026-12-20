@@ -8,9 +8,9 @@
 //! selectivity. A hash join whose one side has unique keys is
 //! estimated as the other side's rows times the fraction of the unique side's
 //! source rows its own filters keep.
-use super::{CubeExec, global::row_bound, lineage, magic_set};
+use super::{CubeExec, dictionary, global::row_bound, lineage, magic_set};
 use ::datafusion::{
-    arrow::compute::filter_record_batch,
+    arrow::compute::{cast, filter_record_batch, max, min},
     common::JoinType,
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     physical_expr::expressions::Column,
@@ -20,7 +20,10 @@ use ::datafusion::{
         repartition::RepartitionExec, sorts::sort::SortExec,
     },
 };
-use arrow_array::{BooleanArray, RecordBatch, RecordBatchOptions};
+use arrow_array::{
+    Array, BooleanArray, RecordBatch, RecordBatchOptions, cast::AsArray, types::Int64Type,
+};
+use arrow_schema::DataType;
 use std::sync::Arc;
 
 /// Snapshot batches a sample reads, spread evenly over the snapshot.
@@ -55,6 +58,7 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
+        || plan.is::<super::DirectBuildExec>()
     {
         return rows_at(plan.children()[0], depth + 1);
     }
@@ -149,6 +153,28 @@ fn same_source(a: &Arc<dyn ExecutionPlan>, b: &Arc<dyn ExecutionPlan>) -> bool {
         None => displayable(plan.as_ref()).indent(true).to_string(),
     };
     shown(a) == shown(b)
+}
+
+/// The estimated range of the integer column `column` of `plan`: from the
+/// smallest to the largest value of the snapshot column it comes from, among
+/// the first and last rows of a sample of its batches.
+pub(super) fn key_range(plan: &Arc<dyn ExecutionPlan>, column: usize) -> Option<f64> {
+    let arrays = dictionary::snapshot_arrays(plan, column)?;
+    let step = arrays.len().div_ceil(SAMPLE_BATCHES).max(1);
+    let mut range: Option<(i64, i64)> = None;
+    // The last batch too: keys often ascend.
+    for keys in arrays.iter().step_by(step).chain(arrays.last()) {
+        let rows = keys.len().min(SAMPLE_ROWS);
+        for start in [0, keys.len() - rows] {
+            let keys = cast(&keys.slice(start, rows), &DataType::Int64).ok()?;
+            let keys = keys.as_primitive::<Int64Type>();
+            if let (Some(low), Some(high)) = (min(keys), max(keys)) {
+                let (l, h) = range.unwrap_or((low, high));
+                range = Some((l.min(low), h.max(high)));
+            }
+        }
+    }
+    range.map(|(low, high)| high as f64 - low as f64 + 1.0)
 }
 
 fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {

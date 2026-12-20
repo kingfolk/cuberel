@@ -22,13 +22,13 @@
 //! Every rebuilt node keeps its schema and output partitioning; anything
 //! else leaves the plan unchanged.
 use super::lineage::{Origin, join_origins};
-use super::semi_pushdown::{Set, reduces, same_shape, sink};
+use super::semi_pushdown::{Set, changes_between_reads, reduces, same_shape, sink};
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
-    physical_expr::expressions::{Column, DynamicFilterPhysicalExpr},
+    physical_expr::expressions::Column,
     physical_plan::{
         ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
         aggregates::{AggregateExec, AggregateMode},
@@ -191,9 +191,7 @@ fn filtered(plan: &Arc<dyn ExecutionPlan>) -> bool {
                 return Ok(false);
             };
             any = true;
-            filter
-                .predicate()
-                .exists(|e| Ok(e.is::<DynamicFilterPhysicalExpr>() || e.is_volatile_node()))
+            Ok(changes_between_reads(filter.predicate()))
         })
         .unwrap_or(true);
     any && !dynamic

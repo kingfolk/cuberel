@@ -102,6 +102,9 @@ pub(crate) struct Engine {
     /// Estimated build rows from which a join may build on its other input
     /// filtered by a key set instead; 0: never.
     pub(crate) key_filtered_builds: u64,
+    /// Probe rows from which a join's probe filter may move into its key; 0:
+    /// never.
+    pub(crate) key_masks: u64,
     /// Build rows per key value from which a collected build is addressed
     /// directly; 0: the session's setting.
     pub(crate) direct_join_density: f64,
@@ -188,6 +191,7 @@ impl Engine {
             magic_sets: false,
             collected_builds: 0,
             key_filtered_builds: 0,
+            key_masks: 0,
             direct_join_density: 0.0,
             radix_aggregates: 0,
             clustered_aggregates: false,
@@ -448,6 +452,7 @@ impl fmt::Debug for Engine {
             .field("magic_sets", &self.magic_sets)
             .field("collected_builds", &self.collected_builds)
             .field("key_filtered_builds", &self.key_filtered_builds)
+            .field("key_masks", &self.key_masks)
             .field("direct_join_density", &self.direct_join_density)
             .field("radix_aggregates", &self.radix_aggregates)
             .field("clustered_aggregates", &self.clustered_aggregates)
@@ -1004,6 +1009,12 @@ pub(crate) fn rewrite(
     } else {
         plan
     };
+    // Joins left on CPU; sharing and the caches then compare the new keys.
+    let plan = if engine.key_masks > 0 {
+        super::key_mask::rewrite(plan, engine.key_masks)?
+    } else {
+        plan
+    };
     // Before the result cache, which then wraps each shared join.
     let plan = if engine.shared_subplans > 0 {
         super::shared::share(plan, engine.shared_subplans)?
@@ -1015,9 +1026,15 @@ pub(crate) fn rewrite(
     } else {
         plan
     };
-    match &engine.result_cache {
-        Some(cache) => super::result_cache::wrap(plan, cache),
-        None => Ok(plan),
+    let plan = match &engine.result_cache {
+        Some(cache) => super::result_cache::wrap(plan, cache)?,
+        None => plan,
+    };
+    // Last: the rewrites above look for the joins themselves.
+    if engine.direct_join_density > 0.0 {
+        super::direct_join::rewrite(plan, engine.direct_join_density)
+    } else {
+        Ok(plan)
     }
 }
 fn rewrite_at(

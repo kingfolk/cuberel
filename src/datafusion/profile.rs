@@ -322,7 +322,8 @@ impl ProfiledQuery {
             let fragment = fragment_id(&plan);
             let wrapper = plan.is::<CachedJoinResultExec>()
                 || plan.is::<SharedSubplanExec>()
-                || plan.is::<super::SharedViewsExec>();
+                || plan.is::<super::SharedViewsExec>()
+                || plan.is::<super::DirectBuildExec>();
             let key = fragment.unwrap_or(&path);
             let decision = self.journal.decisions.get(key).filter(|d| {
                 if fragment.is_some() {
