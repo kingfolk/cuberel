@@ -100,4 +100,6 @@ jobs:
         run: cargo check --locked --features metal --all-targets
       # Their GPU is refused, so this also tests the fallback to the CPU.
       - name: Open a database
-        run: cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::
+        # A block, since YAML reads a colon at the end of a plain line as a key.
+        run: |
+          cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::
