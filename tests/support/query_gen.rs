@@ -264,7 +264,7 @@ impl Generator {
         };
         let key = *self.rng.pick(&["k", "j", "g"]);
         let filter = if self.rng.one_in(2) {
-            format!(" WHERE {}", self.predicate(&[inner.clone()], 1))
+            format!(" WHERE {}", self.predicate(std::slice::from_ref(&inner), 1))
         } else {
             String::new()
         };

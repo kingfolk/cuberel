@@ -27,7 +27,7 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use futures::{StreamExt, stream};
-use settings::{SETTINGS, executors};
+use settings::{SETTINGS, executors, sound};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -136,12 +136,13 @@ fn parse(path: &Path, records: &mut Vec<Record>) {
 }
 
 fn context(file: &Path, partitions: usize, options: Option<AdapterOptions>) -> SessionContext {
-    let mut builder = SessionStateBuilder::new()
+    let builder = SessionStateBuilder::new()
         .with_config(SessionConfig::new().with_target_partitions(partitions))
         .with_default_features();
-    if let Some(options) = options {
-        builder = register(builder, options);
-    }
+    let builder = match options {
+        Some(options) => register(builder, options),
+        None => sound(builder),
+    };
     let ctx = SessionContext::new_with_state(builder.build());
     if file.ends_with("dynamic_file.slt") {
         ctx.enable_url_table()

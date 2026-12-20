@@ -9,7 +9,9 @@
 //!
 //! `CUBEREL_FUZZ_SEED` (first seed), `CUBEREL_FUZZ_SETS` (table sets, one seed
 //! each) and `CUBEREL_FUZZ_QUERIES` (queries per set) select longer runs.
-//! `CUBEREL_FUZZ_SETTINGS` picks settings by name, separated by commas.
+//! `CUBEREL_FUZZ_SETTINGS` picks settings by name, separated by commas, and
+//! `CUBEREL_FUZZ_SQL` runs its queries, separated by semicolons, over the
+//! tables of each seed instead of random ones.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 #[path = "support/query_gen.rs"]
 mod query_gen;
@@ -29,8 +31,8 @@ use datafusion::{
     physical_plan::{collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
-use query_gen::{Generator, Table};
-use settings::{OFF, SETTINGS, executors};
+use query_gen::{Generator, Query, Table};
+use settings::{OFF, SETTINGS, executors, sound};
 use std::{collections::BTreeMap, time::Duration};
 
 const PARTITIONS: usize = 4;
@@ -49,7 +51,9 @@ fn context(tables: &[Table], partitions: usize, options: Option<AdapterOptions>)
             )
             .build(),
         ),
-        None => SessionContext::new_with_config(config),
+        None => SessionContext::new_with_state(
+            sound(SessionStateBuilder::new_with_default_features().with_config(config)).build(),
+        ),
     };
     for table in tables {
         ctx.register_table(table.name, table.provider()).unwrap();
@@ -164,6 +168,7 @@ async fn random_queries_match_datafusion() {
     let first = number("CUBEREL_FUZZ_SEED", 1);
     let sets = number("CUBEREL_FUZZ_SETS", 6);
     let queries = number("CUBEREL_FUZZ_QUERIES", 25);
+    let given = std::env::var("CUBEREL_FUZZ_SQL").ok();
     let picked = std::env::var("CUBEREL_FUZZ_SETTINGS").ok();
     let picked = |name: &str| {
         picked
@@ -187,8 +192,17 @@ async fn random_queries_match_datafusion() {
                 subjects.push((*backend, executor, *name, *set, ctx));
             }
         }
-        for index in 0..queries {
-            let query = generator.query();
+        let queries: Vec<_> = match &given {
+            Some(sql) => sql
+                .split(';')
+                .map(|sql| Query {
+                    sql: sql.into(),
+                    ordered: false,
+                })
+                .collect(),
+            None => (0..queries).map(|_| generator.query()).collect(),
+        };
+        for (index, query) in queries.iter().enumerate() {
             let expected = match run(&oracle, &query.sql, query.ordered).await {
                 Ok(expected) => expected,
                 Err(e) => {
@@ -244,13 +258,33 @@ async fn random_queries_match_datafusion() {
     assert!(failures.is_empty(), "{} mismatches", failures.len());
     let total = sets * queries;
     assert!(
-        rejected * 5 <= total && nonempty * 2 >= total,
+        given.is_some() || rejected * 5 <= total && nonempty * 2 >= total,
         "the generator no longer produces useful queries"
     );
 }
 
 /// Queries that once gave another answer, over tables they create.
 const FOUND: &[(&str, &[&str], &str)] = &[
+    (
+        "a filter on r2.k was moved to r1.k below a join swapped twice",
+        &[
+            "CREATE TABLE a AS SELECT v AS id, v % 1000 AS v, arrow_cast(v % 70, 'Int32') AS k, \
+             v % 900 AS j FROM generate_series(1, 4000) t(v)",
+            "CREATE TABLE b AS SELECT v AS id, arrow_cast(v % 500, 'Int32') AS k \
+             FROM generate_series(1, 1000) t(v)",
+        ],
+        "SELECT COUNT(*) AS n FROM a r1 LEFT JOIN b r2 ON r1.j = r2.k \
+         WHERE r1.v < 300 AND (r2.k <= r1.k OR r1.id < 4)",
+    ),
+    (
+        "a second sort key was dropped after a join with a grouped table",
+        &[
+            "CREATE TABLE a AS SELECT v % 5 AS g, v FROM generate_series(1, 20) t(v)",
+            "CREATE TABLE b AS SELECT v % 5 AS k, v % 11 AS m, v FROM generate_series(1, 400) t(v)",
+        ],
+        "SELECT r1.g, SUM(b.v) AS s FROM (SELECT g, SUM(v) AS v FROM a GROUP BY g) r1 \
+         JOIN b ON r1.g = b.k GROUP BY r1.g, b.m ORDER BY r1.g, s",
+    ),
     (
         "MIN and MAX of Float32 failed on a device with floats",
         &[

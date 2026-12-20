@@ -4,6 +4,10 @@ use cuberel::{
     Executor,
     datafusion::{AdapterOptions, InputCache, JoinBuildCache, JoinResultCache, Placement},
 };
+use datafusion::{
+    execution::session_state::SessionStateBuilder, optimizer::Optimizer,
+    physical_optimizer::optimizer::PhysicalOptimizer,
+};
 
 pub type Set = fn(AdapterOptions) -> AdapterOptions;
 
@@ -102,4 +106,20 @@ pub fn executors() -> Vec<(&'static str, Executor)> {
             Executor::new(cubecl::Device::metal(Default::default()).unwrap().client()).unwrap(),
         ),
     ]
+}
+
+/// DataFusion without the rules that answer some queries wrongly
+/// (`src/datafusion/fixes.rs`).
+pub fn sound(builder: SessionStateBuilder) -> SessionStateBuilder {
+    let rules = Optimizer::new()
+        .rules
+        .into_iter()
+        .filter(|rule| rule.name() != "eliminate_duplicated_expr");
+    let physical = PhysicalOptimizer::new()
+        .rules
+        .into_iter()
+        .filter(|rule| !rule.name().starts_with("FilterPushdown"));
+    builder
+        .with_optimizer_rules(rules.collect())
+        .with_physical_optimizer_rules(physical.collect())
 }
