@@ -33,7 +33,7 @@ DataFusion 55.2 有两条规则会让部分查询返回错误的行：过滤下�
 
 ### 运行
 
-CI 用固定种子跑默认规模。更长的运行用环境变量控制：
+CI 用固定种子跑默认规模。种子分给 6 个测试并行跑，每个测试各自汇报。更长的运行用环境变量控制：
 
 ```bash
 CUBEREL_FUZZ_SEED=1000 CUBEREL_FUZZ_SETS=200 CUBEREL_FUZZ_QUERIES=100 CUBEREL_FUZZ_SETTINGS=cpu cargo test --locked --profile ci --features cpu --test all datafusion_fuzz:: -- --nocapture

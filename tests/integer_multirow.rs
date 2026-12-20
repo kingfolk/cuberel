@@ -9,7 +9,7 @@ use cuberel::{
 };
 
 const VALUES: [i32; 7] = [i32::MIN, i32::MAX, -1, 1, 0, 17, -19];
-// 262145 crosses 512², requiring a third Metal level (four on an 8-lane CPU).
+// 262145 crosses 512², requiring a third Metal level (more on a CPU, with its smaller workgroups).
 const DEFAULT_ROWS: [usize; 14] = [
     0, 1, 7, 8, 63, 64, 65, 511, 512, 513, 4095, 4096, 4097, 262145,
 ];
@@ -90,7 +90,8 @@ fn expected(
 fn run_sizes(device: Device, rows: &[usize], cube_size: Option<u32>) {
     let client = device.client();
     let hw = &client.properties().hardware;
-    let default_cube = 64.min(hw.max_units_per_cube).min(hw.max_cube_dim.0);
+    let preferred = if hw.num_cpu_cores.is_some() { 4 } else { 64 };
+    let default_cube = preferred.min(hw.max_units_per_cube).min(hw.max_cube_dim.0);
     let executor = match cube_size {
         Some(size) => Executor::with_cube_size(client, size).unwrap(),
         None => Executor::new(client).unwrap(),

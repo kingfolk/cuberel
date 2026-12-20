@@ -27,6 +27,11 @@ use crate::{
     resident::ExecutionCounters,
 };
 
+/// The largest default workgroup on CubeCL's CPU runtime. Every unit has a thread
+/// there, and they all meet after each workgroup: one unit per core loses most of
+/// its time waiting for the units that other threads keep from running.
+const CPU_CUBE_SIZE: u32 = 4;
+
 /// A selected device and a fixed one-dimensional workgroup size. No CPU fallback.
 /// Programs remain independent of the executor and can be reused with new inputs.
 #[derive(Clone)]
@@ -47,7 +52,13 @@ pub struct Executor {
 impl Executor {
     pub fn new(client: Client) -> Result<Self, ExecutionError> {
         let hw = &client.properties().hardware;
-        let size = 64.min(hw.max_units_per_cube).min(hw.max_cube_dim.0);
+        // Only the CPU runtime reports its cores.
+        let preferred = if hw.num_cpu_cores.is_some() {
+            CPU_CUBE_SIZE
+        } else {
+            64
+        };
+        let size = preferred.min(hw.max_units_per_cube).min(hw.max_cube_dim.0);
         Self::with_cube_size(client, size)
     }
 
