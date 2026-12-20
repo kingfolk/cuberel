@@ -137,7 +137,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 ### 阶段 3：可用入口
 
-**进展（2026-12-20）：** 第 2 步的拆分完成。CPU 改写在 `src/datafusion/rewrites.rs`，`AdapterOptions::throughput_cpu()` 不需要执行器。不带 CubeCL 运行时的构建与 `--cpu-placement` 相比，TPC-H SF1 的 22 题几何平均相差 0.8%，同一配置两次运行相差 2.2%。第 1、2、5 步完成，见 [database.md](database.md)：`cuberel::connect()` 自动选择线程、内存上限和设备，默认构建不再含 CubeCL 的 CPU 运行时和 LLVM，错误分为用户、资源、中断和内部四类。`sql` 阻塞线程，异步版本叫 `sql_async`。
+**进展（2026-12-20）：** 第 2 步的拆分完成。CPU 改写在 `src/datafusion/rewrites.rs`，`AdapterOptions::throughput_cpu()` 不需要执行器。不带 CubeCL 运行时的构建与 `--cpu-placement` 相比，TPC-H SF1 的 22 题几何平均相差 0.8%，同一配置两次运行相差 2.2%。第 1、2、3、5 步完成，见 [database.md](database.md) 和 [cli.md](cli.md)：`cuberel::connect()` 自动选择线程、内存上限和设备，默认构建不再含 CubeCL 的 CPU 运行时和 LLVM，错误分为用户、资源、中断和内部四类。`sql` 阻塞线程，异步版本叫 `sql_async`。
 
 1. **Rust 连接 API。** 目标形态如下，默认用吞吐预设，其余选项收进高级配置：
 

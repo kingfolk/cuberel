@@ -115,7 +115,10 @@ fn errors_say_who_can_fix_them() {
     for (sql, says) in [
         ("SELEC 1", "SELEC"),
         ("SELECT * FROM missing", "missing"),
-        ("SELECT * FROM 'missing.parquet'", "missing.parquet"),
+        (
+            "SELECT * FROM 'no/such.parquet'",
+            "no file or table 'no/such.parquet'",
+        ),
         ("SELECT 1 / x FROM (VALUES (0)) t(x)", "Divide by zero"),
         ("SELECT CAST(x AS INT) FROM (VALUES ('a')) t(x)", "'a'"),
         ("SET datafusion.runtime.memory_limit = '1G'", "opened"),

@@ -39,7 +39,7 @@ jobs:
       - name: Build the database alone
         run: cargo clippy --locked --lib --bins --test database -- -D warnings
       - name: Clippy
-        run: cargo clippy --locked --features cpu --all-targets --keep-going -- -D warnings
+        run: cargo clippy --locked --features cpu,cli --all-targets --keep-going -- -D warnings
 
   test:
     runs-on: ubuntu-24.04
@@ -52,7 +52,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
-        run: cargo test --locked --profile ci --features cpu --lib --tests --no-fail-fast
+        run: cargo test --locked --profile ci --features cpu,cli --lib --bins --tests --no-fail-fast
       - name: DataFusion's SQL tests
         run: scripts/run_datafusion_slt.sh
         env:
@@ -76,4 +76,4 @@ jobs:
         run: cargo check --locked --features metal --all-targets
       # Their GPU is refused, so this also tests the fallback to the CPU.
       - name: Open a database
-        run: cargo test --locked --profile ci --test database
+        run: cargo test --locked --profile ci --features cli --test database --test cli

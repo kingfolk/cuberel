@@ -445,7 +445,8 @@ async fn answer(
     shown: &mut Option<Arc<dyn ExecutionPlan>>,
 ) -> ::datafusion::error::Result<()> {
     let context = &task.context;
-    let logical = context.state().create_logical_plan(&task.sql).await?;
+    let logical = context.state().create_logical_plan(&task.sql).await;
+    let logical = logical.map_err(no_such_file)?;
     refuse(&logical)?;
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(
@@ -480,6 +481,21 @@ async fn answer(
         }
     }
     Ok(())
+}
+
+/// Say "file" where a missing table was meant as one.
+fn no_such_file(error: DataFusionError) -> DataFusionError {
+    let text = error.strip_backtrace();
+    let name = text
+        .split_once("table 'datafusion.public.")
+        .and_then(|(_, rest)| Some(rest.split_once("' not found")?.0));
+    match name.filter(|name| name.contains(['.', '/'])) {
+        Some(name) => DataFusionError::Plan(format!(
+            "there is no file or table '{name}', or it is in a format that cannot be read; \
+             Parquet, CSV and JSON files can"
+        )),
+        None => error,
+    }
 }
 
 /// Settings that a running connection cannot change.
@@ -557,7 +573,8 @@ pub struct Progress(Option<Weak<dyn ExecutionPlan>>);
 
 impl Progress {
     /// The share of the input rows read so far, from 0 to 1. None when the
-    /// query is over or the size of an input is not known.
+    /// query is over, or when an input does not tell its size or how much of it
+    /// was read: tables in memory and cached columns do not.
     pub fn share(&self) -> Option<f64> {
         let plan = admitted(&self.0.as_ref()?.upgrade()?);
         let (mut read, mut total) = (0, 0);
@@ -572,7 +589,7 @@ impl Progress {
                     Precision::Exact(rows) | Precision::Inexact(rows) => rows,
                     Precision::Absent => return None,
                 };
-                let done = plan.metrics().and_then(|m| m.output_rows()).unwrap_or(0);
+                let done = plan.metrics().and_then(|m| m.output_rows())?;
                 read += done.min(rows);
                 total += rows;
             }
