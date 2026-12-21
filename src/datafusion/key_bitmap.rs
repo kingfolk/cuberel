@@ -9,8 +9,9 @@
 //! keys there together with the filter's predicate. Only the rows that pass
 //! both are copied and probed. The join itself is DataFusion's.
 //!
-//! [`push`] takes the test through inner joins to the scan the key comes from:
-//! Q7's orders scan drops the orders of other nations' customers. That leaves
+//! [`push`] takes the test through inner joins, and through the stages of a
+//! filter (`filter_order`), to the scan the key comes from: Q7's orders scan
+//! drops the orders of other nations' customers. That leaves
 //! fewer orders than the lineitem rows they are joined with, so [`turned`]
 //! builds on the orders, whose own bitmap then reaches the lineitem scan. A
 //! scan below another join's build may start before the bitmap is complete;
@@ -666,6 +667,13 @@ fn is_scan(plan: &Arc<dyn ExecutionPlan>) -> bool {
             .is_some_and(|f| f.input().is::<DataSourceExec>())
 }
 
+/// A filter over another filter, maybe with key tests: a later stage of a
+/// filter in stages (`filter_order`).
+fn stage(plan: &Arc<dyn ExecutionPlan>) -> Option<&FilterExec> {
+    plan.downcast_ref::<FilterExec>()
+        .filter(|f| f.input().is::<FilterExec>() || f.input().is::<KeyFilterExec>())
+}
+
 /// `plan` with `test`, on its output column `test.key`, at the scan the
 /// column comes from; `None` when an operator between needs the rows the test
 /// would drop.
@@ -680,6 +688,16 @@ fn push(plan: &Arc<dyn ExecutionPlan>, test: &KeyTest) -> Result<Option<Arc<dyn 
         let mut tests = filter.tests.clone();
         tests.push(test.clone());
         return Ok(Some(KeyFilterExec::over(filter.source.clone(), tests)));
+    }
+    // To the first stage: the keys drop most rows before any predicate.
+    if let Some(filter) = stage(plan) {
+        let test = KeyTest {
+            key: (filter.projection().as_ref()).map_or(test.key, |p| p[test.key]),
+            cell: test.cell.clone(),
+        };
+        return push(filter.input(), &test)?
+            .map(|child| plan.clone().replace_children(vec![child], RECOMPUTE))
+            .transpose();
     }
     if plan.is::<CoalescePartitionsExec>() {
         return push(plan.children()[0], test)?
@@ -737,7 +755,8 @@ fn detached(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(join) = plan.downcast_ref::<KeyBitmapJoinExec>() {
         return KeyBitmapJoinExec::wrap(join.source.clone());
     }
-    if !plan.is::<CoalescePartitionsExec>() && !plan.is::<HashJoinExec>() {
+    if !plan.is::<CoalescePartitionsExec>() && !plan.is::<HashJoinExec>() && stage(&plan).is_none()
+    {
         return Ok(plan);
     }
     let children: Vec<_> = plan
@@ -896,6 +915,10 @@ fn scan_of(
     }
     if let Some(filter) = plan.downcast_ref::<KeyFilterExec>() {
         return Some((filter.source.clone(), column));
+    }
+    if let Some(filter) = stage(plan) {
+        let column = (filter.projection().as_ref()).map_or(column, |p| p[column]);
+        return scan_of(filter.input(), column);
     }
     if plan.is::<CoalescePartitionsExec>() {
         return scan_of(plan.children()[0], column);

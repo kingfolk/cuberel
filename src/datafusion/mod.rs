@@ -21,6 +21,7 @@ mod dictionary;
 mod distinct;
 mod estimate;
 mod exec;
+mod filter_order;
 mod fixes;
 mod fragment;
 mod global;
@@ -141,6 +142,7 @@ impl AdapterOptions {
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
+            .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
 
     /// Throughput preset: the configuration the CPU-win acceptance and later
@@ -202,6 +204,9 @@ impl AdapterOptions {
     ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
+    /// - the conjuncts of CPU filters over memory snapshots of
+    ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
+    ///   ordered by their sampled cost ([`Self::with_filter_order`]);
     /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
     ///   and semi and anti without a join filter) and global aggregates over
     ///   a streamed input placed by the calibrated [`CostModel`]
@@ -632,6 +637,22 @@ impl AdapterOptions {
         self.rewrites.late_columns = min_rows;
         self
     }
+    /// Evaluate the conjuncts of a CPU filter over a memory snapshot of
+    /// `min_rows` rows or more (default: 0, never) as a chain of filters,
+    /// cheap conjuncts that drop most rows first, each stage keeping only the
+    /// columns the ones after it read. The order and the stages are chosen by
+    /// the rows each prefix keeps on a sample of the snapshot, and by what
+    /// each conjunct and copying each column took on it: a few hundred
+    /// microseconds the first time a filter over a snapshot is planned, a
+    /// few after. Only filters whose conjuncts cannot fail (comparisons, `IN`, `LIKE`,
+    /// `IS NULL`, boolean logic, casts that widen, `+`, `-` and `*` of
+    /// numbers) are rewritten, and only when the estimate falls by a fifth or
+    /// more. Shared subplans are left alone. Applies to sessions registered
+    /// with these options.
+    pub fn with_filter_order(mut self, min_rows: u64) -> Self {
+        self.rewrites.filter_order = min_rows;
+        self
+    }
     /// Address a CPU hash join build on one integer key directly by the key,
     /// without a hash table, from `density` build rows per value of the key's
     /// range (default: 0, the session's own setting); below it, where the
@@ -722,6 +743,13 @@ pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 /// ([`AdapterOptions::with_direct_join_density`]): at most 100 bytes of table
 /// per build row, where a hash table takes about 30.
 pub const THROUGHPUT_DIRECT_JOIN_DENSITY: f64 = 0.04;
+
+/// Snapshot rows from which [`AdapterOptions::throughput`] orders a filter's
+/// conjuncts by their sampled cost ([`AdapterOptions::with_filter_order`]).
+/// A stage saves a few nanoseconds a row: on TPC-H SF10's part table (2
+/// million rows) Q2 took about 1 ms longer with its stages, for the planning
+/// and the second filter.
+pub const THROUGHPUT_FILTER_ORDER_ROWS: u64 = 4 << 20;
 
 /// Input rows from which [`AdapterOptions::throughput`] runs a CPU GROUP BY on
 /// integer or string keys as a radix aggregate
@@ -970,6 +998,7 @@ mod preset_tests {
         );
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
+        assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

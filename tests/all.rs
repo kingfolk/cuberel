@@ -27,6 +27,7 @@ mod datafusion_diagnostics;
 mod datafusion_distinct;
 mod datafusion_execution;
 mod datafusion_expressions;
+mod datafusion_filter_order;
 mod datafusion_fragments;
 mod datafusion_fuzz;
 mod datafusion_global;
