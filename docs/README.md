@@ -60,6 +60,7 @@
 - [P1-F6b: fixed two-request global aggregate completion](experiments/aggregate-window-contract.md)
 - [ClickBench：算子为什么留在 CPU，按耗时排序（2026-12-20）](experiments/clickbench-placement-2026-12-20.md)
 - [ClickBench：多列键和字符串键的基数聚合（2026-12-20）](experiments/clickbench-radix-2026-12-20.md)
+- [SSB：数据常驻的热运行（2026-12-21）](experiments/ssb-2026-12-21.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
 - [GPU 引擎对比方法](experiments/benchmark-method.md)
 - [Build baseline: milestone 01, work item 1](experiments/build-baseline.md)
