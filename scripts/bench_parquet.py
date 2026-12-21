@@ -201,7 +201,8 @@ def main():
     )
     parser.add_argument("data", type=pathlib.Path)
     parser.add_argument("output", type=pathlib.Path, nargs="?")
-    parser.add_argument("--device", default="metal", choices=["cpu", "metal"])
+    parser.add_argument("--device", default="metal", choices=["cpu", "metal", "host", "none"],
+                        help="host: rewrites and CPU operators, no device; none: DataFusion alone")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=None,
                         help="untimed runs after the first (default 3 with --resident, else 0)")
