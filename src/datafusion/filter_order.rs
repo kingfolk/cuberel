@@ -326,13 +326,13 @@ impl Conjuncts<'_> {
             copy: vec![],
         };
         for done in 0..1usize << n {
-            let mut kept = 0;
-            for w in 0..t.masks[0].len() {
-                let word = (0..n)
-                    .filter(|i| done >> i & 1 == 1)
-                    .fold(u64::MAX, |word, i| word & t.masks[i][w]);
-                kept += word.count_ones();
+            let mut words = vec![u64::MAX; t.masks[0].len()];
+            for mask in (0..n).filter(|i| done >> i & 1 == 1).map(|i| &t.masks[i]) {
+                for (word, m) in words.iter_mut().zip(mask) {
+                    *word &= m;
+                }
             }
+            let kept: u32 = words.iter().map(|w| w.count_ones()).sum();
             // None kept says only "fewer than one in the sample".
             let share = match done {
                 0 => 1.0,
