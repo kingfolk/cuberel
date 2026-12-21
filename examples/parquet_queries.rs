@@ -7,7 +7,7 @@
 //!   cpu|metal|host|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
 //!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
 //!   [--device-groups] [--memory-mib 4096] [--sessions 8] \
-//!   [--timeout-ms 100]
+//!   [--timeout-ms 100] [--memory]
 //! ```
 //!
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
@@ -20,7 +20,10 @@
 //! `--memory-mib` runs Cuberel under a `QueryPool` of that size. With
 //! `--sessions`, so many sessions each run every query once, starting at
 //! different ones. With `--timeout-ms` every query is stopped after that time
-//! and the line says how much later it ended. One JSON line per query and engine.
+//! and the line says how much later it ended. With `--memory` every table is
+//! read into memory before the first query, only the columns the queries name,
+//! and both engines share it: "first" is then the first query on data in
+//! memory. One JSON line per query and engine; `times_ms` lists every run.
 #[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
 use cuberel::Executor;
 use cuberel::datafusion::{
@@ -32,11 +35,13 @@ use datafusion::{
         array::RecordBatch,
         util::display::{ArrayFormatter, FormatOptions},
     },
+    datasource::MemTable,
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
     physical_plan::{ExecutionPlan, collect},
     prelude::{SessionConfig, SessionContext},
 };
 use std::{
+    collections::HashSet,
     error::Error,
     path::Path,
     sync::Arc,
@@ -76,6 +81,48 @@ fn queries(path: &Path) -> Result<Vec<String>> {
         .into_iter()
         .map(std::fs::read_to_string)
         .collect::<std::io::Result<_>>()?)
+}
+
+/// Replaces every table of `plain`, and of `adapted`, with one shared
+/// `MemTable` of the columns named in `words`, spread over `partitions`.
+async fn into_memory(
+    plain: &SessionContext,
+    adapted: Option<&SessionContext>,
+    words: &HashSet<String>,
+    partitions: usize,
+) -> Result<()> {
+    let names = plain
+        .catalog("datafusion")
+        .and_then(|c| c.schema("public"))
+        .ok_or("no public schema")?
+        .table_names();
+    for name in names {
+        let table = plain.table(name.as_str()).await?;
+        let columns: Vec<String> = table
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .filter(|c| words.contains(&c.to_lowercase()))
+            .collect();
+        if columns.is_empty() {
+            continue;
+        }
+        let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+        let table = table.select_columns(&columns)?;
+        let schema = table.schema().inner().clone();
+        let mut parts = vec![Vec::new(); partitions.max(1)];
+        let count = parts.len();
+        for (i, batch) in table.collect().await?.into_iter().enumerate() {
+            parts[i % count].push(batch);
+        }
+        let memory = Arc::new(MemTable::try_new(schema, parts)?);
+        for ctx in std::iter::once(plain).chain(adapted) {
+            ctx.deregister_table(name.as_str())?;
+            ctx.register_table(name.as_str(), memory.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// Milliseconds from SQL text to the last batch.
@@ -235,6 +282,24 @@ async fn main() -> Result<()> {
         .map(|(i, sql)| (i + 1, sql))
         .filter(|(n, _)| only.as_ref().is_none_or(|only| only.contains(n)))
         .collect();
+    if args.iter().any(|a| a == "--memory") {
+        let words: HashSet<String> = picked
+            .iter()
+            .flat_map(|(_, sql)| {
+                sql.to_lowercase()
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let start = Instant::now();
+        let adapted_ctx = adapted.as_ref().map(|(ctx, _)| ctx);
+        into_memory(&plain, adapted_ctx, &words, partitions as usize).await?;
+        eprintln!(
+            "loaded into memory in {:.0} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
+    }
     let sessions = number("--sessions", 0)? as usize;
     if sessions > 0 {
         let (ctx, _) = adapted.as_ref().ok_or("--sessions needs a device")?;
@@ -314,7 +379,8 @@ async fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::json!({"query": n, "engine": "datafusion", "first_ms": times[0],
-                    "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min)})
+                    "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
+                    "times_ms": times})
             );
         }
         let Some((ctx, options)) = adapted.as_ref().filter(|_| engine != "datafusion") else {
@@ -348,7 +414,7 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::json!({"query": n, "engine": "cuberel", "first_ms": times[0],
                 "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
-                "same_rows": same, "device_nodes": nodes, "operators": operators,
+                "times_ms": times, "same_rows": same, "device_nodes": nodes, "operators": operators,
                 "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans,
                 "pool": pool.as_ref().map(|p| format!("{:?}", p.stats()))})
         );

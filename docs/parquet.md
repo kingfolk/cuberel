@@ -76,3 +76,7 @@ scripts/bench_parquet.py tpch data/tpch
 ```
 
 ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。没有真实数据时，`benchmarks/clickbench/synthetic.py hits.parquet` 生成 1000 万行列类型相同的合成数据（需要 duckdb 包）。真实数据集还没有测过。
+
+SSB（星型模型基准）的 13 条查询在 `benchmarks/ssb/`。数据由 `scripts/bench_parquet.py ssb-export` 从 TPC-H 的 Parquet 文件派生，再用 `scripts/bench_parquet.py ssb DATA` 运行，派生方法和它与官方生成器的差别见 [benchmarks/ssb](../benchmarks/ssb/README.md)。
+
+上面的“重复”对各引擎并不对等：DuckDB 和 DataFusion 每次都重新解码 Parquet，Cuberel 用的是缓存的列。`--resident` 换成数据常驻的测法，也是 Sirius 和 gpudb 报告成绩的方式：各引擎先把查询用到的列读进内存（DuckDB 和 gpudb 建内存表，DataFusion 和 Cuberel 共用一张 `MemTable`），不计时；每题先预热 3 次，再取 5 次的中位数。`--engines` 可以加上 `gpudb`（`duckdb-gpudb` 包）。

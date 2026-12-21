@@ -81,6 +81,7 @@ mod selected;
 mod selected_arrow;
 mod selection;
 mod sql_matrix;
+mod ssb;
 mod storage;
 mod sum;
 mod sum_arrow;
