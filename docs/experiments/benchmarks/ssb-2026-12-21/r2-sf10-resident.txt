@@ -1,0 +1,31 @@
+started Mon Dec 21 00:25:47 EST 2026;  0:25  up 100 days, 15:41, 6 users, load averages: 2.22 4.73 8.33
+[gpudb] registered gpu_inner_join + gpu_join_rows_resident
+[gpudb] registered gpu_groupby_{sum,sum_f64,count,exact}_resident[_having|_topk] + gpu_topk_resident[_f64]
+[gpudb] registered gpu_sum / gpu_min / gpu_max streaming aggregates + resident-column functions (gpu_upload, gpu_*_resident) (backend=Metal)
+loaded into memory in 626 ms
+query | duckdb first, resident | gpudb first, resident | datafusion first, resident | cuberel first, resident | device
+q1.1 | 40, 36.9 | 3382, 45.5 | 69, 36.6 | 38, 32.8 | 0 gpudb GPU
+q1.2 | 28, 27.6 | 273, 23.3 | 74, 74.1 | 40, 39.5 | 0 gpudb GPU
+q1.3 | 20, 19.2 | 160, 20.2 | 72, 73.8 | 41, 38.5 | 0 gpudb DuckDB (memory)
+q2.1 | 75, 71.5 | 7763, 72.5 | 526, 505.1 | 163, 41.9 | 0 gpudb DuckDB (threshold)
+q2.2 | 50, 50.0 | 887, 50.8 | 448, 443.0 | 33, 33.3 | 0 gpudb DuckDB (shape)
+q2.3 | 42, 42.2 | 6984, 43.0 | 433, 434.2 | 30, 29.8 | 0 gpudb DuckDB (threshold)
+q3.1 | 118, 116.6 | 6856, 115.3 | 251, 247.3 | 145, 80.3 | 0 gpudb GPU
+q3.2 | 50, 50.7 | 458, 53.6 | 177, 177.6 | 37, 35.8 | 0 gpudb DuckDB (threshold)
+q3.3 | 44, 43.9 | 10401, 45.3 | 173, 173.8 | 30, 30.2 | 0 gpudb DuckDB (threshold)
+q3.4 | 27, 26.4 | 10752, 26.0 | 173, 173.5 | 30, 29.6 | 0 gpudb DuckDB (threshold)
+q4.1 | 179, 175.8 | 7903, 43.1 | 19986, 20193.7 | 88, 86.8 | 0 gpudb GPU
+q4.2 | 109, 109.1 | 9713, 108.8 | 264, 253.3 | 237, 253.6 | 0 gpudb GPU
+q4.3 | 54, 53.6 | 19567, 150.6 | 263, 264.6 | 263, 245.6 | 0 gpudb GPU
+first: cuberel / duckdb = 1.200 (geometric mean)
+first: cuberel / gpudb = 0.020 (geometric mean)
+first: cuberel / datafusion = 0.225 (geometric mean)
+first: gpudb / duckdb = 60.661 (geometric mean)
+first: gpudb / datafusion = 11.393 (geometric mean)
+first: gpudb / cuberel = 50.548 (geometric mean)
+resident: cuberel / duckdb = 1.025 (geometric mean)
+resident: cuberel / gpudb = 1.040 (geometric mean)
+resident: cuberel / datafusion = 0.200 (geometric mean)
+resident: gpudb / duckdb = 0.986 (geometric mean)
+resident: gpudb / datafusion = 0.192 (geometric mean)
+resident: gpudb / cuberel = 0.962 (geometric mean)
