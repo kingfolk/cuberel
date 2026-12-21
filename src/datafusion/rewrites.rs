@@ -16,6 +16,9 @@ pub(crate) struct Rewrites {
     /// Push semi joins to where their key enters the plan (G25).
     pub(crate) semi_pushdown: bool,
     pub(crate) magic_sets: bool,
+    /// Snapshot rows from which a CPU filter's conjuncts are evaluated in
+    /// stages ordered by their sampled cost; 0: never.
+    pub(crate) filter_order: u64,
     /// Estimated rows up to which hash join builds are collected; 0: never.
     pub(crate) collected_builds: u64,
     /// Estimated build rows from which a join may build on its other input
@@ -70,6 +73,12 @@ impl Rewrites {
         // The rest are streamed.
         if self.clustered_aggregates {
             plan = super::clustered::rewrite(plan)?;
+        }
+        // Only CPU filters are left, and placement has its estimates. The
+        // rewrites below see the stages; their plain parents are cheap to
+        // build again.
+        if self.filter_order > 0 {
+            plan = super::filter_order::rewrite(plan, self.filter_order)?;
         }
         // Before the result cache, which then wraps each shared join.
         if self.shared_subplans > 0 {

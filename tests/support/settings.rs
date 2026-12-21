@@ -25,6 +25,7 @@ fn rewrites(options: AdapterOptions) -> AdapterOptions {
         .with_late_columns(1)
         .with_key_filtered_builds(1)
         .with_radix_aggregates(1)
+        .with_filter_order(1)
         .with_direct_join_density(0.01)
         .with_clustered_aggregates(true)
         .with_shared_subplans(64 << 20)
@@ -95,6 +96,7 @@ pub const OFF: &[(&str, Set)] = &[
     ("late_columns", |o| o.with_late_columns(0)),
     ("key_filtered_builds", |o| o.with_key_filtered_builds(0)),
     ("radix_aggregates", |o| o.with_radix_aggregates(0)),
+    ("filter_order", |o| o.with_filter_order(0)),
     ("direct_join_density", |o| o.with_direct_join_density(0.0)),
     ("clustered_aggregates", |o| {
         o.with_clustered_aggregates(false)
