@@ -1,6 +1,6 @@
 //! Run one original TPC-H query and its two variants via the public database API.
-//! Invoked by benchmarks/compare/placement.py --connect. Only the CPU control
-//! changes a connection setting. Do not explain or profile before timing.
+//! Invoked by benchmarks/compare/placement.py --connect. Do not explain
+//! or profile before timing. An optional argument overrides sharing.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -10,11 +10,18 @@ use std::{env, error::Error, fs, path::Path, time::Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let [mode, number, ipc] = args.as_slice() else {
-        return Err("usage: tpch_connect cpu|auto QUERY IPC_DIR".into());
+    let [mode, number, ipc, rest @ ..] = args.as_slice() else {
+        return Err("usage: tpch_connect cpu|auto QUERY IPC_DIR [SHARED_BYTES]".into());
     };
+    let shared = match rest {
+        [] => None,
+        [bytes] => Some(bytes.parse::<u64>()?),
+        _ => return Err("expected at most one sharing limit".into()),
+    };
+    let config = shared.map_or_else(Config::new, |n| Config::new().shared_subplan_limit(n));
     let db = match mode.as_str() {
-        "cpu" => Config::new().device(DeviceChoice::Cpu).connect()?,
+        "cpu" => config.device(DeviceChoice::Cpu).connect()?,
+        "auto" if shared.is_some() => config.connect()?,
         "auto" => cuberel::connect()?,
         _ => return Err("expected cpu or auto".into()),
     };
@@ -70,7 +77,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             .filter(|n| n["placement"] == "device")
             .map(|n| json!({"name": n["name"], "cost": n["detail"]["cost"]}))
             .collect();
-        plans.push(json!({"nodes": nodes, "shared": profile.json()["shared_before"]}));
+        let readers = profile.json()["nodes"]
+            .as_array()
+            .ok_or("missing nodes")?
+            .iter()
+            .filter(|n| n["name"] == "SharedSubplanExec")
+            .count();
+        plans.push(
+            json!({"nodes": nodes, "shared": profile.json()["shared_before"], "readers": readers}),
+        );
     }
     let threads = db.context().state().config().target_partitions();
     println!(
@@ -78,7 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         json!({
             "device": db.device().name, "threads": threads,
             "limit_bytes": db.memory().limit_bytes, "load_ms": load_ms,
-            "samples": samples, "plans": plans,
+            "samples": samples, "plans": plans, "shared_override": shared,
         })
     );
     Ok(())

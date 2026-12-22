@@ -107,6 +107,7 @@ pub struct Device {
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     memory_limit: Option<u64>,
+    shared_subplan_limit: Option<u64>,
     threads: Option<usize>,
     device: DeviceChoice,
     timeout: Option<Duration>,
@@ -123,6 +124,17 @@ impl Config {
     /// memory of the machine, or of the container.
     pub fn memory_limit(mut self, bytes: u64) -> Self {
         self.memory_limit = Some(bytes);
+        self
+    }
+
+    /// Buffer repeated join and aggregate results within one query, on CPU
+    /// or Metal. The default per-subplan budget is the smaller of 64 MiB
+    /// and 1/16 of the connection memory limit. The buffers are charged to
+    /// the query pool. Pass zero to disable sharing.
+    ///
+    /// See [`AdapterOptions::with_shared_subplans`] for eligibility and fallback.
+    pub fn shared_subplan_limit(mut self, bytes: u64) -> Self {
+        self.shared_subplan_limit = Some(bytes);
         self
     }
 
@@ -188,6 +200,10 @@ impl Config {
             return Err(Error::user("the memory limit must not be zero"));
         }
         let (options, device) = machine::open(self.device, limit)?;
+        let shared = self
+            .shared_subplan_limit
+            .unwrap_or_else(|| (64 << 20).min(limit / 16));
+        let options = options.with_shared_subplans(shared.min(limit));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(threads)
             .thread_name("cuberel")

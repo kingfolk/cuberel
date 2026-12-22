@@ -358,3 +358,42 @@ fn profiles() {
     let error = db.explain("SELECT nope FROM t").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::User, "{error}");
 }
+
+#[test]
+fn repeated_aggregate_shares_only_within_the_query_budget() {
+    let query = "WITH totals AS (SELECT k, sum(v) AS total FROM fact GROUP BY k) \
+                 SELECT k FROM totals WHERE total = (SELECT max(total) FROM totals)";
+    for (config, readers) in [
+        (small(), 2),
+        (small().shared_subplan_limit(0), 0),
+        (small().shared_subplan_limit(1), 0),
+    ] {
+        let db = config.connect().unwrap();
+        for (values, expected) in [([1, 2, 4, 6], 2), ([8, 7, 2, 1], 1)] {
+            let batch = RecordBatch::try_from_iter([
+                (
+                    "k",
+                    Arc::new(Int64Array::from(vec![1, 1, 2, 2]))
+                        as datafusion::arrow::array::ArrayRef,
+                ),
+                (
+                    "v",
+                    Arc::new(Int64Array::from(values.to_vec()))
+                        as datafusion::arrow::array::ArrayRef,
+                ),
+            ])
+            .unwrap();
+            db.register("fact", batch.schema(), vec![batch]).unwrap();
+            let profile = db.explain(query).unwrap();
+            let shared = profile.json()["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["name"] == "SharedSubplanExec")
+                .count();
+            assert_eq!(shared, readers, "{profile}");
+            assert_eq!(number(&db, query), expected);
+            assert_eq!(db.memory().query_bytes, 0);
+        }
+    }
+}

@@ -20,10 +20,11 @@ def adapter(directory, binary, args, mode, q, ipc, refs):
         ipc, refs, extra=flags)
 
 
-def connection(directory, binary, args, mode, q, ipc, refs):
+def connection(directory, binary, args, mode, q, ipc, refs, *, shared=None):
     env = dict(os.environ, CUBEREL_BENCH_PAD=bench.layout_pad(directory.name))
+    flags = [] if shared is None else [str(shared)]
     with (directory / 'out').open('x') as out, (directory / 'err').open('x') as err:
-        proc = subprocess.run(['/usr/bin/time', '-l', binary, mode, str(q), ipc],
+        proc = subprocess.run(['/usr/bin/time', '-l', binary, mode, str(q), ipc, *flags],
                               cwd=bench.REPO, env=env, stdout=out, stderr=err,
                               timeout=bench.TIMEOUT)
     status = dict(exit=proc.returncode, peak_memory=bench.footprint((directory / 'err').read_text()))
@@ -31,8 +32,10 @@ def connection(directory, binary, args, mode, q, ipc, refs):
         return [], status
     data = json.loads((directory / 'out').read_text())
     samples, plans = data.pop('samples'), data.pop('plans')
-    shared = plans[0]['shared'] or {}
-    status.update(data, samples=len(samples), shared=shared,
+    if data.get('shared_override') != shared:
+        raise ValueError('connection did not apply the requested sharing setting')
+    status.update(data, samples=len(samples), shared=plans[0]['shared'] or {},
+                  readers=[plan.get('readers') for plan in plans],
                   explained_nodes=[plan['nodes'] for plan in plans])
     rows = []
     for sample in samples:
