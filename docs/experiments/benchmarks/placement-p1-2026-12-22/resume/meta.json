@@ -1,0 +1,31 @@
+{
+  "args": {
+    "out": "resume",
+    "rounds": 3
+  },
+  "commit": "e6e566e010d8d5e5b03a98351cc80d980099c984",
+  "dirty": false,
+  "binary_sha256": "3018c9372e53c2ba180352b35351cbdd3bcbfb125fa9d9d1ea2b62850948c112",
+  "duckdb": "1.5.5",
+  "gpudb": "0.7.5",
+  "pyarrow": "26.0.1",
+  "machine": "Apple M1",
+  "cores": [
+    "4",
+    "4"
+  ],
+  "memory": "17179869184",
+  "macos": "15.5",
+  "started": "Tue Dec 22 03:18:28 2026",
+  "load": [
+    7.06005859375,
+    4.23486328125,
+    2.552734375
+  ],
+  "cuberel_env": {
+    "TPCH_INPUT_CACHE_MIB": "512",
+    "TPCH_BUILD_CACHE_MIB": "128",
+    "TPCH_RESULT_CACHE_MIB": "256",
+    "TPCH_COMPACT_RESULTS": "1"
+  }
+}
