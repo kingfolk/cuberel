@@ -212,8 +212,12 @@ pub async fn run(ctx: &SessionContext, sql: &str) -> Result<Run> {
 /// Output schema (names and types, no metadata) and rows as display strings,
 /// in output order. Every TPC-H query orders its output or returns one row.
 pub fn canonical(plan: &Arc<dyn ExecutionPlan>, batches: &[RecordBatch]) -> Vec<String> {
+    canonical_rows(&plan.schema(), batches)
+}
+
+/// The connection API exposes the output schema without the physical plan.
+pub fn canonical_rows(schema: &SchemaRef, batches: &[RecordBatch]) -> Vec<String> {
     use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
-    let schema = plan.schema();
     let mut out = vec![
         schema
             .fields()

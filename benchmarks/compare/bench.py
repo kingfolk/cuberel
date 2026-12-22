@@ -185,7 +185,10 @@ def correct(match):
 
 
 def cuberel_rows(path):
-    lines = json.loads(path.read_text())
+    return parse_cuberel_rows(json.loads(path.read_text()))
+
+
+def parse_cuberel_rows(lines):
     width = lines[0].count('|') + 1
     rows = [line.split('|') for line in lines[1:]]
     return rows if all(len(r) == width for r in rows) else None
@@ -253,7 +256,8 @@ def run_cuberel(proc_dir, sf, threads, binary, seq, ipc, refs, env_extra=None, e
                             correct=s['ok'] and correct(match), match=match))
         records.append(dict(base, engine='cuberel', ms=s['adapter_ms'], plan_ms=s['adapter_plan_ms'],
                             correct=s['ok'] and correct(match), match=match, ok=s['ok'],
-                            hits=s['hits'], peak_device=s['peak_device']))
+                            hits=s['hits'], peak_device=s['peak_device'],
+                            misses=s.get('misses'), cache_bytes=s.get('cache_bytes')))
     proc = dict(exit=code, samples=len(records) // 2, load_ms=int(load[1]) if load else None,
                 peak_memory=footprint(text))
     return records, proc
@@ -340,7 +344,7 @@ def run_child(proc_dir, engine, sf, threads, items, ipc, refs):
 # ---------------------------------------------------------------- run
 
 
-def meta(out, args, binary):
+def meta(out, args, binary, *, cuberel_env=CUBEREL_ENV):
     def sh(*cmd):
         try:
             return subprocess.run(cmd, capture_output=True, text=True, cwd=REPO).stdout.strip()
@@ -357,7 +361,7 @@ def meta(out, args, binary):
                 machine=sh('sysctl', '-n', 'machdep.cpu.brand_string'),
                 cores=sh('sysctl', '-n', 'hw.perflevel0.physicalcpu', 'hw.perflevel1.physicalcpu').split(),
                 memory=sh('sysctl', '-n', 'hw.memsize'), macos=platform.mac_ver()[0],
-                started=time.ctime(), load=os.getloadavg(), cuberel_env=CUBEREL_ENV)
+                started=time.ctime(), load=os.getloadavg(), cuberel_env=cuberel_env)
     (out / 'meta.json').write_text(json.dumps(info, indent=1, default=str))
 
 
