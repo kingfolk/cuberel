@@ -54,6 +54,8 @@ class PlacementTest(unittest.TestCase):
             self.assertEqual(output.getvalue().splitlines()[1].split()[2:5], ['100.0', '30.0', '166.0'])
             for invalid in [records[:7], records[:-1], records + [records[-1]],
                             [dict(records[0], correct=False), *records[1:]],
+                            [dict(records[0], ms=float('nan')), *records[1:]],
+                            [dict(records[0], ok=False), *records[1:]],
                             [records[1], *records[1:]]]:
                 with self.assertRaises(ValueError):
                     summarize(invalid)

@@ -1,6 +1,7 @@
 """Pair strict CPU placement with the default on the same TPC-H inputs."""
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -50,7 +51,10 @@ def validate(rows, status, mode, connect):
         return False
     if [(r['variant'], r['run']) for r in timed] != expected:
         return False
-    if not all(r['correct'] for r in rows):
+    if not all(r['correct'] and r.get('ok', True)
+               and math.isfinite(r['ms']) and r['ms'] >= 0 for r in rows):
+        return False
+    if len(rows) != len(expected) * (1 if connect else 2):
         return False
     if connect:
         resources = status['shared'].get('resources', {})
