@@ -5,7 +5,10 @@ use ::datafusion::{
     physical_plan::{ExecutionPlan, displayable},
 };
 use arrow_array::{Array, ArrayRef};
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+    num::NonZeroU32,
+    sync::{Arc, Mutex, Weak},
+};
 /// Caller-selected execution conditions. "Cached" requires independent
 /// evidence that the relevant entries are resident. No cache is probed here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -15,19 +18,41 @@ pub enum QueryCostPhase {
     Steady,
     Cached,
 }
+#[derive(Clone, Copy, Debug)]
+enum Basis {
+    Phase(QueryCostPhase),
+    Executions(NonZeroU32),
+}
+
 #[derive(Clone, Debug)]
 pub struct QueryCostModel {
     capacity: usize,
-    phase: QueryCostPhase,
+    basis: Basis,
     entries: Arc<Mutex<Vec<Entry>>>,
     executions: Arc<Mutex<Vec<(Weak<dyn ExecutionPlan>, QueryCostChoice)>>>,
 }
+/// Nanoseconds per measured phase, or estimated total nanoseconds for a
+/// sequence selected with [`QueryCostModel::for_executions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryCostChoice {
     pub cpu_ns: u64,
     pub adapter_ns: u64,
     pub placement: Placement,
 }
+impl QueryCostChoice {
+    fn new(cpu_ns: u64, adapter_ns: u64) -> Self {
+        Self {
+            cpu_ns,
+            adapter_ns,
+            placement: if cpu_ns <= adapter_ns {
+                Placement::Cpu
+            } else {
+                Placement::Device
+            },
+        }
+    }
+}
+
 /// Capture before executing a plan, whose runtime dynamic filters may change
 /// its displayed state. This key retains no strong snapshot references.
 #[derive(Clone, Debug)]
@@ -88,7 +113,7 @@ impl QueryCostModel {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            phase: QueryCostPhase::Steady,
+            basis: Basis::Phase(QueryCostPhase::Steady),
             entries: Arc::new(Mutex::new(Vec::new())),
             executions: Default::default(),
         }
@@ -97,11 +122,36 @@ impl QueryCostModel {
     /// across phases. Only record timings from the selected conditions.
     pub fn for_phase(&self, phase: QueryCostPhase) -> Self {
         Self {
-            phase,
+            basis: Basis::Phase(phase),
             executions: Default::default(),
             ..self.clone()
         }
     }
+    /// Choose one placement for a first execution and its expected repeats.
+    /// The caller supplies the total count, including the first execution.
+    /// For each side the estimate is the First median plus `count - 1` times
+    /// the Steady median. Record both phases separately via [`Self::for_phase`].
+    /// This view is read-only. It never assumes a Cached entry is still valid.
+    ///
+    /// Only identical plans on the same snapshot match. Missing measurements
+    /// or overflowing totals leave placement to the existing rules. Use this
+    /// only when later calls resemble the measured steady workload, including
+    /// any cache pressure and gaps between calls. No reuse is inferred.
+    pub fn for_executions(&self, count: NonZeroU32) -> Self {
+        Self {
+            basis: Basis::Executions(count),
+            executions: Default::default(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn expected_executions(&self) -> Option<NonZeroU32> {
+        match self.basis {
+            Basis::Executions(n) => Some(n),
+            Basis::Phase(_) => None,
+        }
+    }
+
     /// Capture the original CPU plan before executing it. Runtime dynamic
     /// filters may change its displayed state after execution.
     pub fn prepare(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostKey> {
@@ -129,6 +179,9 @@ impl QueryCostModel {
     /// Uses the lower median for an even sample count. Callers must keep
     /// the machine, device, partitions and adapter configuration matched.
     pub fn record_key(&self, key: &QueryCostKey, cpu: &[u64], adapter: &[u64]) -> bool {
+        let Basis::Phase(phase) = self.basis else {
+            return false;
+        };
         if self.capacity == 0
             || cpu.is_empty()
             || cpu.len() != adapter.len()
@@ -143,21 +196,11 @@ impl QueryCostModel {
             v.sort_unstable();
             v[(v.len() - 1) / 2]
         };
-        let cpu_ns = median(cpu);
-        let adapter_ns = median(adapter);
-        let choice = QueryCostChoice {
-            cpu_ns,
-            adapter_ns,
-            placement: if cpu_ns <= adapter_ns {
-                Placement::Cpu
-            } else {
-                Placement::Device
-            },
-        };
+        let choice = QueryCostChoice::new(median(cpu), median(adapter));
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|e| e.arrays.iter().all(|a| a.strong_count() != 0));
         entries.retain(|e| {
-            !(e.phase == self.phase
+            !(e.phase == phase
                 && e.plan == key.plan
                 && e.scans == key.scans
                 && e.arrays.len() == key.arrays.len()
@@ -170,7 +213,7 @@ impl QueryCostModel {
             entries.remove(0);
         }
         entries.push(Entry {
-            phase: self.phase,
+            phase,
             plan: key.plan.clone(),
             scans: key.scans.clone(),
             arrays: key.arrays.clone(),
@@ -207,12 +250,16 @@ impl QueryCostModel {
         self.applied_choice(plan).or_else(|| self.choice(plan))
     }
     pub fn choice(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<QueryCostChoice> {
+        let phase = match self.basis {
+            Basis::Phase(phase) => phase,
+            Basis::Executions(_) => QueryCostPhase::First,
+        };
         if !self
             .entries
             .lock()
             .unwrap()
             .iter()
-            .any(|e| e.phase == self.phase)
+            .any(|e| e.phase == phase)
         {
             return None;
         }
@@ -222,20 +269,36 @@ impl QueryCostModel {
         let mut scans = vec![];
         arrays(&mut scans, plan, &mut source, Arc::as_ptr)?;
         let text = displayable(plan.as_ref()).indent(true).to_string();
-        self.entries
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|e| {
-                e.phase == self.phase
-                    && e.plan == text
-                    && e.scans == scans
-                    && e.arrays.len() == source.len()
-                    && e.arrays
-                        .iter()
-                        .zip(&source)
-                        .all(|(a, b)| std::ptr::addr_eq(a.as_ptr(), *b))
-            })
-            .map(|e| e.choice)
+        // Match both phases under one lock so eviction cannot split a lookup.
+        let entries = self.entries.lock().unwrap();
+        let lookup = |phase| {
+            entries
+                .iter()
+                .find(|e| {
+                    e.phase == phase
+                        && e.plan == text
+                        && e.scans == scans
+                        && e.arrays.len() == source.len()
+                        && e.arrays
+                            .iter()
+                            .zip(&source)
+                            .all(|(a, b)| std::ptr::addr_eq(a.as_ptr(), *b))
+                })
+                .map(|e| e.choice)
+        };
+        let first = lookup(phase)?;
+        let Some(count) = self.expected_executions() else {
+            return Some(first);
+        };
+        let repeats = u64::from(count.get() - 1);
+        if repeats == 0 {
+            return Some(first);
+        }
+        let steady = lookup(QueryCostPhase::Steady)?;
+        let total = |initial: u64, repeat: u64| initial.checked_add(repeat.checked_mul(repeats)?);
+        Some(QueryCostChoice::new(
+            total(first.cpu_ns, steady.cpu_ns)?,
+            total(first.adapter_ns, steady.adapter_ns)?,
+        ))
     }
 }
