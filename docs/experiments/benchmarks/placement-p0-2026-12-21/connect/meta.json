@@ -1,0 +1,32 @@
+{
+  "args": {
+    "out": "connect",
+    "sf": 10,
+    "threads": null,
+    "connect": true,
+    "rounds": 3,
+    "queries": "1,6,13,15",
+    "binary": "tpch_connect",
+    "summarize": false
+  },
+  "commit": "128d1b2789fa86b2368a5a87ef1c93b153612d7d",
+  "dirty": true,
+  "binary_sha256": "b877975cc4e248d7a91c937154c292f7218839365ecf3d8abd6f7c59242c29ec",
+  "duckdb": "1.5.5",
+  "gpudb": "0.7.5",
+  "pyarrow": "26.0.1",
+  "machine": "Apple M1",
+  "cores": [
+    "4",
+    "4"
+  ],
+  "memory": "17179869184",
+  "macos": "15.5",
+  "started": "Mon Dec 21 22:02:13 2026",
+  "load": [
+    15.17431640625,
+    10.8681640625,
+    6.37060546875
+  ],
+  "cuberel_env": {}
+}

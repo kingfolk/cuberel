@@ -152,6 +152,10 @@ name = "parquet_queries"
 required-features = ["parquet"]
 
 [[example]]
+name = "tpch_connect"
+required-features = ["database"]
+
+[[example]]
 name = "tpch"
 required-features = ["datafusion"]
 
