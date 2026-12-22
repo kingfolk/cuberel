@@ -1,0 +1,6 @@
+started Mon Dec 21 16:36:14 EST 2026; 16:36  up 101 days,  7:51, 6 users, load averages: 3.58 4.95 4.38
+
+running 1 test
+test compute::binary_archive::tests::round_trip_and_invalid_archive ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1127 filtered out; finished in 0.25s
