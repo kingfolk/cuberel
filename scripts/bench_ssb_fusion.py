@@ -193,12 +193,15 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--cpu-partitions", type=int, help="pair the Metal kernel with a CPU scan on the same buffers")
     parser.add_argument("--shards", type=int, default=128)
     parser.add_argument("--map-engine", choices=["arrow", "duckdb"], default="arrow")
     parser.add_argument("--runner", type=Path, help="previously built fusion_probe executable")
     args = parser.parse_args()
     if args.rounds < 1 or args.shards < 1:
         parser.error("rounds and shards must be positive")
+    if args.cpu_partitions is not None and not 1 <= args.cpu_partitions <= 256:
+        parser.error("cpu-partitions must be between 1 and 256")
     args.output.mkdir(parents=True)
     runner = args.runner or args.output / "fusion_probe"
     if not args.runner:
@@ -217,14 +220,20 @@ def main():
     del snapshots
     (args.output / "manifest.json").write_text(json.dumps(dict(rows=rows, queries=queries, map_engine=args.map_engine, snapshot_encode_ms=encode_ms)))
     with (args.output / "raw.jsonl").open("w") as raw:
-        subprocess.run([str(runner.resolve()), str(args.output), str(args.rounds), str(args.shards)],
+        extra = [str(args.cpu_partitions)] if args.cpu_partitions is not None else []
+        subprocess.run([str(runner.resolve()), str(args.output), str(args.rounds), str(args.shards), *extra],
                        stdout=raw, check=True)
     records = [json.loads(line) for line in (args.output / "raw.jsonl").read_text().splitlines()]
     assert len(records) == len(queries) and all(r["correct"] for r in records)
     for record in records:
+        cpu = ""
+        if args.cpu_partitions is not None:
+            if record.get("cpu_partitions") != args.cpu_partitions or len(record["cpu_ms"]) != args.rounds:
+                raise ValueError("missing matched CPU timings")
+            cpu = f"CPU {statistics.median(record['cpu_ms']):.2f} ms, "
         print(f"{record['query']}: wall {statistics.median(record['wall_ms']):.2f} ms, "
               f"GPU {statistics.median(record['gpu_ms']):.2f} ms, "
-              f"map preparation {record['prepare_ms']:.1f} ms")
+              f"{cpu}map preparation {record['prepare_ms']:.1f} ms")
 
 
 if __name__ == "__main__":
