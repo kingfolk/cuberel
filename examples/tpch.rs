@@ -263,6 +263,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let options = if cpu_placement {
         options
+            // Costed global aggregates bypass the minimum row threshold.
+            .with_cost_model(None)
             .with_join_placement(Placement::Cpu)
             .with_group_aggregate_placement(Placement::Cpu)
             .with_row_fragment_placement(Placement::Cpu)
@@ -517,6 +519,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "DIFF".into()
             }
         };
+        let c = tpch::coverage(&actual.plan, &options)?;
+        if cpu_placement {
+            let stats = resources.snapshot();
+            if !c.device_nodes.is_empty()
+                || stats.completed_requests != 0
+                || stats.peak_device_bytes != 0
+            {
+                return Err(format!("Q{n}: --cpu-placement used the device").into());
+            }
+        }
         if sequence {
             let delta = |a: [u64; 3], b: [u64; 3]| std::array::from_fn::<_, 3, _>(|i| a[i] - b[i]);
             let peak = resources.snapshot();
@@ -570,7 +582,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
         }
-        let c = tpch::coverage(&actual.plan, &options)?;
         for (code, count) in &c.rejections {
             *totals.entry(code.clone()).or_default() += count;
         }

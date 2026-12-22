@@ -24,6 +24,8 @@ Two modes:
   device copies and gpudb's per-statement decision are made before timing.
   This is how Sirius and gpudb report their hot runs. `--engines` may add
   `gpudb` (the `duckdb-gpudb` package, `residency='eager'`).
+  Resident TPC-H uses a fresh process per query by default. Use `--no-isolated`
+  to share a process or `--isolated` to isolate other suites.
 """
 import argparse
 import json
@@ -139,10 +141,11 @@ def python_engine(engine, suite, data, runs, warmup, only, resident, threads):
     start = time.perf_counter()
     for table, relation in sources(suite, data).items():
         if resident:
-            columns = [
-                r[0] for r in raw.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
-                if r[0].lower() in needed
-            ]
+            schema = raw.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+            columns = [r[0] for r in schema if r[0].lower() in needed]
+            if not columns and table.lower() in needed:
+                # A standalone COUNT(*) still needs a resident table.
+                columns = [schema[0][0]]
             if not columns:
                 continue
             connection.execute(
@@ -187,7 +190,7 @@ def summarize(record, warmup, resident):
 def child(engine, args, only):
     command = [sys.executable, "-I", __file__, "_engine", args.suite, str(args.data),
                "--engine", engine, "--runs", str(args.runs), "--warmup", str(args.warmup),
-               "--threads", str(args.threads), "--only", args.only]
+               "--threads", str(args.threads), "--only", ",".join(map(str, sorted(only)))]
     if args.resident:
         command.append("--resident")
     output = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
@@ -210,6 +213,8 @@ def main():
                         help="DuckDB and gpudb threads, DataFusion partitions")
     parser.add_argument("--only", default="", help="query numbers, as 1,6")
     parser.add_argument("--resident", action="store_true")
+    parser.add_argument("--isolated", action=argparse.BooleanOptionalAction,
+                        help="use a fresh process per query (default for resident TPC-H)")
     parser.add_argument("--engines", default="duckdb,cuberel",
                         help="any of duckdb, gpudb, cuberel (cuberel includes DataFusion)")
     parser.add_argument("--cuberel-flags", default="",
@@ -222,6 +227,8 @@ def main():
     )
     parser.add_argument("--json", type=pathlib.Path, help="write the raw results")
     args = parser.parse_args()
+    if args.isolated is None:
+        args.isolated = args.resident and args.suite == "tpch"
     if args.warmup is None:
         args.warmup = 3 if args.resident else 0
     if args.suite == "export":
@@ -231,9 +238,14 @@ def main():
     only = {int(q) for q in args.only.split(",") if q}
     engines = args.engines.split(",")
     results = []
+    picked_numbers = sorted(only) if only else list(range(1, len(queries(args.suite)[1]) + 1))
     for engine in ("duckdb", "gpudb"):
         if engine in engines:
-            results += [r for r in child(engine, args, only) if "query" in r]
+            if args.isolated:
+                for number in picked_numbers:
+                    results += [r for r in child(engine, args, {number}) if "query" in r]
+            else:
+                results += [r for r in child(engine, args, only) if "query" in r]
     if "cuberel" in engines:
         path = queries(args.suite)[0]
         create = ROOT / "benchmarks" / args.suite / "create.sql"
@@ -242,11 +254,21 @@ def main():
         if args.resident:
             command.append("--memory")
         command += args.cuberel_flags.split()
-        if only:
+        if only and not args.isolated:
             command += ["--only", args.only]
-        output = subprocess.run(
-            [str(c) for c in command], check=True, stdout=subprocess.PIPE, text=True
-        ).stdout
+        if args.isolated:
+            isolated_records = []
+            for number in picked_numbers:
+                isolated_command = command + ["--only", str(number)]
+                isolated_records.extend(subprocess.run(
+                    [str(c) for c in isolated_command], check=True,
+                    stdout=subprocess.PIPE, text=True
+                ).stdout.splitlines())
+            output = "\n".join(isolated_records)
+        else:
+            output = subprocess.run(
+                [str(c) for c in command], check=True, stdout=subprocess.PIPE, text=True
+            ).stdout
         names = dict(enumerate((name for name, _ in queries(args.suite)[1]), 1))
         for line in output.splitlines():
             record = json.loads(line)
