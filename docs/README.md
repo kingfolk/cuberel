@@ -62,6 +62,7 @@
 - [ClickBench：多列键和字符串键的基数聚合（2026-12-20）](experiments/clickbench-radix-2026-12-20.md)
 - [SSB：数据常驻的热运行（2026-12-21）](experiments/ssb-2026-12-21.md)
 - [全量基准：提升来自 CPU 还是 GPU（2026-12-21）](experiments/full-bench-2026-12-21.md)
+- [产品放置、首次规划与 SSB 融合实验（2026-12-21）](experiments/product-device-placement-2026-12-21.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
 - [GPU 引擎对比方法](experiments/benchmark-method.md)
 - [Build baseline: milestone 01, work item 1](experiments/build-baseline.md)

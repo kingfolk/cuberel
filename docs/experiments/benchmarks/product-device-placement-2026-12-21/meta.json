@@ -1,0 +1,14 @@
+{
+  "base": "181958940c50f85cdf980e511a3d7891140703a8",
+  "platform": "macOS-15.5-arm64-arm-64bit-Mach-O",
+  "machine": "Apple M1",
+  "memory_bytes": 17179869184,
+  "binary_sha256": "6f1b030182b393fd1e3e15adaf92a4a570f18da07e68a01f5e875efb4a50c275",
+  "partitions": 8,
+  "rounds": 3,
+  "warmup": 2,
+  "resident_samples_per_process": 3,
+  "correctness_rounds": 1,
+  "correctness_warmup": 0,
+  "correctness_samples_per_process": 2
+}

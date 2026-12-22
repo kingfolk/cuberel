@@ -1,0 +1,5 @@
+{
+  "rows": 59986052,
+  "map_engine": "duckdb",
+  "snapshot_encode_ms": 0.0
+}
