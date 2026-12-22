@@ -160,12 +160,18 @@ pub fn placement_report(
         &mut report,
     )?;
     if let Some(choice) = measured {
+        let scope = options
+            .query_cost_model
+            .as_ref()
+            .and_then(|m| m.expected_executions())
+            .map(|n| format!(" total over {n} execution(s)"))
+            .unwrap_or_default();
         for decision in &mut report.decisions {
             if decision.reason.code == "disabled" {
                 decision.reason = reject(
                     POLICY,
                     format!(
-                        "measured query costs cpu={} ns adapter={} ns",
+                        "measured query costs{scope} cpu={} ns adapter={} ns",
                         choice.cpu_ns, choice.adapter_ns
                     ),
                 );
