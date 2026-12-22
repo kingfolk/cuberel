@@ -27,6 +27,8 @@
 //! model (phase 3); `--no-cost-model` restores the thresholds, under which
 //! `--partitioned-joins` and TPCH_MAX_DEVICE_GROUPS apply to them. `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
+//! With TPCH_SETTLE_S set, --idle-settle sleeps for the requested interval
+//! instead of running the DataFusion baseline in a loop before the first variant.
 //! TPCH_SESSION (`key=value;...`) sets DataFusion options on both sides.
 //! TPCH_PROFILE_DIR (existing directory) exports a fresh query profile per run.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
@@ -131,6 +133,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let filter_order = !args.iter().any(|a| a == "--no-filter-order");
     let radix = !args.iter().any(|a| a == "--no-radix-aggregates");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
+    let idle_settle = args.iter().any(|arg| arg == "--idle-settle");
     let shared = !args.iter().any(|a| a == "--no-shared-subplans");
     let profiling = match (
         args.iter().any(|a| a == "--profiling-host"),
@@ -414,9 +417,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // before it took; the changed query itself stays unseen.
         if variant > 0 && !settle.is_zero() {
             let start = Instant::now();
-            while start.elapsed() < settle {
-                tpch::run(&cpu_ctx, tpch::QUERIES[n - 1]).await?;
+            if idle_settle {
+                tokio::time::sleep(settle).await;
+            } else {
+                while start.elapsed() < settle {
+                    tpch::run(&cpu_ctx, tpch::QUERIES[n - 1]).await?;
+                }
             }
+            eprintln!("settle_ms={:.3}", ms(start));
             settle = std::time::Duration::ZERO;
         }
         let start = Instant::now();
