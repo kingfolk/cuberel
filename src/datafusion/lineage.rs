@@ -315,6 +315,7 @@ fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
         return *range;
     }
     let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
+    let _span = super::profile::planning_span("snapshot_range");
     let range = super::range::column_range(&arrays);
     let mut cache = RANGE_CACHE.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
@@ -351,7 +352,10 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     {
         return *unique;
     }
-    let unique = scan_unique(batches, cols);
+    let unique = {
+        let _span = super::profile::planning_span("snapshot_unique");
+        scan_unique(batches, cols)
+    };
     let arrays: Vec<ArrayRef> = batches
         .iter()
         .flat_map(|b| cols.iter().map(|&c| b.column(c).clone()))
@@ -367,13 +371,13 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
 
 /// An increasing primary key closes each run permanently, so the secondary
 /// values need only be distinct within that run. Carry the open run across
-/// batch and partition boundaries. Disorder or a long run gives no proof and
-/// sends the entire input to the general check.
+/// batch and partition boundaries. Partitioned snapshots can store their
+/// individually ordered batches in arbitrary order. Visit them by their
+/// first valid primary key; overlapping or disordered batches still give
+/// no proof and send the entire input to the general check.
 fn ordered_unique(batches: &[&RecordBatch], primary: usize, secondary: usize) -> Option<bool> {
     use arrow_array::Int64Array;
-    let mut last = None;
-    let mut run = [0i64; 16];
-    let mut len = 0;
+    let mut ordered = Vec::with_capacity(batches.len());
     for batch in batches {
         let keys = batch
             .column(primary)
@@ -383,6 +387,19 @@ fn ordered_unique(batches: &[&RecordBatch], primary: usize, secondary: usize) ->
             .column(secondary)
             .as_any()
             .downcast_ref::<Int64Array>()?;
+        if let Some(first) = keys
+            .iter()
+            .enumerate()
+            .find_map(|(i, key)| key.filter(|_| values.is_valid(i)))
+        {
+            ordered.push((first, keys, values));
+        }
+    }
+    ordered.sort_unstable_by_key(|(first, _, _)| *first);
+    let mut last = None;
+    let mut run = [0i64; 16];
+    let mut len = 0;
+    for (_, keys, values) in ordered {
         for (i, key) in keys.iter().enumerate() {
             let Some(key) = key else { continue };
             if values.is_null(i) {
@@ -446,8 +463,10 @@ fn increasing(batches: &[&RecordBatch], column: usize) -> Option<bool> {
     if unordered.into_inner() {
         return None;
     }
+    let mut ranges: Vec<_> = ends.into_iter().flatten().collect();
+    ranges.sort_unstable_by_key(|(first, _)| *first);
     let mut last = None;
-    for (first, end) in ends.into_iter().flatten() {
+    for (first, end) in ranges {
         match last {
             Some(last) if first == last => return Some(false),
             Some(last) if first < last => return None,
@@ -683,5 +702,21 @@ mod tests {
         );
         assert_eq!(ordered_unique(&[&d], 1, 0), Some(true));
         assert!(scan_unique(&[&d], &[0, 1]));
+    }
+
+    #[test]
+    fn ordered_proofs_accept_interleaved_partition_batches() {
+        let first = batch(vec![Some(1), Some(2)], vec![Some(10), Some(11)]);
+        let middle = batch(vec![Some(3), Some(4)], vec![Some(10), Some(11)]);
+        let last = batch(vec![Some(5), Some(6)], vec![Some(10), Some(11)]);
+        let interleaved = [&last, &first, &middle];
+        assert_eq!(increasing(&interleaved, 0), Some(true));
+        assert_eq!(ordered_unique(&interleaved, 0, 1), Some(true));
+
+        // A duplicate split across batches still cannot be proven unique.
+        let duplicate = batch(vec![Some(2), Some(3)], vec![Some(11), Some(12)]);
+        let interleaved = [&last, &duplicate, &first];
+        assert!(!scan_unique(&interleaved, &[0]));
+        assert!(!scan_unique(&interleaved, &[0, 1]));
     }
 }

@@ -936,11 +936,6 @@ pub(crate) fn place(
     cache: Option<&super::JoinResultCache>,
     capture: &mut super::profile::Capture,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let plan = if engine.joins == super::Placement::Device {
-        super::semijoin::rewrite(plan)?
-    } else {
-        plan
-    };
     let budget = Budget::new(engine.resources.limits());
     rewrite_at(plan, engine, cache, "root", &budget, capture)
 }

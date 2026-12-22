@@ -136,6 +136,7 @@ impl AdapterOptions {
         self.with_native_grouped_distinct(true)
             .with_scalar_subquery_joins(true)
             .with_magic_sets(true)
+            .with_join_domains(true)
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
             .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
@@ -185,6 +186,8 @@ impl AdapterOptions {
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
     ///   ([`Self::with_magic_sets`]);
+    /// - propagate exact key domains from small filtered memory dimensions
+    ///   through inner join chains, on both CPU and Metal;
     /// - hash join builds estimated at up to
     ///   [`THROUGHPUT_COLLECTED_BUILD_ROWS`] rows, and no larger than their
     ///   probe, collected once for every partition
@@ -426,6 +429,14 @@ impl AdapterOptions {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).joins = placement;
         }
+        self
+    }
+
+    /// Propagate exact key domains from small filtered memory dimensions
+    /// through inner join chains. The throughput presets enable this CPU
+    /// rewrite. Without an explicit setting, device join opt-in enables it.
+    pub fn with_join_domains(mut self, enabled: bool) -> Self {
+        self.rewrites.join_domains = Some(enabled);
         self
     }
     /// Evaluate a device GROUP BY's key, aggregate arguments and filters
@@ -828,7 +839,12 @@ pub fn register(
             builder,
             rewrites.collected_builds,
             rewrites.key_filtered_builds,
-            (options.engine.as_ref()).is_some_and(|e| e.joins == Placement::Device),
+            rewrites.join_domains.unwrap_or_else(|| {
+                options
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| e.joins == Placement::Device)
+            }),
             rewrites.direct_join_density,
         );
     }
@@ -882,6 +898,7 @@ impl PhysicalOptimizerRule for CubeRule {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let _span = profile::planning_span("cuberel_rule");
         let mut capture = profile::Capture::start(&self.options);
         if self.options.placement_mode == PlacementMode::CpuOnly {
             return Ok(capture.finish(exec::restore_cpu(plan)?, "cpu_only"));
@@ -984,6 +1001,7 @@ mod preset_tests {
         assert!(engine.partitioned_semi_joins);
         assert!(!engine.scan_semi_joins);
         assert!(rewrites.magic_sets);
+        assert_eq!(rewrites.join_domains, Some(true));
         assert_eq!(
             rewrites.collected_builds,
             super::THROUGHPUT_COLLECTED_BUILD_ROWS

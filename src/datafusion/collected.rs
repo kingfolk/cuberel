@@ -171,6 +171,7 @@ impl PhysicalOptimizerRule for CollectBuilds {
         plan: Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let _span = super::profile::planning_span("collect_builds");
         if config.execution.target_partitions <= 1 {
             return Ok(plan);
         }

@@ -98,6 +98,7 @@ impl PhysicalOptimizerRule for LateColumns {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let _span = super::profile::planning_span("late_columns");
         plan.transform_down(|plan| {
             Ok(match rewrite(&plan, self.min_rows)? {
                 Some(new) => Transformed::yes(new),
