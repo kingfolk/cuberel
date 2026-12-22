@@ -68,8 +68,92 @@ kernel void star(
 }
 """
 
+// Each dimension addresses the same dense Int32 map as the compute kernel.
+// The shared buffers remain read-only throughout the synchronous CPU pass.
+struct Dimension {
+    let keys: UnsafePointer<Int32>
+    let codes: UnsafePointer<Int32>
+    let base: Int
+    let length: Int
+
+    @inline(__always) func lookup(_ row: Int) -> Int {
+        let index = Int(keys[row]) &- base
+        guard UInt(bitPattern: index) < UInt(length) else { return -1 }
+        return Int(codes[index])
+    }
+}
+
+struct Total {
+    var sum: Int64 = 0
+    var count: Int64 = 0
+}
+
+// The pointers borrow the caller's MTLBuffers. Each task exclusively writes
+// its own padded slice until concurrentPerform joins all tasks.
+struct CPUScan: @unchecked Sendable {
+    let date, customer, supplier, part: Dimension
+    let revenue, cost: UnsafePointer<Int32>
+    let mask: Int32
+    let profit: Bool
+    let groups, rows, partitions: Int
+    let totals: UnsafeMutablePointer<Total>
+    var stride: Int { groups + 8 }
+
+    func run(_ partition: Int) {
+        let output = totals.advanced(by: partition * stride)
+        let lo = rows * partition / partitions
+        let hi = rows * (partition + 1) / partitions
+        for row in lo..<hi {
+            var group = 0
+            if mask & 1 != 0 {
+                let code = date.lookup(row)
+                if code < 0 { continue }
+                group &+= code
+            }
+            if mask & 2 != 0 {
+                let code = customer.lookup(row)
+                if code < 0 { continue }
+                group &+= code
+            }
+            if mask & 4 != 0 {
+                let code = supplier.lookup(row)
+                if code < 0 { continue }
+                group &+= code
+            }
+            if mask & 8 != 0 {
+                let code = part.lookup(row)
+                if code < 0 { continue }
+                group &+= code
+            }
+            if group >= groups { continue }
+            let value = Int64(revenue[row]) &- (profit ? Int64(cost[row]) : 0)
+            output[group].sum &+= value
+            output[group].count &+= 1
+        }
+    }
+
+    func collect() -> [String: [Int64]] {
+        totals.initialize(repeating: Total(), count: partitions * stride)
+        defer { totals.deinitialize(count: partitions * stride) }
+        DispatchQueue.concurrentPerform(iterations: partitions) { run($0) }
+        var result = [String: [Int64]]()
+        for group in 0..<groups {
+            var merged = Total()
+            for partition in 0..<partitions {
+                let part = totals[partition * stride + group]
+                merged.sum &+= part.sum
+                merged.count &+= part.count
+            }
+            if merged.count > 0 { result[String(group)] = [merged.sum, merged.count] }
+        }
+        return result
+    }
+}
+
 let arguments = CommandLine.arguments
-precondition(arguments.count == 4, "usage: fusion_probe DATA ROUNDS SHARDS")
+precondition((4...5).contains(arguments.count), "usage: fusion_probe DATA ROUNDS SHARDS [CPU_PARTITIONS]")
+let partitions = arguments.count == 5 ? Int(arguments[4])! : 0
+precondition(arguments.count == 4 || (1...256).contains(partitions))
 let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
 let rounds = Int(arguments[2])!
 let shards = Int(arguments[3])!
@@ -89,7 +173,7 @@ func load(_ name: String, _ count: Int) throws -> MTLBuffer {
     return data.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)! }
 }
 let fact = try (0..<6).map { try load("fact-\($0).i32", manifest.rows) }
-for query in manifest.queries {
+for (index, query) in manifest.queries.enumerated() {
     let mapStart = DispatchTime.now().uptimeNanoseconds
     let maps = try (0..<4).map { try load("\(query.name)-map-\($0).i32", Int(query.lengths[$0])) }
     let mapLoadMs = Double(DispatchTime.now().uptimeNanoseconds - mapStart) / 1e6
@@ -97,7 +181,7 @@ for query in manifest.queries {
     let output = device.makeBuffer(length: words * 4, options: .storageModeShared)!
     let params = query.bases + query.lengths + [Int32(query.groups), Int32(shards), query.mask, query.profit ? 1 : 0, Int32(manifest.rows)]
     var wall = [Double](), gpu = [Double]()
-    for _ in 0...rounds {
+    func metalPass() {
         let start = DispatchTime.now().uptimeNanoseconds
         memset(output.contents(), 0, output.length)
         let command = queue.makeCommandBuffer()!
@@ -130,7 +214,47 @@ for query in manifest.queries {
         gpu.append((command.gpuEndTime - command.gpuStartTime) * 1e3)
         precondition(actual == query.expected, "\(query.name): wrong groups or sums")
     }
-    let record: [String: Any] = ["query": query.name, "first_ms": wall[0], "wall_ms": Array(wall.dropFirst()), "gpu_ms": Array(gpu.dropFirst()), "prepare_ms": query.prepare_ms, "map_load_ms": mapLoadMs, "compile_ms": compileMs, "correct": true, "groups": query.groups, "shards": shards]
+    var cpu = [Double]()
+    if partitions > 0 {
+        let columns = (fact + maps).map {
+            UnsafePointer($0.contents().bindMemory(to: Int32.self, capacity: $0.length / 4))
+        }
+        func dim(_ i: Int) -> Dimension {
+            Dimension(keys: columns[i], codes: columns[i+6], base: Int(query.bases[i]),
+                      length: Int(query.lengths[i]))
+        }
+        let totals = UnsafeMutablePointer<Total>.allocate(capacity: partitions * (query.groups + 8))
+        defer { totals.deallocate() }
+        let scan = CPUScan(date: dim(0), customer: dim(1), supplier: dim(2), part: dim(3),
+                           revenue: columns[4], cost: columns[5], mask: query.mask,
+                           profit: query.profit, groups: query.groups, rows: manifest.rows,
+                           partitions: partitions, totals: totals)
+        func cpuPass() {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let actual = scan.collect()
+            cpu.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+            precondition(actual == query.expected, "\(query.name): CPU groups or sums differ")
+        }
+        withExtendedLifetime((fact, maps)) {
+            for round in 0...rounds {
+                if (index + round) % 2 == 0 {
+                    cpuPass()
+                    metalPass()
+                } else {
+                    metalPass()
+                    cpuPass()
+                }
+            }
+        }
+    } else {
+        for _ in 0...rounds { metalPass() }
+    }
+    var record: [String: Any] = ["query": query.name, "first_ms": wall[0], "wall_ms": Array(wall.dropFirst()), "gpu_ms": Array(gpu.dropFirst()), "prepare_ms": query.prepare_ms, "map_load_ms": mapLoadMs, "compile_ms": compileMs, "correct": true, "groups": query.groups, "shards": shards]
+    if partitions > 0 {
+        record["cpu_partitions"] = partitions
+        record["cpu_first_ms"] = cpu[0]
+        record["cpu_ms"] = Array(cpu.dropFirst())
+    }
     let bytes = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
     print(String(data: bytes, encoding: .utf8)!)
 }
