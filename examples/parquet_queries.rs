@@ -7,7 +7,7 @@
 //!   cpu|metal|host|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
 //!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
 //!   [--device-groups] [--memory-mib 4096] [--sessions 8] \
-//!   [--timeout-ms 100] [--memory]
+//!   [--timeout-ms 100] [--memory] [--profile]
 //! ```
 //!
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
@@ -23,12 +23,15 @@
 //! and the line says how much later it ended. With `--memory` every table is
 //! read into memory before the first query, only the columns the queries name,
 //! and both engines share it: "first" is then the first query on data in
-//! memory. One JSON line per query and engine; `times_ms` lists every run.
+//! memory. One JSON line per query and engine; `times_ms` and `plan_times_ms`
+//! list every run. `--profile` also captures placement decisions, estimates
+//! and operator metrics on the adapted path for diagnosis (separate from timing).
+//! `--trace-metal-cache` writes experimental binary archive diagnostics to stderr.
 #[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
 use cuberel::Executor;
 use cuberel::datafusion::{
     AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, PlacementDecision,
-    QueryPool, enable_parquet, placement_report, register,
+    ProfiledQuery, ProfilingMode, QueryPool, enable_parquet, placement_report, register,
 };
 use datafusion::{
     arrow::{
@@ -98,13 +101,20 @@ async fn into_memory(
         .table_names();
     for name in names {
         let table = plain.table(name.as_str()).await?;
-        let columns: Vec<String> = table
+        let mut columns: Vec<String> = table
             .schema()
             .fields()
             .iter()
             .map(|f| f.name().clone())
             .filter(|c| words.contains(&c.to_lowercase()))
             .collect();
+        // COUNT(*) still needs the table's row count in resident mode.
+        if columns.is_empty()
+            && words.contains(&name.to_lowercase())
+            && let Some(field) = table.schema().fields().first()
+        {
+            columns.push(field.name().clone());
+        }
         if columns.is_empty() {
             continue;
         }
@@ -125,15 +135,25 @@ async fn into_memory(
     Ok(())
 }
 
-/// Milliseconds from SQL text to the last batch.
+/// Total and planning milliseconds from SQL text to the last batch.
+struct Timing {
+    total_ms: f64,
+    plan_ms: f64,
+}
+
 async fn run(
     ctx: &SessionContext,
     sql: &str,
-) -> Result<(f64, Vec<RecordBatch>, Arc<dyn ExecutionPlan>)> {
+) -> Result<(Timing, Vec<RecordBatch>, Arc<dyn ExecutionPlan>)> {
     let start = Instant::now();
     let plan = ctx.sql(sql).await?.create_physical_plan().await?;
+    let plan_ms = start.elapsed().as_secs_f64() * 1e3;
     let batches = collect(plan.clone(), ctx.task_ctx()).await?;
-    Ok((start.elapsed().as_secs_f64() * 1e3, batches, plan))
+    let timing = Timing {
+        total_ms: start.elapsed().as_secs_f64() * 1e3,
+        plan_ms,
+    };
+    Ok((timing, batches, plan))
 }
 
 /// Sorted rows; the last digits of a float depend on the order of a sum.
@@ -200,6 +220,23 @@ fn work(
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--trace-metal-cache") {
+        struct ArchiveLogger;
+        impl log::Log for ArchiveLogger {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.target() == "cubecl_metal::compute::binary_archive"
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    eprintln!("{}", record.args());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: ArchiveLogger = ArchiveLogger;
+        log::set_logger(&LOGGER).map_err(|e| format!("initialize Metal cache logger: {e}"))?;
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     let option = |name: &str| {
         let at = args.iter().position(|a| a == name)?;
         args.get(at + 1).cloned()
@@ -223,6 +260,7 @@ async fn main() -> Result<()> {
     };
     let runs = number("--runs", 3)?;
     let show_reasons = args.iter().any(|a| a == "--reasons");
+    let profile = args.iter().any(|a| a == "--profile");
     let engine = option("--engine").unwrap_or("both".into());
     let partitions = number(
         "--partitions",
@@ -247,13 +285,17 @@ async fn main() -> Result<()> {
             Some(executor) => AdapterOptions::throughput(executor).with_input_cache(inputs),
             None => AdapterOptions::throughput_cpu(),
         };
+        if profile {
+            options = options.with_profiling_mode(ProfilingMode::Host);
+        }
         if args.iter().any(|a| a == "--cpu-placement") {
             options = options
                 .with_min_device_rows(u64::MAX)
                 .with_join_placement(Placement::Cpu)
+                .with_group_aggregate_placement(Placement::Cpu)
+                .with_row_fragment_placement(Placement::Cpu)
                 .with_cost_model(None);
-        }
-        if args.iter().any(|a| a == "--device-groups") {
+        } else if args.iter().any(|a| a == "--device-groups") {
             options = options
                 .with_min_device_rows(0)
                 .with_group_aggregate_placement(Placement::Device);
@@ -371,16 +413,18 @@ async fn main() -> Result<()> {
         let mut expected = None;
         if engine != "cuberel" {
             let mut times = Vec::new();
+            let mut plan_times = Vec::new();
             for _ in 0..=runs {
-                let (ms, batches, _) = run(&plain, sql).await?;
-                times.push(ms);
+                let (timing, batches, _) = run(&plain, sql).await?;
+                times.push(timing.total_ms);
+                plan_times.push(timing.plan_ms);
                 expected = Some(rows(&batches)?);
             }
             println!(
                 "{}",
                 serde_json::json!({"query": n, "engine": "datafusion", "first_ms": times[0],
                     "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
-                    "times_ms": times})
+                    "times_ms": times, "plan_times_ms": plan_times})
             );
         }
         let Some((ctx, options)) = adapted.as_ref().filter(|_| engine != "datafusion") else {
@@ -388,16 +432,41 @@ async fn main() -> Result<()> {
         };
         cache.clear();
         let mut times = Vec::new();
+        let mut plan_times = Vec::new();
+        let mut profiles = Vec::new();
         let mut same = None;
         let mut nodes = Vec::new();
         let mut operators = Vec::new();
         for _ in 0..=runs {
-            let (ms, batches, plan) = run(ctx, sql).await?;
+            let (timing, batches, plan) = if profile {
+                let analysis = ProfiledQuery::plan(ctx, sql).await?.analyze().await?;
+                let report = analysis.profile.json();
+                let plan_ms = report["planning_ns"]
+                    .as_u64()
+                    .ok_or("missing planning time")? as f64
+                    / 1e6;
+                let collect_ms = report["collect_ns"]
+                    .as_u64()
+                    .ok_or("missing collection time")? as f64
+                    / 1e6;
+                profiles.push(report.clone());
+                (
+                    Timing {
+                        total_ms: plan_ms + collect_ms,
+                        plan_ms,
+                    },
+                    analysis.batches,
+                    analysis.plan,
+                )
+            } else {
+                run(ctx, sql).await?
+            };
             let plan = match plan.downcast_ref::<AdmissionExec>() {
                 Some(admission) => admission.plan(),
                 None => plan,
             };
-            times.push(ms);
+            times.push(timing.total_ms);
+            plan_times.push(timing.plan_ms);
             if let Some(expected) = &expected {
                 let equal = rows(&batches)? == *expected;
                 same = Some(same.unwrap_or(true) && equal);
@@ -414,7 +483,8 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::json!({"query": n, "engine": "cuberel", "first_ms": times[0],
                 "repeat_ms": times[1..].iter().copied().fold(f64::INFINITY, f64::min),
-                "times_ms": times, "same_rows": same, "device_nodes": nodes, "operators": operators,
+                "times_ms": times, "plan_times_ms": plan_times, "profiles": profiles,
+                "same_rows": same, "device_nodes": nodes, "operators": operators,
                 "column_bytes": cache.stats().bytes, "direct_scans": cache.stats().direct_scans,
                 "pool": pool.as_ref().map(|p| format!("{:?}", p.stats()))})
         );

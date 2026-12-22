@@ -183,6 +183,7 @@ strip = "debuginfo"
 opt-level = 2
 
 [dev-dependencies]
+log = { version = "0.4", default-features = false }
 # TPC-H data for tests/tpch.rs and examples/tpch.rs. `arrow_59` builds the
 # generator against the pinned Arrow release instead of its default Arrow 60.
 tpchgen = "=4.0.0"
