@@ -37,7 +37,8 @@ use std::{
 
 /// Snapshot batches a sample reads, spread evenly over the snapshot.
 const SAMPLE_BATCHES: usize = 16;
-/// Leading rows of each sampled batch.
+/// Leading rows of each sampled batch. Small snapshots are read in full
+/// within the same row budget, including a time dimension in a single batch.
 const SAMPLE_ROWS: usize = 1024;
 const MAX_DEPTH: usize = 64;
 
@@ -323,7 +324,12 @@ pub(super) fn sample(
         let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
         let all: Vec<&RecordBatch> = memory.partitions().iter().flatten().collect();
         let total: usize = all.iter().map(|b| b.num_rows()).sum();
-        let step = all.len().div_ceil(SAMPLE_BATCHES).max(1);
+        let complete = total <= SAMPLE_BATCHES * SAMPLE_ROWS;
+        let step = if complete {
+            1
+        } else {
+            all.len().div_ceil(SAMPLE_BATCHES).max(1)
+        };
         let batches = all
             .iter()
             .step_by(step)
@@ -332,7 +338,11 @@ pub(super) fn sample(
                     Some(cols) => b.project(cols).ok()?,
                     None => (*b).clone(),
                 };
-                Some(b.slice(0, b.num_rows().min(SAMPLE_ROWS)))
+                Some(if complete {
+                    b
+                } else {
+                    b.slice(0, b.num_rows().min(SAMPLE_ROWS))
+                })
             })
             .collect::<Option<Vec<_>>>()?;
         let taken: usize = batches.iter().map(RecordBatch::num_rows).sum();
@@ -391,4 +401,30 @@ pub(super) fn sample(
         return Some((batches, scale));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::prelude::SessionContext;
+    use arrow_array::{ArrayRef, Int32Array};
+
+    #[tokio::test]
+    async fn small_ordered_dimension_estimate_reads_its_tail() {
+        let ctx = SessionContext::new();
+        let batch = RecordBatch::try_from_iter([(
+            "date_key",
+            Arc::new(Int32Array::from_iter_values(0..3000)) as ArrayRef,
+        )])
+        .unwrap();
+        ctx.register_batch("dates", batch).unwrap();
+        let plan = ctx
+            .sql("SELECT date_key FROM dates WHERE date_key >= 2000")
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        assert_eq!(rows(&plan), Some(1000.0));
+    }
 }

@@ -139,6 +139,9 @@ fn adapter(executor: &Executor, set: impl Fn(AdapterOptions) -> AdapterOptions) 
         AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
             .with_cost_model(None)
             .with_join_placement(Placement::Cpu)
+            // Isolate bitmap propagation from the independent exact-domain
+            // rewrite, so this fixture still exercises each bitmap in the chain.
+            .with_join_domains(false)
             .with_min_device_rows(1 << 40)
             .with_key_bitmaps(1);
     SessionContext::new_with_state(

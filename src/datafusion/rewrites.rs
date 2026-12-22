@@ -1,6 +1,10 @@
 //! Plan rewrites whose operators run on the CPU. They need no executor, so a
 //! build without any CubeCL runtime has them too.
-use super::{JoinResultCache, exec, profile::Capture, result_cache};
+use super::{
+    JoinResultCache, exec,
+    profile::{Capture, planning_span},
+    result_cache,
+};
 use ::datafusion::{
     common::{
         Result,
@@ -16,6 +20,9 @@ pub(crate) struct Rewrites {
     /// Push semi joins to where their key enters the plan (G25).
     pub(crate) semi_pushdown: bool,
     pub(crate) magic_sets: bool,
+    /// Propagate exact key domains through inner join chains independently
+    /// of device join placement.
+    pub(crate) join_domains: Option<bool>,
     /// Snapshot rows from which a CPU filter's conjuncts are evaluated in
     /// stages ordered by their sampled cost; 0: never.
     pub(crate) filter_order: u64,
@@ -52,49 +59,70 @@ impl Rewrites {
         capture: &mut Capture,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         if self.semi_pushdown {
+            let _span = planning_span("semi_pushdown");
             plan = super::semi_pushdown::rewrite(plan)?;
         }
         if self.magic_sets {
+            let _span = planning_span("magic_sets");
             plan = super::magic_set::rewrite(plan)?;
         }
         if self.shared_subplans > 0 {
+            let _span = planning_span("widen_shared_subplans");
             plan = super::shared::widen(plan, self.shared_subplans)?;
         }
+        if self
+            .join_domains
+            .unwrap_or_else(|| engine.is_some_and(|e| e.joins == super::Placement::Device))
+        {
+            let _span = planning_span("join_domains");
+            plan = super::semijoin::rewrite(plan)?;
+        }
         let cache = self.result_cache.as_ref();
-        plan = match (engine, cache) {
-            (Some(engine), _) => exec::place(plan, engine, cache, capture)?,
-            (None, Some(cache)) => cached_scalars(plan, cache)?,
-            (None, None) => plan,
+        plan = {
+            let _span = planning_span("device_placement");
+            match (engine, cache) {
+                (Some(engine), _) => exec::place(plan, engine, cache, capture)?,
+                (None, Some(cache)) => cached_scalars(plan, cache)?,
+                (None, None) => plan,
+            }
         };
         // After placement: only aggregates left on CPU.
         if self.radix_aggregates > 0 {
+            let _span = planning_span("radix_aggregates");
             plan = super::radix::rewrite(plan, self.radix_aggregates)?;
         }
         // The rest are streamed.
         if self.clustered_aggregates {
+            let _span = planning_span("clustered_aggregates");
             plan = super::clustered::rewrite(plan)?;
         }
         // Only CPU filters are left, and placement has its estimates. The
         // rewrites below see the stages; their plain parents are cheap to
         // build again.
         if self.filter_order > 0 {
+            let _span = planning_span("filter_order");
             plan = super::filter_order::rewrite(plan, self.filter_order)?;
         }
         // Before the result cache, which then wraps each shared join.
         if self.shared_subplans > 0 {
+            let _span = planning_span("share_subplans");
             plan = super::shared::share(plan, self.shared_subplans)?;
         }
         if self.collected_builds > 0 {
+            let _span = planning_span("share_views");
             plan = super::collected::share_views(plan)?;
         }
         if let Some(cache) = &self.result_cache {
+            let _span = planning_span("result_cache");
             plan = result_cache::wrap(plan, cache)?;
         }
         // Last: the rewrites above look for the joins themselves.
         if self.key_bitmaps > 0 {
+            let _span = planning_span("key_bitmaps");
             plan = super::key_bitmap::rewrite(plan, self.key_bitmaps)?;
         }
         if self.direct_join_density > 0.0 {
+            let _span = planning_span("direct_joins");
             plan = super::direct_join::rewrite(plan, self.direct_join_density)?;
         }
         Ok(plan)
