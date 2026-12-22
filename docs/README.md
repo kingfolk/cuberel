@@ -55,12 +55,13 @@
 
 ## 实验与历史计划
 
-当时的测量、对比和计划，写完后不再更新，数字只对应文中的版本。最近一次完整对比是[三层对比（2026-12-19）](experiments/tpch-compare-2026-12-19.md)，方法见 [GPU 引擎对比方法](experiments/benchmark-method.md)，原始数据在 [experiments/benchmarks](experiments/benchmarks/)。
+当时的测量、对比和计划，写完后不再更新，数字只对应文中的版本。最近一次完整对比是[全量基准（2026-12-21）](experiments/full-bench-2026-12-21.md)，上一次是[三层对比（2026-12-19）](experiments/tpch-compare-2026-12-19.md)，方法见 [GPU 引擎对比方法](experiments/benchmark-method.md)，原始数据在 [experiments/benchmarks](experiments/benchmarks/)。
 
 - [P1-F6b: fixed two-request global aggregate completion](experiments/aggregate-window-contract.md)
 - [ClickBench：算子为什么留在 CPU，按耗时排序（2026-12-20）](experiments/clickbench-placement-2026-12-20.md)
 - [ClickBench：多列键和字符串键的基数聚合（2026-12-20）](experiments/clickbench-radix-2026-12-20.md)
 - [SSB：数据常驻的热运行（2026-12-21）](experiments/ssb-2026-12-21.md)
+- [全量基准：提升来自 CPU 还是 GPU（2026-12-21）](experiments/full-bench-2026-12-21.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
 - [GPU 引擎对比方法](experiments/benchmark-method.md)
 - [Build baseline: milestone 01, work item 1](experiments/build-baseline.md)
