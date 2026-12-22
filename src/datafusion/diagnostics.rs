@@ -266,7 +266,12 @@ fn walk(
                 if grouped {
                     groups = Some(p.groups_upper_bound);
                 }
-                work = Some((p.workload(cache), p.snapshot.is_some()));
+                let workload = if grouped {
+                    p.workload(cache)
+                } else {
+                    p.global_workload(cache, options.rewrites.filter_order)
+                };
+                work = Some((workload, p.snapshot.is_some()));
                 (
                     p.input,
                     p.nodes.len(),

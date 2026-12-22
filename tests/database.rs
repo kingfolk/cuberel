@@ -87,6 +87,56 @@ fn files_and_tables() {
     assert!(tables.contains(" t "), "{tables}");
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_connection_places_compute_intensive_group() {
+    let metal = Config::new()
+        .device(DeviceChoice::Metal)
+        .threads(1)
+        .connect()
+        .unwrap();
+    let host = Config::new()
+        .device(DeviceChoice::Cpu)
+        .threads(1)
+        .connect()
+        .unwrap();
+    let batch = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from_iter_values((0..1_000_000).map(|v| v % 4)))
+                as datafusion::arrow::array::ArrayRef,
+        ),
+        (
+            "v",
+            Arc::new(Int64Array::from_iter_values(0..1_000_000))
+                as datafusion::arrow::array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    for db in [&metal, &host] {
+        db.register("fact", batch.schema(), vec![batch.clone()])
+            .unwrap();
+    }
+    let sql =
+        "SELECT k, count(*), sum(v), sum(v * 2), min(v), max(v) FROM fact GROUP BY k ORDER BY k";
+    let profile = metal.explain(sql).unwrap();
+    assert!(
+        profile.json()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| {
+                node["name"] == "CubeGroupAggregateExec" && node["placement"] == "device"
+            }),
+        "{}",
+        profile.json()
+    );
+    assert_eq!(
+        metal.sql(sql).unwrap().table().unwrap(),
+        host.sql(sql).unwrap().table().unwrap()
+    );
+}
+
 #[test]
 fn values_for_placeholders() {
     use cuberel::db::ScalarValue;

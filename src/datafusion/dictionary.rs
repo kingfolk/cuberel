@@ -882,6 +882,7 @@ mod tests {
                 max_device_groups: limit,
                 cost: None,
                 cached: false,
+                filter_order_rows: 0,
             };
             let result = GlobalPlan::compile_for(plan.clone(), true, Some(&cache), prune);
             if limit == 3 {
@@ -925,6 +926,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsupported_string_aggregate_does_not_build_dictionary() {
+        use crate::datafusion::global::GlobalPlan;
+        let plan = aggregate("select s, min(s) from t where s <> 'A' group by s").await;
+        let cache = DictionaryCache::default();
+        let result = GlobalPlan::compile_with(plan, true, Some(&cache));
+        assert!(matches!(result, Err(e) if e.code == "unsupported_type"));
+        assert!(cache.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_cost_refusal_builds_no_dictionary() {
         use crate::datafusion::{
             CostModel,
@@ -955,6 +966,7 @@ mod tests {
             max_device_groups: 0,
             cost: Some(&model),
             cached: false,
+            filter_order_rows: 0,
         };
         for (sql, refused) in [
             // Four rows have at most four groups.
