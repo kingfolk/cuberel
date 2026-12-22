@@ -224,6 +224,7 @@ pub(crate) struct Prune<'a> {
     pub(crate) cost: Option<&'a super::CostModel>,
     /// The input cache can keep a table snapshot's uploads.
     pub(crate) cached: bool,
+    pub(crate) filter_order_rows: u64,
 }
 impl<'a> Prune<'a> {
     /// The cost check of `aggregate` reading `input`, the region's boundary.
@@ -235,6 +236,7 @@ impl<'a> Prune<'a> {
         aggregate: &AggregateExec,
         grouped: bool,
         operations: usize,
+        maps: &[Arc<dyn ExecutionPlan>],
     ) -> CostGate<'a> {
         let covered = !grouped || !input.is::<super::join::CubeHashJoinExec>();
         let snapshot = snapshot(input).is_some();
@@ -258,6 +260,11 @@ impl<'a> Prune<'a> {
                 columns: input.schema().fields().len(),
                 operations,
                 resident: f64::from(u8::from(snapshot && self.cached)),
+                staged_filter: if snapshot && !grouped && self.cost.is_some() {
+                    staged_filter_work(maps, operations, self.filter_order_rows)
+                } else {
+                    None
+                },
             },
             snapshot,
             grouped,
@@ -1195,13 +1202,7 @@ fn domain(range: Option<Interval>) -> u128 {
 fn operations(maps: &[Arc<dyn ExecutionPlan>], aggregate: &AggregateExec) -> usize {
     let mut count = 0;
     let mut add = |expr: &Arc<dyn PhysicalExpr>| {
-        let _ = expr.apply(|e| {
-            let binary = e.downcast_ref::<BinaryExpr>();
-            count += usize::from(
-                binary.is_some_and(|b| !matches!(b.op(), Operator::And | Operator::Or)),
-            );
-            Ok(TreeNodeRecursion::Continue)
-        });
+        count += expression_operations(expr);
     };
     for map in maps {
         if let Some(f) = map.downcast_ref::<FilterExec>() {
@@ -1214,6 +1215,35 @@ fn operations(maps: &[Arc<dyn ExecutionPlan>], aggregate: &AggregateExec) -> usi
         a.expressions().iter().for_each(&mut add);
     }
     count
+}
+
+fn expression_operations(expr: &Arc<dyn PhysicalExpr>) -> usize {
+    let mut count = 0;
+    let _ = expr.apply(|e| {
+        let binary = e.downcast_ref::<BinaryExpr>();
+        count +=
+            usize::from(binary.is_some_and(|b| !matches!(b.op(), Operator::And | Operator::Or)));
+        Ok(TreeNodeRecursion::Continue)
+    });
+    count
+}
+
+fn staged_filter_work(
+    nodes: &[Arc<dyn ExecutionPlan>],
+    operations: usize,
+    filter_order_rows: u64,
+) -> Option<super::cost::StagedFilterWork> {
+    let mut filters = nodes.iter().filter_map(|p| p.downcast_ref::<FilterExec>());
+    let filter = filters.next()?;
+    if filters.next().is_some() {
+        return None;
+    }
+    let (ns_per_row, kept_fraction) = super::filter_order::staged_cost(filter, filter_order_rows)?;
+    Some(super::cost::StagedFilterWork {
+        ns_per_row,
+        kept_fraction,
+        remaining_operations: operations.saturating_sub(expression_operations(filter.predicate())),
+    })
 }
 
 impl GlobalPlan {
@@ -1236,7 +1266,23 @@ impl GlobalPlan {
             columns: self.columns.len(),
             operations: self.operations,
             resident,
+            staged_filter: None,
         }
+    }
+
+    /// A global snapshot aggregate can compare against the same sampled CPU
+    /// filter that would run after device placement declines it.
+    pub(crate) fn global_workload(
+        &self,
+        cache: Option<&super::InputCache>,
+        filter_order_rows: u64,
+    ) -> Workload {
+        let mut work = self.workload(cache);
+        if self.snapshot.is_none() || filter_order_rows == 0 {
+            return work;
+        }
+        work.staged_filter = staged_filter_work(&self.nodes, self.operations, filter_order_rows);
+        work
     }
     /// Hash slots the device table may claim: the groups bound for a one-word
     /// key, else the input row bound. A multi-word key's probe may split a
@@ -1401,7 +1447,7 @@ impl GlobalPlan {
         let source = cursor.schema();
         // Before any range or dictionary scan below.
         let operations = operations(&maps, original);
-        let gate = prune.gate(&cursor, original, grouped, operations);
+        let gate = prune.gate(&cursor, original, grouped, operations, &maps);
         gate.check(1, u128::MAX)?;
         let ranges = SourceRanges::new(&cursor);
         let ranges = |i: usize| ranges.get(i);
@@ -1434,12 +1480,63 @@ impl GlobalPlan {
                 );
             }
         }
+        // Check the output and key shapes before any dictionary is built.
+        // A later unsupported key or string MIN/MAX must not make an
+        // otherwise CPU query pay to encode an entire column.
+        if root.schema().fields().len()
+            != original.group_expr().expr().len() + original.aggr_expr().len()
+        {
+            return Err(reject("semantic_mismatch", "aggregate output width"));
+        }
+        let mut group_keys = Vec::new();
+        for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
+            let field = root.schema().field(k).clone();
+            if field
+                .metadata()
+                .keys()
+                .any(|k| k.starts_with("ARROW:extension:"))
+            {
+                return Err(reject("unsupported_type", "GROUP BY key extension type"));
+            }
+            let expr = substitute(expr, &exprs, &argument_schema)?;
+            let ty = expr
+                .data_type(&source)
+                .map_err(|e| reject("binding", e.to_string()))?;
+            if &ty != field.data_type()
+                || !(matches!(
+                    ty,
+                    ArrowType::Int32
+                        | ArrowType::Int64
+                        | ArrowType::Date32
+                        | ArrowType::Decimal128(..)
+                ) || is_string(&ty))
+            {
+                return Err(reject(
+                    "unsupported_type",
+                    "GROUP BY key must be Int32, Int64, Date32, decimal or a string column",
+                ));
+            }
+            if is_string(&ty) && !expr.is::<Column>() {
+                return Err(reject(
+                    "unsupported_type",
+                    "string GROUP BY key must be a column",
+                ));
+            }
+            group_keys.push((expr, ty));
+        }
+        for (i, a) in original.aggr_expr().iter().enumerate() {
+            let udf = a.fun().inner();
+            if (udf.is::<Min>() || udf.is::<Max>())
+                && is_string(root.schema().field(i + group_keys.len()).data_type())
+            {
+                return Err(reject("unsupported_type", "MIN/MAX of a string"));
+            }
+        }
         // Again with the groups the keys allow, from the keys' own ranges:
         // still before the arguments' ranges and any dictionary.
         if grouped && gate.model.is_some() {
             let (mut least, mut most) = (1u128, 1u128);
-            for (expr, _) in original.group_expr().expr() {
-                let expr = substitute(expr, &exprs, &argument_schema)?;
+            for (expr, _) in &group_keys {
                 let string = expr
                     .downcast_ref::<Column>()
                     .filter(|c| is_string(source.field(c.index()).data_type()));
@@ -1449,7 +1546,7 @@ impl GlobalPlan {
                     let values = arrays.map(|a| a.iter().map(|a| a.len() as u128).sum::<u128>());
                     (1, values.map_or(u128::MAX, |v| v + 1))
                 } else {
-                    translate_with(&expr, &source, "key", &ranges, None).map_or(
+                    translate_with(expr, &source, "key", &ranges, None).map_or(
                         (1, u128::MAX),
                         |t| {
                             let domain = domain(t.range);
@@ -1485,7 +1582,15 @@ impl GlobalPlan {
         let resolve = |index: usize| -> Option<Arc<Dictionary>> {
             let arrays = snapshot_arrays(&cursor, index)?;
             let ty = source.fields().get(index)?.data_type();
-            strings?.get(ty, &arrays).ok()
+            let cache = strings?;
+            if prune.cost.is_some() {
+                // An uncached, nearly unique string column costs a full
+                // hash and sort before a cost-based query can run. Keep it
+                // on CPU; explicit forced placement still has the full path.
+                cache.get_repetitive(ty, &arrays).ok()
+            } else {
+                cache.get(ty, &arrays).ok()
+            }
         };
         let resolve: &dyn Fn(usize) -> Option<Arc<Dictionary>> = &resolve;
         let mut translate = |expr: &Arc<dyn PhysicalExpr>,
@@ -1527,7 +1632,7 @@ impl GlobalPlan {
         // Product of the key domains: distinct values plus NULL each.
         let mut domains: u128 = 1;
         if grouped {
-            for (k, (expr, _)) in original.group_expr().expr().iter().enumerate() {
+            for (k, (expr, ty)) in group_keys.into_iter().enumerate() {
                 // The final estimate is min(bound, product of domains).
                 // Each remaining factor is at least one, even for an empty
                 // dictionary (the NULL slot). Avoid building those dictionaries
@@ -1543,17 +1648,6 @@ impl GlobalPlan {
                     ));
                 }
                 let field = root.schema().field(k).clone();
-                if field
-                    .metadata()
-                    .keys()
-                    .any(|k| k.starts_with("ARROW:extension:"))
-                {
-                    return Err(reject("unsupported_type", "GROUP BY key extension type"));
-                }
-                let expr = substitute(expr, &exprs, &argument_schema)?;
-                let ty = expr
-                    .data_type(&source)
-                    .map_err(|e| reject("binding", e.to_string()))?;
                 let (program, output, packable) = if field.data_type() == &ArrowType::Int32
                     && ty == ArrowType::Int32
                 {
@@ -1568,7 +1662,14 @@ impl GlobalPlan {
                         })?
                         .index();
                     let dictionary = strings
-                        .and_then(|_| resolve(index))
+                        .and_then(|cache| {
+                            if prune.cost.is_some() && bound > u64::from(crate::MAX_GROUPS) {
+                                resolve(index)
+                            } else {
+                                let arrays = snapshot_arrays(&cursor, index)?;
+                                cache.get(field.data_type(), &arrays).ok()
+                            }
+                        })
                         .filter(|d| d.data_type() == field.data_type())
                         .ok_or_else(|| {
                             reject(
@@ -1653,9 +1754,6 @@ impl GlobalPlan {
             packed_keys = Some(words);
         }
         let offset = key_outputs.len();
-        if root.schema().fields().len() != offset + original.aggr_expr().len() {
-            return Err(reject("semantic_mismatch", "aggregate output width"));
-        }
         let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
         let mut specs = Vec::new();
         let mut kinds = Vec::new();

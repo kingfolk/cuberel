@@ -210,12 +210,11 @@ impl AdapterOptions {
     /// - the conjuncts of CPU filters over memory snapshots of
     ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
     ///   ordered by their sampled cost ([`Self::with_filter_order`]);
-    /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
-    ///   and semi and anti without a join filter) and global aggregates over
-    ///   a streamed input placed by the calibrated [`CostModel`]
-    ///   ([`Self::with_cost_model`]), which replaces the rows, groups,
-    ///   `Partitioned` join and scan semi join rules above for them; other
-    ///   runtimes keep the rules.
+    /// - on the native Metal runtime, GROUP BY regions and hash joins are
+    ///   eligible for device placement. The calibrated [`CostModel`]
+    ///   ([`Self::with_cost_model`]) decides for the supported GROUP BY,
+    ///   join and global aggregate shapes, replacing their thresholds;
+    ///   other runtimes keep GROUP BY and joins on CPU.
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -225,6 +224,11 @@ impl AdapterOptions {
     ) -> Self {
         let metal = executor.client.name() == "metal";
         let min_rows = if metal { THROUGHPUT_MIN_DEVICE_ROWS } else { 0 };
+        let placement = if metal {
+            Placement::Device
+        } else {
+            Placement::Cpu
+        };
         let upload = if matches!(executor.client.name(), "cpu" | "metal") {
             crate::InputUploadMode::Batched
         } else {
@@ -241,6 +245,8 @@ impl AdapterOptions {
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
             .with_row_fragment_placement(Placement::Cpu)
+            .with_group_aggregate_placement(placement)
+            .with_join_placement(placement)
             .with_min_device_rows(min_rows)
             .with_max_device_groups(THROUGHPUT_MAX_DEVICE_GROUPS)
             .with_large_group_rows(THROUGHPUT_LARGE_GROUP_ROWS)
@@ -662,6 +668,9 @@ impl AdapterOptions {
     /// with these options.
     pub fn with_filter_order(mut self, min_rows: u64) -> Self {
         self.rewrites.filter_order = min_rows;
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).filter_order_rows = min_rows;
+        }
         self
     }
     /// Address a CPU hash join build on one integer key directly by the key,
@@ -987,6 +996,14 @@ mod preset_tests {
             super::THROUGHPUT_AGGREGATE_REQUEST_ROWS
         );
         assert_eq!(engine.row_fragments, Placement::Cpu);
+        let placement = if e.client.name() == "metal" {
+            Placement::Device
+        } else {
+            Placement::Cpu
+        };
+        assert_eq!(engine.group_aggregates, placement);
+        assert_eq!(engine.joins, placement);
+        assert_eq!(engine.cost_model.is_some(), e.client.name() == "metal");
         let min_rows = if e.client.name() == "metal" {
             super::THROUGHPUT_MIN_DEVICE_ROWS
         } else {
@@ -1017,6 +1034,10 @@ mod preset_tests {
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
+        assert_eq!(
+            engine.filter_order_rows,
+            super::THROUGHPUT_FILTER_ORDER_ROWS
+        );
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

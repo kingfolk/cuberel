@@ -128,7 +128,14 @@ struct Timings {
     masks: Vec<Vec<u64>>,
     rows: usize,
     /// The order and stage ends chosen, if any: they follow from the rest.
-    stages: OnceLock<Option<(Vec<usize>, Vec<usize>)>>,
+    stages: OnceLock<Option<StagePlan>>,
+}
+
+struct StagePlan {
+    order: Vec<usize>,
+    cuts: Vec<usize>,
+    ns_per_row: f64,
+    kept_fraction: f64,
 }
 
 /// Timings of the filters planned lately, by their predicate, projection,
@@ -185,9 +192,26 @@ fn staged(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Result<Option<Arc<dyn
         return Ok(None);
     };
     match conjuncts.timings.stages.get_or_init(|| conjuncts.search()) {
-        Some((order, cuts)) => build(filter, &conjuncts, order, cuts).map(Some),
+        Some(stages) => build(filter, &conjuncts, &stages.order, &stages.cuts).map(Some),
         None => Ok(None),
     }
+}
+
+/// Cost of the same staged CPU filter that `rewrite` would install, in
+/// nanoseconds per input row on one core, and its estimated surviving share.
+/// Use only a filter directly over a snapshot: other input work is not timed.
+pub(super) fn staged_cost(filter: &FilterExec, min_rows: u64) -> Option<(f64, f64)> {
+    if min_rows == 0 {
+        return None;
+    }
+    snapshot(filter.input())?;
+    let conjuncts = measure(filter, min_rows)?;
+    let stages = conjuncts
+        .timings
+        .stages
+        .get_or_init(|| conjuncts.search())
+        .as_ref()?;
+    Some((stages.ns_per_row, stages.kept_fraction))
 }
 
 fn measure(filter: &FilterExec, min_rows: u64) -> Option<Conjuncts<'_>> {
@@ -295,7 +319,7 @@ struct Prefixes {
 impl Conjuncts<'_> {
     /// The cheapest order and its stage ends, if their estimate falls to
     /// [`GAIN`] of the written filter's or below.
-    fn search(&self) -> Option<(Vec<usize>, Vec<usize>)> {
+    fn search(&self) -> Option<StagePlan> {
         let n = self.exprs.len();
         let prefixes = self.prefixes();
         let own = self.whole(&prefixes, &(0..n).collect::<Vec<_>>());
@@ -307,7 +331,12 @@ impl Conjuncts<'_> {
             }
         });
         let (cost, order, cuts) = best?;
-        (cost <= own * GAIN).then_some((order, cuts))
+        (cost <= own * GAIN).then_some(StagePlan {
+            order,
+            cuts,
+            ns_per_row: cost,
+            kept_fraction: prefixes.share[(1 << n) - 1],
+        })
     }
 
     fn prefixes(&self) -> Prefixes {
