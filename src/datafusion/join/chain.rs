@@ -69,9 +69,10 @@ pub(super) fn chainable(exec: &CubeHashJoinExec) -> bool {
     }
     match join.join_type() {
         JoinType::Inner | JoinType::RightSemi | JoinType::RightAnti => join.filter().is_none(),
-        JoinType::LeftSemi | JoinType::LeftAnti => {
-            device_marks(join, DeviceFilter::try_new(join).is_some())
-        }
+        JoinType::LeftSemi | JoinType::LeftAnti => device_marks(
+            join,
+            DeviceFilter::try_new(join, &exec.engine.executor).is_some(),
+        ),
         _ => false,
     }
 }
@@ -541,7 +542,9 @@ async fn stage(
     observation.input(right.rows());
     let join_type = *join.join_type();
     let filter = match join_type {
-        JoinType::LeftSemi | JoinType::LeftAnti => DeviceFilter::try_new(join).map(Arc::new),
+        JoinType::LeftSemi | JoinType::LeftAnti => {
+            DeviceFilter::try_new(join, &engine.executor).map(Arc::new)
+        }
         _ => None,
     };
     let marks = matches!(join_type, JoinType::LeftSemi | JoinType::LeftAnti);
@@ -620,20 +623,22 @@ async fn stage(
                     scratch,
                     cancel.clone(),
                     Some(observation.clone()),
-                    move |executor, batch, _| {
+                    async move |executor, batch, _| {
                         let (keys, valid) = evaluate_keys(&exprs, batch)?;
                         let keys = join_keys(&keys, &valid);
                         let (table, visited, filter) = &*worker;
                         match join_type {
                             _ if first_only => {
-                                Ok(Found::First(table.probe_first(&keys).map_err(execution)?))
+                                let first = table.probe_first_async(&keys).await;
+                                Ok(Found::First(first.map_err(execution)?))
                             }
                             JoinType::Inner => {
-                                let m = table.probe(&keys).map_err(execution)?;
+                                let m = table.probe_async(&keys).await.map_err(execution)?;
                                 Ok(Found::Pairs(m.build, m.probe))
                             }
                             JoinType::RightSemi | JoinType::RightAnti => {
-                                let first = table.probe_first(&keys).map_err(execution)?;
+                                let first = table.probe_first_async(&keys).await;
+                                let first = first.map_err(execution)?;
                                 let anti = join_type == JoinType::RightAnti;
                                 Ok(Found::Kept(
                                     (0..first.len() as u32)
@@ -644,20 +649,17 @@ async fn stage(
                             _ => {
                                 let visited = visited.as_ref().expect("left join marks");
                                 match filter {
-                                    None => table.mark(&keys, visited),
+                                    None => table.mark_async(&keys, visited).await,
                                     Some((filter, build)) => {
                                         let probe =
                                             filter.upload(executor, batch, &filter_probe)?;
-                                        table.mark_filtered(
-                                            &keys,
-                                            visited,
-                                            &PairFilter {
-                                                program: &filter.program,
-                                                parameters: &filter.parameters,
-                                                build,
-                                                probe: &probe,
-                                            },
-                                        )
+                                        let pairs = PairFilter {
+                                            program: &filter.program,
+                                            parameters: &filter.parameters,
+                                            build,
+                                            probe: &probe,
+                                        };
+                                        table.mark_filtered(&keys, visited, &pairs).await
                                     }
                                 }
                                 .map_err(execution)?;
@@ -744,10 +746,11 @@ async fn stage(
                     0,
                     cancel,
                     None,
-                    move |_, _, _| {
+                    async move |_, _, _| {
                         let (table, visited, _) = &*worker;
                         table
-                            .read_visited(visited.as_ref().expect("left join marks"))
+                            .read_visited_async(visited.as_ref().expect("left join marks"))
+                            .await
                             .map_err(execution)
                     },
                 )

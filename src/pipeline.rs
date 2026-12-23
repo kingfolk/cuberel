@@ -37,27 +37,30 @@ impl Pipeline {
     pub(crate) fn filter_programs(&self) -> Vec<KernelProgram> {
         self.filters.clone()
     }
-    /// The filters, then the projections.
+    /// What is computed for the rows that pass the filters.
+    #[cfg(feature = "datafusion")]
+    fn outputs(&self) -> impl Iterator<Item = &KernelProgram> {
+        let projections = self.projections.iter().map(|(_, program)| program);
+        let arguments = self.aggregates.iter().filter_map(|(_, a)| a.program());
+        projections.chain(arguments)
+    }
+    /// The filters, then what they select rows for.
     #[cfg(feature = "datafusion")]
     pub(crate) fn programs(&self) -> impl Iterator<Item = &KernelProgram> {
-        let projections = self.projections.iter().map(|(_, program)| program);
-        self.filters.iter().chain(projections)
+        self.filters.iter().chain(self.outputs())
     }
     /// Whether each expression's kernel can bind its buffers when every nullable
     /// column has a validity plane. WebGPU may allow as few as 8 of them.
     #[cfg(feature = "datafusion")]
     pub(crate) fn binds_on(&self, executor: &Executor) -> bool {
-        let limit = executor.client.properties().hardware.max_bindings as usize;
         let binds = |program, others| {
-            crate::abi::BindingLayout::new(program).buffers().len() + others <= limit
+            crate::abi::BindingLayout::new(program).buffers().len() + others
+                <= executor.max_buffers()
         };
-        // The metadata, and in a filtered projection the selection.
-        let others = if self.filters.is_empty() { 1 } else { 3 };
-        self.filters.iter().all(|program| binds(program, 1))
-            && self
-                .projections
-                .iter()
-                .all(|(_, program)| binds(program, others))
+        // The selected rows and their number.
+        let others = if self.filters.is_empty() { 0 } else { 2 };
+        self.filters.iter().all(|program| binds(program, 0))
+            && self.outputs().all(|program| binds(program, others))
     }
     pub(crate) fn aggregate_specs(&self) -> Vec<(String, Aggregate)> {
         self.aggregates.clone()
@@ -195,7 +198,7 @@ impl DevicePipeline {
     /// Internal SQL windows are made by one engine and retain at most two
     /// original requests. Synchronize/check all backing resources before reading.
     #[cfg(feature = "datafusion")]
-    pub(crate) fn materialize_aggregate_window(
+    pub(crate) async fn materialize_aggregate_window(
         results: &[Self],
     ) -> Result<Vec<Vec<crate::AggregateValue>>, ExecutionError> {
         debug_assert!(
@@ -206,13 +209,14 @@ impl DevicePipeline {
             return Ok(Vec::new());
         };
         let handles = results.iter().flat_map(Self::handles).collect::<Vec<_>>();
-        crate::completion::synchronize(&first.client, &handles)?;
+        synchronized(&first.client, &handles).await?;
         DeviceAggregates::read_window(
             &results
                 .iter()
                 .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
                 .collect::<Vec<_>>(),
         )
+        .await
     }
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.

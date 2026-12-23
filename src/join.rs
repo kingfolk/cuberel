@@ -17,7 +17,7 @@ use crate::{
     DeviceBatch, Executor, KernelProgram, Parameters,
     abi::{BindingLayout, BufferSource, InputValidity},
     budget::ResourceEstimate,
-    completion::synchronize,
+    completion::synchronized,
     executor::ExecutionError,
     group_kernel::EMPTY,
     input_bytes,
@@ -38,6 +38,19 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
+/// Whether a kernel can bind the planes of `keys` key columns on both sides,
+/// the table's slots and links, a validity plane, and `others` of its own.
+pub(crate) fn probes_on(executor: &Executor, keys: usize, others: usize) -> bool {
+    keys.saturating_mul(2).saturating_add(3 + others) <= executor.max_buffers()
+}
+
+/// Whether a device lookup over `keys` can gather `columns` payload columns.
+#[cfg(feature = "datafusion")]
+pub(crate) fn gathers_on(executor: &Executor, keys: usize, columns: usize) -> bool {
+    // First matches and two match flags; values and validity on both sides.
+    probes_on(executor, keys, 1) && 3 + 4 * columns <= executor.max_buffers()
+}
 
 /// Probe rows a unique table sees before [`DeviceJoinTable::probe`] judges
 /// whether its matches are sparse.
@@ -213,9 +226,13 @@ impl SelectedJoinProbe {
     /// Compact successful pairs on the device and read only that prefix.
     /// Original probe coordinates and all predicate errors are preserved.
     pub fn materialize_compact(&self) -> Result<JoinMatches, ExecutionError> {
+        block_on(self.materialize_compact_async())
+    }
+    /// [`Self::materialize_compact`] without blocking the thread.
+    pub(crate) async fn materialize_compact_async(&self) -> Result<JoinMatches, ExecutionError> {
         let rows = self.selection.capacity();
         if rows == 0 {
-            self.selection.selected_count()?;
+            self.selection.selected_count_async().await?;
             return Ok(JoinMatches::default());
         }
         if self.executor.client.properties().hardware.max_bindings < 7 {
@@ -246,40 +263,40 @@ impl SelectedJoinProbe {
         )
         .launch(&buffers, rows, 0);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let count = slots.selected_count()?;
+        let count = slots.selected_count_async().await?;
         if count == 0 {
             return Ok(JoinMatches::default());
         }
         let bytes = u64::from(count) * 4;
-        let probe_unused = probe.size_in_used() - bytes;
-        let build_unused = build.size_in_used() - bytes;
-        Ok(JoinMatches {
-            probe: words(&e.counters.read(
-                &e.client,
-                probe.offset_end(probe_unused),
-                bytes as usize,
-            )?),
-            build: words(&e.counters.read(
-                &e.client,
-                build.offset_end(build_unused),
-                bytes as usize,
-            )?),
-        })
+        let mut planes = Vec::with_capacity(2);
+        for plane in [probe, build] {
+            let unused = plane.size_in_used() - bytes;
+            let plane = plane.offset_end(unused);
+            let plane = e.counters.read_async(&e.client, plane, bytes as usize);
+            planes.push(words(&plane.await?));
+        }
+        let build = planes.pop().expect("two planes");
+        let probe = planes.pop().expect("two planes");
+        Ok(JoinMatches { probe, build })
     }
 
     pub fn materialize(&self) -> Result<JoinMatches, ExecutionError> {
-        let count = self.selection.selected_count()?;
+        block_on(self.materialize_async())
+    }
+    /// [`Self::materialize`] without blocking the thread.
+    pub(crate) async fn materialize_async(&self) -> Result<JoinMatches, ExecutionError> {
+        let count = self.selection.selected_count_async().await?;
         if count == 0 {
             return Ok(JoinMatches::default());
         }
-        let ids = block_on(self.selection.read_indices(count))?;
+        let ids = self.selection.read_indices(count).await?;
         let first = self.first.clone().expect("nonempty probe");
         let unused = first.size_in_used() - u64::from(count) * 4;
-        let first = words(&self.executor.counters.read(
-            &self.executor.client,
-            first.offset_end(unused),
-            count as usize * 4,
-        )?);
+        let Executor {
+            counters, client, ..
+        } = &self.executor;
+        let first = counters.read_async(client, first.offset_end(unused), count as usize * 4);
+        let first = words(&first.await?);
         let mut result = JoinMatches::default();
         for (id, b) in ids.into_iter().zip(first) {
             if b != EMPTY {
@@ -295,6 +312,13 @@ impl Executor {
     /// Upload `build`'s keys and build the join table. Synchronous: the
     /// table is complete, and its duplicate count read, when this returns.
     pub fn join_table(&self, build: &JoinKeys<'_>) -> Result<DeviceJoinTable, ExecutionError> {
+        block_on(self.join_table_async(build))
+    }
+    /// [`Self::join_table`] without blocking the thread.
+    pub(crate) async fn join_table_async(
+        &self,
+        build: &JoinKeys<'_>,
+    ) -> Result<DeviceJoinTable, ExecutionError> {
         let rows = build.rows()? as u32;
         let layout = build.layout();
         let capacity = (u64::from(rows) * 2).next_power_of_two().max(2);
@@ -359,10 +383,11 @@ impl Executor {
             self.join_kernel(JoinStage::Duplicates, &layout, valid.is_some())
                 .launch(&buffers, rows, capacity);
             self.counters.launches.fetch_add(2, Ordering::Relaxed);
-            synchronize(&self.client, &[slots.clone(), control.clone()])?;
+            synchronized(&self.client, &[slots.clone(), control.clone()]).await?;
             let words = self
                 .counters
-                .read(&self.client, control, JOIN_CONTROL_WORDS * 4)?;
+                .read_async(&self.client, control, JOIN_CONTROL_WORDS * 4)
+                .await?;
             duplicate_rows = u32::from_ne_bytes(
                 words[CONTROL_DUPLICATES * 4..CONTROL_DUPLICATES * 4 + 4]
                     .try_into()
@@ -506,11 +531,18 @@ impl DeviceJoinTable {
     /// The first matching build row of each probe row, or `u32::MAX` when
     /// none matches. For a unique table this is the only match.
     pub fn probe_first(&self, probe: &JoinKeys<'_>) -> Result<Vec<u32>, ExecutionError> {
+        block_on(self.probe_first_async(probe))
+    }
+    /// [`Self::probe_first`] without blocking the thread.
+    pub(crate) async fn probe_first_async(
+        &self,
+        probe: &JoinKeys<'_>,
+    ) -> Result<Vec<u32>, ExecutionError> {
         let rows = self.check(probe)?;
         if rows == 0 {
             return Ok(Vec::new());
         }
-        self.probe_pass(probe, rows)
+        self.probe_pass(probe, rows).await
     }
 
     /// Probe a unique table directly from a resident batch and its device
@@ -533,9 +565,8 @@ impl DeviceJoinTable {
         if widths != self.layout.widths {
             return Err(invalid("resident key layout differs from build"));
         }
-        if widths.len().saturating_mul(2).saturating_add(5)
-            > self.client.properties().hardware.max_bindings as usize
-        {
+        // The probe rows and their number take the place of a validity plane.
+        if !probes_on(&self.executor, widths.len(), 1) {
             return Err(ExecutionError::UnsupportedDevice {
                 reason: "selected probe exceeds buffer binding limit",
             });
@@ -597,7 +628,11 @@ impl DeviceJoinTable {
     }
 
     /// Run the probe kernel; returns each row's first match.
-    fn probe_pass(&self, probe: &JoinKeys<'_>, rows: usize) -> Result<Vec<u32>, ExecutionError> {
+    async fn probe_pass(
+        &self,
+        probe: &JoinKeys<'_>,
+        rows: usize,
+    ) -> Result<Vec<u32>, ExecutionError> {
         let e = &self.executor;
         e.enforce(ResourceEstimate {
             partial_bytes: rows as u64 * 8,
@@ -612,7 +647,7 @@ impl DeviceJoinTable {
         e.join_kernel(JoinStage::Probe, &self.layout, probe.valid.is_some())
             .launch(&buffers, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let first = e.counters.read(&self.client, first, rows * 4)?;
+        let first = e.counters.read_async(&self.client, first, rows * 4).await?;
         Ok(words(&first))
     }
 
@@ -620,7 +655,7 @@ impl DeviceJoinTable {
     /// probe row order. The device lists only the matching rows, so the
     /// readback and the host work scale with them rather than with the
     /// probe: one read for the list length, one for the list.
-    fn compact(
+    async fn compact(
         &self,
         probe: &[(Handle, BufferIOAttr)],
         nullable: bool,
@@ -642,7 +677,10 @@ impl DeviceJoinTable {
         e.join_kernel(JoinStage::Compact, &self.layout, nullable)
             .launch(&buffers, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        let listed = e.counters.read_words(&self.client, vec![cursor])?[0] as usize;
+        let listed = e
+            .counters
+            .read_words_async(&self.client, vec![cursor])
+            .await?[0] as usize;
         if listed > rows {
             return Err(invalid("join match list longer than the probe"));
         }
@@ -652,7 +690,8 @@ impl DeviceJoinTable {
         let unused = list.size_in_used() - listed as u64 * 12;
         let bytes = e
             .counters
-            .read(&self.client, list.offset_end(unused), listed * 12)?;
+            .read_async(&self.client, list.offset_end(unused), listed * 12)
+            .await?;
         let entries: Vec<[u32; 3]> = bytes
             .as_chunks::<12>()
             .0
@@ -778,6 +817,10 @@ impl DeviceJoinTable {
     /// A zeroed device plane with one word per build row, for
     /// [`Self::mark`]. Synchronous.
     pub fn visited(&self) -> Result<VisitedRows, ExecutionError> {
+        block_on(self.visited_async())
+    }
+    /// [`Self::visited`] without blocking the thread.
+    pub(crate) async fn visited_async(&self) -> Result<VisitedRows, ExecutionError> {
         let e = &self.executor;
         let bytes = u64::from(self.rows.max(1)) * 4;
         e.enforce(ResourceEstimate {
@@ -797,7 +840,7 @@ impl DeviceJoinTable {
         )
         .launch(&[(plane.clone(), words)]);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        synchronize(&self.client, std::slice::from_ref(&plane))?;
+        synchronized(&self.client, std::slice::from_ref(&plane)).await?;
         Ok(VisitedRows {
             plane,
             rows: self.rows,
@@ -808,6 +851,14 @@ impl DeviceJoinTable {
     /// the marks are complete when this returns, so another thread may read
     /// `visited` afterwards.
     pub fn mark(&self, probe: &JoinKeys<'_>, visited: &VisitedRows) -> Result<(), ExecutionError> {
+        block_on(self.mark_async(probe, visited))
+    }
+    /// [`Self::mark`] without blocking the thread.
+    pub(crate) async fn mark_async(
+        &self,
+        probe: &JoinKeys<'_>,
+        visited: &VisitedRows,
+    ) -> Result<(), ExecutionError> {
         let rows = self.check(probe)?;
         if visited.rows != self.rows {
             return Err(invalid("visited rows belong to another join table"));
@@ -827,12 +878,12 @@ impl DeviceJoinTable {
         e.join_kernel(JoinStage::Mark, &self.layout, probe.valid.is_some())
             .launch(&buffers, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        synchronize(&self.client, std::slice::from_ref(&visited.plane))
+        synchronized(&self.client, std::slice::from_ref(&visited.plane)).await
     }
 
     /// [`Self::mark`], marking a matching build row only when its pair
     /// passes `filter`.
-    pub(crate) fn mark_filtered(
+    pub(crate) async fn mark_filtered(
         &self,
         probe: &JoinKeys<'_>,
         visited: &VisitedRows,
@@ -897,19 +948,26 @@ impl DeviceJoinTable {
         };
         kernel.launch_with(&buffers, &scalars, rows as u32, self.capacity);
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
-        synchronize(&self.client, std::slice::from_ref(&visited.plane))
+        synchronized(&self.client, std::slice::from_ref(&visited.plane)).await
     }
 
     /// Which build rows [`Self::mark`] has marked so far.
     pub fn read_visited(&self, visited: &VisitedRows) -> Result<Vec<bool>, ExecutionError> {
+        block_on(self.read_visited_async(visited))
+    }
+    /// [`Self::read_visited`] without blocking the thread.
+    pub(crate) async fn read_visited_async(
+        &self,
+        visited: &VisitedRows,
+    ) -> Result<Vec<bool>, ExecutionError> {
         if visited.rows == 0 {
             return Ok(Vec::new());
         }
-        let bytes = self.executor.counters.read(
-            &self.client,
-            visited.plane.clone(),
-            visited.rows as usize * 4,
-        )?;
+        let plane = visited.plane.clone();
+        let counters = &self.executor.counters;
+        let bytes = counters
+            .read_async(&self.client, plane, visited.rows as usize * 4)
+            .await?;
         Ok(bytes
             .as_chunks::<4>()
             .0
@@ -920,20 +978,28 @@ impl DeviceJoinTable {
 
     /// Every matching (probe row, build row) pair, ordered by probe row.
     pub fn probe(&self, probe: &JoinKeys<'_>) -> Result<JoinMatches, ExecutionError> {
+        block_on(self.probe_async(probe))
+    }
+    /// [`Self::probe`] without blocking the thread.
+    pub(crate) async fn probe_async(
+        &self,
+        probe: &JoinKeys<'_>,
+    ) -> Result<JoinMatches, ExecutionError> {
         let rows = self.check(probe)?;
         if rows == 0 || self.rows == 0 {
             return Ok(JoinMatches::default());
         }
         if self.unique() {
             let matches = if self.sparse() {
-                let entries =
-                    self.compact(&self.probe_inputs(probe), probe.valid.is_some(), rows)?;
+                let entries = self
+                    .compact(&self.probe_inputs(probe), probe.valid.is_some(), rows)
+                    .await?;
                 JoinMatches {
                     probe: entries.iter().map(|entry| entry[0]).collect(),
                     build: entries.iter().map(|entry| entry[1]).collect(),
                 }
             } else {
-                dense_matches(self.probe_pass(probe, rows)?)
+                dense_matches(self.probe_pass(probe, rows).await?)
             };
             self.probed.fetch_add(rows as u64, Ordering::Relaxed);
             self.matched
@@ -943,11 +1009,13 @@ impl DeviceJoinTable {
         // Upload the probe keys once for both passes; the expand pass binds
         // no validity plane (its rows all have matches).
         let (keys, valid) = self.upload_probe(probe);
-        let entries = self.compact(
-            &self.bind(keys.iter().cloned().chain(valid)),
-            probe.valid.is_some(),
-            rows,
-        )?;
+        let entries = self
+            .compact(
+                &self.bind(keys.iter().cloned().chain(valid)),
+                probe.valid.is_some(),
+                rows,
+            )
+            .await?;
         let total: u64 = entries.iter().map(|entry| u64::from(entry[2])).sum();
         if total >= u64::from(EMPTY) {
             return Err(invalid("join output exceeds the U32 row limit"));
@@ -1009,7 +1077,8 @@ impl DeviceJoinTable {
         e.counters.launches.fetch_add(1, Ordering::Relaxed);
         let pairs = words(
             &e.counters
-                .read(&self.client, pairs, expanded as usize * 4)?,
+                .read_async(&self.client, pairs, expanded as usize * 4)
+                .await?,
         );
         for ((&offset, &at), &count) in offsets.iter().zip(&at).zip(&counts) {
             let offset = offset as usize;

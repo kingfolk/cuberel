@@ -5,11 +5,11 @@
 //! nothing is read back until [`DeviceGroupTable::materialize`]. See
 //! [`crate::group_kernel`] for the table layout and `docs/design/gpu-group-by.md` for
 //! the contract.
-use crate::completion::{ExitContext, check_all, synchronize};
+use crate::completion::{ExitContext, Overflows, synchronized};
 use crate::{
     Aggregate, AggregateValue, DataType, DeviceBatch, DeviceProjection, DeviceSelection,
     ExecutionError, Executor, KernelProgram, Parameters, ResourceEstimate,
-    abi::BufferAccess,
+    abi::{BindingLayout, BufferAccess},
     executor::SubmittedExpression,
     expr::merge_programs,
     group_kernel::{
@@ -358,6 +358,61 @@ fn group_layout(
     Ok((arguments, layout, entries))
 }
 
+/// One program for everything a table reads per row, unless it gets too long.
+fn fused_programs(
+    values: &[&KernelProgram],
+    predicates: &[KernelProgram],
+) -> Option<FusedPrograms> {
+    let all: Vec<_> = values.iter().copied().chain(predicates).collect();
+    let (union, _) = merge_programs(&all).ok()?;
+    let (merged, roots) = merge_programs(values).ok()?;
+    let nodes = merged.nodes().len() + predicates.iter().map(|p| p.nodes().len()).sum::<usize>();
+    if nodes > MAX_FUSED_NODES {
+        return None;
+    }
+    Some(FusedPrograms {
+        values: merged.rebind_schema(union.schema()),
+        roots,
+        predicates: predicates
+            .iter()
+            .map(|p| p.rebind_schema(union.schema()))
+            .collect(),
+        union,
+    })
+}
+
+/// Whether one kernel can bind the inputs in `layout` next to the control
+/// words, the keys, the states and the error words.
+fn binds_fused(executor: &Executor, layout: &BindingLayout) -> bool {
+    let inputs = layout.buffers().iter();
+    let inputs = inputs.filter(|s| s.access() == BufferAccess::ReadOnly);
+    inputs.count() + 4 <= executor.client.properties().hardware.max_bindings as usize
+}
+
+/// Whether a kernel can bind the planes of keys and arguments that others have
+/// computed.
+fn binds_planes(executor: &Executor, layout: &GroupLayout) -> bool {
+    layout.buffer_count() <= executor.max_buffers()
+}
+
+/// Whether a table of these aggregates can take rows on this device, even when
+/// every nullable input has a validity plane.
+#[cfg(feature = "datafusion")]
+pub(crate) fn accumulates_on(
+    executor: &Executor,
+    keys: &[KernelProgram],
+    aggregates: &[(&str, Aggregate)],
+    predicates: &[KernelProgram],
+) -> bool {
+    let Ok((arguments, layout, _)) = group_layout(keys, aggregates) else {
+        return false;
+    };
+    let values: Vec<_> = keys.iter().chain(&arguments).collect();
+    binds_planes(executor, &layout)
+        || fused_programs(&values, predicates)
+            .is_some_and(|p| binds_fused(executor, &BindingLayout::new(&p.union)))
+}
+
 /// Plane bytes of a table for `max_groups` groups of these aggregates (the
 /// key planes, every slot's state words and the control words), without
 /// allocating it: the exact size [`Executor::group_table`] and
@@ -409,11 +464,6 @@ impl Executor {
         }
         let (arguments, layout, entries) = group_layout(keys, aggregates)?;
         let hw = &self.client.properties().hardware;
-        if layout.buffer_count() as u64 + 1 > u64::from(hw.max_bindings) {
-            return Err(ExecutionError::UnsupportedDevice {
-                reason: "grouped aggregates exceed the device buffer binding limit",
-            });
-        }
         let (capacity, table_bytes) = self.group_table_size(&layout, max_groups)?;
         let (control, key_plane, states) = self.group_planes(&layout, capacity);
         let local = local_plan(
@@ -468,13 +518,14 @@ impl Executor {
         let blocks = state_words
             .max(key_words)
             .div_ceil(u64::from(self.cube_size()));
-        if blocks > u64::from(hw.max_cube_count.0)
+        let max_blocks = u64::from(hw.max_cube_count.0) * u64::from(hw.max_cube_count.1);
+        if blocks > max_blocks
             || state_words > u64::from(u32::MAX)
             || key_words > u64::from(u32::MAX)
         {
             return Err(ExecutionError::GridTooLarge {
                 required: blocks.min(u64::from(u32::MAX)) as u32,
-                max: hw.max_cube_count.0,
+                max: max_blocks.min(u64::from(u32::MAX)) as u32,
             });
         }
         self.enforce(ResourceEstimate {
@@ -535,11 +586,15 @@ impl DeviceGroupTable {
     /// plus the two fixed slots. Completion reads the control words once; with
     /// no batch pending since the last completion nothing is read.
     pub fn groups_upper_bound(&mut self) -> Result<u64, ExecutionError> {
+        block_on(self.groups_upper_bound_async())
+    }
+    /// [`Self::groups_upper_bound`] without blocking the thread.
+    pub(crate) async fn groups_upper_bound_async(&mut self) -> Result<u64, ExecutionError> {
         if self.poisoned {
             return Err(POISONED);
         }
         if !self.pending.is_empty() {
-            self.complete()?;
+            self.complete_async().await?;
         }
         Ok(u64::from(self.claimed) + 2)
     }
@@ -564,7 +619,11 @@ impl DeviceGroupTable {
     /// accumulate again; input-row accounting restarts. Callers materialize
     /// first to keep the groups.
     pub fn reset(&mut self) -> Result<(), ExecutionError> {
-        self.complete()?;
+        block_on(self.reset_async())
+    }
+    /// [`Self::reset`] without blocking the thread.
+    pub(crate) async fn reset_async(&mut self) -> Result<(), ExecutionError> {
+        self.complete_async().await?;
         let state_words = (self.capacity + 2) * self.layout.stride;
         GroupInitKernel::new(
             vec![vec![0], vec![EMPTY], self.layout.init()],
@@ -592,7 +651,11 @@ impl DeviceGroupTable {
     /// nothing is read back. The local pre-aggregation plan is re-chosen for
     /// the new limit. Input-row accounting carries over.
     pub fn grow(&mut self, max_groups: u32) -> Result<(), ExecutionError> {
-        self.complete()?;
+        block_on(self.grow_async(max_groups))
+    }
+    /// [`Self::grow`] without blocking the thread.
+    pub(crate) async fn grow_async(&mut self, max_groups: u32) -> Result<(), ExecutionError> {
+        self.complete_async().await?;
         if !(self.max_groups..=MAX_GROUPS).contains(&max_groups) {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "a group table only grows, up to MAX_GROUPS",
@@ -771,7 +834,7 @@ impl DeviceGroupTable {
         if !cached {
             self.fused = Some(FusedCache {
                 predicates: predicates.to_vec(),
-                programs: self.fused_programs(predicates).map(Arc::new),
+                programs: fused_programs(&self.programs(), predicates).map(Arc::new),
                 source: None,
             });
         }
@@ -796,39 +859,7 @@ impl DeviceGroupTable {
         batch.validate(&self.client, &source.layout, parameters)?;
         self.executor
             .preflight_expression(&source.layout, u64::from(batch.row_count()))?;
-        let inputs = source
-            .layout
-            .buffers()
-            .iter()
-            .filter(|s| s.access() == BufferAccess::ReadOnly)
-            .count();
-        let hw = &self.client.properties().hardware;
-        if inputs as u64 + 4 > u64::from(hw.max_bindings) {
-            return Ok(None);
-        }
-        Ok(Some(source))
-    }
-
-    fn fused_programs(&self, predicates: &[KernelProgram]) -> Option<FusedPrograms> {
-        let values: Vec<&KernelProgram> = self.programs();
-        let mut all = values.clone();
-        all.extend(predicates);
-        let (union, _) = merge_programs(&all).ok()?;
-        let (merged, roots) = merge_programs(&values).ok()?;
-        let nodes =
-            merged.nodes().len() + predicates.iter().map(|p| p.nodes().len()).sum::<usize>();
-        if nodes > MAX_FUSED_NODES {
-            return None;
-        }
-        Some(FusedPrograms {
-            values: merged.rebind_schema(union.schema()),
-            roots,
-            predicates: predicates
-                .iter()
-                .map(|p| p.rebind_schema(union.schema()))
-                .collect(),
-            union,
-        })
+        Ok(binds_fused(&self.executor, &source.layout).then_some(source))
     }
 
     /// One fused launch: no expression planes, no selection.
@@ -915,6 +946,11 @@ impl DeviceGroupTable {
             return Err(POISONED);
         }
         let executor = &self.executor;
+        if !binds_planes(executor, &self.layout) {
+            return Err(ExecutionError::UnsupportedDevice {
+                reason: "grouped aggregates exceed the device buffer binding limit",
+            });
+        }
         batch.validate_client(&self.client)?;
         if selection.is_some_and(|s| !s.belongs_to(batch)) {
             return Err(ExecutionError::SelectionSourceMismatch);
@@ -1039,17 +1075,21 @@ impl DeviceGroupTable {
     /// Block, then check every accumulated batch's key/argument errors and the
     /// group limit. Releases the per-batch expression planes on success.
     pub fn complete(&mut self) -> Result<(), ExecutionError> {
+        block_on(self.complete_async())
+    }
+    /// [`Self::complete`] without blocking the thread.
+    pub(crate) async fn complete_async(&mut self) -> Result<(), ExecutionError> {
         if self.poisoned {
             return Err(POISONED);
         }
-        let result = self.complete_impl();
+        let result = self.complete_impl().await;
         if result.is_err() {
             self.poisoned = true;
         }
         result
     }
 
-    fn complete_impl(&mut self) -> Result<(), ExecutionError> {
+    async fn complete_impl(&mut self) -> Result<(), ExecutionError> {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
         handles.extend(
@@ -1057,7 +1097,7 @@ impl DeviceGroupTable {
                 .iter()
                 .flat_map(|(_, h)| h.iter().cloned()),
         );
-        synchronize(&self.client, &handles)?;
+        synchronized(&self.client, &handles).await?;
         // One read for the control words and every fused batch's error words.
         let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
         for batch in &self.pending {
@@ -1067,7 +1107,10 @@ impl DeviceGroupTable {
                 }
             }
         }
-        let planes = self.counters.read_planes(&self.client, planes)?;
+        let planes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?;
         let to_words = |bytes: &[u8]| -> Vec<u32> {
             bytes
                 .as_chunks::<4>()
@@ -1079,24 +1122,30 @@ impl DeviceGroupTable {
         let mut fused = planes[1..].iter();
         let mut exit = ExitContext::default();
         for batch in &self.pending {
-            check_all(batch.iter().map(|dependency| match dependency {
-                Dependency::Dense(input) => {
-                    block_on(input.check_errors(&self.client, &self.counters))
-                }
-                Dependency::Selected(projection) => {
-                    block_on(projection.complete_in(&mut exit)).map(|_| ())
-                }
-                Dependency::Filters(selection) => {
-                    block_on(selection.count_in(&mut exit)).map(|_| ())
-                }
-                Dependency::Fused(..) => {
-                    let words = to_words(fused.next().expect("fused error words"));
-                    match words.iter().find(|&&row| row != EMPTY) {
-                        Some(&row) => Err(ExecutionError::IntegerOverflow { row: row as usize }),
-                        None => Ok(()),
+            let mut overflows = Overflows::default();
+            for dependency in batch {
+                overflows.check(match dependency {
+                    Dependency::Dense(input) => {
+                        input.check_errors(&self.client, &self.counters).await
                     }
-                }
-            }))?;
+                    Dependency::Selected(projection) => {
+                        projection.complete_in(&mut exit).await.map(|_| ())
+                    }
+                    Dependency::Filters(selection) => {
+                        selection.count_in(&mut exit).await.map(|_| ())
+                    }
+                    Dependency::Fused(..) => {
+                        let words = to_words(fused.next().expect("fused error words"));
+                        match words.iter().find(|&&row| row != EMPTY) {
+                            Some(&row) => {
+                                Err(ExecutionError::IntegerOverflow { row: row as usize })
+                            }
+                            None => Ok(()),
+                        }
+                    }
+                })?;
+            }
+            overflows.finish()?;
         }
         let words = to_words(&planes[0]);
         // Claimed hash slots plus the two fixed slots bound the groups seen.
@@ -1116,7 +1165,11 @@ impl DeviceGroupTable {
     /// Complete, then compact the present groups on the device (one small
     /// kernel) and read back only those rows, then decode every group.
     pub fn materialize(&mut self) -> Result<GroupedResult, ExecutionError> {
-        self.complete()?;
+        block_on(self.materialize_async())
+    }
+    /// [`Self::materialize`] without blocking the thread.
+    pub(crate) async fn materialize_async(&mut self) -> Result<GroupedResult, ExecutionError> {
+        self.complete_async().await?;
         let capacity = self.capacity as usize;
         let width = compact_row_words(&self.layout) as usize;
         // Claimed hash slots plus the fixed slots bound the present groups.
@@ -1148,10 +1201,11 @@ impl DeviceGroupTable {
             ],
         );
         self.counters.launches.fetch_add(2, Ordering::Relaxed);
-        let planes = self.counters.read_planes(
-            &self.client,
-            vec![(count, 4), (rows, bound as usize * width * 4)],
-        )?;
+        let planes = vec![(count, 4), (rows, bound as usize * width * 4)];
+        let planes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?;
         let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
         let present = u32::from_ne_bytes(planes[0][..4].try_into().expect("count word"));
         if present > bound {

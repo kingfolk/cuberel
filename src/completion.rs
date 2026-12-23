@@ -3,7 +3,9 @@
 //! Completion is written once, as `async` functions. Blocking callers wrap them in
 //! `block_on`; a browser, where no thread may wait for the device, awaits them.
 use crate::{DeviceSelection, ExecutionError};
-use cubecl::{future::block_on, prelude::Client, server::Handle};
+#[cfg(test)]
+use cubecl::future::block_on;
+use cubecl::{prelude::Client, server::Handle};
 #[derive(Default)]
 pub(crate) struct ExitContext {
     pub(crate) counts: Vec<(usize, u32)>,
@@ -16,10 +18,11 @@ impl ExitContext {
         selection.count_in(self).await
     }
 }
+#[cfg(test)]
 pub(crate) fn synchronize(client: &Client, handles: &[Handle]) -> Result<(), ExecutionError> {
     block_on(synchronized(client, handles))
 }
-/// [`synchronize`] without blocking the thread.
+/// Wait until the device has written `handles`.
 pub(crate) async fn synchronized(
     client: &Client,
     handles: &[Handle],

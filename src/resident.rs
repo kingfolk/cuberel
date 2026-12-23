@@ -149,14 +149,6 @@ impl Default for ExecutionCounters {
     }
 }
 impl ExecutionCounters {
-    pub(crate) fn read(
-        &self,
-        client: &Client,
-        handle: Handle,
-        expected: usize,
-    ) -> Result<Bytes, ExecutionError> {
-        block_on(self.read_async(client, handle, expected))
-    }
     pub(crate) async fn read_async(
         &self,
         client: &Client,
@@ -170,8 +162,7 @@ impl ExecutionCounters {
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         Ok(bytes)
     }
-    /// Read immutable U32 scalar planes together. Count one runtime API call,
-    /// but expose every requested buffer separately from the call count.
+    #[cfg(test)]
     pub(crate) fn read_words(
         &self,
         client: &Client,
@@ -179,6 +170,8 @@ impl ExecutionCounters {
     ) -> Result<Vec<u32>, ExecutionError> {
         block_on(self.read_words_async(client, handles))
     }
+    /// Read immutable U32 scalar planes together. Count one runtime API call,
+    /// but expose every requested buffer separately from the call count.
     pub(crate) async fn read_words_async(
         &self,
         client: &Client,
@@ -222,13 +215,6 @@ impl ExecutionCounters {
     /// Read row-sized planes together in one runtime API call. Each plane must
     /// have exactly its expected byte length; the buffer count is exposed
     /// separately from the call count, as for scalar words.
-    pub(crate) fn read_planes(
-        &self,
-        client: &Client,
-        planes: Vec<(Handle, usize)>,
-    ) -> Result<Vec<Bytes>, ExecutionError> {
-        block_on(self.read_planes_async(client, planes))
-    }
     pub(crate) async fn read_planes_async(
         &self,
         client: &Client,

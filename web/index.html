@@ -38,8 +38,10 @@
 <script type="module">
 const EXAMPLES = {
   "过滤并取列": "SELECT id, day, amount - fee AS net, city\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 9000",
-  "过滤后汇总（汇总在 CPU）": "SELECT city, count(*) AS n, sum(net) AS total\nFROM (SELECT city, amount - fee AS net FROM sales\n      WHERE day >= 90 AND day < 180 AND amount > 5000)\nGROUP BY city\nORDER BY city",
-  "多个条件": "SELECT count(*) AS n, sum(a) AS a, sum(b) AS b\nFROM (SELECT amount - fee - day AS a, amount + fee + day AS b FROM sales\n      WHERE (day < 100 OR day > 200) AND amount - fee > 100\n        AND amount + fee < 9900 AND fee <> 50)",
+  "过滤后汇总": "SELECT city, count(*) AS n, sum(amount - fee) AS total\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 5000\nGROUP BY city\nORDER BY city",
+  "很多分组": "SELECT product, count(*) AS n, sum(amount) AS amount, max(fee) AS fee\nFROM sales\nGROUP BY product\nORDER BY amount DESC, product\nLIMIT 20",
+  "连接后汇总": "SELECT category, count(*) AS n, sum(amount) AS amount, sum(cost) AS cost\nFROM sales JOIN products ON product = product_id\nWHERE day < 90 AND cost > 1000\nGROUP BY category\nORDER BY category",
+  "多个条件": "SELECT count(*) AS n, sum(amount - fee - day) AS a, sum(amount + fee + day) AS b\nFROM sales\nWHERE (day < 100 OR day > 200) AND amount - fee > 100\n  AND amount + fee < 9900 AND fee <> 50",
   "设备不支持，留在 CPU（I32 乘法）": "SELECT id, amount * fee AS product\nFROM sales\nWHERE day = 7",
 };
 const $ = (id) => document.getElementById(id);

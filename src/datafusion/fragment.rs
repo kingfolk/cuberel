@@ -268,6 +268,25 @@ pub(crate) struct Fragment {
     /// The region input schema plus the code columns, when there are any.
     coded_schema: Option<SchemaRef>,
 }
+/// Whether the device has every type the programs compute with.
+pub(crate) fn has_types<'a>(
+    executor: &Executor,
+    programs: impl IntoIterator<Item = &'a KernelProgram>,
+) -> std::result::Result<(), Unsupported> {
+    let missing = programs.into_iter().find_map(|p| executor.missing_type(p));
+    missing.map_or(Ok(()), |ty| {
+        Err(reject(
+            "device_type",
+            format!("{ty:?} is not a type of this device"),
+        ))
+    })
+}
+pub(crate) fn too_many_buffers() -> Unsupported {
+    reject(
+        "device_bindings",
+        "a kernel would read more buffers than this device can bind",
+    )
+}
 pub(crate) enum SelectedOutput {
     Rows(RecordBatch, Vec<u32>),
     Aggregates(Vec<crate::AggregateValue>),
@@ -276,18 +295,12 @@ pub(crate) enum SelectedOutput {
 impl Fragment {
     /// Whether this device can run every expression, whatever the rows hold.
     pub(crate) fn supported_by(&self, executor: &Executor) -> std::result::Result<(), Unsupported> {
-        let mut programs = self.pipeline.programs().chain([&self.input_program]);
-        if let Some(ty) = programs.find_map(|program| executor.missing_type(program)) {
-            return Err(reject(
-                "device_type",
-                format!("{ty:?} is not a type of this device"),
-            ));
-        }
+        has_types(
+            executor,
+            self.pipeline.programs().chain([&self.input_program]),
+        )?;
         if !self.pipeline.binds_on(executor) {
-            return Err(reject(
-                "device_bindings",
-                "an expression reads more buffers than a kernel of this device can bind",
-            ));
+            return Err(too_many_buffers());
         }
         Ok(())
     }
@@ -673,7 +686,7 @@ impl Fragment {
         self.selected_columns()?.get(output).copied()
     }
 
-    pub(crate) fn selected_probe(
+    pub(crate) async fn selected_probe(
         &self,
         executor: &Executor,
         sources: &[RecordBatch],
@@ -683,7 +696,7 @@ impl Fragment {
         observation: &super::observation::Observation,
         input_cache: Option<&super::InputCache>,
     ) -> Result<(RecordBatch, Vec<u32>)> {
-        match self.selected_run(
+        let run = self.selected_run(
             executor,
             sources,
             key,
@@ -693,14 +706,15 @@ impl Fragment {
             input_cache,
             &[],
             None,
-        )? {
+        );
+        match run.await? {
             SelectedOutput::Rows(batch, ids) => Ok((batch, ids)),
             SelectedOutput::Aggregates(_) => unreachable!("row probe"),
         }
     }
 
     /// Filter and probe one raw request before exporting any selected row IDs.
-    pub(crate) fn selected_run(
+    pub(crate) async fn selected_run(
         &self,
         executor: &Executor,
         sources: &[RecordBatch],
@@ -862,7 +876,9 @@ impl Fragment {
             lease.device(bytes.max(estimate.device_bytes))?;
             let values = executor
                 .aggregate_selected(&resident, &matched, &specs, parameters)
-                .and_then(|a| a.materialize())
+                .map_err(super::exec::execution)?
+                .materialize_async()
+                .await
                 .map_err(super::exec::execution)?
                 .into_iter()
                 .map(|a| a.value)
@@ -876,7 +892,8 @@ impl Fragment {
             return Ok(SelectedOutput::Aggregates(values));
         }
         let matches = pending
-            .materialize_compact()
+            .materialize_compact_async()
+            .await
             .map_err(super::exec::execution)?;
         let values = source_columns
             .iter()

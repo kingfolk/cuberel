@@ -329,9 +329,9 @@ pub(crate) struct DeviceFilter {
 
 impl DeviceFilter {
     /// `join`'s filter, when it is a left semi/anti join's and the filter
-    /// translates to a device program that reads both sides and raises no
-    /// row errors.
-    fn try_new(join: &HashJoinExec) -> Option<Self> {
+    /// translates to a program `executor` can run that reads both sides and
+    /// raises no row errors.
+    fn try_new(join: &HashJoinExec, executor: &Executor) -> Option<Self> {
         let filter = join.filter()?;
         if !matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti) {
             return None;
@@ -358,6 +358,14 @@ impl DeviceFilter {
             }
         }
         if build.is_empty() || probe.is_empty() {
+            return None;
+        }
+        let program = &translated.program;
+        // All but the output are inputs; the marks are one more.
+        let inputs = crate::abi::BindingLayout::new(program).buffers().len();
+        if executor.missing_type(program).is_some()
+            || !crate::join::probes_on(executor, join.on().len(), inputs + 1)
+        {
             return None;
         }
         Some(Self {
@@ -452,6 +460,10 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
+        // Listing the matches takes the most: a cursor and the list.
+        if !crate::join::probes_on(&engine.executor, join.on().len(), 2) {
+            return Err(super::fragment::too_many_buffers());
+        }
         // DataFusion sorts a Right join's probe side instead of its output and
         // counts on the join to keep that order. Unmatched probe rows come
         // after the matched ones of their request here.
@@ -699,7 +711,7 @@ impl CubeHashJoinExec {
         let start = cubecl::benchmark::Instant::now();
         let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
         timed("join_build_collect_ns", start);
-        let filter = DeviceFilter::try_new(join).map(Arc::new);
+        let filter = DeviceFilter::try_new(join, &engine.executor).map(Arc::new);
         let marks = device_marks(join, filter.is_some());
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
         let start = cubecl::benchmark::Instant::now();
@@ -897,13 +909,14 @@ async fn device_table(
         lease.device(rows.max(1) * 12 * columns.len() as u64)?;
     }
     let (table, visited, filter) = engine
-        .run_observed(batch, 0, cancel, None, move |executor, batch, _| {
+        .run_observed(batch, 0, cancel, None, async move |executor, batch, _| {
             let (keys, valid) = evaluate_keys(&exprs, batch)?;
             let table = executor
-                .join_table(&join_keys(&keys, &valid))
+                .join_table_async(&join_keys(&keys, &valid))
+                .await
                 .map_err(execution)?;
             let visited = if marks {
-                Some(table.visited().map_err(execution)?)
+                Some(table.visited_async().await.map_err(execution)?)
             } else {
                 None
             };
@@ -1132,7 +1145,7 @@ impl DisplayAs for CubeHashJoinExec {
                 ""
             },
             match join.join_type() {
-                _ if DeviceFilter::try_new(join).is_some() => {
+                _ if DeviceFilter::try_new(join, &self.engine.executor).is_some() => {
                     "filter=device_mark, output=device_visited_build_rows"
                 }
                 _ if join.filter().is_some() => "filter=host_pairs",
@@ -1260,25 +1273,22 @@ impl ProbeState {
                         scratch,
                         self.cancellation.0.clone(),
                         Some(self.observation.clone()),
-                        move |executor, batch, _| {
+                        async move |executor, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
                             let table = &worker.table;
                             let visited = worker.visited.as_ref().expect("left join marks");
                             let keys = join_keys(&keys, &valid);
                             match &worker.filter {
-                                None => table.mark(&keys, visited),
+                                None => table.mark_async(&keys, visited).await,
                                 Some((filter, build)) => {
                                     let probe = filter.upload(executor, batch, &filter.probe)?;
-                                    table.mark_filtered(
-                                        &keys,
-                                        visited,
-                                        &PairFilter {
-                                            program: &filter.program,
-                                            parameters: &filter.parameters,
-                                            build,
-                                            probe: &probe,
-                                        },
-                                    )
+                                    let pairs = PairFilter {
+                                        program: &filter.program,
+                                        parameters: &filter.parameters,
+                                        build,
+                                        probe: &probe,
+                                    };
+                                    table.mark_filtered(&keys, visited, &pairs).await
                                 }
                             }
                             .map_err(execution)
@@ -1296,11 +1306,12 @@ impl ProbeState {
                         scratch,
                         self.cancellation.0.clone(),
                         Some(self.observation.clone()),
-                        move |_, batch, _| {
+                        async move |_, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
                             let table = &worker.table;
                             table
-                                .probe_first(&join_keys(&keys, &valid))
+                                .probe_first_async(&join_keys(&keys, &valid))
+                                .await
                                 .map_err(execution)
                         },
                     )
@@ -1318,10 +1329,11 @@ impl ProbeState {
                 scratch,
                 self.cancellation.0.clone(),
                 Some(self.observation.clone()),
-                move |_, batch, _| {
+                async move |_, batch, _| {
                     let (keys, valid) = evaluate_keys(&exprs, batch)?;
                     let table = &worker.table;
-                    table.probe(&join_keys(&keys, &valid)).map_err(execution)
+                    let probed = table.probe_async(&join_keys(&keys, &valid)).await;
+                    probed.map_err(execution)
                 },
             )
             .await?;
@@ -1432,10 +1444,13 @@ impl ProbeState {
                         0,
                         self.cancellation.0.clone(),
                         None,
-                        move |_, _, _| {
+                        async move |_, _, _| {
                             let table = &worker.table;
                             table
-                                .read_visited(worker.visited.as_ref().expect("left join marks"))
+                                .read_visited_async(
+                                    worker.visited.as_ref().expect("left join marks"),
+                                )
+                                .await
                                 .map_err(execution)
                         },
                     )

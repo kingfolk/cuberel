@@ -335,11 +335,27 @@ impl Executor {
         Ok(())
     }
 
+    /// The most buffers a kernel may use besides its metadata, which CubeCL
+    /// leaves out of a WebGPU device's limit.
+    pub(crate) fn max_buffers(&self) -> usize {
+        let limit = self.client.properties().hardware.max_bindings as usize;
+        if cfg!(target_arch = "wasm32") {
+            limit
+        } else {
+            limit.saturating_sub(1)
+        }
+    }
+
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn has_type(&self, ty: DataType) -> bool {
+        let ty = PhysicalType::for_numeric(ty).elem_type();
+        self.client.properties().supports_type(ty)
+    }
+
     /// A type that `program` needs and this device lacks. WebGPU has only 32-bit
     /// integers.
     #[cfg(feature = "datafusion")]
     pub(crate) fn missing_type(&self, program: &KernelProgram) -> Option<DataType> {
-        let supported = |ty: PhysicalType| self.client.properties().supports_type(ty.elem_type());
         program.nodes().iter().find_map(|node| {
             let ty = match (node.op(), node.data_type()) {
                 // Without I64, CubeCL takes the upper half of an unsigned
@@ -348,7 +364,7 @@ impl Executor {
                 (_, DataType::Bool) => return None,
                 (_, ty) => ty,
             };
-            (!supported(PhysicalType::for_numeric(ty))).then_some(ty)
+            (!self.has_type(ty)).then_some(ty)
         })
     }
     pub(crate) fn require_output_type(
@@ -426,8 +442,7 @@ impl Executor {
             return Ok(());
         }
         let hw = &self.client.properties().hardware;
-        // Each buffer plus the packed scalar/metadata info buffer needs a binding.
-        if layout.buffers().len() as u64 + 1 > u64::from(hw.max_bindings) {
+        if layout.buffers().len() > self.max_buffers() {
             return Err(ExecutionError::UnsupportedDevice {
                 reason: "program exceeds the device buffer binding limit",
             });

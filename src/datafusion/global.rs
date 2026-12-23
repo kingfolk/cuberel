@@ -225,6 +225,8 @@ pub(crate) struct Prune<'a> {
     /// The input cache can keep a table snapshot's uploads.
     pub(crate) cached: bool,
     pub(crate) filter_order_rows: u64,
+    /// The device that has to run the region: refuse what it lacks.
+    pub(crate) device: Option<&'a crate::Executor>,
 }
 impl<'a> Prune<'a> {
     /// The cost check of `aggregate` reading `input`, the region's boundary.
@@ -1347,7 +1349,17 @@ impl GlobalPlan {
             // absorbed one still goes first when it compiles at all.
             Err(absorbed) if absorbed.code == COST => match compile(false, prune) {
                 Err(_) => Err(absorbed),
-                Ok(plain) => compile(true, Prune::default()).or(Ok(plain)),
+                Ok(plain) => {
+                    let device = prune.device;
+                    compile(
+                        true,
+                        Prune {
+                            device,
+                            ..Prune::default()
+                        },
+                    )
+                    .or(Ok(plain))
+                }
             },
             Err(absorbed) if absorbed.code != "no_computed_projection" => {
                 compile(false, prune).map_err(|_| absorbed)
@@ -2082,6 +2094,8 @@ impl GlobalPlan {
         // immutable snapshot: the input cache then keeps whole columns
         // (TPC-H Q6 at SF10 in 458 MiB instead of 1.6 GiB), so a changed
         // literal reuses them instead of uploading a prefiltered range.
+        let mut bytes = [crate::DataType::U8, crate::DataType::U16].into_iter();
+        let narrow = prune.device.is_none_or(|e| bytes.all(|ty| e.has_type(ty)));
         let stored: BTreeMap<String, Stored> = if grouped || snapshot(&cursor).is_some() {
             columns
                 .iter()
@@ -2101,7 +2115,9 @@ impl GlobalPlan {
                         },
                     };
                     let storage = match Storage::for_range(range, wide)? {
-                        Storage::U8 { .. } | Storage::U16 { .. } if build_side.contains(&i) => {
+                        Storage::U8 { .. } | Storage::U16 { .. }
+                            if !narrow || build_side.contains(&i) =>
+                        {
                             wide.then_some(Storage::I32)?
                         }
                         storage => storage,
@@ -2204,6 +2220,17 @@ impl GlobalPlan {
             prepare(&Expr::from_nodes(nodes, root), &schema)
                 .map_err(|e| reject("binding", e.to_string()))?
         };
+        if let Some(executor) = prune.device {
+            let programs = keys
+                .iter()
+                .chain(&filter_programs)
+                .chain(specs.iter().filter_map(|(_, a)| a.program()));
+            super::fragment::has_types(executor, programs.chain([&input_program]))?;
+            // The kernel of a GROUP BY depends on more than its programs.
+            if !grouped && !pipeline.binds_on(executor) {
+                return Err(super::fragment::too_many_buffers());
+            }
+        }
         let merges_partitions = cursor.output_partitioning().partition_count() != 1;
         let input: Arc<dyn ExecutionPlan> = if merges_partitions {
             Arc::new(CoalescePartitionsExec::new(cursor))
@@ -2402,7 +2429,7 @@ impl GlobalPlan {
         )
         .map_err(execution)
     }
-    fn run(
+    async fn run(
         &self,
         executor: &Executor,
         batch: &RecordBatch,
@@ -2457,7 +2484,8 @@ impl GlobalPlan {
         );
         let complete_timer = observation.complete_export.timer();
         let values = result
-            .materialize()
+            .materialize_async()
+            .await
             .map_err(execution)?
             .aggregates
             .into_iter()
@@ -2900,7 +2928,10 @@ impl CubeAggregateExec {
                 root,
                 false,
                 Some(engine.dictionaries.as_ref()),
-                prune,
+                Prune {
+                    device: Some(&engine.executor),
+                    ..prune
+                },
             )?),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
@@ -3119,8 +3150,14 @@ impl ExecutionPlan for CubeAggregateExec {
                                 scratch,
                                 cancelled,
                                 Some(stream_observation.clone()),
-                                move |executor, batch, lease| {
-                                    worker_plan.run(executor, batch, lease, &worker_observation)
+                                async move |executor, batch, lease| {
+                                    let run = worker_plan.run(
+                                        executor,
+                                        batch,
+                                        lease,
+                                        &worker_observation,
+                                    );
+                                    run.await
                                 },
                             )
                             .await

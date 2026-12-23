@@ -237,11 +237,11 @@ impl GroupInitKernel {
         }
         let client = self.client.clone();
         let blocks = longest.div_ceil(self.settings.cube_dim.x).max(1);
-        guard.0.take().expect("registered launcher").launch(
-            CubeCount::Static(blocks, 1, 1),
-            self,
-            &client,
-        );
+        guard
+            .0
+            .take()
+            .expect("registered launcher")
+            .launch(grid(&client, blocks), self, &client);
     }
 }
 impl KernelMetadata for GroupInitKernel {
@@ -371,6 +371,11 @@ impl FusedSource {
     /// Each holds the smallest overflowing row, or [`EMPTY`].
     pub(crate) fn error_words(&self) -> usize {
         self.predicates.len() + 1
+    }
+    /// Whether any program can overflow, and so writes to the error words.
+    fn fallible(&self) -> bool {
+        let mut programs = self.predicates.iter().chain([&self.values]);
+        programs.any(KernelProgram::has_integer_arithmetic)
     }
 }
 
@@ -1102,14 +1107,15 @@ impl GroupAccumulateKernel {
         layout: &GroupLayout,
         s: &Scope,
         (states, base): (Value, Value),
-        (local, local_base): (Value, Value),
+        (from, from_base): (Value, Value),
+        read: fn(&Scope, Value, Value) -> Value,
         rows: Value,
     ) {
         atomic_add(s, states, base, rows);
         let word = |s: &Scope, offset: u32| {
             let offset = uint(s, offset);
-            let index = add(s, local_base, offset);
-            atomic_load(s, local, index)
+            let index = add(s, from_base, offset);
+            read(s, from, index)
         };
         let at = |s: &Scope, offset: u32| {
             let offset = uint(s, offset);
@@ -1262,7 +1268,10 @@ impl GroupAccumulateKernel {
                     let index_ty = ElemType::Index.to_type(body.ctx());
                     let index =
                         body.register_with_result(&CastOp::new(body.ctx_mut(), index_ty, row));
-                    let record = |s: &Scope, flag: Value, word: usize| {
+                    let record = |s: &Scope, program: &KernelProgram, flag: Value, word: usize| {
+                        if !program.has_integer_arithmetic() {
+                            return;
+                        }
                         branch(s, flag, |b| {
                             let word = uint(b, word as u32);
                             let p = ptr(b, *errors, word);
@@ -1280,7 +1289,7 @@ impl GroupAccumulateKernel {
                             )),
                             None => emitted.overflow,
                         };
-                        record(body, flag, i);
+                        record(body, predicate, flag, i);
                         let root = predicate.root().index();
                         let accepted = body.register_with_result(&BoolAndOp::new(
                             body.ctx_mut(),
@@ -1298,7 +1307,8 @@ impl GroupAccumulateKernel {
                     }
                     let evaluate = |s: &Scope| {
                         let emitted = emit_scalar(&source.values, declaration, s, index);
-                        record(s, emitted.overflow, source.predicates.len());
+                        let word = source.predicates.len();
+                        record(s, &source.values, emitted.overflow, word);
                         let bits = |s: &Scope, root: ExprId| {
                             s.register_with_result(&ReinterpretCastOp::new(
                                 s.ctx_mut(),
@@ -1468,6 +1478,7 @@ impl GroupAccumulateKernel {
                         merge,
                         (tables.states, base),
                         (local_states, local_base),
+                        atomic_load,
                         count,
                     );
                 });
@@ -1570,7 +1581,8 @@ impl GroupAccumulateKernel {
                 builder.buffer(atomic),
                 builder.buffer(atomic),
                 builder.buffer(atomic),
-                builder.buffer(atomic),
+                // WGSL refuses atomics that nothing writes to.
+                builder.buffer(if source.fallible() { atomic } else { ty }),
             )
         };
         let capacity_ordinal = declaration.builder_mut().scalar(UIntKind::U32.into());
@@ -1672,11 +1684,34 @@ fn launch_lanes<K: CubeKernel>(
         launcher.register_scalar(scalar);
     }
     let blocks = items.div_ceil(settings.cube_dim.x).max(1);
-    guard.0.take().expect("registered launcher").launch(
-        CubeCount::Static(blocks, 1, 1),
-        kernel,
-        client,
-    );
+    guard
+        .0
+        .take()
+        .expect("registered launcher")
+        .launch(grid(client, blocks), kernel, client);
+}
+
+/// A grid of at least `blocks` cubes. WebGPU allows 65535 in a row: more of
+/// them take several rows. Only for kernels whose lanes past the end of the
+/// data do nothing, and that know their lane by `AbsolutePos` alone.
+pub(crate) fn grid(client: &Client, blocks: u32) -> CubeCount {
+    let (x, y) = rows_of(blocks, client.properties().hardware.max_cube_count.0);
+    CubeCount::Static(x, y, 1)
+}
+
+/// The shortest rows of at most `limit` that hold `blocks`, and their number.
+fn rows_of(blocks: u32, limit: u32) -> (u32, u32) {
+    let rows = blocks.div_ceil(limit).max(1);
+    (blocks.div_ceil(rows), rows)
+}
+
+#[test]
+fn a_grid_holds_every_block() {
+    assert_eq!(rows_of(1, 65535), (1, 1));
+    assert_eq!(rows_of(65535, 65535), (65535, 1));
+    assert_eq!(rows_of(65536, 65535), (32768, 2));
+    assert_eq!(rows_of(131_073, 65535), (43691, 3));
+    assert_eq!(rows_of(u32::MAX, u32::MAX), (u32::MAX, 1));
 }
 
 /// Device compaction (GB4): one lane per slot (`capacity + 2`). A slot with
@@ -1878,7 +1913,7 @@ impl CubeKernel for GroupRehashKernel {
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let atomic = AtomicType::get(builder.scope.ctx_mut(), ty).into();
         let old_keys = builder.buffer(ty);
-        let old_states = builder.buffer(atomic);
+        let old_states = builder.buffer(ty);
         let control = builder.buffer(atomic);
         let keys = builder.buffer(atomic);
         let states = builder.buffer(atomic);
@@ -1902,7 +1937,7 @@ impl CubeKernel for GroupRehashKernel {
         branch(s, inside, |s| {
             let stride = uint(s, layout.stride);
             let old_base = mul(s, j, stride);
-            let n = atomic_load(s, old_states, old_base);
+            let n = load(s, old_states, old_base);
             let zero = uint(s, 0);
             let present = ne(s, n, zero);
             branch(s, present, |p| {
@@ -1943,6 +1978,7 @@ impl CubeKernel for GroupRehashKernel {
                         merge,
                         (states, base),
                         (old_states, old_base),
+                        load,
                         n,
                     );
                 });

@@ -41,14 +41,10 @@ impl Input {
             // Keep the execution-local filtered result shared by semi/anti branches.
             return Ok(None);
         }
-        if cube
-            .engine
-            .executor
-            .client
-            .properties()
-            .hardware
-            .max_bindings
-            < 7
+        // The pairs of the selected rows take 7 bindings, and their keys I64.
+        let executor = &cube.engine.executor;
+        if executor.client.properties().hardware.max_bindings < 7
+            || !executor.has_type(crate::DataType::I64)
         {
             return Ok(None);
         }
@@ -139,7 +135,7 @@ impl Input {
                 state.cancellation.0.clone(),
                 Some(state.observation.clone()),
                 async move |executor, _, sources, lease| {
-                    fragment.selected_probe(
+                    let probe = fragment.selected_probe(
                         executor,
                         sources,
                         key,
@@ -147,7 +143,8 @@ impl Input {
                         lease,
                         &observation,
                         cache.as_ref(),
-                    )
+                    );
+                    probe.await
                 },
             )
             .await?;
@@ -338,19 +335,23 @@ pub(crate) async fn aggregate(
                     scratch,
                     canceled.clone(),
                     Some(observation.clone()),
-                    async move |executor, _, batches, lease| match fragment.selected_run(
-                        executor,
-                        batches,
-                        key,
-                        &table.table,
-                        lease,
-                        &worker_observation,
-                        cache.as_ref(),
-                        &extra,
-                        Some((&specs, &parameters)),
-                    )? {
-                        crate::datafusion::fragment::SelectedOutput::Aggregates(v) => Ok(v),
-                        crate::datafusion::fragment::SelectedOutput::Rows(_, _) => unreachable!(),
+                    async move |executor, _, batches, lease| {
+                        use crate::datafusion::fragment::SelectedOutput;
+                        let run = fragment.selected_run(
+                            executor,
+                            batches,
+                            key,
+                            &table.table,
+                            lease,
+                            &worker_observation,
+                            cache.as_ref(),
+                            &extra,
+                            Some((&specs, &parameters)),
+                        );
+                        match run.await? {
+                            SelectedOutput::Aggregates(v) => Ok(v),
+                            SelectedOutput::Rows(_, _) => unreachable!(),
+                        }
                     },
                 )
                 .await?;

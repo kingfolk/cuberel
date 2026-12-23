@@ -141,8 +141,8 @@ impl FusedPlan {
             .filter(|s| s.access() == BufferAccess::ReadOnly)
             .count();
         let hw = &executor.client.properties().hardware;
-        if inputs + words + usize::from(predicate_error) + usize::from(argument_error) + 1
-            > hw.max_bindings as usize
+        if inputs + words + usize::from(predicate_error) + usize::from(argument_error)
+            > executor.max_buffers()
         {
             return Err("fused buffer binding limit exceeded");
         }
