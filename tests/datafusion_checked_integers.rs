@@ -28,6 +28,8 @@ fn with(options: AdapterOptions, partitions: usize) -> SessionContext {
 /// Every placement of the operators: DataFusion's own, the radix aggregate,
 /// and the devices this build has.
 fn sessions() -> Vec<(String, SessionContext)> {
+    // Without a device there is nothing to add.
+    #[allow(unused_mut)]
     let mut out = vec![
         ("one".into(), with(AdapterOptions::planning_only(), 1)),
         ("plain".into(), with(AdapterOptions::planning_only(), 4)),
