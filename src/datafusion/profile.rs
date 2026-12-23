@@ -363,6 +363,8 @@ impl ProfiledQuery {
                 "clustered_aggregate"
             } else if plan.is::<super::radix::RadixAggregateExec>() {
                 "radix_aggregate"
+            } else if plan.is::<super::fused::FusedAggregateExec>() {
+                "fused_aggregate"
             } else if plan.is::<super::KeyBitmapJoinExec>() || plan.is::<super::KeyFilterExec>() {
                 "key_bitmap_join"
             } else if fragment.is_some() {

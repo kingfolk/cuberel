@@ -719,6 +719,9 @@ fn pass_through(
     if let Some(radix) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
         return Some((radix.source_plan(), index));
     }
+    if let Some(fused) = plan.downcast_ref::<super::fused::FusedAggregateExec>() {
+        return Some((fused.source_plan(), index));
+    }
     let join = super::lineage::hash_join(plan);
     if let Some(join) = join {
         let join: &HashJoinExec = join.downcast_ref()?;

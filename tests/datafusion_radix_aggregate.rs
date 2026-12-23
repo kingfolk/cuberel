@@ -226,6 +226,8 @@ fn context(radix: Option<&Executor>, partitions: usize, memory: Option<usize>) -
                 .with_min_device_rows(u64::MAX)
                 .with_cost_model(None)
                 .with_collected_builds(0)
+                // It would take the ones with few groups.
+                .with_fused_aggregates(0)
                 .with_radix_aggregates(1);
         builder = register(builder, options);
     }

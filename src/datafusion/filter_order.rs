@@ -599,7 +599,7 @@ fn copying(batches: &[RecordBatch], c: usize) -> Option<(f64, f64)> {
 }
 
 /// Whether `expr` is of a kind that never fails.
-fn safe(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
+pub(super) fn safe(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
     if expr.is::<Column>() || expr.is::<Literal>() {
         return true;
     }

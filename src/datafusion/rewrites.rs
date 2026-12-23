@@ -43,6 +43,9 @@ pub(crate) struct Rewrites {
     /// Input rows bound from which a CPU GROUP BY on one integer key runs as
     /// a radix aggregate; 0: never.
     pub(crate) radix_aggregates: u64,
+    /// Input rows bound from which a CPU aggregate with few groups runs in one
+    /// pass with the filters and projections below it; 0: never.
+    pub(crate) fused_aggregates: u64,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -86,7 +89,12 @@ impl Rewrites {
                 (None, None) => plan,
             }
         };
-        // After placement: only aggregates left on CPU.
+        // After placement: only aggregates left on CPU. The fused ones first:
+        // they replace the partial aggregate the others look for.
+        if self.fused_aggregates > 0 {
+            let _span = planning_span("fused_aggregates");
+            plan = super::fused::rewrite(plan, self.fused_aggregates)?;
+        }
         if self.radix_aggregates > 0 {
             let _span = planning_span("radix_aggregates");
             plan = super::radix::rewrite(plan, self.radix_aggregates)?;

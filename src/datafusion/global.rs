@@ -417,6 +417,9 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
     if let Some(radix) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
         return row_bound(&radix.source_plan(), depth + 1);
     }
+    if let Some(fused) = plan.downcast_ref::<super::fused::FusedAggregateExec>() {
+        return row_bound(&fused.source_plan(), depth + 1);
+    }
     if let Some(bound) = super::lineage::join_bound(plan, depth, row_bound) {
         return bound;
     }

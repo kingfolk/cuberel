@@ -170,7 +170,11 @@ fn words(array: &dyn Array, out: &mut Vec<i64>) -> Result<()> {
 }
 
 /// `words` as an array of `data_type`.
-fn array(data_type: &DataType, words: Vec<i64>, nulls: Option<NullBuffer>) -> Result<ArrayRef> {
+pub(super) fn array(
+    data_type: &DataType,
+    words: Vec<i64>,
+    nulls: Option<NullBuffer>,
+) -> Result<ArrayRef> {
     Ok(match data_type {
         DataType::Int64 => Arc::new(Int64Array::try_new(words.into(), nulls)?),
         DataType::Int8 => {

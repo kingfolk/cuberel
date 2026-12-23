@@ -24,6 +24,7 @@ mod exec;
 mod filter_order;
 mod fixes;
 mod fragment;
+mod fused;
 mod global;
 mod group;
 mod input_cache;
@@ -143,6 +144,7 @@ impl AdapterOptions {
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
+            .with_fused_aggregates(THROUGHPUT_FUSED_AGGREGATE_ROWS)
             .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
 
@@ -207,6 +209,10 @@ impl AdapterOptions {
     ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
+    /// - CPU aggregates with few groups over
+    ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
+    ///   filters and projections below them
+    ///   ([`Self::with_fused_aggregates`]);
     /// - the conjuncts of CPU filters over memory snapshots of
     ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
     ///   ordered by their sampled cost ([`Self::with_filter_order`]);
@@ -701,6 +707,18 @@ impl AdapterOptions {
         self.rewrites.radix_aggregates = min_rows;
         self
     }
+    /// Run a CPU partial aggregate together with the filters and projections
+    /// below it, one block of rows at a time, when its input may have
+    /// `min_rows` rows or more (default: 0, never). It computes COUNT, SUM,
+    /// AVG, MIN and MAX of integers and decimals and of their sums,
+    /// differences and products, without groups or with the few groups a
+    /// sample of the memory snapshot below shows. Its output are the partial
+    /// states DataFusion's final aggregate merges. Rebuild queries to apply
+    /// it. See `docs/experiments/cpu-fused-aggregate-2026-12-22.md`.
+    pub fn with_fused_aggregates(mut self, min_rows: u64) -> Self {
+        self.rewrites.fused_aggregates = min_rows;
+        self
+    }
     /// Stream CPU aggregates grouped by one integer column of a memory
     /// snapshot whose partitions hold it non-NULL and sorted (default: off):
     /// the scan declares the order, and when the partitions' key ranges are
@@ -775,6 +793,11 @@ pub const THROUGHPUT_FILTER_ORDER_ROWS: u64 = 4 << 20;
 /// integer or string keys as a radix aggregate
 /// ([`AdapterOptions::with_radix_aggregates`]).
 pub const THROUGHPUT_RADIX_AGGREGATE_ROWS: u64 = 1 << 20;
+
+/// Input rows from which [`AdapterOptions::throughput`] runs a CPU aggregate
+/// with few groups in one pass with what is below it
+/// ([`AdapterOptions::with_fused_aggregates`]).
+pub const THROUGHPUT_FUSED_AGGREGATE_ROWS: u64 = 1 << 16;
 
 /// Rows per global aggregate request in [`AdapterOptions::throughput`].
 pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
@@ -1034,6 +1057,10 @@ mod preset_tests {
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
+        assert_eq!(
+            rewrites.fused_aggregates,
+            super::THROUGHPUT_FUSED_AGGREGATE_ROWS
+        );
         assert_eq!(
             engine.filter_order_rows,
             super::THROUGHPUT_FILTER_ORDER_ROWS
