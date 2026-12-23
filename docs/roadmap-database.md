@@ -64,7 +64,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 
 ### 2.5 没有持久化
 
-表随进程消失。内存表的 INSERT、DELETE、UPDATE 由 DataFusion 提供，没有事务、WAL 或崩溃恢复。
+表随进程消失。内存表的 INSERT 由 DataFusion 提供，没有事务、WAL 或崩溃恢复。
 
 ## 3. 阶段
 

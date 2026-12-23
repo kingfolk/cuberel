@@ -40,6 +40,10 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 
 ### From earlier revisions
 
+- `UPDATE` and `DELETE` of tables in memory no longer leave out conditions.
+  `DELETE ... WHERE false`, `LIMIT` and conditions with subqueries changed too
+  many rows, `EXPLAIN` changed them as well, and a statement that failed could
+  leave the table half changed.
 - Databases whose tables have a `DEFAULT`, updated or deleted rows, or renamed
   or dropped columns have format 2, which earlier revisions refuse to open.
   Others keep format 1.
