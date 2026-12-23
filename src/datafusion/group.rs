@@ -956,24 +956,26 @@ impl CubeGroupAggregateExec {
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
         let build = &runtime.build.table;
-        let mut payload = runtime
-            .payload
-            .lock()
-            .map_err(|_| execution("join payload poisoned"))?;
-        if payload.is_none() {
-            let columns = lookup
-                .build
-                .iter()
-                .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
-                .collect::<Result<Vec<_>>>()?;
-            *payload = Some(build.payload(columns).map_err(execution)?);
-        }
-        let gathered = build
-            .lookup(
-                &super::join::join_keys(&keys, &valid),
-                payload.as_ref().expect("payload"),
-            )
-            .map_err(execution)?;
+        let gathered = {
+            let mut payload = runtime
+                .payload
+                .lock()
+                .map_err(|_| execution("join payload poisoned"))?;
+            if payload.is_none() {
+                let columns = lookup
+                    .build
+                    .iter()
+                    .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
+                    .collect::<Result<Vec<_>>>()?;
+                *payload = Some(build.payload(columns).map_err(execution)?);
+            }
+            build
+                .lookup(
+                    &super::join::join_keys(&keys, &valid),
+                    payload.as_ref().expect("payload"),
+                )
+                .map_err(execution)?
+        };
         let mut planes = vec![(
             MATCHED.to_string(),
             crate::DataType::I32,
@@ -994,7 +996,6 @@ impl CubeGroupAggregateExec {
         observation.add("group_fused_batches", table.stats().fused_batches - fused);
         observation.add("join_lookups", 1);
         drop(_submit);
-        drop(payload);
         let _complete = observation.complete_export.timer();
         table.complete_async().await.map_err(execution)?;
         table.adapt_local_plan();
