@@ -57,6 +57,7 @@ use ::datafusion::{
         listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
         listing_table_factory::ListingTableFactory,
         memory::MemorySourceConfig,
+        physical_plan::FileScanConfig,
         provider_as_source,
         source::DataSourceExec,
         source_as_provider,
@@ -1328,10 +1329,11 @@ impl TableProvider for ParquetTable {
         }
         let unchecked = self.unchecked(state, projection).await?;
         if unchecked.is_empty() {
-            return self.files.scan(state, projection, filters, limit).await;
+            let plan = self.files.scan(state, projection, filters, limit).await?;
+            return Ok(in_order(plan));
         }
         let bytes = self.as_bytes(state, &unchecked)?;
-        let plan = bytes.scan(state, projection, filters, limit).await?;
+        let plan = in_order(bytes.scan(state, projection, filters, limit).await?);
         // Filters and columns are still pushed below the check.
         let schema = self.schema();
         let read = plan.schema();
@@ -1489,9 +1491,7 @@ impl OptimizerRule for LoneScans {
                 scans += 1;
                 // Not one that this rule marked before.
                 parquet = source_as_provider(&scan.source).is_ok_and(|table| {
-                    let table = table.as_ref();
-                    let inner = table.downcast_ref::<Summarized>();
-                    reads_parquet(inner.map_or(table, |inner| inner.table.as_ref()))
+                    !table.is::<Lone>() && reads_parquet(unmarked(table).as_ref())
                 });
             }
             Ok(TreeNodeRecursion::Continue)
@@ -1683,6 +1683,33 @@ fn scanned_keys(aggregate: &Aggregate) -> Result<Option<Vec<String>>> {
             _ => return Ok(None),
         };
     }
+}
+
+/// The table that a rule here marked, for whoever looks for its type.
+pub(crate) fn unmarked(mut table: Arc<dyn TableProvider>) -> Arc<dyn TableProvider> {
+    loop {
+        let inner = match table.downcast_ref::<Summarized>() {
+            Some(marked) => Some(marked.table.clone()),
+            None => table.downcast_ref::<Lone>().map(|lone| lone.table.clone()),
+        };
+        match inner {
+            Some(inner) => table = inner,
+            None => return table,
+        }
+    }
+}
+
+/// `plan` with every partition of a scan reading its own files, in order.
+/// Otherwise partitions take files from each other, and a table made of the
+/// rows has them mixed.
+fn in_order(plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+    let scan = plan.downcast_ref::<DataSourceExec>();
+    let files = scan.and_then(|s| s.data_source().downcast_ref::<FileScanConfig>());
+    let Some(mut files) = files.cloned() else {
+        return plan;
+    };
+    files.preserve_order = true;
+    DataSourceExec::from_data_source(files)
 }
 
 /// Whether `table` scans with a [`ParquetTable`].

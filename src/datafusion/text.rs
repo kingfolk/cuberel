@@ -15,7 +15,11 @@ use ::datafusion::{
     logical_expr::ColumnarValue,
     physical_expr::PhysicalExpr,
 };
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 /// Values up to this length are part of their view.
 const INLINE: usize = 12;
@@ -85,13 +89,19 @@ fn is_text(array: &BinaryViewArray) -> bool {
 }
 
 /// [`checked`] of a column of bytes.
-#[derive(Debug, Eq, Hash)]
+#[derive(Debug, Eq)]
 pub(super) struct AsText(pub(super) Arc<dyn PhysicalExpr>);
 
 // Deriving it would move the argument.
 impl PartialEq for AsText {
     fn eq(&self, other: &Self) -> bool {
         self.0.eq(&other.0)
+    }
+}
+
+impl Hash for AsText {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
     }
 }
 
