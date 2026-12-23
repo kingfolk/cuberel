@@ -1142,9 +1142,14 @@ fn changes_match_a_model() {
             .wrapping_add(1442695040888963407);
         (seed >> 33) % n
     };
-    for round in 0..4 {
+    for round in 0..6 {
         let _ = fs::remove_dir_all(&place.0);
-        let mut db = place.open();
+        // Tables in memory have an implementation of their own.
+        let memory = round >= 4;
+        let mut db = match memory {
+            true => config().connect().unwrap(),
+            false => place.open(),
+        };
         db.execute("CREATE TABLE t (a BIGINT, b BIGINT)").unwrap();
         let mut model: Vec<Row> = Vec::new();
         for step in 0..60 {
@@ -1178,6 +1183,7 @@ fn changes_match_a_model() {
                     }
                     format!("UPDATE t SET b = NULL WHERE b < {x}")
                 }
+                _ if memory => continue,
                 _ => {
                     drop(db);
                     db = place.open();

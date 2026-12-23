@@ -7,7 +7,7 @@ use cuberel::{
 };
 use datafusion::arrow::{
     array::{AsArray, Int64Array, RecordBatch},
-    datatypes::Int64Type,
+    datatypes::{DataType, Int64Type, UInt64Type},
 };
 use std::{
     path::PathBuf,
@@ -405,4 +405,106 @@ fn repeated_aggregate_shares_only_within_the_query_budget() {
             assert_eq!(db.memory().query_bytes, 0);
         }
     }
+}
+
+/// DataFusion's own `UPDATE` and `DELETE` of tables in memory leave out some
+/// conditions, and change the table while they are planned.
+#[test]
+fn changes_in_memory() {
+    let db = small().connect().unwrap();
+    let all = || {
+        let rows = db
+            .sql("SELECT a || ':' || coalesce(b, 0) FROM t ORDER BY a")
+            .unwrap();
+        let mut found = Vec::new();
+        for batch in rows {
+            let batch = batch.unwrap();
+            let texts = datafusion::arrow::compute::cast(batch.column(0), &DataType::Utf8).unwrap();
+            found.extend(
+                texts
+                    .as_string::<i32>()
+                    .iter()
+                    .map(|s| s.unwrap().to_owned()),
+            );
+        }
+        found.join(" ")
+    };
+    let count = |sql: &str| {
+        let batches: Vec<_> = db.sql(sql).unwrap().map(|b| b.unwrap()).collect();
+        batches[0].column(0).as_primitive::<UInt64Type>().value(0)
+    };
+    db.execute(
+        "CREATE TABLE t (a BIGINT NOT NULL, b INT DEFAULT 7); INSERT INTO t (a) VALUES (1), (2)",
+    )
+    .unwrap();
+    db.execute("INSERT INTO t VALUES (3, 30), (4, 40), (5, NULL)")
+        .unwrap();
+    let before = "1:7 2:7 3:30 4:40 5:0";
+    for sql in [
+        "DELETE FROM t WHERE false",
+        "DELETE FROM t WHERE NULL",
+        "DELETE FROM t WHERE a IN (SELECT 9)",
+        "DELETE FROM t WHERE a > 1 AND NOT EXISTS (SELECT 1 FROM t x WHERE x.a = t.a)",
+        "DELETE FROM t LIMIT 0",
+        "UPDATE t SET b = 1 WHERE 1 = 0",
+        "UPDATE t SET b = 1 WHERE a = 1 AND a IN (SELECT b FROM t)",
+    ] {
+        assert_eq!(count(sql), 0, "{sql}");
+        assert_eq!(all(), before, "{sql}");
+    }
+    db.execute("EXPLAIN DELETE FROM t; EXPLAIN UPDATE t SET b = 1")
+        .unwrap();
+    assert_eq!(all(), before);
+    // The third batch fails after the first could have been changed.
+    for sql in [
+        "UPDATE t SET b = 10 / (a - 4)",
+        "DELETE FROM t WHERE 10 / (a - 4) < 100",
+        "UPDATE t SET a = NULL WHERE a > 3",
+    ] {
+        db.execute(sql).unwrap_err();
+        assert_eq!(all(), before, "{sql}");
+    }
+    let context = db.context().clone();
+    let error = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let frame = context.sql("DELETE FROM t").await?;
+        frame.collect().await
+    });
+    assert!(error.unwrap_err().to_string().contains("Connection::sql"));
+    assert_eq!(all(), before);
+
+    assert_eq!(
+        count("DELETE FROM t WHERE a IN (SELECT b / 7 + 1 FROM t)"),
+        2
+    );
+    assert_eq!(all(), "1:7 3:30 4:40");
+    assert_eq!(
+        count("UPDATE t SET a = b, b = a WHERE b = (SELECT max(b) FROM t)"),
+        1
+    );
+    assert_eq!(all(), "1:7 3:30 40:4");
+    db.execute("PREPARE more AS UPDATE t AS x SET b = $1 WHERE x.b IS NULL")
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (6, NULL); EXECUTE more(8); EXECUTE more(9)")
+        .unwrap();
+    assert_eq!(all(), "1:7 3:30 6:8 40:4");
+    assert_eq!(count("DELETE FROM t LIMIT 2"), 2);
+    assert_eq!(count("DELETE FROM t"), 2);
+    db.execute("INSERT INTO t (a) VALUES (1)").unwrap();
+    assert_eq!(all(), "1:7");
+
+    // At the same time.
+    db.execute("CREATE TABLE n AS SELECT v, 0 AS n FROM generate_series(1, 20000) g(v)")
+        .unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                (0..20).for_each(|_| db.execute("UPDATE n SET n = n + 1 WHERE v > 0").unwrap())
+            });
+        }
+        scope.spawn(|| (0..40).for_each(|_| db.execute("INSERT INTO n VALUES (0, 0)").unwrap()));
+    });
+    assert_eq!(
+        number(&db, "SELECT sum(n) + count(*) FROM n"),
+        60 * 20000 + 20040
+    );
 }

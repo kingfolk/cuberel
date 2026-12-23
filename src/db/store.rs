@@ -39,7 +39,7 @@ mod read;
 mod tests;
 mod write;
 
-use super::{Error, Result};
+use super::{Error, Result, change::Editable};
 use crate::datafusion::{ColumnCache, ParquetTable};
 use ::datafusion::{
     arrow::ipc::{reader::StreamReader, writer::StreamWriter},
@@ -107,7 +107,7 @@ const MERGE_ROWS: u64 = 1 << 20;
 const MERGE_BYTES: u64 = 64 << 20;
 
 pub(super) use alter::text as default_text;
-pub(super) use change::has_changes;
+use change::Files;
 use layout::Layout;
 use write::{GROUP_ROWS, Insertion, WriteExec};
 
@@ -338,7 +338,7 @@ pub(super) struct Store {
     session: Mutex<BTreeMap<String, Arc<dyn TableProvider>>>,
     /// The settings of the connection, while it is open.
     state: OnceLock<StateOf>,
-    /// Held by a statement that needs the files of a table to stay as they are
+    /// Shared with the connection. Held by a statement that needs the files of a table to stay as they are
     /// until it commits: `UPDATE`, `DELETE`, `ALTER TABLE` and merges.
     changing: Arc<tokio::sync::Mutex<()>>,
     /// Held while a commit is prepared.
@@ -361,7 +361,12 @@ impl fmt::Debug for Store {
 
 impl Store {
     /// Open the database in `root`, or make one there.
-    pub(super) fn open(root: &Path, read_only: bool, columns: ColumnCache) -> Result<Arc<Self>> {
+    pub(super) fn open(
+        root: &Path,
+        read_only: bool,
+        columns: ColumnCache,
+        changing: Arc<tokio::sync::Mutex<()>>,
+    ) -> Result<Arc<Self>> {
         let shown = root.display();
         let failed = |e: io::Error| {
             let e = io::Error::new(e.kind(), format!("cannot open the database {shown}: {e}"));
@@ -403,7 +408,7 @@ impl Store {
             current: Mutex::default(),
             session: Mutex::default(),
             state: OnceLock::new(),
-            changing: Arc::default(),
+            changing,
             turn: tokio::sync::Mutex::new(()),
             gate: RwLock::new(()),
             broken: AtomicBool::new(false),
@@ -606,9 +611,17 @@ impl Store {
         Ok(())
     }
 
-    /// Hold off other statements that change rows, and merges.
-    pub(super) async fn change(&self) -> tokio::sync::OwnedMutexGuard<()> {
-        self.changing.clone().lock_owned().await
+    /// The stored table behind `provider`, for a statement that changes it.
+    pub(super) fn target(
+        self: &Arc<Self>,
+        provider: &Arc<dyn TableProvider>,
+    ) -> Option<Arc<dyn Editable>> {
+        let stored = provider.downcast_ref::<Stored>()?;
+        Some(Arc::new(Files {
+            store: self.clone(),
+            name: stored.name.clone(),
+            table: stored.table.clone(),
+        }))
     }
 
     /// Commit `copies` in place of files of a table; None removes the file.
@@ -702,7 +715,7 @@ impl Store {
         defaults: Vec<Option<String>>,
     ) -> DfResult<Step> {
         let LogicalPlan::Ddl(ddl) = plan else {
-            return Ok(Step::Run(self.changes(plan)?));
+            return Ok(Step::Run(plan));
         };
         match ddl {
             DdlStatement::CreateMemoryTable(create) if !create.temporary => {
