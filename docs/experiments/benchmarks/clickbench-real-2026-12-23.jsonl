@@ -1,0 +1,559 @@
+{"test": "files, metal, 1", "engine": "duckdb", "query": 1, "times_ms": [6.59, 4.78, 4.26, 4.38, 4.45]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 2, "times_ms": [6.94, 5.57, 5.65, 5.43, 5.57]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 3, "times_ms": [19.61, 14.62, 15.3, 14.55, 15.68]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 4, "times_ms": [18.02, 13.97, 13.48, 14.7, 13.45]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 5, "times_ms": [37.48, 37.75, 37.83, 37.02, 39.02]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 6, "times_ms": [90.26, 78.85, 84.16, 79.97, 81.26]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 7, "times_ms": [13.67, 10.89, 10.75, 11.13, 10.62]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 8, "times_ms": [8.65, 6.96, 7.41, 6.84, 6.19]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 9, "times_ms": [58.1, 55.44, 52.29, 56.83, 55.58]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 10, "times_ms": [79.27, 82.14, 82.41, 79.17, 79.03]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 11, "times_ms": [20.15, 17.33, 17.9, 18.74, 19.01]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 12, "times_ms": [22.83, 20.96, 22.63, 20.55, 20.21]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 13, "times_ms": [87.44, 87.08, 88.58, 86.43, 89.2]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 14, "times_ms": [127.44, 128.89, 127.1, 128.24, 133.81]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 15, "times_ms": [96.97, 93.79, 96.67, 91.9, 95.14]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 16, "times_ms": [47.45, 45.48, 47.16, 48.47, 48.43]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 17, "times_ms": [135.61, 136.41, 139.51, 137.61, 141.79]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 18, "times_ms": [125.79, 125.25, 125.5, 126.82, 129.28]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 19, "times_ms": [249.82, 230.17, 226.74, 237.64, 233.39]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 20, "times_ms": [7.51, 10.08, 11.8, 8.59, 7.8]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 21, "times_ms": [218.02, 172.77, 169.49, 171.69, 188.39]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 22, "times_ms": [146.96, 154.31, 151.3, 144.49, 147.64]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 23, "times_ms": [391.13, 344.39, 351.56, 342.79, 359.41]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 24, "times_ms": [479.96, 399.82, 390.16, 391.71, 401.76]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 25, "times_ms": [64.34, 66.71, 73.67, 67.1, 76.65]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 26, "times_ms": [66.26, 61.95, 60.67, 61.35, 59.72]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 27, "times_ms": [59.73, 61.0, 61.17, 59.65, 57.81]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 28, "times_ms": [135.69, 143.54, 138.89, 143.23, 131.06]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 29, "times_ms": [2077.09, 2054.55, 2124.4, 2078.48, 2107.6]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 30, "times_ms": [18.57, 16.29, 14.92, 14.32, 15.66]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 31, "times_ms": [91.21, 98.14, 89.46, 90.62, 94.18]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 32, "times_ms": [116.95, 103.46, 105.23, 110.97, 107.88]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 33, "times_ms": [231.95, 238.28, 229.59, 241.86, 237.46]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 34, "times_ms": [319.55, 315.85, 308.56, 323.23, 319.74]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 35, "times_ms": [317.73, 327.44, 325.57, 321.18, 324.76]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 36, "times_ms": [77.19, 81.57, 76.61, 75.78, 77.86]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 37, "times_ms": [62.32, 63.19, 68.97, 64.41, 68.46]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 38, "times_ms": [59.46, 57.98, 60.97, 58.98, 61.73]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 39, "times_ms": [31.16, 29.55, 31.55, 30.47, 28.35]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 40, "times_ms": [119.85, 114.55, 115.25, 116.41, 115.33]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 41, "times_ms": [17.84, 15.05, 13.74, 16.63, 15.75]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 42, "times_ms": [15.25, 11.44, 13.32, 13.61, 13.34]}
+{"test": "files, metal, 1", "engine": "duckdb", "query": 43, "times_ms": [18.29, 18.92, 19.38, 20.88, 19.83]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 1, "times_ms": [5.82, 1.15, 1.04, 1.03, 1.03], "plan_times_ms": [5.69, 1.11, 1.01, 1.0, 1.0]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 1, "times_ms": [1.65, 1.24, 1.27, 1.2, 1.17], "plan_times_ms": [1.62, 1.21, 1.24, 1.17, 1.14]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 2, "times_ms": [7.5, 3.94, 4.18, 4.25, 3.96], "plan_times_ms": [2.34, 1.44, 1.49, 1.42, 1.35]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 2, "times_ms": [6.52, 2.15, 2.11, 2.07, 2.11], "plan_times_ms": [5.75, 1.65, 1.62, 1.57, 1.63]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 3, "times_ms": [9.68, 9.26, 10.02, 10.01, 9.51], "plan_times_ms": [1.71, 1.42, 1.39, 1.35, 1.36]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 3, "times_ms": [11.27, 3.47, 3.53, 3.45, 3.47], "plan_times_ms": [9.38, 1.64, 1.68, 1.62, 1.62]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 4, "times_ms": [9.72, 8.65, 9.56, 8.97, 9.39], "plan_times_ms": [1.31, 1.3, 1.31, 1.32, 1.35]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 4, "times_ms": [11.84, 3.2, 3.09, 3.25, 3.13], "plan_times_ms": [9.89, 1.41, 1.34, 1.38, 1.39]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 5, "times_ms": [36.32, 37.78, 37.17, 40.18, 36.54], "plan_times_ms": [1.89, 1.53, 1.52, 1.5, 1.49]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 5, "times_ms": [26.82, 14.16, 15.69, 14.93, 15.27], "plan_times_ms": [11.6, 1.6, 1.61, 1.55, 1.6]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 6, "times_ms": [76.27, 71.3, 76.22, 74.59, 74.63], "plan_times_ms": [1.52, 1.53, 1.51, 1.53, 1.51]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 6, "times_ms": [117.9, 41.61, 41.1, 39.96, 40.95], "plan_times_ms": [79.17, 1.6, 1.63, 1.61, 1.59]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 7, "times_ms": [1.45, 1.0, 0.99, 0.97, 0.97], "plan_times_ms": [1.4, 0.97, 0.96, 0.94, 0.94]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 7, "times_ms": [5.42, 2.59, 2.48, 2.42, 2.52], "plan_times_ms": [4.38, 1.54, 1.42, 1.39, 1.36]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 8, "times_ms": [6.71, 5.63, 5.07, 4.72, 5.33], "plan_times_ms": [2.05, 1.66, 1.62, 1.55, 1.53]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 8, "times_ms": [6.07, 3.99, 4.71, 3.93, 3.87], "plan_times_ms": [3.93, 1.94, 1.86, 1.91, 1.88]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 9, "times_ms": [63.76, 63.75, 59.8, 66.48, 65.3], "plan_times_ms": [2.03, 1.95, 1.96, 1.99, 1.97]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 9, "times_ms": [41.45, 24.6, 27.07, 25.77, 25.94], "plan_times_ms": [17.65, 2.32, 2.67, 2.06, 2.12]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 10, "times_ms": [78.81, 82.77, 73.34, 73.1, 76.68], "plan_times_ms": [2.14, 2.16, 2.16, 2.15, 2.14]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 10, "times_ms": [81.78, 57.32, 55.95, 57.33, 56.25], "plan_times_ms": [28.76, 2.9, 2.27, 2.28, 2.75]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 11, "times_ms": [22.49, 19.79, 19.23, 18.89, 19.3], "plan_times_ms": [2.34, 2.3, 2.34, 2.28, 2.32]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 11, "times_ms": [41.35, 9.55, 9.58, 10.17, 9.75], "plan_times_ms": [33.63, 2.05, 2.03, 2.04, 2.01]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 12, "times_ms": [21.59, 19.85, 20.32, 20.5, 20.29], "plan_times_ms": [2.38, 2.4, 2.42, 2.44, 2.37]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 12, "times_ms": [49.06, 10.43, 10.81, 10.23, 10.12], "plan_times_ms": [41.28, 2.13, 2.09, 2.48, 2.38]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 13, "times_ms": [75.26, 69.53, 73.7, 73.77, 75.34], "plan_times_ms": [2.07, 2.1, 2.06, 2.11, 2.11]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 13, "times_ms": [662.63, 75.18, 73.12, 72.54, 70.98], "plan_times_ms": [320.26, 6.31, 5.73, 5.8, 5.73], "device_nodes": 1}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 14, "times_ms": [111.73, 121.74, 113.59, 116.75, 116.35], "plan_times_ms": [2.32, 2.32, 2.33, 2.31, 2.48]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 14, "times_ms": [182.98, 79.28, 82.31, 78.22, 76.48], "plan_times_ms": [107.22, 2.1, 2.09, 2.09, 2.11]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 15, "times_ms": [71.65, 78.58, 85.88, 75.08, 82.6], "plan_times_ms": [2.22, 2.14, 2.2, 2.16, 2.24]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 15, "times_ms": [147.32, 37.42, 35.86, 35.7, 38.93], "plan_times_ms": [110.37, 2.33, 2.61, 2.41, 2.45]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 16, "times_ms": [45.48, 45.62, 48.87, 44.35, 45.91], "plan_times_ms": [1.79, 1.79, 1.76, 1.79, 1.81]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 16, "times_ms": [34.35, 20.66, 21.53, 22.48, 21.24], "plan_times_ms": [13.59, 1.98, 1.95, 1.87, 1.95]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 17, "times_ms": [270.13, 1144.61, 1202.29, 1245.8, 971.58], "plan_times_ms": [1.85, 1.82, 1.85, 1.86, 1.91]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 17, "times_ms": [166.09, 55.95, 54.4, 53.19, 52.37], "plan_times_ms": [111.97, 2.19, 2.77, 2.08, 2.12]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 18, "times_ms": [126.88, 1226.3, 1487.49, 267.57, 139.49], "plan_times_ms": [1.64, 3.66, 3.81, 3.99, 1.7]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 18, "times_ms": [279.79, 45.08, 43.61, 42.52, 43.41], "plan_times_ms": [240.54, 1.87, 1.92, 1.8, 1.92]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 19, "times_ms": [3296.25, 3227.8, 2388.33, 2038.42, 2731.51], "plan_times_ms": [2.46, 2.18, 2.25, 2.27, 2.17]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 19, "times_ms": [245.25, 100.6, 94.45, 96.85, 90.64], "plan_times_ms": [150.51, 2.35, 2.39, 2.76, 2.91]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 20, "times_ms": [7.12, 7.04, 6.8, 6.87, 7.18], "plan_times_ms": [1.43, 1.37, 1.33, 1.34, 1.34]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 20, "times_ms": [12.01, 2.87, 2.75, 2.8, 2.77], "plan_times_ms": [10.3, 1.33, 1.24, 1.29, 1.26]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 21, "times_ms": [144.1, 134.13, 145.66, 145.88, 131.03], "plan_times_ms": [1.67, 1.69, 1.77, 1.71, 1.68]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 21, "times_ms": [4338.96, 31.76, 32.4, 33.9, 32.41], "plan_times_ms": [4308.3, 1.77, 1.69, 1.67, 1.78]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 22, "times_ms": [148.88, 139.61, 148.06, 146.15, 149.23], "plan_times_ms": [2.35, 2.26, 2.26, 2.33, 2.25]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 22, "times_ms": [755.06, 20.19, 22.08, 19.89, 18.25], "plan_times_ms": [735.46, 2.35, 2.34, 2.26, 2.27]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 23, "times_ms": [342.71, 341.03, 356.14, 339.56, 352.11], "plan_times_ms": [2.52, 2.57, 2.48, 2.47, 2.46]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 23, "times_ms": [1643.44, 27.59, 25.27, 26.35, 25.17], "plan_times_ms": [1616.22, 2.68, 2.55, 2.69, 2.55]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 24, "times_ms": [918.57, 918.99, 916.19, 902.9, 900.15], "plan_times_ms": [8.01, 8.03, 7.8, 7.85, 8.09]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 24, "times_ms": [901.46, 927.79, 902.07, 881.97, 898.47], "plan_times_ms": [8.7, 8.57, 8.74, 8.7, 8.74]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 25, "times_ms": [26.95, 24.67, 26.82, 28.63, 28.72], "plan_times_ms": [1.98, 1.86, 1.86, 1.88, 1.94]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 25, "times_ms": [121.58, 13.8, 14.32, 16.45, 15.67], "plan_times_ms": [109.11, 1.72, 1.78, 1.75, 1.78]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 26, "times_ms": [38.94, 38.11, 37.76, 37.32, 37.41], "plan_times_ms": [1.58, 1.68, 1.65, 1.63, 1.64]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 26, "times_ms": [89.35, 12.56, 12.68, 14.1, 12.79], "plan_times_ms": [77.68, 1.52, 1.53, 1.56, 1.53]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 27, "times_ms": [28.21, 28.9, 27.21, 29.32, 29.0], "plan_times_ms": [1.9, 1.84, 1.84, 1.81, 1.85]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 27, "times_ms": [119.28, 11.4, 11.59, 11.74, 17.1], "plan_times_ms": [108.36, 1.76, 1.72, 1.78, 1.74]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 28, "times_ms": [146.0, 141.87, 145.5, 141.44, 146.34], "plan_times_ms": [2.63, 2.52, 2.55, 2.49, 2.47]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 28, "times_ms": [2271.86, 54.58, 49.81, 49.75, 44.43], "plan_times_ms": [2239.77, 14.06, 13.91, 13.41, 13.49]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 29, "times_ms": [908.04, 910.54, 916.65, 891.85, 883.47], "plan_times_ms": [2.8, 2.84, 2.76, 2.76, 2.75]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 29, "times_ms": [1859.9, 720.12, 762.35, 791.95, 775.09], "plan_times_ms": [1092.74, 2.76, 2.84, 2.81, 2.69]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 30, "times_ms": [25.06, 23.77, 24.32, 24.29, 24.57], "plan_times_ms": [18.6, 18.29, 18.33, 18.44, 18.25]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 30, "times_ms": [27.94, 19.25, 19.19, 18.88, 19.04], "plan_times_ms": [26.35, 17.6, 17.62, 17.34, 17.46]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 31, "times_ms": [73.81, 71.79, 75.39, 72.27, 69.43], "plan_times_ms": [2.63, 2.64, 2.64, 2.63, 2.63]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 31, "times_ms": [191.78, 19.44, 21.05, 21.68, 21.18], "plan_times_ms": [172.94, 2.76, 2.75, 2.74, 2.75]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 32, "times_ms": [79.02, 79.25, 82.61, 77.44, 81.97], "plan_times_ms": [2.67, 2.65, 2.71, 2.65, 2.69]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 32, "times_ms": [203.9, 24.83, 24.71, 27.61, 27.49], "plan_times_ms": [181.15, 2.85, 2.81, 3.26, 2.91]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 33, "times_ms": [5240.4, 4954.56, 4483.14, 4546.66, 5633.99], "plan_times_ms": [2.21, 2.15, 2.15, 2.18, 2.19]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 33, "times_ms": [154.77, 117.18, 117.18, 132.18, 121.52], "plan_times_ms": [30.49, 2.48, 3.29, 2.5, 2.44]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 34, "times_ms": [1407.77, 1042.78, 2939.37, 1907.71, 1921.87], "plan_times_ms": [1.8, 1.86, 1.81, 1.78, 1.88]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 34, "times_ms": [1457.63, 156.08, 127.91, 115.74, 124.52], "plan_times_ms": [1258.03, 2.67, 3.26, 2.18, 3.19]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 35, "times_ms": [1970.07, 2050.38, 1168.68, 1973.64, 2102.06], "plan_times_ms": [1.91, 1.89, 1.87, 1.9, 1.91]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 35, "times_ms": [9019.11, 134.46, 126.48, 122.24, 115.62], "plan_times_ms": [8824.99, 2.36, 2.29, 2.3, 2.31]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 36, "times_ms": [46.07, 45.87, 48.33, 46.96, 44.51], "plan_times_ms": [2.27, 2.22, 2.27, 2.23, 2.23]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 36, "times_ms": [29.62, 22.18, 22.81, 23.0, 23.12], "plan_times_ms": [10.67, 2.41, 2.41, 2.38, 2.37]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 37, "times_ms": [72.92, 67.75, 67.95, 67.21, 65.87], "plan_times_ms": [2.79, 2.69, 2.66, 2.67, 2.75]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 37, "times_ms": [704.43, 38.39, 35.4, 37.0, 31.01], "plan_times_ms": [657.86, 3.39, 3.29, 3.23, 3.17]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 38, "times_ms": [32.22, 32.28, 31.75, 33.18, 32.61], "plan_times_ms": [2.69, 2.62, 2.73, 2.68, 2.62]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 38, "times_ms": [1562.57, 24.96, 24.9, 24.74, 24.92], "plan_times_ms": [1539.83, 3.0, 3.0, 2.93, 2.92]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 39, "times_ms": [42.48, 41.04, 41.75, 41.66, 41.12], "plan_times_ms": [2.75, 2.72, 2.78, 2.67, 2.7]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 39, "times_ms": [503.84, 8.0, 8.0, 8.49, 8.1], "plan_times_ms": [497.85, 3.01, 2.97, 2.96, 3.0]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 40, "times_ms": [135.19, 128.85, 134.92, 129.1, 128.82], "plan_times_ms": [4.01, 3.56, 3.64, 3.62, 3.75]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 40, "times_ms": [2175.47, 95.87, 76.7, 80.79, 82.84], "plan_times_ms": [2083.71, 3.81, 4.52, 3.71, 3.75]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 41, "times_ms": [14.56, 11.84, 11.96, 11.65, 12.21], "plan_times_ms": [3.67, 3.03, 3.06, 2.97, 3.14]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 41, "times_ms": [64.57, 7.49, 7.33, 8.75, 8.25], "plan_times_ms": [59.93, 3.02, 2.97, 3.3, 3.16]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 42, "times_ms": [13.13, 13.08, 12.24, 11.75, 11.94], "plan_times_ms": [3.25, 3.26, 3.25, 3.13, 3.17]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 42, "times_ms": [45.39, 7.1, 7.22, 7.23, 7.63], "plan_times_ms": [41.13, 3.18, 3.3, 3.29, 3.25]}
+{"test": "files, metal, 1", "engine": "datafusion", "query": 43, "times_ms": [11.42, 10.31, 9.98, 10.21, 10.05], "plan_times_ms": [3.6, 3.2, 3.17, 3.23, 3.23]}
+{"test": "files, metal, 1", "engine": "cuberel", "query": 43, "times_ms": [43.46, 8.77, 8.7, 8.73, 8.66], "plan_times_ms": [37.42, 3.29, 3.15, 3.24, 3.17]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 1, "times_ms": [4.72, 4.21, 5.11, 3.87, 4.15]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 2, "times_ms": [6.0, 5.55, 5.32, 5.35, 5.89]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 3, "times_ms": [15.12, 16.11, 16.0, 16.03, 16.25]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 4, "times_ms": [13.7, 14.3, 13.78, 13.18, 14.54]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 5, "times_ms": [42.25, 40.39, 38.76, 35.83, 38.24]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 6, "times_ms": [80.4, 80.37, 78.33, 81.86, 81.63]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 7, "times_ms": [11.76, 10.99, 11.24, 11.26, 10.79]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 8, "times_ms": [6.13, 6.54, 7.76, 6.94, 6.45]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 9, "times_ms": [55.73, 53.09, 55.9, 57.45, 57.33]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 10, "times_ms": [80.62, 80.37, 78.39, 79.6, 78.84]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 11, "times_ms": [18.15, 17.66, 17.26, 18.66, 18.49]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 12, "times_ms": [20.15, 20.77, 21.11, 20.81, 19.21]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 13, "times_ms": [86.68, 89.47, 85.71, 92.96, 112.18]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 14, "times_ms": [129.0, 126.86, 127.62, 129.19, 126.7]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 15, "times_ms": [100.96, 93.55, 93.94, 99.13, 97.67]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 16, "times_ms": [48.68, 49.51, 47.24, 47.36, 45.81]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 17, "times_ms": [138.24, 133.76, 140.69, 130.38, 132.09]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 18, "times_ms": [130.68, 123.71, 130.09, 127.63, 122.53]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 19, "times_ms": [227.84, 237.24, 229.74, 233.09, 224.82]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 20, "times_ms": [8.46, 7.08, 7.53, 7.46, 7.83]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 21, "times_ms": [185.78, 168.22, 170.6, 181.3, 180.72]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 22, "times_ms": [152.72, 147.52, 146.35, 153.08, 142.96]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 23, "times_ms": [352.29, 333.14, 389.52, 343.45, 338.72]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 24, "times_ms": [395.42, 395.9, 401.75, 415.15, 399.47]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 25, "times_ms": [68.92, 76.22, 68.84, 72.01, 73.26]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 26, "times_ms": [63.88, 62.22, 66.25, 61.0, 62.83]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 27, "times_ms": [65.38, 57.84, 58.32, 55.34, 61.75]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 28, "times_ms": [140.73, 139.68, 145.79, 145.49, 149.31]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 29, "times_ms": [2105.2, 2077.24, 2096.01, 2054.38, 2075.9]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 30, "times_ms": [14.64, 16.02, 15.79, 15.28, 14.08]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 31, "times_ms": [98.2, 90.89, 92.87, 90.12, 97.62]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 32, "times_ms": [113.77, 113.48, 113.93, 119.1, 117.09]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 33, "times_ms": [238.79, 233.8, 232.87, 232.12, 238.58]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 34, "times_ms": [317.74, 313.88, 322.88, 331.76, 316.56]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 35, "times_ms": [322.69, 329.11, 327.92, 333.96, 327.12]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 36, "times_ms": [79.27, 80.55, 78.47, 76.75, 78.23]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 37, "times_ms": [70.1, 67.58, 67.04, 64.78, 61.69]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 38, "times_ms": [59.23, 62.39, 64.13, 64.75, 64.39]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 39, "times_ms": [35.18, 34.89, 32.89, 29.53, 29.85]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 40, "times_ms": [119.72, 117.28, 116.58, 114.48, 115.43]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 41, "times_ms": [15.36, 15.69, 13.79, 13.56, 14.16]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 42, "times_ms": [14.25, 16.24, 13.62, 12.94, 13.95]}
+{"test": "files, metal, 2", "engine": "duckdb", "query": 43, "times_ms": [19.26, 19.15, 17.77, 18.14, 18.08]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 1, "times_ms": [1.7, 1.16, 1.16, 1.13, 1.1], "plan_times_ms": [1.66, 1.13, 1.13, 1.1, 1.07]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 2, "times_ms": [5.76, 2.09, 2.15, 2.17, 2.04], "plan_times_ms": [5.15, 1.62, 1.65, 1.68, 1.55]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 3, "times_ms": [11.38, 3.47, 3.49, 3.43, 3.4], "plan_times_ms": [9.54, 1.65, 1.7, 1.61, 1.64]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 4, "times_ms": [12.41, 3.1, 3.09, 3.1, 3.23], "plan_times_ms": [10.48, 1.37, 1.33, 1.35, 1.31]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 5, "times_ms": [24.92, 14.63, 14.85, 15.28, 15.39], "plan_times_ms": [10.58, 1.6, 1.63, 1.61, 1.6]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 6, "times_ms": [119.1, 44.65, 40.1, 39.73, 40.0], "plan_times_ms": [79.08, 1.75, 1.62, 1.65, 1.61]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 7, "times_ms": [5.03, 2.55, 2.67, 2.51, 2.42], "plan_times_ms": [3.96, 1.51, 1.49, 1.36, 1.38]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 8, "times_ms": [6.19, 4.87, 4.82, 4.4, 3.91], "plan_times_ms": [4.05, 2.81, 1.86, 1.95, 1.89]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 9, "times_ms": [42.11, 27.61, 26.39, 27.48, 25.59], "plan_times_ms": [18.48, 2.12, 2.12, 2.06, 2.18]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 10, "times_ms": [83.05, 56.89, 61.72, 65.71, 62.34], "plan_times_ms": [30.5, 2.54, 2.86, 2.81, 2.27]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 11, "times_ms": [42.04, 9.74, 9.56, 9.3, 9.76], "plan_times_ms": [34.43, 2.05, 2.1, 2.68, 2.02]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 12, "times_ms": [50.44, 10.0, 9.88, 10.37, 10.27], "plan_times_ms": [42.27, 2.1, 2.39, 2.7, 2.09]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 13, "times_ms": [686.12, 75.13, 72.43, 74.19, 73.2], "plan_times_ms": [325.55, 6.03, 5.95, 5.73, 6.19], "device_nodes": 1}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 14, "times_ms": [186.57, 80.67, 76.83, 81.97, 82.02], "plan_times_ms": [109.24, 2.12, 2.12, 2.54, 2.08]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 15, "times_ms": [140.55, 39.52, 35.77, 34.96, 35.25], "plan_times_ms": [107.31, 2.33, 2.31, 2.36, 2.34]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 16, "times_ms": [32.01, 20.65, 21.24, 20.75, 20.09], "plan_times_ms": [13.46, 1.91, 1.9, 1.94, 1.92]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 17, "times_ms": [164.01, 58.32, 59.84, 53.5, 51.6], "plan_times_ms": [110.59, 2.09, 2.08, 2.07, 2.1]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 18, "times_ms": [149.54, 42.37, 38.06, 41.27, 40.52], "plan_times_ms": [106.86, 1.84, 1.92, 1.79, 1.92]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 19, "times_ms": [244.48, 88.88, 96.56, 93.97, 101.52], "plan_times_ms": [149.88, 2.69, 2.29, 2.32, 2.26]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 20, "times_ms": [13.21, 3.78, 3.0, 2.79, 3.0], "plan_times_ms": [11.29, 1.42, 1.35, 1.23, 1.34]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 21, "times_ms": [2556.06, 32.54, 31.92, 31.8, 31.01], "plan_times_ms": [2525.53, 1.69, 1.7, 1.66, 1.61]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 22, "times_ms": [1113.85, 21.81, 17.88, 17.84, 18.08], "plan_times_ms": [1095.84, 2.27, 2.25, 2.25, 2.21]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 23, "times_ms": [1630.21, 25.31, 25.05, 26.25, 25.76], "plan_times_ms": [1605.27, 2.66, 2.5, 2.54, 2.82]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 24, "times_ms": [927.58, 919.91, 914.17, 911.62, 902.5], "plan_times_ms": [8.59, 8.55, 8.53, 9.15, 8.48]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 25, "times_ms": [126.83, 14.88, 14.31, 14.11, 14.21], "plan_times_ms": [114.45, 1.75, 1.74, 1.76, 1.75]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 26, "times_ms": [87.09, 13.16, 13.91, 12.16, 12.97], "plan_times_ms": [76.07, 1.54, 1.54, 1.54, 1.53]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 27, "times_ms": [124.49, 16.57, 16.03, 13.6, 15.9], "plan_times_ms": [110.93, 1.76, 1.74, 1.75, 1.75]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 28, "times_ms": [1755.32, 46.2, 44.1, 43.49, 45.37], "plan_times_ms": [1721.87, 13.37, 13.4, 13.44, 13.59]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 29, "times_ms": [6992.6, 821.93, 779.11, 734.8, 747.83], "plan_times_ms": [6251.25, 2.72, 2.73, 2.74, 2.74]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 30, "times_ms": [29.94, 19.11, 19.24, 19.01, 18.9], "plan_times_ms": [28.38, 17.54, 17.69, 17.49, 17.35]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 31, "times_ms": [193.67, 19.97, 23.38, 21.27, 21.48], "plan_times_ms": [175.85, 2.79, 2.87, 2.72, 2.85]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 32, "times_ms": [204.76, 28.16, 25.6, 25.31, 24.19], "plan_times_ms": [182.59, 2.89, 2.76, 2.84, 2.75]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 33, "times_ms": [148.87, 115.77, 113.82, 124.73, 120.78], "plan_times_ms": [30.75, 2.49, 2.5, 3.02, 2.5]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 34, "times_ms": [6656.48, 122.66, 123.52, 117.57, 118.07], "plan_times_ms": [6515.34, 2.24, 3.01, 2.14, 2.15]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 35, "times_ms": [3680.25, 140.33, 116.52, 115.34, 125.9], "plan_times_ms": [3509.92, 2.82, 3.29, 2.2, 2.25]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 36, "times_ms": [32.28, 22.9, 22.12, 24.88, 24.88], "plan_times_ms": [10.3, 2.35, 2.3, 2.36, 2.4]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 37, "times_ms": [668.9, 35.49, 33.25, 30.9, 31.35], "plan_times_ms": [634.99, 3.13, 3.21, 3.16, 3.11]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 38, "times_ms": [1675.64, 26.17, 24.74, 24.99, 24.62], "plan_times_ms": [1646.11, 3.1, 2.94, 3.01, 2.92]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 39, "times_ms": [512.02, 8.0, 8.07, 8.33, 8.2], "plan_times_ms": [506.39, 2.92, 2.96, 2.91, 2.95]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 40, "times_ms": [1035.61, 79.3, 76.63, 73.11, 80.34], "plan_times_ms": [925.19, 3.83, 3.62, 3.65, 3.6]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 41, "times_ms": [50.45, 7.44, 7.88, 7.48, 7.48], "plan_times_ms": [45.9, 3.06, 3.01, 3.15, 3.13]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 42, "times_ms": [41.9, 7.3, 7.2, 7.28, 7.16], "plan_times_ms": [37.75, 3.27, 3.23, 3.24, 3.19]}
+{"test": "files, metal, 2", "engine": "cuberel", "query": 43, "times_ms": [34.01, 8.79, 8.78, 8.74, 8.75], "plan_times_ms": [28.31, 3.32, 3.22, 3.23, 3.16]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 1, "times_ms": [5.07, 4.24, 4.2, 4.34, 4.07]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 2, "times_ms": [5.35, 5.45, 5.14, 5.41, 5.24]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 3, "times_ms": [17.13, 15.89, 16.45, 15.28, 15.43]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 4, "times_ms": [18.07, 13.03, 13.16, 13.45, 13.78]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 5, "times_ms": [37.42, 38.63, 38.52, 38.37, 38.01]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 6, "times_ms": [87.01, 80.29, 80.02, 79.31, 80.04]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 7, "times_ms": [12.62, 11.61, 11.37, 10.56, 11.84]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 8, "times_ms": [8.06, 6.01, 6.21, 6.99, 7.02]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 9, "times_ms": [58.44, 55.5, 54.31, 57.55, 52.9]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 10, "times_ms": [79.28, 75.52, 83.53, 83.37, 82.0]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 11, "times_ms": [19.16, 18.73, 20.12, 19.26, 19.46]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 12, "times_ms": [22.26, 20.27, 19.47, 22.16, 22.5]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 13, "times_ms": [89.89, 89.66, 89.11, 85.32, 86.77]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 14, "times_ms": [128.42, 125.87, 129.05, 129.3, 129.7]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 15, "times_ms": [93.78, 92.05, 93.87, 96.65, 101.74]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 16, "times_ms": [47.49, 49.52, 49.75, 48.67, 50.23]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 17, "times_ms": [133.34, 133.57, 141.8, 135.11, 136.47]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 18, "times_ms": [131.92, 128.08, 123.58, 126.86, 136.19]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 19, "times_ms": [234.51, 228.76, 231.13, 242.33, 231.19]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 20, "times_ms": [7.54, 8.43, 6.52, 11.62, 11.3]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 21, "times_ms": [180.93, 182.97, 181.4, 165.78, 182.55]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 22, "times_ms": [153.81, 157.55, 140.74, 158.82, 148.61]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 23, "times_ms": [348.43, 335.67, 332.49, 358.59, 356.67]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 24, "times_ms": [411.78, 402.66, 400.11, 393.61, 396.45]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 25, "times_ms": [76.24, 70.24, 73.04, 72.21, 69.93]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 26, "times_ms": [62.72, 62.42, 61.84, 64.33, 58.83]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 27, "times_ms": [61.92, 59.44, 56.62, 53.52, 56.01]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 28, "times_ms": [134.55, 135.5, 139.27, 134.42, 134.75]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 29, "times_ms": [2183.11, 2091.8, 2134.7, 2156.17, 2194.07]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 30, "times_ms": [16.4, 14.91, 16.4, 14.78, 14.85]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 31, "times_ms": [91.21, 103.86, 96.8, 95.71, 95.13]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 32, "times_ms": [110.52, 115.21, 111.91, 112.14, 111.84]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 33, "times_ms": [233.39, 238.36, 233.35, 231.1, 239.59]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 34, "times_ms": [324.42, 319.76, 320.78, 318.31, 322.02]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 35, "times_ms": [324.89, 319.26, 314.12, 325.13, 335.61]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 36, "times_ms": [82.4, 75.67, 78.0, 77.59, 77.41]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 37, "times_ms": [62.67, 68.36, 62.13, 57.75, 61.29]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 38, "times_ms": [62.05, 56.4, 56.91, 55.54, 57.87]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 39, "times_ms": [30.34, 28.08, 29.34, 27.72, 30.16]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 40, "times_ms": [120.44, 114.81, 124.78, 120.74, 115.08]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 41, "times_ms": [16.05, 15.4, 16.58, 14.8, 14.67]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 42, "times_ms": [14.99, 12.66, 12.59, 17.04, 14.19]}
+{"test": "files, host, 1", "engine": "duckdb", "query": 43, "times_ms": [20.41, 19.51, 20.07, 18.3, 17.89]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 1, "times_ms": [1.6, 1.05, 1.03, 1.02, 1.01], "plan_times_ms": [1.56, 1.03, 1.0, 0.99, 0.99]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 2, "times_ms": [5.32, 2.15, 2.05, 2.13, 2.02], "plan_times_ms": [4.71, 1.62, 1.55, 1.64, 1.53]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 3, "times_ms": [11.53, 3.55, 3.45, 3.34, 3.28], "plan_times_ms": [9.69, 1.69, 1.63, 1.66, 1.57]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 4, "times_ms": [12.16, 3.13, 3.05, 3.03, 3.05], "plan_times_ms": [10.28, 1.35, 1.32, 1.3, 1.34]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 5, "times_ms": [24.46, 14.51, 15.5, 14.5, 15.68], "plan_times_ms": [10.64, 1.56, 1.58, 1.6, 1.51]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 6, "times_ms": [121.33, 39.54, 44.79, 40.68, 40.09], "plan_times_ms": [81.72, 1.62, 1.59, 1.6, 1.58]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 7, "times_ms": [5.05, 2.58, 2.37, 2.46, 2.38], "plan_times_ms": [3.99, 1.52, 1.35, 1.33, 1.34]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 8, "times_ms": [6.71, 5.87, 3.99, 4.87, 4.59], "plan_times_ms": [4.65, 1.86, 1.91, 1.92, 1.86]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 9, "times_ms": [44.57, 27.21, 26.42, 26.46, 24.87], "plan_times_ms": [20.59, 2.06, 2.07, 2.08, 2.06]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 10, "times_ms": [85.89, 57.84, 57.77, 56.62, 58.1], "plan_times_ms": [30.8, 2.57, 2.87, 2.7, 2.24]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 11, "times_ms": [42.04, 9.13, 9.23, 9.36, 9.29], "plan_times_ms": [34.01, 2.03, 2.0, 2.01, 1.98]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 12, "times_ms": [50.32, 9.81, 10.09, 9.82, 10.06], "plan_times_ms": [42.04, 2.16, 2.11, 2.07, 2.11]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 13, "times_ms": [106.23, 30.58, 34.72, 34.62, 32.71], "plan_times_ms": [75.71, 2.3, 2.25, 2.17, 2.31]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 14, "times_ms": [190.42, 81.1, 77.64, 80.54, 77.49], "plan_times_ms": [108.68, 2.11, 2.07, 2.07, 2.09]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 15, "times_ms": [140.21, 37.15, 32.58, 36.45, 37.87], "plan_times_ms": [108.02, 2.36, 2.28, 2.25, 2.22]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 16, "times_ms": [30.82, 24.03, 20.66, 20.54, 23.11], "plan_times_ms": [12.07, 1.86, 1.84, 1.86, 1.93]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 17, "times_ms": [166.77, 53.31, 55.02, 52.63, 51.15], "plan_times_ms": [110.67, 2.02, 2.28, 2.0, 2.0]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 18, "times_ms": [158.89, 48.18, 47.46, 62.66, 42.63], "plan_times_ms": [112.21, 1.9, 1.88, 1.88, 1.97]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 19, "times_ms": [241.33, 96.67, 95.97, 91.34, 89.5], "plan_times_ms": [147.95, 2.29, 2.26, 2.26, 2.24]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 20, "times_ms": [10.82, 2.84, 2.81, 2.81, 2.74], "plan_times_ms": [9.14, 1.3, 1.31, 1.31, 1.23]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 21, "times_ms": [6323.55, 33.17, 33.35, 32.29, 33.6], "plan_times_ms": [6291.84, 1.62, 1.66, 1.65, 1.67]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 22, "times_ms": [1586.84, 18.66, 18.07, 17.96, 18.8], "plan_times_ms": [1570.47, 2.19, 2.28, 2.2, 2.23]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 23, "times_ms": [2035.28, 26.75, 23.7, 25.54, 25.51], "plan_times_ms": [2009.64, 2.8, 2.51, 2.45, 2.49]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 24, "times_ms": [921.69, 950.78, 938.5, 951.81, 921.88], "plan_times_ms": [8.54, 8.37, 9.38, 9.36, 9.08]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 25, "times_ms": [126.95, 15.63, 18.31, 15.96, 16.0], "plan_times_ms": [111.17, 1.77, 2.25, 1.72, 1.71]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 26, "times_ms": [91.31, 14.23, 16.32, 13.97, 13.57], "plan_times_ms": [80.02, 1.73, 1.71, 1.7, 1.6]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 27, "times_ms": [129.6, 17.61, 13.36, 16.81, 14.92], "plan_times_ms": [115.25, 1.74, 1.76, 1.76, 1.73]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 28, "times_ms": [360.27, 38.18, 34.71, 37.04, 33.15], "plan_times_ms": [323.96, 2.35, 2.3, 2.4, 2.34]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 29, "times_ms": [3834.53, 781.05, 771.22, 777.98, 788.01], "plan_times_ms": [3045.84, 2.65, 2.73, 2.67, 2.65]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 30, "times_ms": [28.11, 18.65, 18.54, 18.7, 19.2], "plan_times_ms": [26.52, 17.15, 17.0, 17.2, 17.65]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 31, "times_ms": [193.29, 20.92, 20.87, 22.56, 23.95], "plan_times_ms": [174.23, 2.72, 2.69, 2.73, 2.7]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 32, "times_ms": [206.52, 27.02, 28.58, 26.35, 25.66], "plan_times_ms": [183.76, 2.72, 2.7, 2.7, 2.68]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 33, "times_ms": [157.96, 123.37, 121.69, 122.69, 119.65], "plan_times_ms": [37.44, 2.39, 2.46, 2.39, 2.38]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 34, "times_ms": [4434.42, 123.22, 118.66, 119.38, 119.27], "plan_times_ms": [4311.96, 2.14, 2.07, 2.09, 2.08]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 35, "times_ms": [9064.06, 125.76, 127.05, 128.56, 118.76], "plan_times_ms": [8943.99, 2.99, 2.76, 2.6, 2.15]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 36, "times_ms": [31.79, 21.09, 24.15, 23.48, 21.44], "plan_times_ms": [11.7, 2.42, 3.29, 2.31, 2.33]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 37, "times_ms": [560.43, 35.47, 35.09, 36.3, 36.11], "plan_times_ms": [527.73, 3.07, 3.01, 3.04, 3.05]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 38, "times_ms": [1471.41, 24.83, 24.41, 24.27, 24.49], "plan_times_ms": [1449.91, 2.86, 2.88, 2.84, 2.91]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 39, "times_ms": [529.02, 8.13, 7.88, 8.84, 8.85], "plan_times_ms": [522.75, 2.88, 2.91, 2.96, 2.94]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 40, "times_ms": [3242.19, 78.16, 76.91, 75.62, 75.64], "plan_times_ms": [3168.35, 3.59, 3.49, 3.56, 3.54]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 41, "times_ms": [49.78, 7.46, 7.23, 7.26, 7.21], "plan_times_ms": [45.27, 3.06, 2.97, 2.99, 2.98]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 42, "times_ms": [48.82, 7.09, 7.26, 7.13, 7.01], "plan_times_ms": [44.73, 3.16, 3.13, 3.21, 3.18]}
+{"test": "files, host, 1", "engine": "cuberel", "query": 43, "times_ms": [42.3, 8.65, 8.62, 8.63, 8.63], "plan_times_ms": [36.75, 3.24, 3.19, 3.2, 3.2]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 1, "times_ms": [0.96, 0.42, 0.44, 0.39, 0.37, 0.36]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 2, "times_ms": [2.35, 1.47, 1.43, 1.45, 1.37, 1.43]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 3, "times_ms": [2.5, 2.26, 1.72, 1.7, 1.56, 1.56]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 4, "times_ms": [2.96, 2.56, 2.89, 2.55, 2.55, 2.67]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 5, "times_ms": [32.01, 25.98, 26.63, 26.03, 26.62, 26.79]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 6, "times_ms": [53.26, 55.85, 45.86, 45.61, 44.36, 45.85]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 7, "times_ms": [2.8, 2.15, 2.46, 2.19, 2.18, 2.23]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 8, "times_ms": [4.23, 2.01, 1.92, 1.98, 1.93, 1.95]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 9, "times_ms": [37.2, 38.91, 36.03, 36.64, 35.81, 35.79]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 10, "times_ms": [59.21, 62.5, 63.83, 60.28, 58.65, 62.69]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 11, "times_ms": [9.89, 8.63, 8.61, 9.04, 8.7, 8.72]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 12, "times_ms": [10.27, 9.71, 9.93, 10.0, 9.69, 9.87]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 13, "times_ms": [45.28, 42.86, 42.48, 42.28, 42.46, 35.74]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 14, "times_ms": [73.46, 72.44, 71.03, 73.0, 69.08, 71.3]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 15, "times_ms": [45.25, 43.73, 42.41, 43.36, 44.09, 42.89]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 16, "times_ms": [37.93, 34.89, 35.89, 35.27, 36.22, 37.17]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 17, "times_ms": [79.12, 76.55, 76.51, 78.28, 77.46, 77.24]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 18, "times_ms": [66.57, 65.67, 67.32, 64.74, 64.57, 64.81]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 19, "times_ms": [150.5, 152.16, 152.3, 149.3, 151.02, 150.89]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 20, "times_ms": [0.97, 0.86, 0.96, 0.81, 0.83, 0.81]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 21, "times_ms": [59.75, 57.61, 58.25, 56.78, 56.51, 57.34]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 22, "times_ms": [25.15, 23.52, 27.0, 23.62, 24.05, 23.36]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 23, "times_ms": [37.51, 36.6, 38.48, 32.87, 36.99, 34.29]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 24, "times_ms": [41.02, 38.89, 39.03, 38.27, 38.76, 38.66]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 25, "times_ms": [2.54, 2.27, 2.35, 2.17, 2.11, 2.42]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 26, "times_ms": [12.86, 13.71, 13.19, 13.31, 13.32, 12.63]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 27, "times_ms": [5.61, 3.94, 6.59, 6.1, 5.16, 4.28]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 28, "times_ms": [34.39, 30.26, 30.47, 30.15, 30.2, 30.26]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 29, "times_ms": [1833.82, 1812.06, 1819.94, 1840.46, 1852.31, 1850.21]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 30, "times_ms": [6.12, 5.81, 5.62, 5.7, 5.52, 5.66]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 31, "times_ms": [28.58, 27.21, 26.11, 26.56, 26.79, 28.8]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 32, "times_ms": [35.5, 37.84, 32.8, 32.68, 33.11, 33.12]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 33, "times_ms": [191.99, 185.36, 187.37, 195.01, 199.67, 190.9]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 34, "times_ms": [197.42, 192.44, 190.57, 190.98, 189.02, 187.28]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 35, "times_ms": [205.09, 198.08, 202.72, 197.35, 195.48, 201.73]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 36, "times_ms": [46.15, 44.1, 47.4, 45.55, 46.5, 47.06]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 37, "times_ms": [15.84, 15.79, 14.03, 14.89, 16.04, 14.92]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 38, "times_ms": [8.14, 6.63, 7.56, 6.8, 6.6, 8.08]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 39, "times_ms": [3.46, 3.2, 3.0, 3.31, 3.03, 2.98]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 40, "times_ms": [31.98, 29.6, 29.15, 27.49, 29.4, 29.78]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 41, "times_ms": [3.6, 2.79, 2.82, 2.35, 2.32, 2.27]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 42, "times_ms": [2.68, 2.45, 2.14, 2.38, 2.38, 2.54]}
+{"test": "resident, metal, 1", "engine": "duckdb", "query": 43, "times_ms": [5.28, 5.19, 4.25, 4.22, 4.28, 4.92]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 1, "times_ms": [2.12, 0.43, 0.41, 0.39, 0.39, 0.4], "plan_times_ms": [2.08, 0.4, 0.38, 0.37, 0.37, 0.38]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 1, "times_ms": [0.49, 0.41, 0.42, 0.41, 0.4, 0.41], "plan_times_ms": [0.46, 0.39, 0.39, 0.38, 0.38, 0.38]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 2, "times_ms": [2.29, 2.06, 1.86, 2.0, 1.81, 1.88], "plan_times_ms": [1.06, 0.9, 0.83, 0.93, 0.84, 0.8]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 2, "times_ms": [2.21, 1.98, 1.93, 1.93, 2.0, 1.92], "plan_times_ms": [1.16, 0.97, 0.93, 0.91, 0.98, 0.92]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 3, "times_ms": [3.68, 3.54, 3.31, 3.39, 3.32, 3.23], "plan_times_ms": [1.17, 1.06, 0.91, 0.96, 0.88, 0.84]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 3, "times_ms": [3.65, 3.42, 3.4, 3.6, 3.44, 3.53], "plan_times_ms": [1.15, 1.01, 1.0, 1.09, 1.02, 1.06]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 4, "times_ms": [3.1, 2.56, 2.59, 2.52, 2.52, 2.56], "plan_times_ms": [0.85, 0.67, 0.64, 0.6, 0.62, 0.66]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 4, "times_ms": [2.72, 2.7, 2.72, 2.75, 2.82, 2.65], "plan_times_ms": [0.78, 0.74, 0.82, 0.79, 0.76, 0.73]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 5, "times_ms": [31.54, 28.78, 29.7, 29.97, 29.22, 29.18], "plan_times_ms": [1.06, 0.87, 0.88, 0.85, 0.84, 0.85]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 5, "times_ms": [14.08, 14.39, 14.54, 13.22, 14.48, 14.36], "plan_times_ms": [1.0, 0.99, 0.92, 0.93, 0.9, 0.97]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 6, "times_ms": [51.56, 49.27, 50.51, 49.26, 50.04, 51.07], "plan_times_ms": [1.12, 0.91, 0.86, 0.89, 0.93, 0.85]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 6, "times_ms": [35.71, 34.51, 34.3, 37.58, 37.99, 38.72], "plan_times_ms": [1.03, 0.98, 1.01, 1.0, 0.93, 0.95]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 7, "times_ms": [2.02, 1.74, 1.66, 1.76, 1.63, 1.69], "plan_times_ms": [0.81, 0.76, 0.65, 0.66, 0.65, 0.71]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 7, "times_ms": [3.22, 2.98, 2.94, 3.02, 3.17, 3.07], "plan_times_ms": [0.85, 0.79, 0.79, 0.77, 0.89, 0.86]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 8, "times_ms": [2.99, 2.66, 2.78, 2.7, 2.53, 2.7], "plan_times_ms": [1.33, 1.08, 1.09, 0.97, 1.03, 1.07]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 8, "times_ms": [3.86, 3.73, 3.67, 3.62, 3.74, 3.7], "plan_times_ms": [1.32, 1.21, 1.17, 1.2, 1.16, 1.19]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 9, "times_ms": [45.41, 44.39, 44.21, 44.18, 46.68, 48.38], "plan_times_ms": [1.64, 1.31, 1.29, 1.35, 1.29, 1.33]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 9, "times_ms": [23.8, 23.84, 22.9, 24.26, 23.21, 23.6], "plan_times_ms": [1.56, 1.46, 1.41, 1.45, 1.4, 1.42]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 10, "times_ms": [55.86, 54.81, 52.97, 50.68, 51.7, 51.75], "plan_times_ms": [1.81, 1.52, 1.51, 1.51, 1.43, 1.5]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 10, "times_ms": [55.17, 52.5, 53.11, 54.77, 52.8, 52.83], "plan_times_ms": [1.64, 1.53, 1.56, 1.54, 1.55, 1.53]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 11, "times_ms": [8.82, 8.11, 7.85, 7.93, 7.75, 7.9], "plan_times_ms": [1.83, 1.52, 1.49, 1.51, 1.47, 1.45]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 11, "times_ms": [8.63, 8.4, 8.34, 8.48, 8.48, 8.44], "plan_times_ms": [1.4, 1.33, 1.3, 1.29, 1.37, 1.37]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 12, "times_ms": [9.96, 8.79, 8.98, 8.6, 8.76, 8.68], "plan_times_ms": [2.01, 1.6, 1.67, 1.62, 1.6, 1.59]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 12, "times_ms": [9.26, 8.83, 9.03, 9.34, 9.33, 9.51], "plan_times_ms": [1.66, 1.46, 1.44, 1.44, 1.49, 1.5]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 13, "times_ms": [54.96, 54.83, 54.81, 53.39, 54.23, 55.25], "plan_times_ms": [1.52, 1.27, 1.24, 1.26, 1.23, 1.23]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 13, "times_ms": [638.78, 76.62, 75.31, 74.44, 72.69, 73.34], "plan_times_ms": [250.59, 5.71, 6.13, 5.98, 5.35, 5.31], "device_nodes": 1}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 14, "times_ms": [87.51, 87.11, 87.55, 87.27, 88.03, 88.28], "plan_times_ms": [1.81, 1.54, 1.53, 1.49, 1.51, 1.56]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 14, "times_ms": [75.09, 77.06, 76.57, 77.71, 76.58, 77.38], "plan_times_ms": [1.44, 1.38, 1.4, 1.36, 1.42, 1.38]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 15, "times_ms": [53.02, 51.05, 51.34, 52.33, 51.3, 51.5], "plan_times_ms": [1.72, 1.4, 1.33, 1.32, 1.39, 1.4]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 15, "times_ms": [32.82, 30.92, 31.91, 32.49, 32.66, 32.87], "plan_times_ms": [2.02, 1.71, 1.66, 1.69, 1.85, 1.62]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 16, "times_ms": [37.01, 36.29, 36.99, 37.83, 39.53, 43.26], "plan_times_ms": [1.35, 1.1, 1.09, 1.09, 1.07, 1.07]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 16, "times_ms": [23.0, 18.68, 19.78, 19.79, 19.92, 21.28], "plan_times_ms": [3.81, 1.28, 1.3, 1.25, 1.26, 1.25]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 17, "times_ms": [1344.93, 804.62, 437.77, 1456.85, 1347.26, 645.77], "plan_times_ms": [1.45, 1.2, 1.18, 1.22, 1.18, 1.22]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 17, "times_ms": [59.62, 54.58, 57.4, 54.66, 55.47, 55.2], "plan_times_ms": [4.03, 2.77, 1.5, 1.48, 2.28, 1.48]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 18, "times_ms": [102.92, 1637.53, 844.12, 1151.68, 312.89, 2187.75], "plan_times_ms": [1.23, 3.23, 2.59, 2.8, 2.83, 2.78]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 18, "times_ms": [161.88, 42.7, 42.31, 41.02, 39.03, 40.34], "plan_times_ms": [24.13, 1.38, 1.44, 1.34, 1.41, 1.36]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 19, "times_ms": [3016.82, 5567.7, 4482.92, 1925.13, 2290.18, 5337.05], "plan_times_ms": [1.83, 1.54, 1.47, 1.48, 1.46, 1.53]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 19, "times_ms": [107.43, 98.43, 107.09, 97.9, 108.65, 109.08], "plan_times_ms": [4.54, 1.76, 2.48, 1.75, 1.71, 1.72]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 20, "times_ms": [2.65, 2.21, 2.21, 2.21, 2.26, 2.21], "plan_times_ms": [0.71, 0.54, 0.5, 0.51, 0.6, 0.55]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 20, "times_ms": [2.22, 2.27, 2.23, 2.2, 2.21, 2.21], "plan_times_ms": [0.58, 0.6, 0.55, 0.56, 0.56, 0.57]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 21, "times_ms": [34.51, 27.82, 31.12, 33.92, 31.15, 27.69], "plan_times_ms": [1.18, 0.92, 0.88, 0.89, 0.89, 0.88]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 21, "times_ms": [32.57, 32.24, 32.28, 32.41, 32.18, 31.8], "plan_times_ms": [1.13, 1.11, 1.05, 1.05, 1.11, 1.05]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 22, "times_ms": [20.06, 16.48, 16.33, 16.56, 16.79, 16.04], "plan_times_ms": [1.78, 1.51, 1.46, 1.46, 1.43, 1.39]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 22, "times_ms": [26.62, 24.6, 26.25, 26.06, 26.28, 27.39], "plan_times_ms": [2.21, 1.73, 1.77, 1.75, 1.67, 1.68]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 23, "times_ms": [38.79, 22.95, 27.63, 26.75, 25.8, 28.24], "plan_times_ms": [2.15, 1.77, 1.8, 1.73, 1.7, 1.77]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 23, "times_ms": [28.74, 24.57, 23.31, 25.17, 23.43, 25.35], "plan_times_ms": [2.94, 1.97, 2.04, 1.99, 1.99, 2.06]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 24, "times_ms": [32.84, 27.7, 28.11, 28.01, 28.83, 35.12], "plan_times_ms": [1.07, 0.87, 0.84, 0.83, 0.83, 0.82]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 24, "times_ms": [28.96, 28.65, 28.46, 27.94, 28.62, 28.04], "plan_times_ms": [0.92, 0.92, 0.87, 0.85, 0.88, 0.89]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 25, "times_ms": [12.01, 11.3, 11.4, 11.44, 12.3, 11.33], "plan_times_ms": [1.28, 1.05, 1.12, 1.19, 1.16, 1.01]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 25, "times_ms": [11.36, 11.69, 11.17, 12.21, 11.34, 11.18], "plan_times_ms": [1.09, 1.04, 1.01, 1.14, 1.03, 1.06]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 26, "times_ms": [10.31, 9.83, 9.5, 9.49, 9.35, 10.93], "plan_times_ms": [0.93, 0.79, 0.82, 0.79, 0.77, 0.75]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 26, "times_ms": [12.15, 9.62, 9.57, 9.63, 10.3, 9.69], "plan_times_ms": [0.92, 0.85, 0.8, 0.77, 0.81, 0.78]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 27, "times_ms": [12.44, 12.31, 12.32, 11.5, 11.14, 11.27], "plan_times_ms": [1.27, 1.05, 1.15, 1.04, 1.04, 1.03]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 27, "times_ms": [11.35, 11.35, 12.28, 11.37, 12.02, 11.48], "plan_times_ms": [1.12, 1.11, 1.13, 1.07, 1.09, 1.07]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 28, "times_ms": [30.87, 29.66, 28.51, 29.96, 26.55, 30.22], "plan_times_ms": [2.14, 1.76, 1.75, 1.77, 1.69, 1.75]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 28, "times_ms": [33.59, 31.15, 29.43, 29.23, 27.02, 27.48], "plan_times_ms": [4.32, 2.39, 2.38, 2.33, 2.39, 2.49]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 29, "times_ms": [668.97, 664.71, 666.37, 677.78, 693.68, 686.42], "plan_times_ms": [2.27, 1.88, 1.88, 1.87, 1.88, 1.86]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 29, "times_ms": [681.95, 698.51, 700.67, 693.77, 687.37, 679.54], "plan_times_ms": [2.2, 2.13, 2.07, 2.7, 2.08, 2.08]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 30, "times_ms": [18.55, 18.07, 18.0, 18.06, 18.21, 17.8], "plan_times_ms": [17.05, 16.62, 16.47, 16.6, 16.71, 16.41]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 30, "times_ms": [17.97, 17.93, 18.07, 17.73, 17.81, 18.1], "plan_times_ms": [16.27, 16.26, 16.24, 16.08, 16.17, 16.36]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 31, "times_ms": [34.4, 32.76, 34.15, 33.34, 34.62, 33.97], "plan_times_ms": [2.31, 1.98, 1.95, 2.0, 1.97, 1.89]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 31, "times_ms": [20.57, 19.63, 20.72, 20.24, 21.13, 20.3], "plan_times_ms": [2.45, 2.28, 2.3, 2.25, 2.51, 2.26]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 32, "times_ms": [37.85, 35.47, 35.63, 35.42, 35.47, 35.78], "plan_times_ms": [2.28, 1.88, 2.0, 1.89, 2.03, 1.95]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 32, "times_ms": [29.49, 25.52, 25.18, 24.7, 26.81, 29.32], "plan_times_ms": [6.5, 2.36, 2.28, 2.27, 2.24, 2.44]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 33, "times_ms": [13514.52, 8389.52, 8045.64, 5915.4, 5397.31, 8008.04], "plan_times_ms": [1.83, 1.49, 1.5, 1.52, 1.51, 1.5]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 33, "times_ms": [187.74, 149.3, 149.6, 219.4, 305.18, 247.75], "plan_times_ms": [7.02, 1.95, 2.15, 3.1, 3.98, 2.16]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 34, "times_ms": [499.19, 437.23, 456.88, 504.07, 367.61, 2592.49], "plan_times_ms": [1.55, 1.38, 1.31, 1.33, 1.36, 1.17]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 34, "times_ms": [129.36, 132.31, 133.53, 137.25, 130.86, 139.64], "plan_times_ms": [2.05, 2.73, 2.01, 1.94, 2.73, 1.98]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 35, "times_ms": [3070.32, 894.08, 1777.29, 2832.06, 2505.59, 2305.71], "plan_times_ms": [1.48, 1.23, 1.19, 1.26, 1.2, 1.26]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 35, "times_ms": [133.43, 144.13, 135.91, 134.62, 133.3, 134.31], "plan_times_ms": [3.44, 3.26, 2.08, 2.04, 3.3, 2.06]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 36, "times_ms": [37.22, 38.52, 41.79, 37.73, 38.31, 38.19], "plan_times_ms": [1.82, 1.5, 1.51, 1.45, 1.45, 1.51]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 36, "times_ms": [24.61, 22.76, 22.62, 21.46, 22.27, 21.84], "plan_times_ms": [3.98, 1.85, 1.84, 1.74, 1.9, 1.78]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 37, "times_ms": [20.44, 19.78, 18.64, 18.94, 18.9, 18.72], "plan_times_ms": [2.41, 2.02, 2.12, 2.13, 2.06, 2.05]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 37, "times_ms": [18.03, 13.0, 12.91, 12.81, 12.09, 12.6], "plan_times_ms": [7.76, 2.71, 2.77, 2.7, 2.68, 2.73]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 38, "times_ms": [10.93, 9.55, 8.45, 9.82, 8.49, 9.58], "plan_times_ms": [2.4, 1.95, 1.95, 2.14, 2.09, 2.04]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 38, "times_ms": [13.92, 9.65, 8.88, 8.49, 8.92, 8.81], "plan_times_ms": [7.11, 2.64, 2.61, 2.53, 2.6, 2.57]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 39, "times_ms": [6.78, 5.79, 5.8, 5.81, 5.83, 5.52], "plan_times_ms": [2.54, 2.19, 2.08, 2.2, 2.14, 2.08]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 39, "times_ms": [11.86, 6.99, 6.85, 7.08, 7.0, 6.9], "plan_times_ms": [7.66, 2.84, 2.81, 2.85, 2.93, 2.82]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 40, "times_ms": [50.81, 47.18, 46.07, 46.04, 45.4, 45.03], "plan_times_ms": [3.52, 3.19, 3.03, 3.03, 2.98, 2.93]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 40, "times_ms": [43.4, 40.9, 43.23, 41.07, 41.5, 41.04], "plan_times_ms": [4.33, 3.37, 3.48, 3.33, 4.02, 3.43]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 41, "times_ms": [5.84, 5.25, 5.08, 5.09, 5.14, 5.15], "plan_times_ms": [2.45, 2.15, 2.11, 2.04, 2.04, 2.13]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 41, "times_ms": [12.14, 6.84, 6.89, 6.77, 6.76, 7.08], "plan_times_ms": [8.08, 2.75, 2.7, 2.77, 2.71, 2.79]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 42, "times_ms": [6.61, 5.58, 5.52, 5.58, 5.99, 5.68], "plan_times_ms": [2.77, 2.33, 2.32, 2.26, 2.48, 2.36]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 42, "times_ms": [8.28, 7.77, 6.88, 6.83, 7.09, 7.02], "plan_times_ms": [4.05, 3.1, 2.97, 2.99, 2.91, 3.02]}
+{"test": "resident, metal, 1", "engine": "datafusion", "query": 43, "times_ms": [6.21, 5.39, 5.64, 5.66, 5.25, 5.57], "plan_times_ms": [2.82, 2.45, 2.39, 2.49, 2.34, 2.47]}
+{"test": "resident, metal, 1", "engine": "cuberel", "query": 43, "times_ms": [6.4, 5.68, 5.71, 5.86, 5.78, 5.75], "plan_times_ms": [3.25, 2.67, 2.64, 2.66, 2.68, 2.63]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 1, "times_ms": [0.97, 0.43, 0.42, 0.35, 0.45, 0.35]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 2, "times_ms": [1.69, 1.41, 1.33, 1.39, 1.32, 1.33]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 3, "times_ms": [2.36, 1.43, 1.47, 1.43, 1.38, 1.5]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 4, "times_ms": [3.02, 3.15, 3.07, 3.01, 3.01, 3.18]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 5, "times_ms": [38.18, 42.25, 43.56, 27.71, 25.35, 25.72]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 6, "times_ms": [45.23, 44.64, 43.72, 44.29, 44.79, 43.17]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 7, "times_ms": [3.2, 2.53, 2.58, 2.48, 2.54, 2.61]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 8, "times_ms": [6.37, 4.16, 2.59, 2.98, 2.54, 11.65]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 9, "times_ms": [39.58, 37.34, 36.38, 36.46, 35.77, 35.98]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 10, "times_ms": [60.64, 62.69, 63.31, 61.54, 65.35, 59.4]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 11, "times_ms": [8.73, 8.64, 8.41, 8.73, 8.77, 8.64]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 12, "times_ms": [10.49, 10.05, 10.28, 10.02, 10.07, 10.35]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 13, "times_ms": [42.45, 35.26, 42.22, 34.4, 44.29, 41.2]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 14, "times_ms": [72.83, 71.73, 72.7, 73.39, 72.84, 74.01]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 15, "times_ms": [45.19, 44.13, 43.61, 44.11, 44.64, 43.93]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 16, "times_ms": [36.79, 35.58, 36.07, 35.72, 34.8, 35.18]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 17, "times_ms": [79.39, 76.25, 77.55, 77.44, 77.4, 78.52]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 18, "times_ms": [66.53, 63.6, 64.96, 65.13, 63.32, 65.25]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 19, "times_ms": [151.2, 150.41, 150.18, 148.9, 150.26, 148.52]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 20, "times_ms": [0.93, 0.84, 0.82, 0.86, 0.83, 0.82]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 21, "times_ms": [58.09, 57.26, 57.71, 55.94, 56.58, 55.75]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 22, "times_ms": [26.38, 23.65, 24.23, 23.06, 23.35, 23.49]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 23, "times_ms": [38.58, 35.37, 35.13, 35.88, 35.62, 34.52]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 24, "times_ms": [41.04, 40.62, 39.2, 39.08, 38.79, 38.31]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 25, "times_ms": [2.47, 2.18, 2.44, 2.42, 2.19, 2.25]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 26, "times_ms": [13.27, 13.36, 12.61, 13.03, 12.7, 13.36]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 27, "times_ms": [3.68, 2.66, 2.53, 2.77, 2.86, 2.88]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 28, "times_ms": [32.84, 30.54, 30.04, 30.15, 30.4, 29.94]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 29, "times_ms": [1828.95, 1845.97, 1834.5, 1808.55, 1805.7, 1810.02]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 30, "times_ms": [6.63, 5.46, 5.46, 5.4, 5.41, 5.43]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 31, "times_ms": [26.35, 27.09, 26.37, 27.33, 27.03, 26.16]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 32, "times_ms": [35.07, 32.68, 33.69, 32.86, 37.59, 38.23]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 33, "times_ms": [185.41, 190.27, 193.08, 187.75, 191.44, 193.33]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 34, "times_ms": [194.1, 191.37, 195.37, 196.3, 199.63, 190.4]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 35, "times_ms": [201.5, 199.6, 195.74, 195.56, 202.48, 210.27]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 36, "times_ms": [42.11, 41.71, 41.77, 42.56, 42.18, 41.97]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 37, "times_ms": [12.61, 13.95, 14.17, 13.64, 12.05, 12.08]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 38, "times_ms": [6.66, 7.81, 6.45, 7.48, 6.68, 7.75]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 39, "times_ms": [3.54, 3.66, 3.32, 3.03, 2.95, 2.97]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 40, "times_ms": [32.92, 29.91, 31.0, 31.48, 30.82, 28.66]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 41, "times_ms": [3.11, 2.45, 2.37, 2.67, 2.6, 2.74]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 42, "times_ms": [2.76, 2.5, 2.41, 2.0, 2.34, 2.07]}
+{"test": "resident, metal, 2", "engine": "duckdb", "query": 43, "times_ms": [5.11, 4.43, 4.33, 5.13, 4.95, 4.27]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 1, "times_ms": [10.04, 0.45, 0.42, 0.41, 0.4, 0.41], "plan_times_ms": [9.99, 0.42, 0.4, 0.38, 0.38, 0.38]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 1, "times_ms": [2.16, 0.43, 0.42, 0.41, 0.41, 0.41], "plan_times_ms": [2.14, 0.4, 0.39, 0.39, 0.38, 0.39]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 2, "times_ms": [7.9, 1.81, 1.69, 1.67, 1.83, 1.71], "plan_times_ms": [5.2, 0.87, 0.82, 0.77, 0.74, 0.77]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 2, "times_ms": [4.35, 1.96, 1.89, 1.85, 1.87, 1.93], "plan_times_ms": [2.72, 0.94, 0.93, 0.89, 0.91, 0.92]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 3, "times_ms": [5.7, 3.26, 3.28, 3.17, 3.42, 3.4], "plan_times_ms": [2.66, 0.96, 0.92, 0.88, 0.87, 0.9]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 3, "times_ms": [4.38, 3.45, 3.49, 3.55, 3.45, 3.42], "plan_times_ms": [1.81, 1.05, 1.02, 1.07, 1.03, 1.04]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 4, "times_ms": [3.86, 2.62, 2.51, 2.51, 2.55, 2.56], "plan_times_ms": [0.87, 0.67, 0.64, 0.6, 0.68, 0.66]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 4, "times_ms": [2.76, 2.64, 2.72, 2.59, 2.64, 2.72], "plan_times_ms": [0.89, 0.74, 0.76, 0.75, 0.72, 0.78]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 5, "times_ms": [32.04, 29.31, 28.61, 28.86, 28.64, 29.82], "plan_times_ms": [2.73, 0.85, 0.87, 0.86, 0.82, 0.86]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 5, "times_ms": [15.49, 13.58, 14.06, 13.33, 13.53, 13.96], "plan_times_ms": [1.96, 0.89, 0.94, 0.91, 0.98, 0.91]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 6, "times_ms": [53.08, 51.41, 51.78, 50.24, 50.0, 50.42], "plan_times_ms": [1.08, 0.85, 0.9, 0.93, 0.88, 0.91]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 6, "times_ms": [35.95, 38.32, 39.05, 38.26, 38.8, 37.45], "plan_times_ms": [1.05, 0.96, 0.94, 0.97, 0.97, 0.95]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 7, "times_ms": [2.0, 1.72, 1.75, 1.76, 1.7, 1.68], "plan_times_ms": [0.85, 0.75, 0.75, 0.76, 0.68, 0.71]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 7, "times_ms": [3.14, 3.01, 3.06, 2.94, 3.07, 3.03], "plan_times_ms": [0.89, 0.81, 0.82, 0.79, 0.82, 0.8]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 8, "times_ms": [5.73, 2.62, 2.64, 2.54, 2.66, 2.79], "plan_times_ms": [2.37, 1.06, 0.98, 0.97, 1.08, 1.05]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 8, "times_ms": [4.33, 3.78, 3.69, 3.65, 3.65, 3.73], "plan_times_ms": [1.61, 1.25, 1.21, 1.16, 1.21, 1.22]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 9, "times_ms": [47.25, 46.41, 44.21, 43.75, 44.65, 44.42], "plan_times_ms": [2.07, 1.3, 1.31, 1.3, 1.35, 1.29]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 9, "times_ms": [24.52, 23.26, 24.58, 24.26, 24.72, 23.75], "plan_times_ms": [1.61, 1.47, 1.45, 1.44, 1.47, 1.43]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 10, "times_ms": [55.34, 49.87, 50.95, 48.68, 56.37, 54.56], "plan_times_ms": [1.79, 1.55, 1.51, 1.52, 1.47, 1.44]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 10, "times_ms": [52.22, 54.51, 53.49, 51.02, 59.37, 53.66], "plan_times_ms": [1.64, 1.62, 1.55, 1.52, 1.57, 1.58]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 11, "times_ms": [9.47, 7.66, 8.34, 7.88, 7.83, 7.9], "plan_times_ms": [2.19, 1.5, 1.53, 1.46, 1.5, 1.44]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 11, "times_ms": [8.38, 8.47, 8.34, 8.25, 9.84, 8.37], "plan_times_ms": [1.4, 1.33, 1.34, 1.33, 1.33, 1.31]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 12, "times_ms": [9.32, 8.91, 9.27, 8.57, 8.7, 8.66], "plan_times_ms": [1.93, 1.6, 1.84, 1.59, 1.57, 1.54]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 12, "times_ms": [9.84, 8.79, 9.6, 9.12, 9.23, 9.04], "plan_times_ms": [2.05, 1.46, 1.51, 1.47, 1.44, 1.44]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 13, "times_ms": [52.39, 51.56, 52.64, 51.74, 52.28, 51.6], "plan_times_ms": [1.56, 1.26, 1.28, 1.21, 1.23, 1.29]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 13, "times_ms": [630.41, 75.52, 74.08, 73.91, 72.63, 72.77], "plan_times_ms": [265.97, 5.44, 5.45, 5.63, 5.5, 5.45], "device_nodes": 1}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 14, "times_ms": [88.33, 86.68, 87.16, 86.45, 87.9, 88.86], "plan_times_ms": [1.85, 1.48, 1.54, 1.52, 1.49, 1.55]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 14, "times_ms": [73.86, 74.9, 74.74, 76.79, 75.1, 74.34], "plan_times_ms": [1.43, 1.4, 1.38, 1.41, 1.37, 1.39]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 15, "times_ms": [55.82, 53.26, 51.74, 50.88, 52.15, 51.49], "plan_times_ms": [1.69, 1.38, 1.41, 1.39, 1.39, 1.32]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 15, "times_ms": [35.68, 34.74, 32.78, 34.29, 33.15, 34.78], "plan_times_ms": [2.12, 1.73, 1.7, 1.87, 1.68, 1.69]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 16, "times_ms": [36.49, 39.64, 39.35, 37.92, 36.19, 37.23], "plan_times_ms": [1.29, 1.1, 1.09, 1.13, 1.08, 1.11]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 16, "times_ms": [23.77, 19.75, 20.32, 20.46, 19.55, 19.87], "plan_times_ms": [3.84, 1.28, 1.26, 1.25, 1.38, 1.38]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 17, "times_ms": [3254.69, 1888.56, 315.08, 2863.55, 2101.33, 101.71], "plan_times_ms": [1.48, 1.22, 1.18, 1.2, 1.19, 1.21]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 17, "times_ms": [56.18, 51.75, 53.83, 52.26, 52.86, 52.14], "plan_times_ms": [4.33, 1.52, 1.53, 1.49, 1.54, 1.52]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 18, "times_ms": [95.76, 2066.49, 99.02, 2451.42, 1133.4, 1648.88], "plan_times_ms": [1.34, 2.98, 1.17, 2.7, 2.56, 1.09]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 18, "times_ms": [168.81, 91.84, 42.82, 42.59, 41.08, 39.16], "plan_times_ms": [6.93, 1.45, 1.38, 1.39, 1.33, 1.34]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 19, "times_ms": [4345.87, 1378.37, 4056.51, 2821.13, 2866.73, 2310.33], "plan_times_ms": [3.03, 1.5, 1.5, 1.5, 1.52, 1.51]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 19, "times_ms": [107.02, 103.55, 98.27, 99.13, 108.04, 98.67], "plan_times_ms": [4.53, 1.77, 1.78, 1.76, 2.72, 1.73]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 20, "times_ms": [3.49, 2.29, 2.26, 2.26, 2.22, 2.18], "plan_times_ms": [1.6, 0.56, 0.58, 0.58, 0.52, 0.51]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 20, "times_ms": [2.27, 2.27, 2.19, 2.23, 2.19, 2.22], "plan_times_ms": [0.61, 0.58, 0.54, 0.55, 0.55, 0.55]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 21, "times_ms": [34.46, 27.84, 32.16, 30.49, 27.49, 27.45], "plan_times_ms": [1.21, 0.96, 0.95, 0.97, 0.91, 0.91]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 21, "times_ms": [32.57, 32.01, 32.16, 32.01, 31.77, 32.6], "plan_times_ms": [1.13, 1.08, 1.05, 1.09, 1.07, 1.1]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 22, "times_ms": [19.08, 16.58, 16.77, 17.31, 17.22, 16.68], "plan_times_ms": [2.72, 1.4, 1.48, 1.4, 1.46, 1.44]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 22, "times_ms": [27.79, 25.64, 25.69, 25.04, 25.14, 24.73], "plan_times_ms": [2.3, 1.71, 1.72, 1.69, 1.7, 1.67]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 23, "times_ms": [38.25, 23.05, 23.53, 24.14, 25.74, 24.49], "plan_times_ms": [2.66, 1.81, 1.74, 1.78, 1.7, 1.76]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 23, "times_ms": [59.59, 55.39, 53.8, 52.74, 52.35, 52.4], "plan_times_ms": [2.89, 2.1, 2.12, 2.16, 2.07, 2.07]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 24, "times_ms": [32.98, 29.2, 27.91, 27.71, 27.77, 28.11], "plan_times_ms": [1.1, 0.81, 0.81, 0.86, 0.8, 0.81]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 24, "times_ms": [29.29, 31.15, 30.68, 33.15, 32.57, 27.92], "plan_times_ms": [1.83, 0.89, 0.89, 0.86, 0.87, 0.84]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 25, "times_ms": [12.57, 10.71, 10.78, 10.9, 10.81, 10.71], "plan_times_ms": [1.84, 1.03, 1.08, 1.01, 1.04, 1.06]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 25, "times_ms": [10.73, 10.53, 10.69, 10.69, 11.3, 10.74], "plan_times_ms": [1.12, 1.08, 1.1, 1.1, 1.08, 1.07]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 26, "times_ms": [11.47, 9.44, 9.58, 9.66, 9.7, 9.43], "plan_times_ms": [0.95, 0.77, 0.76, 0.74, 0.8, 0.76]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 26, "times_ms": [9.74, 9.95, 9.67, 9.79, 10.56, 9.79], "plan_times_ms": [0.89, 0.78, 0.82, 0.78, 0.84, 0.79]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 27, "times_ms": [12.09, 11.23, 12.05, 11.33, 11.03, 11.44], "plan_times_ms": [1.24, 1.11, 1.07, 1.07, 1.03, 1.07]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 27, "times_ms": [10.95, 11.68, 11.36, 11.54, 10.94, 11.3], "plan_times_ms": [1.13, 1.09, 1.09, 1.08, 1.05, 1.08]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 28, "times_ms": [35.15, 28.89, 26.54, 25.75, 25.64, 26.51], "plan_times_ms": [4.68, 1.86, 1.74, 1.7, 1.63, 1.65]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 28, "times_ms": [29.78, 29.71, 25.68, 28.53, 29.27, 26.77], "plan_times_ms": [4.5, 2.37, 2.33, 2.34, 2.33, 2.33]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 29, "times_ms": [684.96, 683.51, 679.83, 663.34, 685.05, 673.4], "plan_times_ms": [3.79, 1.88, 1.88, 1.87, 1.84, 1.87]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 29, "times_ms": [686.75, 661.86, 670.3, 686.22, 678.81, 679.37], "plan_times_ms": [2.17, 2.13, 2.1, 2.1, 2.08, 2.1]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 30, "times_ms": [21.63, 18.41, 17.81, 17.8, 17.72, 18.35], "plan_times_ms": [19.68, 16.9, 16.3, 16.3, 16.29, 16.7]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 30, "times_ms": [19.12, 17.88, 17.76, 17.67, 17.68, 17.97], "plan_times_ms": [17.23, 16.22, 16.08, 16.02, 15.95, 16.2]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 31, "times_ms": [34.74, 34.42, 33.21, 34.61, 34.76, 34.1], "plan_times_ms": [2.27, 1.98, 1.88, 1.88, 1.98, 1.87]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 31, "times_ms": [21.01, 20.66, 19.82, 20.51, 20.46, 20.06], "plan_times_ms": [2.46, 2.25, 2.2, 2.42, 2.21, 2.24]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 32, "times_ms": [38.02, 35.63, 36.75, 36.24, 36.06, 36.39], "plan_times_ms": [2.31, 1.91, 1.98, 1.91, 2.0, 1.88]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 32, "times_ms": [29.64, 24.74, 24.76, 25.15, 24.71, 26.84], "plan_times_ms": [6.54, 2.26, 2.27, 2.27, 2.24, 2.3]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 33, "times_ms": [7939.44, 6442.24, 6790.35, 4274.27, 5063.64, 4492.42], "plan_times_ms": [1.84, 1.51, 1.47, 1.5, 1.53, 1.53]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 33, "times_ms": [138.51, 128.95, 131.58, 133.1, 136.68, 129.09], "plan_times_ms": [7.24, 2.61, 1.89, 1.92, 1.93, 2.39]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 34, "times_ms": [2747.71, 278.28, 3234.97, 1067.19, 2047.29, 1431.31], "plan_times_ms": [1.38, 1.15, 1.15, 1.19, 1.17, 1.28]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 34, "times_ms": [125.41, 127.63, 130.47, 124.06, 129.04, 146.38], "plan_times_ms": [3.03, 2.01, 2.69, 1.99, 3.39, 3.2]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 35, "times_ms": [3037.81, 863.5, 2922.92, 990.37, 1283.08, 2128.26], "plan_times_ms": [2.37, 1.25, 1.23, 1.22, 1.2, 1.24]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 35, "times_ms": [136.37, 129.09, 127.51, 132.78, 135.45, 131.39], "plan_times_ms": [2.12, 2.05, 2.03, 2.91, 2.07, 2.04]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 36, "times_ms": [38.39, 38.16, 39.66, 38.43, 39.77, 38.47], "plan_times_ms": [1.78, 1.55, 1.51, 1.48, 1.51, 1.5]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 36, "times_ms": [24.36, 22.9, 22.55, 21.91, 22.59, 23.6], "plan_times_ms": [3.74, 1.7, 1.72, 1.69, 1.72, 2.69]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 37, "times_ms": [22.88, 18.55, 18.21, 18.68, 18.37, 18.53], "plan_times_ms": [5.0, 2.11, 2.16, 2.15, 2.13, 2.04]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 37, "times_ms": [25.07, 17.32, 16.59, 17.86, 17.61, 16.68], "plan_times_ms": [9.8, 2.96, 2.88, 3.31, 2.86, 2.8]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 38, "times_ms": [9.91, 9.31, 8.47, 8.93, 8.3, 8.69], "plan_times_ms": [2.44, 2.07, 1.98, 2.04, 2.02, 2.04]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 38, "times_ms": [13.6, 9.02, 8.61, 8.73, 9.22, 9.21], "plan_times_ms": [7.36, 2.59, 2.57, 2.64, 2.58, 2.6]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 39, "times_ms": [6.71, 5.88, 5.93, 5.67, 5.72, 5.75], "plan_times_ms": [2.55, 2.17, 2.18, 2.11, 2.16, 2.11]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 39, "times_ms": [11.98, 7.28, 7.26, 7.07, 6.93, 6.7], "plan_times_ms": [7.62, 2.82, 2.87, 2.8, 2.77, 2.76]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 40, "times_ms": [53.04, 44.58, 43.37, 44.0, 44.61, 43.88], "plan_times_ms": [10.16, 3.07, 2.97, 2.98, 2.98, 3.06]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 40, "times_ms": [45.82, 43.3, 41.93, 42.63, 43.94, 43.82], "plan_times_ms": [4.77, 3.57, 3.56, 3.47, 3.65, 3.55]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 41, "times_ms": [6.23, 5.03, 5.13, 5.2, 5.26, 5.11], "plan_times_ms": [2.54, 2.15, 2.1, 2.08, 2.1, 2.08]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 41, "times_ms": [12.41, 7.08, 6.67, 6.79, 6.8, 6.93], "plan_times_ms": [8.13, 2.78, 2.68, 2.73, 2.72, 2.71]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 42, "times_ms": [6.57, 5.63, 5.83, 5.7, 5.56, 5.85], "plan_times_ms": [2.79, 2.34, 2.44, 2.41, 2.34, 2.32]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 42, "times_ms": [8.15, 6.99, 6.95, 7.04, 7.02, 6.95], "plan_times_ms": [3.98, 2.94, 2.98, 3.11, 3.02, 2.97]}
+{"test": "resident, metal, 2", "engine": "datafusion", "query": 43, "times_ms": [8.29, 5.19, 5.49, 5.27, 5.41, 5.3], "plan_times_ms": [4.04, 2.39, 2.52, 2.41, 2.44, 2.41]}
+{"test": "resident, metal, 2", "engine": "cuberel", "query": 43, "times_ms": [6.89, 5.75, 5.68, 5.76, 5.69, 5.76], "plan_times_ms": [3.24, 2.63, 2.66, 2.65, 2.63, 2.65]}

@@ -296,7 +296,8 @@ def main():
         ]
         mine = row.get("cuberel", {})
         notes = []
-        if mine and not mine["same_rows"]:
+        # Compared with DataFusion, if it ran.
+        if mine and "datafusion" in row and not mine["same_rows"]:
             notes.append("DIFFERENT ROWS")
         if "gpudb" in row:
             if not row["gpudb"]["same_rows"]:

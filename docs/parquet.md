@@ -76,7 +76,9 @@ cargo build --release --locked --features parquet,metal --example parquet_querie
 scripts/bench_parquet.py tpch data/tpch
 ```
 
-ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。没有真实数据时，`benchmarks/clickbench/synthetic.py hits.parquet` 生成 1000 万行列类型相同的合成数据（需要 duckdb 包）。真实数据集还没有测过。
+ClickBench 的查询和建表语句在 `benchmarks/clickbench/`，用 `scripts/bench_parquet.py clickbench hits.parquet` 运行。没有真实数据时，`benchmarks/clickbench/synthetic.py hits.parquet` 生成 1000 万行列类型相同的合成数据（需要 duckdb 包）。
+
+**真实数据**（官方分片的前 1000 万行，2026-12-23）：43 题的结果全部与 DuckDB 一致。重复执行是 DuckDB 用时的 0.38 倍，首次执行是 2.1 到 2.2 倍，慢在解码长字符串列，机器内存吃紧时尤其明显。用 `benchmarks/clickbench/verify.py` 核对结果，测量见[报告](experiments/clickbench-real-2026-12-23.md)。
 
 SSB（星型模型基准）的 13 条查询在 `benchmarks/ssb/`。数据由 `scripts/bench_parquet.py ssb-export` 从 TPC-H 的 Parquet 文件派生，再用 `scripts/bench_parquet.py ssb DATA` 运行，派生方法和它与官方生成器的差别见 [benchmarks/ssb](../benchmarks/ssb/README.md)。
 
