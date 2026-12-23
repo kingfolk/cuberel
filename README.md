@@ -86,8 +86,13 @@ Add `--profile ci` for a faster build: dependencies are fully optimized, this
 crate is a little, and a rebuild is incremental. The script for the GPU uses it already.
 Older documents write `--test NAME` for what is now `--test all NAME::`.
 
+To try a performance idea, use `--profile quick` instead of `--release`: it
+recompiles in seconds after a change. Some queries run slower than with
+`--release`, so compare it only with itself, and publish numbers of `--release`.
+
 In a new worktree, run `scripts/seed_target.sh` before the first build. It copies
 the compiled dependencies of another worktree, at almost no cost in disk space.
+`scripts/seed_target.sh quick` does so for that profile.
 
 CI has no usable GPU: run the last one before merging changes to device code.
 [The layers below the database](docs/design/compiler.md) describes the query
