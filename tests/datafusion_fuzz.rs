@@ -9,6 +9,7 @@
 //!
 //! `CUBEREL_FUZZ_SEED` (first seed), `CUBEREL_FUZZ_SETS` (table sets, one seed
 //! each) and `CUBEREL_FUZZ_QUERIES` (queries per set) select longer runs.
+//! The seeds are dealt to several tests, which run at the same time.
 //! `CUBEREL_FUZZ_SETTINGS` picks settings by name, separated by commas, and
 //! `CUBEREL_FUZZ_SQL` runs its queries, separated by semicolons, over the
 //! tables of each seed instead of random ones.
@@ -172,8 +173,23 @@ fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |v| v.parse().expect(name))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn random_queries_match_datafusion() {
+/// Tests the seeds are dealt to, so that they run at the same time.
+const PARTS: u64 = 6;
+
+macro_rules! random_queries {
+    ($($name:ident: $part:literal),*) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            random_queries_match_datafusion($part).await;
+        }
+    )*};
+}
+random_queries!(
+    random_queries_0: 0, random_queries_1: 1, random_queries_2: 2,
+    random_queries_3: 3, random_queries_4: 4, random_queries_5: 5
+);
+
+async fn random_queries_match_datafusion(part: u64) {
     let first = number("CUBEREL_FUZZ_SEED", 1);
     let sets = number("CUBEREL_FUZZ_SETS", 6);
     let queries = number("CUBEREL_FUZZ_QUERIES", 25);
@@ -187,7 +203,11 @@ async fn random_queries_match_datafusion() {
     let executors = executors();
     let (mut checked, mut rejected, mut ambiguous, mut nonempty) = (0u64, 0u64, 0u64, 0u64);
     let mut failures = Vec::new();
-    for seed in first..first + sets {
+    let seeds: Vec<u64> = (0..sets)
+        .filter(|set| set % PARTS == part)
+        .map(|set| first + set)
+        .collect();
+    for &seed in &seeds {
         let mut generator = Generator::new(seed);
         let tables = generator.tables(PARTITIONS);
         let oracle = context(&tables, PARTITIONS, None);
@@ -267,16 +287,38 @@ async fn random_queries_match_datafusion() {
         }
     }
     eprintln!(
-        "checked {checked} runs over seeds {first}..{}: {rejected} queries rejected by \
+        "checked {checked} runs over seeds {seeds:?}: {rejected} queries rejected by \
          DataFusion, {ambiguous} ambiguous, {nonempty} with rows, {} mismatches",
-        first + sets,
         failures.len()
     );
     assert!(failures.is_empty(), "{} mismatches", failures.len());
+}
+
+/// Over the seeds of the random queries, DataFusion runs most of the queries,
+/// and half of them return rows. A single seed may have fewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_generator_makes_useful_queries() {
+    let first = number("CUBEREL_FUZZ_SEED", 1);
+    let sets = number("CUBEREL_FUZZ_SETS", 6);
+    let queries = number("CUBEREL_FUZZ_QUERIES", 25);
+    let (mut rejected, mut nonempty) = (0u64, 0u64);
+    for seed in first..first + sets {
+        let mut generator = Generator::new(seed);
+        let tables = generator.tables(PARTITIONS);
+        let oracle = context(&tables, PARTITIONS, None);
+        for _ in 0..queries {
+            let query = generator.query();
+            match run(&oracle, &query.sql, query.ordered).await {
+                Ok(answer) => nonempty += u64::from(!answer.1.is_empty()),
+                Err(_) => rejected += 1,
+            }
+        }
+    }
     let total = sets * queries;
     assert!(
-        given.is_some() || rejected * 5 <= total && nonempty * 2 >= total,
-        "the generator no longer produces useful queries"
+        rejected * 5 <= total && nonempty * 2 >= total,
+        "the generator no longer produces useful queries: {rejected} of {total} rejected, \
+         {nonempty} with rows"
     );
 }
 

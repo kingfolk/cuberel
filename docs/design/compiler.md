@@ -233,8 +233,8 @@ See [identity, observation and failure guarantees](kernel-identity.md).
 - Rust edition 2024; declared minimum Rust version: 1.95 (not yet tested at the minimum).
 - Development toolchain: `rustc 1.99.0 (b940084d7 2026-09-28)` and Cargo 1.99.0.
 - CubeCL: [kingfolk/cubecl](https://github.com/kingfolk/cubecl), pinned to
-  `60096bcc6fbf2808047b4c449d15b8749d0234e6` (workspace version 0.12.0-pre.3).
-  The revision is on the fork's `main-rel` branch, which carries changes that
+  `19d4dd5dacf00a37356777a46734ee088f37dd87` (workspace version 0.12.0-pre.3).
+  The revision is for the fork's `main-rel` branch, which carries changes that
   are not in an upstream release; `Cargo.toml` lists them.
 - `Cargo.lock` is part of the project and should be committed. Use `--locked`
   for repeatable dependency resolution. No absolute local dependency paths or
