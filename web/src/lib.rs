@@ -9,9 +9,8 @@ use cubecl::{
     wgpu::{AutoGraphicsApi, RuntimeOptions, try_init_setup_async},
 };
 use cuberel::{
-    Batch, ColumnData, DataType as DeviceType, Executor, Parameters, Pipeline, Schema, col,
+    Executor,
     datafusion::{AdapterOptions, InputCache, register},
-    param, prepare,
 };
 use datafusion::{
     arrow::{
@@ -26,6 +25,9 @@ use datafusion::{
 };
 use std::{cell::OnceCell, sync::Arc};
 use wasm_bindgen::prelude::*;
+use workloads::{Columns, DeviceWorkload, Workload, median};
+
+mod workloads;
 
 /// Rows of a batch of the table, and so of one device request.
 const BATCH_ROWS: usize = 1 << 20;
@@ -89,14 +91,17 @@ impl Answer {
     }
 }
 
-/// The same computation on both sides, without SQL.
-#[wasm_bindgen]
-pub struct Comparison {
-    pub rows: usize,
-    pub cpu_milliseconds: f64,
-    pub upload_milliseconds: f64,
-    /// Without the upload.
-    pub gpu_milliseconds: f64,
+/// One [`Workload`] on both sides, without SQL: medians in milliseconds.
+#[wasm_bindgen(getter_with_clone)]
+pub struct Measurement {
+    pub workload: String,
+    pub cpu: f64,
+    /// With the columns in GPU memory, until the result is back.
+    pub gpu: f64,
+    /// The first run, which compiles the kernels.
+    pub gpu_first: f64,
+    /// Of all columns.
+    pub upload: f64,
     pub equal: bool,
 }
 
@@ -184,72 +189,43 @@ impl Database {
         })
     }
 
-    /// `price * quantity * (1 - discount)` of the rows with `discount < 0.05`,
-    /// in `F32`. SQL keeps floating-point arithmetic on the CPU, so this uses
-    /// the device API below it.
-    pub async fn revenue(&self, rows: usize) -> Result<Comparison, JsError> {
+    /// Every [`Workload`] on `rows` rows, `runs` times.
+    pub async fn measure(&self, rows: usize, runs: usize) -> Result<Vec<Measurement>, JsError> {
         let executor = &self.gpu.as_ref().map_err(failure)?.executor;
-        let price: Vec<f32> = (0..rows).map(|i| (i % 9973) as f32 * 0.25).collect();
-        let quantity: Vec<f32> = (0..rows).map(|i| (i % 50 + 1) as f32).collect();
-        let discount: Vec<f32> = (0..rows).map(|i| (i % 11) as f32 * 0.01).collect();
-
-        let start = Instant::now();
-        let expected: Vec<f32> = (0..rows)
-            .filter(|&i| discount[i] < 0.05)
-            .map(|i| price[i] * quantity[i] * (1.0 - discount[i]))
-            .collect();
-        let cpu_milliseconds = start.elapsed().as_secs_f64() * 1e3;
-
-        let f32s = [
-            ("price", DeviceType::F32),
-            ("quantity", DeviceType::F32),
-            ("discount", DeviceType::F32),
-        ];
-        let limits = [("one", DeviceType::F32), ("limit", DeviceType::F32)];
-        let schema = Schema::new(&f32s, &limits).map_err(failure)?;
-        let filter = prepare(&col("discount").lt(param("limit")), &schema).map_err(failure)?;
-        let revenue = col("price") * col("quantity") * (param("one") - col("discount"));
-        let revenue = prepare(&revenue, &schema).map_err(failure)?;
-        let batch = Batch::new(rows)
-            .with_column("price", ColumnData::F32(&price))
-            .and_then(|b| b.with_column("quantity", ColumnData::F32(&quantity)))
-            .and_then(|b| b.with_column("discount", ColumnData::F32(&discount)))
-            .map_err(failure)?;
-        let parameters = Parameters::new()
-            .with("one", 1.0_f32)
-            .and_then(|p| p.with("limit", 0.05_f32))
-            .map_err(failure)?;
-        let pipeline = Pipeline::new().filter(filter).project("revenue", revenue);
-        let start = Instant::now();
-        let batch = executor.upload(&batch).map_err(failure)?;
         let client = Device::Wgpu(WgpuDevice::default()).client();
-        client.sync().await.map_err(failure)?;
-        let upload_milliseconds = start.elapsed().as_secs_f64() * 1e3;
-        let start = Instant::now();
-        let result = executor
-            .execute_pipeline(&pipeline, &batch, &parameters)
-            .map_err(failure)?
-            .materialize_async()
-            .await
-            .map_err(failure)?;
-        let gpu_milliseconds = start.elapsed().as_secs_f64() * 1e3;
-
-        let cuberel::HostColumn::F32(column) = result.projections[0].data() else {
-            return Err(failure("the projection is not F32"));
-        };
-        let actual = column.values();
-        Ok(Comparison {
-            rows: actual.len(),
-            cpu_milliseconds,
-            upload_milliseconds,
-            gpu_milliseconds,
-            // WGSL allows a few units in the last place.
-            equal: actual.len() == expected.len()
-                && actual
-                    .iter()
-                    .zip(&expected)
-                    .all(|(a, b)| (a - b).abs() <= b.abs() * 1e-6),
-        })
+        let columns = Columns::new(rows);
+        let mut uploads = Vec::new();
+        for _ in 0..runs.min(5) {
+            let start = Instant::now();
+            columns.upload(executor).map_err(failure)?;
+            client.sync().await.map_err(failure)?;
+            uploads.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        let upload = median(uploads);
+        let batch = columns.upload(executor).map_err(failure)?;
+        let mut measurements = Vec::new();
+        for workload in Workload::ALL {
+            let device = DeviceWorkload::new(workload).map_err(failure)?;
+            let (gpu_result, gpu_first) = device.run(executor, &batch).await.map_err(failure)?;
+            let (mut cpu, mut gpu, mut equal) = (Vec::new(), Vec::new(), true);
+            for _ in 0..runs {
+                let start = Instant::now();
+                let expected = columns.on_cpu(workload, 1);
+                cpu.push(start.elapsed().as_secs_f64() * 1e3);
+                let (outcome, ms) = device.run(executor, &batch).await.map_err(failure)?;
+                gpu.push(ms);
+                equal &= outcome.agrees(&expected) && gpu_result.agrees(&expected);
+            }
+            measurements.push(Measurement {
+                workload: format!("{workload:?}"),
+                cpu: median(cpu),
+                gpu: median(gpu),
+                gpu_first,
+                upload,
+                equal,
+            });
+        }
+        Ok(measurements)
     }
 }
 

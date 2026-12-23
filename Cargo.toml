@@ -143,6 +143,10 @@ name = "bench_group_by"
 required-features = ["datafusion"]
 
 [[example]]
+name = "browser_workloads"
+required-features = ["metal"]
+
+[[example]]
 name = "bench_join_probe"
 required-features = ["metal"]
 
