@@ -33,7 +33,36 @@ pub(super) fn step() {
     }
 }
 
-fn statements() -> Vec<String> {
+/// In a child process: which statements it runs.
+const LIST: &str = "CUBEREL_TEST_STORE_LIST";
+
+type List = fn() -> Vec<String>;
+const LISTS: [List; 2] = [rows, changes];
+
+/// Statements that change rows and columns.
+fn changes() -> Vec<String> {
+    [
+        // Three files, of which one changes, one goes and one stays.
+        "CREATE TABLE u (b BIGINT, c BIGINT DEFAULT 3)",
+        "INSERT INTO u SELECT v, v + 1 FROM generate_series(1, 9) g(v)",
+        "INSERT INTO u (b) VALUES (20), (21)",
+        "INSERT INTO u VALUES (30, 1), (31, 2)",
+        "UPDATE u SET c = c * 10 WHERE b % 4 = 0 AND b < 20",
+        "DELETE FROM u WHERE b BETWEEN 5 AND 21",
+        "ALTER TABLE u RENAME COLUMN c TO d",
+        "ALTER TABLE u ADD COLUMN c VARCHAR DEFAULT 'new'",
+        "ALTER TABLE u DROP COLUMN d, ADD COLUMN d BIGINT",
+        "UPDATE u SET d = b, c = c || b",
+        "ALTER TABLE u RENAME TO v",
+        "DELETE FROM v",
+        "DROP TABLE v",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
+/// Statements that add and drop.
+fn rows() -> Vec<String> {
     let mut all: Vec<String> = [
         "CREATE TABLE t (a BIGINT, s VARCHAR)",
         "INSERT INTO t SELECT v, 'x' || v FROM generate_series(1, 20000) g(v)",
@@ -71,7 +100,7 @@ fn dump(db: &Connection) -> String {
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1",
         "SELECT count(*), sum(a), min(s), max(s), count(s) FROM t",
         "SELECT * FROM u ORDER BY 1",
-        "SELECT * FROM v",
+        "SELECT * FROM v ORDER BY 1",
     ]
     .map(ask)
     .concat()
@@ -83,8 +112,9 @@ fn child() {
     let Some(path) = std::env::var_os(PLACE) else {
         return;
     };
+    let list: usize = std::env::var(LIST).unwrap().parse().unwrap();
     let db = open(Path::new(&path));
-    for statement in statements() {
+    for statement in LISTS[list]() {
         db.execute(&statement).unwrap();
         println!("done");
         std::io::stdout().flush().unwrap();
@@ -99,10 +129,11 @@ fn place(name: &str) -> PathBuf {
 
 /// Run the child; returns how many statements it finished, and whether it
 /// came to its end.
-fn run(path: &Path, kill: u64) -> (usize, bool) {
+fn run(path: &Path, list: usize, kill: u64) -> (usize, bool) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "db::store::tests::child", "--nocapture"])
         .env(PLACE, path)
+        .env(LIST, list.to_string())
         .env(KILL, kill.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -122,8 +153,19 @@ fn run(path: &Path, kill: u64) -> (usize, bool) {
 #[test]
 #[cfg(unix)]
 fn a_crash_leaves_a_whole_version() {
-    let statements = statements();
-    let path = place("crash");
+    crash_everywhere(0);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_crash_leaves_a_whole_version_of_changes() {
+    crash_everywhere(1);
+}
+
+#[cfg(unix)]
+fn crash_everywhere(list: usize) {
+    let statements = LISTS[list]();
+    let path = place(&format!("crash-{list}"));
     let _ = fs::remove_dir_all(&path);
     let db = open(&path);
     let mut versions = vec![dump(&db)];
@@ -142,14 +184,14 @@ fn a_crash_leaves_a_whole_version() {
             let (next, last, versions) = (&next, &last, &versions);
             let (statements, before_and_after) = (&statements, &before_and_after);
             scope.spawn(move || {
-                let path = place(&format!("crash-{worker}"));
+                let path = place(&format!("crash-{list}-{worker}"));
                 loop {
                     let kill = next.fetch_add(1, Ordering::SeqCst);
                     if kill > last.load(Ordering::SeqCst) {
                         break;
                     }
                     let _ = fs::remove_dir_all(&path);
-                    let (done, finished) = run(&path, kill);
+                    let (done, finished) = run(&path, list, kill);
                     let db = open(&path);
                     let found = dump(&db);
                     if finished {

@@ -57,7 +57,7 @@ use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::{mpsc, oneshot},
 };
-use statements::refuse_ignored;
+use statements::{alters, defaults, refuse_ignored};
 use std::{
     fmt,
     panic::AssertUnwindSafe,
@@ -65,7 +65,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use store::{Step, Store};
+use store::{Step, Store, has_changes};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
 
 /// Batches of one result waiting to be read.
@@ -578,27 +578,41 @@ async fn answer(
     let dialect = state.config_options().sql_parser.dialect;
     let statement = state.sql_to_statement(&task.sql, &dialect)?;
     refuse_ignored(&statement)?;
-    let logical = state.statement_to_plan(statement).await;
-    let mut logical = logical.map_err(no_such_file)?;
-    if let Some(values) = &task.values {
-        logical = logical.with_param_values(values.clone())?;
-    }
-    refuse(&logical)?;
-    drop(pinned);
+    let done = || {
+        LogicalPlan::EmptyRelation(EmptyRelation {
+            produce_one_row: false,
+            schema: Arc::new(DFSchema::empty()),
+        })
+    };
     let mut creates = false;
-    if let Some(store) = &task.store {
-        logical = match store.statement(&state, logical).await? {
-            Step::Run(plan) => plan,
-            Step::Write(plan) => {
-                creates = true;
-                plan
+    let logical = match (&task.store, alters(&statement)) {
+        (Some(store), Some(alter)) => {
+            drop(pinned);
+            store.alter(&state, alter).await?;
+            done()
+        }
+        _ => {
+            let defaults = defaults(&statement);
+            let logical = state.statement_to_plan(statement).await;
+            let mut logical = logical.map_err(no_such_file)?;
+            if let Some(values) = &task.values {
+                logical = logical.with_param_values(values.clone())?;
             }
-            Step::Done => LogicalPlan::EmptyRelation(EmptyRelation {
-                produce_one_row: false,
-                schema: Arc::new(DFSchema::empty()),
-            }),
-        };
-    }
+            refuse(&logical)?;
+            drop(pinned);
+            match &task.store {
+                None => logical,
+                Some(store) => match store.statement(&state, logical, defaults).await? {
+                    Step::Run(plan) => plan,
+                    Step::Write(plan) => {
+                        creates = true;
+                        plan
+                    }
+                    Step::Done => done(),
+                },
+            }
+        }
+    };
     let filled = match &logical {
         LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(create))
             if !matches!(create.input.as_ref(), LogicalPlan::EmptyRelation(_)) =>
@@ -612,10 +626,18 @@ async fn answer(
     if let Some(name) = filled {
         accept_nulls(context, name).await?;
     }
-    if let Some(store) = task.store.as_ref().filter(|_| prepared) {
-        let (state, plan) = frame.into_parts();
-        let _pinned = store.pinned().await;
-        frame = DataFrame::new(state, store.refreshed(plan)?);
+    // Until the changes are committed.
+    let mut _changing = None;
+    if let Some(store) = &task.store {
+        let changes = has_changes(frame.logical_plan())?;
+        if changes {
+            _changing = Some(store.change().await);
+        }
+        if changes || prepared {
+            let (state, plan) = frame.into_parts();
+            let _pinned = store.pinned().await;
+            frame = DataFrame::new(state, store.refreshed(plan)?);
+        }
     }
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(

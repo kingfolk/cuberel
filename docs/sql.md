@@ -26,11 +26,12 @@ CREATE EXTERNAL TABLE t STORED AS CSV LOCATION 't.tsv' OPTIONS ('format.delimite
 |`CREATE VIEW`、`DROP VIEW`|✓|✓|
 |`INSERT INTO`|✓|✓|
 |`INSERT OVERWRITE`|用 `CREATE OR REPLACE TABLE t AS SELECT ...`|✓|
-|`UPDATE`、`DELETE`|✓|用 `INSERT OVERWRITE t SELECT ...` 重写|
-|列的 `DEFAULT`|✓|—|
+|`UPDATE`、`DELETE`|✓|✓|
+|列的 `DEFAULT`|✓|✓|
+|`ALTER TABLE`：加列、删列、改名、改默认值|—|[✓](storage.md#alter-table)|
 |`NOT NULL`|✓|✓|
 |`PRIMARY KEY`、`UNIQUE`、`CHECK`、外键、生成列、`COLLATE`|—|—|
-|`BEGIN`、`COMMIT`、`ALTER TABLE`、`CREATE INDEX`、`TRUNCATE`|—|—|
+|`BEGIN`、`COMMIT`、`CREATE INDEX`、`TRUNCATE`|—|—|
 
 不支持的语句一律报错，不会接受后不起作用。`VARCHAR(n)` 的长度例外：与 DuckDB 一样不检查。
 
