@@ -8,14 +8,26 @@ description = "Embedded analytical SQL over Parquet, CSV, JSON and Arrow"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-*", "THIRD-PARTY-LICENSES.txt"]
+keywords = ["sql", "database", "analytics", "parquet", "arrow"]
 classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Rust",
   "Topic :: Database :: Database Engines/Servers",
 ]
 dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/kingfolk/cuberel"
+Documentation = "https://github.com/kingfolk/cuberel/tree/main/docs"
+Changelog = "https://github.com/kingfolk/cuberel/blob/main/CHANGELOG.md"
+Issues = "https://github.com/kingfolk/cuberel/issues"
 
 [project.optional-dependencies]
 test = ["pytest", "pyarrow", "pandas", "polars"]
