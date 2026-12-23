@@ -653,10 +653,10 @@ impl DevicePipeline {
     /// [`Self::materialize_arrow`] and the selected source rows from one
     /// completion.
     #[cfg(feature = "datafusion")]
-    pub(crate) fn materialize_arrow_selected(
+    pub(crate) async fn materialize_arrow_selected(
         &self,
     ) -> Result<(PipelineArrowResult, Option<Vec<u32>>), ArrowAdapterError> {
-        let (result, indices) = self.materialize_selected()?;
+        let (result, indices) = self.materialize_selected().await?;
         Ok((result.into_arrow()?, indices))
     }
 }

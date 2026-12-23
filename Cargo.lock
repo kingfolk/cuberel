@@ -1701,6 +1701,7 @@ dependencies = [
  "tpchgen",
  "tpchgen-arrow",
  "url",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1713,6 +1714,21 @@ dependencies = [
  "datafusion",
  "futures",
  "pyo3",
+]
+
+[[package]]
+name = "cuberel-web"
+version = "0.1.0"
+dependencies = [
+ "cubecl",
+ "cuberel",
+ "datafusion",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

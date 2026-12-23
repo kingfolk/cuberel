@@ -1,12 +1,12 @@
 //! Count-guarded selected projection and compact, owned host columns.
-use crate::completion::{ExitContext, check_all, synchronize};
+use crate::completion::{ExitContext, Overflows, synchronized};
 use crate::{
     DeviceBatch, DeviceSelection, ExecutionError, Executor, Field, HostColumn, KernelProgram,
     Parameters,
     executor::{OutputBytes, SubmittedExpression},
     resident::{ExecutionCounters, decode_host_column},
 };
-use cubecl::{bytes::Bytes, prelude::Client, server::Handle};
+use cubecl::{bytes::Bytes, future::block_on, prelude::Client, server::Handle};
 use std::{collections::BTreeSet, sync::Arc};
 
 /// A compact completed column with its output name, type and nullability.
@@ -53,8 +53,11 @@ impl DeviceProjection {
     /// prefixes. Returns the logical row count, never allocation capacity.
     /// Overflow diagnostics use the smallest original row across all outputs.
     pub fn complete(&self) -> Result<u32, ExecutionError> {
-        synchronize(&self.client, &self.handles())?;
-        self.complete_in(&mut ExitContext::default())
+        block_on(self.completed())
+    }
+    async fn completed(&self) -> Result<u32, ExecutionError> {
+        synchronized(&self.client, &self.handles()).await?;
+        self.complete_in(&mut ExitContext::default()).await
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         let mut handles = self.selection.handles();
@@ -65,23 +68,31 @@ impl DeviceProjection {
         );
         handles
     }
-    pub(crate) fn complete_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
-        let count = exit.count(&self.selection)?;
-        check_all(self.outputs.iter().map(|output| {
-            output
-                .submitted
-                .check_selected_errors(&self.client, &self.counters, count)
-        }))?;
+    pub(crate) async fn complete_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
+        let count = exit.count(&self.selection).await?;
+        let mut overflows = Overflows::default();
+        for output in self.outputs.iter() {
+            overflows.check(
+                output
+                    .submitted
+                    .check_selected_errors(&self.client, &self.counters, count)
+                    .await,
+            )?;
+        }
+        overflows.finish()?;
         Ok(count)
     }
     /// Export only initialized count prefixes. Values and validity are packed
     /// into owned host columns only after every dependency/error check succeeds.
     pub fn materialize(&self) -> Result<Vec<SelectedColumn>, ExecutionError> {
-        self.read_columns(self.complete()?)
+        block_on(async { self.read_columns(self.completed().await?).await })
     }
     /// Read every output's initialized prefix in one runtime call, then decode
     /// in output order. A zero count reads nothing.
-    pub(crate) fn read_columns(&self, count: u32) -> Result<Vec<SelectedColumn>, ExecutionError> {
+    pub(crate) async fn read_columns(
+        &self,
+        count: u32,
+    ) -> Result<Vec<SelectedColumn>, ExecutionError> {
         let len = count as usize * 4;
         let planes = if count == 0 {
             Vec::new()
@@ -103,7 +114,11 @@ impl DeviceProjection {
                 })
                 .collect()
         };
-        let mut bytes = self.counters.read_planes(&self.client, planes)?.into_iter();
+        let mut bytes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?
+            .into_iter();
         let mut next = || {
             bytes
                 .next()

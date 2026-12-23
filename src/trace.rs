@@ -2,6 +2,7 @@
 //!
 //! Explicit contexts cross async/task boundaries. Thread-local attachment is only
 //! for synchronous worker scopes: never hold an `Entered` guard across `.await`.
+use cubecl::benchmark::Instant;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -12,7 +13,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread::ThreadId,
-    time::Instant,
 };
 
 static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);

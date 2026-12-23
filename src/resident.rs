@@ -1,13 +1,13 @@
 //! Immutable device snapshots and explicit blocking completion/materialization.
 
-use crate::completion::{ExitContext, check_all, synchronize};
+use crate::completion::{ExitContext, Overflows, synchronized};
 use crate::{
     Batch, DataType, Error, ExecutionError, Executor, Field, InputKind, KernelProgram,
     NullableBool, NullableF32, NullableI32, Parameters,
     abi::{BindingError, BindingLayout, BufferSource},
     executor::{OutputBytes, SubmittedExpression, decode_validity, read_plane},
 };
-use cubecl::{bytes::Bytes, prelude::Client, server::Handle};
+use cubecl::{bytes::Bytes, future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -155,9 +155,17 @@ impl ExecutionCounters {
         handle: Handle,
         expected: usize,
     ) -> Result<Bytes, ExecutionError> {
+        block_on(self.read_async(client, handle, expected))
+    }
+    pub(crate) async fn read_async(
+        &self,
+        client: &Client,
+        handle: Handle,
+        expected: usize,
+    ) -> Result<Bytes, ExecutionError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.read_buffers.fetch_add(1, Ordering::Relaxed);
-        let bytes = read_plane(client, handle, expected)?;
+        let bytes = read_plane(client, handle, expected).await?;
         self.read_bytes
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         Ok(bytes)
@@ -165,6 +173,13 @@ impl ExecutionCounters {
     /// Read immutable U32 scalar planes together. Count one runtime API call,
     /// but expose every requested buffer separately from the call count.
     pub(crate) fn read_words(
+        &self,
+        client: &Client,
+        handles: Vec<Handle>,
+    ) -> Result<Vec<u32>, ExecutionError> {
+        block_on(self.read_words_async(client, handles))
+    }
+    pub(crate) async fn read_words_async(
         &self,
         client: &Client,
         handles: Vec<Handle>,
@@ -178,7 +193,10 @@ impl ExecutionCounters {
             .fetch_add(expected as u64, Ordering::Relaxed);
         let data = {
             let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
-            client.read(handles).map_err(ExecutionError::Backend)?
+            client
+                .read_async(handles)
+                .await
+                .map_err(ExecutionError::Backend)?
         };
         let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
         if data.len() != expected {
@@ -209,6 +227,13 @@ impl ExecutionCounters {
         client: &Client,
         planes: Vec<(Handle, usize)>,
     ) -> Result<Vec<Bytes>, ExecutionError> {
+        block_on(self.read_planes_async(client, planes))
+    }
+    pub(crate) async fn read_planes_async(
+        &self,
+        client: &Client,
+        planes: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
         if planes.is_empty() {
             return Ok(Vec::new());
         }
@@ -218,7 +243,10 @@ impl ExecutionCounters {
             .fetch_add(handles.len() as u64, Ordering::Relaxed);
         let data = {
             let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
-            client.read(handles).map_err(ExecutionError::Backend)?
+            client
+                .read_async(handles)
+                .await
+                .map_err(ExecutionError::Backend)?
         };
         if data.len() != expected.len() {
             return Err(ExecutionError::OutputLength {
@@ -489,8 +517,11 @@ impl DeviceResult {
     /// Explicit blocking completion. Checked I32 error planes require readback;
     /// value and validity planes remain on device. Repeated calls repeat checks.
     pub fn complete(&self) -> Result<(), ExecutionError> {
-        synchronize(&self.client, &self.handles())?;
-        self.complete_in(&mut ExitContext::default())
+        block_on(self.completed())
+    }
+    async fn completed(&self) -> Result<(), ExecutionError> {
+        synchronized(&self.client, &self.handles()).await?;
+        self.complete_in(&mut ExitContext::default()).await
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         self.outputs
@@ -498,27 +529,33 @@ impl DeviceResult {
             .flat_map(|(_, _, o)| o.retained.iter().cloned())
             .collect()
     }
-    pub(crate) fn complete_in(&self, _exit: &mut ExitContext) -> Result<(), ExecutionError> {
-        check_all(
-            self.outputs
-                .iter()
-                .map(|(_, _, o)| o.check_errors(&self.client, &self.counters)),
-        )
+    pub(crate) async fn complete_in(&self, _exit: &mut ExitContext) -> Result<(), ExecutionError> {
+        let mut overflows = Overflows::default();
+        for (_, _, output) in self.outputs.iter() {
+            overflows.check(output.check_errors(&self.client, &self.counters).await)?;
+        }
+        overflows.finish()
     }
     /// Blocking readback after completion; no partial vector is returned on error.
     /// Output order matches the program slice passed to execute_many_resident.
     pub fn materialize(&self) -> Result<Vec<HostColumn>, ExecutionError> {
-        self.complete()?;
-        self.read_columns()
+        block_on(async {
+            self.completed().await?;
+            self.read_columns().await
+        })
     }
     /// Read every output plane in one runtime call, then decode in output order.
-    pub(crate) fn read_columns(&self) -> Result<Vec<HostColumn>, ExecutionError> {
+    pub(crate) async fn read_columns(&self) -> Result<Vec<HostColumn>, ExecutionError> {
         let planes = self
             .outputs
             .iter()
             .flat_map(|(_, _, output)| output.planes())
             .collect();
-        let mut bytes = self.counters.read_planes(&self.client, planes)?.into_iter();
+        let mut bytes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?
+            .into_iter();
         self.outputs
             .iter()
             .map(|(ty, _, output)| {
@@ -892,7 +929,10 @@ impl Executor {
         let mut columns = BTreeMap::new();
         let mut planes = Vec::new();
         let rows = batch.row_count();
-        let parallel = rows >= PARALLEL_ENCODE_MIN_ROWS && batch.columns().count() > 1;
+        // A browser has no threads.
+        let parallel = cfg!(not(target_arch = "wasm32"))
+            && rows >= PARALLEL_ENCODE_MIN_ROWS
+            && batch.columns().count() > 1;
         let mut encoded = if parallel {
             parallel_encode(
                 batch,

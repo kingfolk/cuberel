@@ -50,10 +50,10 @@ use ::datafusion::{
 };
 use arrow_array::{Array, BooleanArray, RecordBatch};
 use arrow_schema::{DataType, Schema, SchemaRef};
+use cubecl::benchmark::Instant;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, OnceLock, Weak},
-    time::Instant,
 };
 
 /// Leading rows of each sampled batch that conjuncts are timed on: 4096 in

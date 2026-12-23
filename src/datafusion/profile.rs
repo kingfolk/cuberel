@@ -17,6 +17,7 @@ use ::datafusion::{
     prelude::SessionContext,
 };
 use arrow_array::RecordBatch;
+use cubecl::benchmark::Instant;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -26,7 +27,7 @@ use std::{
     io::Write,
     path::Path,
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 type Plan = Arc<dyn ExecutionPlan>;

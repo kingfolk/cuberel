@@ -138,7 +138,7 @@ impl Input {
                 scratch,
                 state.cancellation.0.clone(),
                 Some(state.observation.clone()),
-                move |executor, _, sources, lease| {
+                async move |executor, _, sources, lease| {
                     fragment.selected_probe(
                         executor,
                         sources,
@@ -338,7 +338,7 @@ pub(crate) async fn aggregate(
                     scratch,
                     canceled.clone(),
                     Some(observation.clone()),
-                    move |executor, _, batches, lease| match fragment.selected_run(
+                    async move |executor, _, batches, lease| match fragment.selected_run(
                         executor,
                         batches,
                         key,

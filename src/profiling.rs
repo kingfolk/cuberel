@@ -1,5 +1,6 @@
 //! Opt-in, worker-thread-local profiling. Host hooks never synchronize.
 #![cfg_attr(not(feature = "datafusion"), allow(dead_code))]
+use cubecl::benchmark::Instant;
 use cubecl::{
     client::ProfileWindow,
     prelude::Client,
@@ -8,7 +9,6 @@ use cubecl::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
 };
 
 /// SQL diagnostic collection. Does not change kernel identities or SQL eligibility.

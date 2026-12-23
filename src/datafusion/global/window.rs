@@ -599,7 +599,7 @@ pub(super) async fn consume_with_ranges(
                 )
             });
             let start = (engine.profiling_mode != super::super::ProfilingMode::Off)
-                .then(std::time::Instant::now);
+                .then(cubecl::benchmark::Instant::now);
             for values in batches {
                 merge(&plan.kinds, states, values)?;
             }

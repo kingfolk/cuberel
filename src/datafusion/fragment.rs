@@ -274,6 +274,23 @@ pub(crate) enum SelectedOutput {
 }
 
 impl Fragment {
+    /// Whether this device can run every expression, whatever the rows hold.
+    pub(crate) fn supported_by(&self, executor: &Executor) -> std::result::Result<(), Unsupported> {
+        let mut programs = self.pipeline.programs().chain([&self.input_program]);
+        if let Some(ty) = programs.find_map(|program| executor.missing_type(program)) {
+            return Err(reject(
+                "device_type",
+                format!("{ty:?} is not a type of this device"),
+            ));
+        }
+        if !self.pipeline.binds_on(executor) {
+            return Err(reject(
+                "device_bindings",
+                "an expression reads more buffers than a kernel of this device can bind",
+            ));
+        }
+        Ok(())
+    }
     fn compile(
         region: &Region,
         strings: Option<&DictionaryCache>,
@@ -899,7 +916,7 @@ impl Fragment {
         super::InputCache::segments(executor, batches, &columns)
     }
 
-    pub(crate) fn run(
+    pub(crate) async fn run(
         &self,
         executor: &Executor,
         input: &RecordBatch,
@@ -996,6 +1013,7 @@ impl Fragment {
         let complete_timer = observation.complete_export.timer();
         let (materialized, indices) = result
             .materialize_arrow_selected()
+            .await
             .map_err(super::exec::execution)?;
         let materialized = materialized.projections;
         let result = if self.passthrough.iter().all(Option::is_none) {

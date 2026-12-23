@@ -1,6 +1,6 @@
 [workspace]
-members = ["python"]
-# The Python package needs a Python to build against.
+members = ["python", "web"]
+# The Python package needs a Python to build against, the web one a browser.
 default-members = ["."]
 
 [package]
@@ -44,6 +44,8 @@ cli = ["database", "dep:rustyline", "tokio/signal"]
 cpu = ["cubecl/cpu"]
 # CubeCL's native Metal runtime (`wgpu-msl` would be wgpu compiling MSL).
 metal = ["cubecl/metal"]
+# CubeCL's wgpu runtime, for the GPU of a browser. See docs/web.md.
+webgpu = ["cubecl/wgpu"]
 # Host Arrow adapters are independent of runtime selection.
 arrow = [
     "dep:arrow-array",
@@ -53,7 +55,7 @@ arrow = [
     "dep:cubecl-common",
 ]
 # SQL planning remains opt-in and does not require a CubeCL runtime.
-datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment", "dep:chrono", "dep:async-trait"]
+datafusion = ["arrow", "dep:datafusion", "dep:tokio", "dep:futures", "dep:serde_json", "dep:cubecl-environment", "dep:chrono", "dep:async-trait", "dep:wasm-bindgen-futures"]
 # Parquet files as tables, with decoded columns cached in memory.
 parquet = ["datafusion", "datafusion/parquet", "dep:simdutf8"]
 
@@ -79,7 +81,7 @@ bytes = { version = "1.12", default-features = false, optional = true }
 cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["std"], optional = true }
 # EXTRACT and SUBSTRING (TPC-H Q7-Q9, Q22) are planned only with these function sets.
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "regex_expressions", "string_expressions", "unicode_expressions"], optional = true }
-tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
+tokio = { version = "1.52", features = ["rt", "sync", "macros", "time"], optional = true }
 futures = { version = "0.3", optional = true }
 async-trait = { version = "0.1", optional = true }
 # Forward the vendor optimizer's query clock without changing its type or value.
@@ -89,6 +91,14 @@ serde_json = { version = "=1.0.154", optional = true }
 base64 = { version = "0.22", optional = true }
 url = { version = "2.5", optional = true }
 rustyline = { version = "19.0", default-features = false, features = ["with-file-history"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.52", features = ["rt-multi-thread"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { version = "0.4", optional = true }
+# The time of day comes from JavaScript.
+chrono = { version = "0.4", default-features = false, features = ["wasmbind"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -196,6 +206,13 @@ opt-level = 2
 [profile.quick]
 inherits = "release"
 incremental = true
+
+# The package of web/. A browser cannot unwind.
+[profile.web]
+inherits = "release"
+panic = "abort"
+lto = "thin"
+codegen-units = 8
 
 [dev-dependencies]
 log = { version = "0.4", default-features = false }

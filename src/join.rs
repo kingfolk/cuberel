@@ -27,6 +27,7 @@ use crate::{
     },
 };
 use cubecl::{
+    future::block_on,
     prelude::{BufferIOAttr, Client},
     server::Handle,
 };
@@ -271,7 +272,7 @@ impl SelectedJoinProbe {
         if count == 0 {
             return Ok(JoinMatches::default());
         }
-        let ids = self.selection.read_indices(count)?;
+        let ids = block_on(self.selection.read_indices(count))?;
         let first = self.first.clone().expect("nonempty probe");
         let unused = first.size_in_used() - u64::from(count) * 4;
         let first = words(&self.executor.counters.read(
