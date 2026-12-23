@@ -55,6 +55,8 @@ mod result_cache;
 mod rewrites;
 mod scan;
 mod snapshot;
+#[cfg(feature = "parquet")]
+mod text;
 mod yields;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 mod magic_set;

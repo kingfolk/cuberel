@@ -16,7 +16,7 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 ## 原理
 
-值域证明、行数估计、字典和各种缓存都依赖“不可变、比查询活得久的 Arrow 数组”。普通文件扫描每次都解码出新数组，这些优化全部失效。所以查询用到的列只解码一次，放进有上限的 `ColumnCache`，之后按内存表来规划，现有优化原样生效。
+值域证明、行数估计、字典和各种缓存都依赖“不可变、比查询活得久的 Arrow 数组”。普通文件扫描每次都解码出新数组，这些优化全部失效。所以查询反复用到的列只解码一次，放进有上限的 `ColumnCache`，之后按内存表来规划，现有优化原样生效。只用一次的大列不值得这样做，见[首次扫描](#首次扫描)。
 
 - **身份：** 一列属于某个文件的某个版本（路径、大小、修改时间、ETag）。每次扫描都重新列目录，文件换了就重新解码，旧列随即淘汰。文件在解码过程中被替换时，查询报错，不会混用两个版本。
 - **值域：** 来自解码后的数据本身，不信任文件里的统计信息。统计写错的文件不会让结果出错。
@@ -24,9 +24,20 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 - **窄列：** 只喂给融合聚合的扫描（过滤、投影，然后是组数少的 `COUNT`、`SUM`、`AVG`、`MIN`、`MAX`），列按实际的值存成最窄的整数，取值少的字符串存成一字节代码。SQL 类型不变。TPC-H Q1 的列因此从约 6 GB 降到 0.7 GB，见 [CPU 窄列存储](experiments/cpu-narrow-columns-2026-12-23.md)。
 - **并发：** 解码按 row group 并行；同一时刻只有一条查询在解码，其他查询等它完成后直接命中。
 
+## 首次扫描
+
+把整列解码进内存，比边读边算慢得多：内存全是新申请的，也剪不掉用不到的 row group。所以列还没缓存时，**第一条**用到它们的查询直接扫描文件，**第二条**才解码并留下来。两种情况这样做：
+
+- 整条查询只扫描一张表一次，要解码的列预计达到 16 MiB；
+- 其他查询（连接、子查询），要解码的字符串列预计达到 256 MiB。
+
+连接查询的数值列仍然第一次就缓存：值域、唯一性和字典给连接带来的好处，常常超过解码的代价。
+
+`EXPLAIN` 也算一条用到这些列的查询。首次扫描没有不可变的列，因此不会上设备。
+
 ## 何时直接扫描文件
 
-以下情况改用 DataFusion 自己的扫描，有谓词下推和 row group 剪枝，但没有上面那些优化：
+首次扫描之外，以下情况也改用 DataFusion 自己的扫描，有谓词下推和 row group 剪枝，但没有上面那些优化：
 
 - 查询需要的列预计放不进缓存；
 - 带 `LIMIT` 且列还没缓存；
@@ -37,15 +48,19 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 `ColumnCache::stats()` 给出命中、未命中、淘汰和直接扫描的次数。
 
+## 没有标注的文本
+
+有些文件不注明哪些字节列是文本（例如 ClickBench），`SET datafusion.execution.parquet.binary_as_string = true` 把它们当文本读。DataFusion 自己的扫描不检查这些字节是不是 UTF-8；Cuberel 两种扫描都检查，不是就报错。
+
 ## 限制
 
 - 缓存的是解码后的数据，除窄列外通常是文件的数倍：TPC-H SF10 的 `lineitem` 前七列约 6 GB。工作集明显大于内存时，多数查询会落到直接扫描。
-- 第一次查询要解码整列，即使谓词能剪掉大部分 row group。
+- 列放进缓存时要解码整列，即使谓词能剪掉大部分 row group。
 - 没有设 [`QueryPool`](memory.md) 时，缓存容量要自己定。
 
 ## 验证
 
-- `tests/datafusion_parquet.rs`：缓存、淘汰、文件替换、缺列、列默认值、SQL 入口。
+- `tests/datafusion_parquet.rs`：缓存、淘汰、文件替换、缺列、列默认值、SQL 入口、不是 UTF-8 的文本。首次扫描的规则在 `src/datafusion/parquet.rs` 里测。
 - `tests/datafusion_parquet_queries.rs`：TPC-H 22 题和 ClickBench 43 题（合成数据），所有适配器设置，缓存和直接扫描各一遍，与 DataFusion 逐行比对。
 - `scripts/run_datafusion_slt.sh`：DataFusion 的全部 SQL 用例，外部 Parquet 表都经过列缓存。
 

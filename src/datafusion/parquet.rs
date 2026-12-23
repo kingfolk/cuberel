@@ -36,10 +36,13 @@ use super::{
     narrow::{self, Chunk, NarrowSource},
     pool::{Charge, Evict, Rank},
     resources::wrap_data,
+    text::{self, AsText},
 };
 use ::datafusion::{
     arrow::{
-        array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, make_array, new_null_array},
+        array::{
+            Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions, make_array, new_null_array,
+        },
         compute::{CastOptions, cast_with_options},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
@@ -71,7 +74,7 @@ use ::datafusion::{
             arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions},
             async_reader::AsyncFileReader,
         },
-        basic::Type,
+        basic::{ConvertedType, Type},
         errors::ParquetError,
         file::{
             metadata::{
@@ -80,10 +83,15 @@ use ::datafusion::{
             statistics::Statistics,
         },
     },
-    physical_plan::ExecutionPlan,
+    physical_expr::{
+        PhysicalExpr,
+        expressions::{CastExpr, Column as ColumnExpr},
+    },
+    physical_plan::{ExecutionPlan, projection::ProjectionExec},
     prelude::SessionContext,
 };
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use std::{
     collections::{HashMap, HashSet},
@@ -100,6 +108,15 @@ use std::{
 const DECODE_ROWS: usize = 64 * 1024;
 /// Values an integer key may take for its groups to be few.
 const FEW_KEYS: i128 = 4096;
+/// Estimated bytes of columns from which the first query that needs them scans
+/// the files instead of keeping them: of any columns if it reads nothing else,
+/// and of strings in any query.
+const FIRST_SCAN: FirstScan = FirstScan {
+    alone: 16 << 20,
+    strings: 256 << 20,
+};
+/// Columns to remember that a query needed.
+const ASKED: usize = 64 * 1024;
 /// Arrays of a cached column that one task converts to its other form.
 const CONVERTED_ARRAYS: usize = 16;
 
@@ -135,6 +152,12 @@ struct Key {
     narrow: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FirstScan {
+    alone: u64,
+    strings: u64,
+}
+
 /// The aggregate a scan is read for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Summary {
@@ -147,6 +170,8 @@ struct Summary {
 tokio::task_local! {
     /// Of the scan being planned, however many providers wrap the table.
     static SUMMARY: Summary;
+    /// Set if the scan being planned is the only one of its query.
+    static ALONE: ();
 }
 
 /// One column of one file: its arrays, in row order.
@@ -185,6 +210,9 @@ impl Drop for Held {
 #[derive(Default)]
 struct State {
     entries: HashMap<Key, Entry>,
+    /// When the query was planned that first needed a column and scanned the
+    /// files instead of keeping it.
+    asked: HashMap<Key, Option<DateTime<Utc>>>,
     clock: u64,
     stats: ColumnCacheStats,
 }
@@ -221,6 +249,7 @@ pub struct ColumnCache {
     /// One query decodes at a time, in parallel itself: the next one finds
     /// its columns cached.
     decoding: Arc<tokio::sync::Mutex<()>>,
+    first: FirstScan,
 }
 
 impl fmt::Debug for ColumnCache {
@@ -239,6 +268,7 @@ impl ColumnCache {
             live: Arc::default(),
             state: Arc::default(),
             decoding: Arc::default(),
+            first: FIRST_SCAN,
         }
     }
 
@@ -255,6 +285,7 @@ impl ColumnCache {
     pub fn clear(&self) {
         let mut state = self.state.lock().unwrap();
         state.entries.clear();
+        state.asked.clear();
         state.stats.bytes = 0;
     }
 
@@ -372,6 +403,25 @@ impl ColumnCache {
                 .collect::<Result<_>>()?,
             bytes: column.bytes,
         })
+    }
+
+    /// Whether an earlier query needed all of `keys`. A query that scans a
+    /// table more than once asks more than once, but all planned at `now`;
+    /// `alone` tells that this one does not.
+    fn asked_before(&self, keys: Vec<Key>, now: Option<DateTime<Utc>>, alone: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.asked.len() + keys.len() > ASKED {
+            state.asked.clear();
+        }
+        let mut before = true;
+        for key in keys {
+            let known = state.asked.get(&key).copied();
+            before &= known.is_some_and(|asked| alone || asked != now);
+            if known.is_none() {
+                state.asked.insert(key, now);
+            }
+        }
+        before
     }
 
     fn direct(&self) {
@@ -626,6 +676,17 @@ impl ParquetTable {
             if limit.is_some() || estimate(&|_, _| true) > self.cache.limit() {
                 return Ok(None);
             }
+            if self.scans_first(state, &files, &projected, &|f, c| {
+                let key = key(&files[f], c);
+                let other = Key {
+                    narrow: !key.narrow,
+                    ..key.clone()
+                };
+                let missing = columns[f][c].is_none() && self.cache.peek(&other).is_none();
+                missing.then_some(key)
+            }) {
+                return Ok(None);
+            }
             let _decoding = self.cache.decoding.lock().await;
             columns = lookup(&self.cache);
             if !complete(&columns) {
@@ -708,6 +769,114 @@ impl ParquetTable {
         Ok(Some(plan))
     }
 
+    /// The strings of `projection` that some file stores as bytes and does not
+    /// call text. DataFusion's scan takes them for UTF-8 without a check.
+    async fn unchecked(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+    ) -> Result<HashSet<String>> {
+        let schema = self.files.schema();
+        let fields = schema.fields().iter().enumerate();
+        let mut strings = fields
+            .filter(|(i, _)| projection.is_none_or(|p| p.contains(i)))
+            .map(|(_, field)| field)
+            .filter(|field| field.data_type().is_string())
+            .map(|field| field.name().clone())
+            .collect::<HashSet<_>>();
+        let Some(url) = self.files.table_paths().first() else {
+            return Ok(HashSet::new());
+        };
+        if strings.is_empty() {
+            return Ok(strings);
+        }
+        let store = state.runtime_env().object_store(url)?;
+        let name = url.object_store().to_string();
+        let listed = self.list(store.as_ref(), state).await?;
+        let concurrency = state.config().target_partitions().max(1) * 4;
+        let files = self.footers(&store, &name, &listed, concurrency).await?;
+        strings.retain(|name| {
+            files.iter().any(|file| {
+                let columns = file.metadata.parquet_schema().columns().iter();
+                columns
+                    .filter(|c| c.path().parts() == [name.as_str()])
+                    .any(|c| {
+                        c.physical_type() == Type::BYTE_ARRAY
+                            && c.converted_type() != ConvertedType::UTF8
+                    })
+            })
+        });
+        Ok(strings)
+    }
+
+    /// The same files, with the columns `names` as bytes.
+    fn as_bytes(&self, state: &dyn Session, names: &HashSet<String>) -> Result<ListingTable> {
+        let options = self.files.options();
+        let schema = self.files.schema();
+        // Partition columns come last, and not from the files.
+        let stored = schema.fields().len() - options.table_partition_cols.len();
+        let fields = schema.fields().iter().take(stored).map(|field| {
+            let field = field.as_ref().clone();
+            match names.contains(field.name()) {
+                true => field.with_data_type(DataType::BinaryView),
+                false => field,
+            }
+        });
+        let fields: Vec<Field> = fields.collect();
+        let schema = Schema::new_with_metadata(fields, schema.metadata().clone());
+        let config = ListingTableConfig::new_with_multi_paths(self.files.table_paths().clone())
+            .with_listing_options(options.clone())
+            .with_schema(Arc::new(schema));
+        let statistics = state.runtime_env().cache_manager.get_file_statistic_cache();
+        Ok(ListingTable::try_new(config)?.with_cache(statistics))
+    }
+
+    /// Whether to scan `files` for the query being planned, although their
+    /// columns fit the cache. `missing` gives the key of a (file, column) pair
+    /// that has to be read from its file.
+    ///
+    /// Keeping a column takes much longer than reading it once: all of its
+    /// memory is new, and nothing is pruned. The second query that needs it
+    /// makes up for that, the first one may be the last. But joins gain more
+    /// from what is known about kept columns, so they only scan long strings.
+    fn scans_first(
+        &self,
+        state: &dyn Session,
+        files: &[File],
+        schema: &Schema,
+        missing: &dyn Fn(usize, usize) -> Option<Key>,
+    ) -> bool {
+        let (mut all, mut strings) = (Vec::new(), Vec::new());
+        let (mut all_bytes, mut string_bytes) = (0, 0);
+        for (f, file) in files.iter().enumerate() {
+            for (c, field) in schema.fields().iter().enumerate() {
+                let Some(key) = missing(f, c) else {
+                    continue;
+                };
+                let bytes = match key.narrow {
+                    true => narrow_bytes(file, field),
+                    false => decoded_bytes(file, field),
+                };
+                let coded = key.narrow && few_values(file, field.name());
+                let string = matches!(field.data_type(), DataType::Utf8View | DataType::BinaryView);
+                if string && !coded {
+                    string_bytes += bytes;
+                    strings.push(key.clone());
+                }
+                all_bytes += bytes;
+                all.push(key);
+            }
+        }
+        let alone = ALONE.try_with(|()| ()).is_ok();
+        let keys = match alone && all_bytes >= self.cache.first.alone {
+            true => all,
+            false if string_bytes >= self.cache.first.strings => strings,
+            false => return false,
+        };
+        let now = state.execution_props().query_execution_start_time;
+        !self.cache.asked_before(keys, now, alone)
+    }
+
     /// Decode `missing` (file, column) pairs, row groups in parallel, or make
     /// them from their other form. `narrows` tells for every column which one
     /// is wanted.
@@ -738,10 +907,23 @@ impl ParquetTable {
                 }
             }
         }
+        // The largest first, so that no thread is left with one at the end.
+        let size = |(m, part): &(usize, Part)| match part {
+            Part::Group(group) => {
+                let (f, column, _) = missing[*m];
+                let name = schema.field(column).name();
+                let chunk = chunks_of(&files[f], name).nth(*group).flatten();
+                chunk.map_or(0, ColumnChunkMetaData::uncompressed_size)
+            }
+            Part::Arrays(arrays) => arrays.iter().map(|a| a.len() as i64).sum(),
+        };
+        let mut order: Vec<usize> = (0..work.len()).collect();
+        order.sort_by_cached_key(|&at| std::cmp::Reverse(size(&work[at])));
+        let owners: Vec<usize> = work.iter().map(|(m, _)| *m).collect();
+        let mut work: Vec<Option<(usize, Part)>> = work.into_iter().map(Some).collect();
         let mut tasks = Vec::with_capacity(work.len());
-        let mut owners = Vec::with_capacity(work.len());
-        for (m, part) in work {
-            owners.push(m);
+        for at in order {
+            let (m, part) = work[at].take().expect("each part has one place");
             let (f, column, _) = missing[m];
             let narrows = narrows[column];
             let (store, file, schema) = (store.clone(), files[f].clone(), schema.clone());
@@ -762,17 +944,20 @@ impl ParquetTable {
             // A task of its own: decoding is CPU work, and `buffered` alone
             // would run all of it on the planning thread.
             tasks.push(async move {
-                ::datafusion::common::runtime::SpawnedTask::spawn(task)
-                    .await
-                    .map_err(|e| exec_datafusion_err!("Parquet decode task failed: {e}"))?
+                let arrays: Result<Vec<ArrayRef>> =
+                    ::datafusion::common::runtime::SpawnedTask::spawn(task)
+                        .await
+                        .map_err(|e| exec_datafusion_err!("Parquet decode task failed: {e}"))?;
+                Ok::<_, DataFusionError>((at, arrays?))
             });
         }
-        let parts: Vec<Vec<ArrayRef>> = stream::iter(tasks)
-            .buffered(concurrency)
+        let mut parts: Vec<(usize, Vec<ArrayRef>)> = stream::iter(tasks)
+            .buffer_unordered(concurrency)
             .try_collect()
             .await?;
+        parts.sort_unstable_by_key(|(at, _)| *at);
         let mut columns: Vec<Vec<ArrayRef>> = vec![Vec::new(); missing.len()];
-        for (m, part) in owners.into_iter().zip(parts) {
+        for (m, (_, part)) in owners.into_iter().zip(parts) {
             columns[m].extend(part);
         }
         // The reads above are separate requests: none may have seen another
@@ -869,9 +1054,11 @@ async fn footer(
                 (DataType::Utf8 | DataType::LargeUtf8, Ok(DataType::Utf8View)) => {
                     DataType::Utf8View
                 }
-                (DataType::Binary | DataType::LargeBinary, Ok(DataType::BinaryView)) => {
-                    DataType::BinaryView
-                }
+                // Strings without the annotation are checked in `decode_group`.
+                (
+                    DataType::Binary | DataType::LargeBinary,
+                    Ok(DataType::BinaryView | DataType::Utf8View),
+                ) => DataType::BinaryView,
                 (DataType::Timestamp(..), Ok(wanted @ DataType::Timestamp(..)))
                     if int96(field.name()) =>
                 {
@@ -942,6 +1129,11 @@ async fn decode_group(
             let array = batch.column(0);
             if array.data_type() == field.data_type() {
                 return Ok(stored(array.clone()));
+            }
+            if let Some(bytes) = array.as_binary_view_opt()
+                && *field.data_type() == DataType::Utf8View
+            {
+                return Ok(stored(Arc::new(text::checked(bytes.clone())?)));
             }
             // Not a NULL where the table's type cannot hold the value.
             let options = CastOptions {
@@ -1134,7 +1326,27 @@ impl TableProvider for ParquetTable {
         if let Some(cache) = state.runtime_env().cache_manager.get_list_files_cache() {
             cache.clear();
         }
-        self.files.scan(state, projection, filters, limit).await
+        let unchecked = self.unchecked(state, projection).await?;
+        if unchecked.is_empty() {
+            return self.files.scan(state, projection, filters, limit).await;
+        }
+        let bytes = self.as_bytes(state, &unchecked)?;
+        let plan = bytes.scan(state, projection, filters, limit).await?;
+        // Filters and columns are still pushed below the check.
+        let schema = self.schema();
+        let read = plan.schema();
+        let exprs = read.fields().iter().enumerate().map(|(i, field)| {
+            let column: Arc<dyn PhysicalExpr> = Arc::new(ColumnExpr::new(field.name(), i));
+            let wanted = schema.field_with_name(field.name())?.data_type();
+            let expr: Arc<dyn PhysicalExpr> = match wanted {
+                wanted if wanted == field.data_type() => column,
+                DataType::Utf8View => Arc::new(AsText(column)),
+                _ => Arc::new(CastExpr::new(column, wanted.clone(), None)),
+            };
+            Ok((expr, field.name().clone()))
+        });
+        let exprs = exprs.collect::<Result<Vec<_>>>()?;
+        Ok(Arc::new(ProjectionExec::try_new(exprs, plan)?))
     }
 
     fn supports_filters_pushdown(
@@ -1252,6 +1464,47 @@ impl OptimizerRule for SourceFunctions {
             };
             let direct = ParquetTable::from_listing(table.files.clone(), ColumnCache::new(0))?;
             scan.source = provider_as_source(Arc::new(direct));
+            Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+        })
+    }
+}
+
+/// Marks the scan of a query that reads one table once.
+#[derive(Debug)]
+struct LoneScans;
+
+impl OptimizerRule for LoneScans {
+    fn name(&self) -> &str {
+        "cuberel_lone_scans"
+    }
+
+    fn rewrite(
+        &self,
+        plan: LogicalPlan,
+        _: &dyn OptimizerConfig,
+    ) -> Result<Transformed<LogicalPlan>> {
+        let (mut scans, mut parquet) = (0, false);
+        plan.apply_with_subqueries(|node| {
+            if let LogicalPlan::TableScan(scan) = node {
+                scans += 1;
+                // Not one that this rule marked before.
+                parquet = source_as_provider(&scan.source).is_ok_and(|table| {
+                    let table = table.as_ref();
+                    let inner = table.downcast_ref::<Summarized>();
+                    reads_parquet(inner.map_or(table, |inner| inner.table.as_ref()))
+                });
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        if scans != 1 || !parquet {
+            return Ok(Transformed::no(plan));
+        }
+        plan.transform_up_with_subqueries(|node| {
+            let LogicalPlan::TableScan(mut scan) = node else {
+                return Ok(Transformed::no(node));
+            };
+            let table = source_as_provider(&scan.source)?;
+            scan.source = provider_as_source(Arc::new(Lone { table }));
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
         })
     }
@@ -1489,6 +1742,53 @@ impl TableProvider for Summarized {
     }
 }
 
+/// The only table of a query, scanned once.
+#[derive(Debug)]
+struct Lone {
+    table: Arc<dyn TableProvider>,
+}
+
+#[async_trait::async_trait]
+impl TableProvider for Lone {
+    fn schema(&self) -> SchemaRef {
+        self.table.schema()
+    }
+
+    fn constraints(&self) -> Option<&Constraints> {
+        self.table.constraints()
+    }
+
+    fn table_type(&self) -> TableType {
+        self.table.table_type()
+    }
+
+    fn get_table_definition(&self) -> Option<&str> {
+        self.table.get_table_definition()
+    }
+
+    fn get_column_default(&self, column: &str) -> Option<&Expr> {
+        self.table.get_column_default(column)
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let scan = self.table.scan(state, projection, filters, limit);
+        ALONE.scope((), scan).await
+    }
+
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
+        self.table.supports_filters_pushdown(filters)
+    }
+}
+
 /// Read every Parquet file of `ctx` through `cache`: tables made by
 /// `CREATE EXTERNAL TABLE ... STORED AS PARQUET`, and paths or URLs used as
 /// table names, as in `SELECT * FROM 'data/*.parquet'`. Paths to other file
@@ -1501,6 +1801,7 @@ pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContex
     cache.attach(&ctx.runtime_env().memory_pool);
     // `file_row_index()` and `input_file_name()` exist only in file scans.
     ctx.add_optimizer_rule(Arc::new(SourceFunctions));
+    ctx.add_optimizer_rule(Arc::new(LoneScans));
     let state = ctx.state();
     let catalogs = Arc::new(DynamicFileCatalog::new(
         state.catalog_list().clone(),
@@ -1522,4 +1823,124 @@ pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContex
     let ctx = SessionContext::from(builder.build());
     urls.inner.session_store().with_state(ctx.state_weak_ref());
     ctx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::{
+        arrow::{
+            array::{Int64Array, StringArray},
+            util::pretty::pretty_format_batches,
+        },
+        parquet::arrow::ArrowWriter,
+        prelude::SessionConfig,
+    };
+
+    /// 1000 rows of an integer and a string, whose scans count as large from
+    /// `first` on.
+    async fn table(name: &str, first: FirstScan) -> (SessionContext, ColumnCache, Removed) {
+        let id: ArrayRef = Arc::new(Int64Array::from_iter_values(0..1000));
+        let s = (0..1000).map(|i| Some(format!("a longer value {}", i % 7)));
+        let s: ArrayRef = Arc::new(s.collect::<StringArray>());
+        let batch = RecordBatch::try_from_iter([("id", id), ("s", s)]).unwrap();
+        let name = format!("cuberel-first-{name}-{}.parquet", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let mut cache = ColumnCache::new(1 << 30);
+        cache.first = first;
+        let config = SessionConfig::new().with_target_partitions(2);
+        let ctx = enable_parquet(SessionContext::new_with_config(config), &cache);
+        register_parquet(&ctx, "t", path.to_str().unwrap(), &cache)
+            .await
+            .unwrap();
+        (ctx, cache, Removed(path))
+    }
+
+    struct Removed(std::path::PathBuf);
+
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// The rows of `sql`, how many scans read the files, and how many columns
+    /// are kept after it.
+    async fn run(ctx: &SessionContext, cache: &ColumnCache, sql: &str) -> (String, u64, u64) {
+        let before = cache.stats().direct_scans;
+        let rows = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+        let rows = pretty_format_batches(&rows).unwrap().to_string();
+        let stats = cache.stats();
+        (rows, stats.direct_scans - before, stats.entries)
+    }
+
+    const LONE: FirstScan = FirstScan {
+        alone: 1000,
+        strings: u64::MAX,
+    };
+
+    #[tokio::test]
+    async fn the_second_query_of_one_table_keeps_its_columns() {
+        let (ctx, cache, _file) = table("lone", LONE).await;
+        let sum = "SELECT SUM(id) FROM t WHERE id > 10";
+        let (first, direct, kept) = run(&ctx, &cache, sum).await;
+        assert_eq!((direct, kept), (1, 0));
+        // A new column has its first query, also next to a known one.
+        let both = "SELECT s, SUM(id) FROM t GROUP BY s ORDER BY s";
+        let (grouped, direct, kept) = run(&ctx, &cache, both).await;
+        assert_eq!((direct, kept), (1, 0));
+        let (second, direct, kept) = run(&ctx, &cache, sum).await;
+        assert_eq!((direct, kept), (0, 1));
+        assert_eq!(first, second);
+        let (again, direct, kept) = run(&ctx, &cache, both).await;
+        assert_eq!((direct, kept), (0, 2));
+        assert_eq!(grouped, again);
+        cache.clear();
+        assert_eq!(run(&ctx, &cache, sum).await, (first, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn running_one_plan_again_keeps_its_columns() {
+        let (ctx, cache, _file) = table("again", LONE).await;
+        let frame = ctx.sql("SELECT MAX(s) FROM t").await.unwrap();
+        for kept in [0, 1] {
+            frame.clone().collect().await.unwrap();
+            assert_eq!(cache.stats().entries, kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn queries_with_more_scans_keep_what_is_not_long_strings() {
+        let join = "SELECT COUNT(*) FROM t a JOIN t b ON a.id = b.id WHERE a.s < b.s";
+        let (ctx, cache, _file) = table("join", LONE).await;
+        assert_eq!(run(&ctx, &cache, join).await.1, 0);
+        let inner = "SELECT id FROM t WHERE id = (SELECT MAX(id) FROM t)";
+        let (ctx, cache, _file) = table("subquery", LONE).await;
+        assert_eq!(run(&ctx, &cache, inner).await.1, 0);
+
+        let strings = FirstScan {
+            alone: u64::MAX,
+            strings: 1000,
+        };
+        let (ctx, cache, _file) = table("strings", strings).await;
+        // No string is read.
+        assert_eq!(run(&ctx, &cache, inner).await.1, 0);
+        cache.clear();
+        // Both scans are of the first query.
+        let (first, direct, kept) = run(&ctx, &cache, join).await;
+        assert_eq!((direct, kept), (2, 0));
+        assert_eq!(run(&ctx, &cache, join).await, (first, 0, 2));
+    }
+
+    #[tokio::test]
+    async fn few_bytes_are_kept_at_once() {
+        let (ctx, cache, _file) = table("small", FIRST_SCAN).await;
+        let max = "SELECT MAX(s), MAX(id) FROM t";
+        assert_eq!(run(&ctx, &cache, max).await.2, 2);
+        assert_eq!(cache.stats().direct_scans, 0);
+    }
 }
