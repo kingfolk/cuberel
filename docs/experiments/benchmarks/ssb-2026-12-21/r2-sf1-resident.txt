@@ -1,0 +1,31 @@
+started Mon Dec 21 00:24:17 EST 2026;  0:24  up 100 days, 15:39, 6 users, load averages: 2.21 5.50 8.98
+[gpudb] registered gpu_inner_join + gpu_join_rows_resident
+[gpudb] registered gpu_groupby_{sum,sum_f64,count,exact}_resident[_having|_topk] + gpu_topk_resident[_f64]
+[gpudb] registered gpu_sum / gpu_min / gpu_max streaming aggregates + resident-column functions (gpu_upload, gpu_*_resident) (backend=Metal)
+loaded into memory in 45 ms
+query | duckdb first, resident | gpudb first, resident | datafusion first, resident | cuberel first, resident | device
+q1.1 | 5, 4.5 | 229, 4.8 | 6, 5.3 | 6, 5.4 | 0 gpudb DuckDB (threshold)
+q1.2 | 4, 3.6 | 58, 4.1 | 9, 10.7 | 11, 10.8 | 0 gpudb DuckDB (threshold)
+q1.3 | 3, 2.7 | 63, 2.9 | 11, 10.7 | 11, 10.9 | 0 gpudb DuckDB (threshold)
+q2.1 | 8, 8.2 | 456, 9.9 | 51, 49.4 | 15, 7.1 | 0 gpudb DuckDB (threshold)
+q2.2 | 8, 8.4 | 55, 9.3 | 43, 43.3 | 6, 6.1 | 0 gpudb DuckDB (shape)
+q2.3 | 5, 5.3 | 439, 7.2 | 41, 41.2 | 6, 5.7 | 0 gpudb DuckDB (threshold)
+q3.1 | 15, 15.3 | 569, 10.6 | 29, 29.2 | 17, 10.9 | 0 gpudb GPU
+q3.2 | 9, 8.6 | 1647, 10.2 | 21, 21.2 | 7, 7.1 | 0 gpudb GPU
+q3.3 | 6, 6.1 | 1636, 7.2 | 8, 8.1 | 6, 5.7 | 0 gpudb DuckDB (threshold)
+q3.4 | 6, 5.6 | 1656, 7.1 | 8, 8.0 | 6, 5.6 | 0 gpudb DuckDB (threshold)
+q4.1 | 15, 15.4 | 498, 5.6 | 67, 66.8 | 12, 11.9 | 0 gpudb GPU
+q4.2 | 16, 15.7 | 648, 10.6 | 27, 27.3 | 27, 26.8 | 0 gpudb GPU
+q4.3 | 11, 10.3 | 2433, 9.9 | 26, 25.3 | 25, 25.3 | 0 gpudb GPU
+first: cuberel / duckdb = 1.380 (geometric mean)
+first: cuberel / gpudb = 0.024 (geometric mean)
+first: cuberel / datafusion = 0.500 (geometric mean)
+first: gpudb / duckdb = 58.688 (geometric mean)
+first: gpudb / datafusion = 21.285 (geometric mean)
+first: gpudb / cuberel = 42.532 (geometric mean)
+resident: cuberel / duckdb = 1.251 (geometric mean)
+resident: cuberel / gpudb = 1.283 (geometric mean)
+resident: cuberel / datafusion = 0.452 (geometric mean)
+resident: gpudb / duckdb = 0.975 (geometric mean)
+resident: gpudb / datafusion = 0.352 (geometric mean)
+resident: gpudb / cuberel = 0.780 (geometric mean)

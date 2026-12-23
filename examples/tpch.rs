@@ -27,6 +27,8 @@
 //! model (phase 3); `--no-cost-model` restores the thresholds, under which
 //! `--partitioned-joins` and TPCH_MAX_DEVICE_GROUPS apply to them. `--sequence` removes both untimed warmups and emits one JSON measurement
 //! per execution on stderr. Repeat a query number to measure steady state.
+//! With TPCH_SETTLE_S set, --idle-settle sleeps for the requested interval
+//! instead of running the DataFusion baseline in a loop before the first variant.
 //! TPCH_SESSION (`key=value;...`) sets DataFusion options on both sides.
 //! TPCH_PROFILE_DIR (existing directory) exports a fresh query profile per run.
 //! TPCH_RESULTS_DIR (existing directory) exports the checked query values.
@@ -128,8 +130,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let direct_joins = !args.iter().any(|a| a == "--no-direct-joins");
     let key_bitmaps = !args.iter().any(|a| a == "--no-key-bitmaps");
     let late_columns = !args.iter().any(|a| a == "--no-late-columns");
+    let filter_order = !args.iter().any(|a| a == "--no-filter-order");
     let radix = !args.iter().any(|a| a == "--no-radix-aggregates");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
+    let idle_settle = args.iter().any(|arg| arg == "--idle-settle");
     let shared = !args.iter().any(|a| a == "--no-shared-subplans");
     let profiling = match (
         args.iter().any(|a| a == "--profiling-host"),
@@ -147,7 +151,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-late-columns] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-late-columns] [--no-filter-order] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -241,6 +245,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         } else {
             0
         })
+        .with_filter_order(if filter_order {
+            cuberel::datafusion::THROUGHPUT_FILTER_ORDER_ROWS
+        } else {
+            0
+        })
         .with_scan_semi_joins(scan_semi)
         .with_clustered_aggregates(clustered)
         .with_radix_aggregates(if radix {
@@ -257,6 +266,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let options = if cpu_placement {
         options
+            // Costed global aggregates bypass the minimum row threshold.
+            .with_cost_model(None)
             .with_join_placement(Placement::Cpu)
             .with_group_aggregate_placement(Placement::Cpu)
             .with_row_fragment_placement(Placement::Cpu)
@@ -406,9 +417,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // before it took; the changed query itself stays unseen.
         if variant > 0 && !settle.is_zero() {
             let start = Instant::now();
-            while start.elapsed() < settle {
-                tpch::run(&cpu_ctx, tpch::QUERIES[n - 1]).await?;
+            if idle_settle {
+                tokio::time::sleep(settle).await;
+            } else {
+                while start.elapsed() < settle {
+                    tpch::run(&cpu_ctx, tpch::QUERIES[n - 1]).await?;
+                }
             }
+            eprintln!("settle_ms={:.3}", ms(start));
             settle = std::time::Duration::ZERO;
         }
         let start = Instant::now();
@@ -511,6 +527,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "DIFF".into()
             }
         };
+        let c = tpch::coverage(&actual.plan, &options)?;
+        if cpu_placement {
+            let stats = resources.snapshot();
+            if !c.device_nodes.is_empty()
+                || stats.completed_requests != 0
+                || stats.peak_device_bytes != 0
+            {
+                return Err(format!("Q{n}: --cpu-placement used the device").into());
+            }
+        }
         if sequence {
             let delta = |a: [u64; 3], b: [u64; 3]| std::array::from_fn::<_, 3, _>(|i| a[i] - b[i]);
             let peak = resources.snapshot();
@@ -564,7 +590,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
         }
-        let c = tpch::coverage(&actual.plan, &options)?;
         for (code, count) in &c.rejections {
             *totals.entry(code.clone()).or_default() += count;
         }

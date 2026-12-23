@@ -37,7 +37,8 @@ use std::{
 
 /// Snapshot batches a sample reads, spread evenly over the snapshot.
 const SAMPLE_BATCHES: usize = 16;
-/// Leading rows of each sampled batch.
+/// Leading rows of each sampled batch. Small snapshots are read in full
+/// within the same row budget, including a time dimension in a single batch.
 const SAMPLE_ROWS: usize = 1024;
 const MAX_DEPTH: usize = 64;
 
@@ -229,11 +230,13 @@ fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
     })
 }
 
-/// The estimated rows of a filter over a snapshot. Each of a dozen rewrites
-/// and placement decisions asks for the same few filters again.
+/// The estimated rows of a filter, or a chain of them, over a snapshot. Each
+/// of a dozen rewrites and placement decisions asks for the same few filters
+/// again.
 struct Passing {
-    predicate: Arc<dyn PhysicalExpr>,
-    /// The columns it reads, in the snapshot's first and last batch.
+    /// Each filter's predicate and projection, the topmost first.
+    filters: Vec<(Arc<dyn PhysicalExpr>, Option<Vec<usize>>)>,
+    /// The columns they read, in the snapshot's first and last batch.
     arrays: Vec<Weak<dyn Array>>,
     batches: usize,
     source_rows: usize,
@@ -244,15 +247,27 @@ static PASSING: Mutex<VecDeque<Passing>> = Mutex::new(VecDeque::new());
 const PASSING_ENTRIES: usize = 64;
 
 impl Passing {
-    /// Of a filter directly over a memory snapshot; its estimate is unset.
+    /// Of a chain of filters directly over a memory snapshot; its estimate
+    /// is unset.
     fn new(plan: &Arc<dyn ExecutionPlan>) -> Option<Self> {
-        let filter = plan.downcast_ref::<FilterExec>()?;
-        let memory = (filter.input().downcast_ref::<DataSourceExec>()?)
+        let mut filters = vec![];
+        let mut input = plan;
+        while let Some(filter) = input.downcast_ref::<FilterExec>() {
+            let projection = filter.projection().as_ref().map(|p| p.to_vec());
+            filters.push((filter.predicate().clone(), projection));
+            input = filter.input();
+        }
+        let memory = (input.downcast_ref::<DataSourceExec>()?)
             .data_source()
             .downcast_ref::<MemorySourceConfig>()?;
         let all = || memory.partitions().iter().flatten();
         let (first, last) = (all().next()?, all().next_back()?);
-        let columns = dictionary::columns(filter.predicate());
+        // The columns a filter above another reads are not the snapshot's.
+        let columns = match &filters[..] {
+            [] => return None,
+            [(predicate, _)] => dictionary::columns(predicate),
+            _ => (0..input.schema().fields().len()).collect(),
+        };
         let mut arrays = vec![];
         for batch in [first, last] {
             for &c in &columns {
@@ -261,7 +276,7 @@ impl Passing {
             }
         }
         (!arrays.is_empty()).then(|| Self {
-            predicate: filter.predicate().clone(),
+            filters,
             arrays,
             batches: all().count(),
             source_rows: all().map(RecordBatch::num_rows).sum(),
@@ -276,7 +291,9 @@ impl Passing {
             // `other` is of a live plan, and a weak handle keeps an address
             // from being used again.
             && (self.arrays.iter().zip(&other.arrays)).all(|(a, b)| a.ptr_eq(b))
-            && self.predicate.as_ref() == other.predicate.as_ref()
+            && self.filters.len() == other.filters.len()
+            && (self.filters.iter().zip(&other.filters))
+                .all(|((p, a), (q, b))| p.as_ref() == q.as_ref() && a == b)
     }
 
     fn remembered(plan: &Arc<dyn ExecutionPlan>) -> Option<f64> {
@@ -296,7 +313,10 @@ impl Passing {
 /// Sampled output batches of `plan` and the source rows each sampled row
 /// stands for, when `plan` is a chain of filters and projections over an
 /// immutable memory snapshot.
-fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatch>, f64)> {
+pub(super) fn sample(
+    plan: &Arc<dyn ExecutionPlan>,
+    depth: usize,
+) -> Option<(Vec<RecordBatch>, f64)> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -304,7 +324,12 @@ fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatc
         let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
         let all: Vec<&RecordBatch> = memory.partitions().iter().flatten().collect();
         let total: usize = all.iter().map(|b| b.num_rows()).sum();
-        let step = all.len().div_ceil(SAMPLE_BATCHES).max(1);
+        let complete = total <= SAMPLE_BATCHES * SAMPLE_ROWS;
+        let step = if complete {
+            1
+        } else {
+            all.len().div_ceil(SAMPLE_BATCHES).max(1)
+        };
         let batches = all
             .iter()
             .step_by(step)
@@ -313,7 +338,11 @@ fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatc
                     Some(cols) => b.project(cols).ok()?,
                     None => (*b).clone(),
                 };
-                Some(b.slice(0, b.num_rows().min(SAMPLE_ROWS)))
+                Some(if complete {
+                    b
+                } else {
+                    b.slice(0, b.num_rows().min(SAMPLE_ROWS))
+                })
             })
             .collect::<Option<Vec<_>>>()?;
         let taken: usize = batches.iter().map(RecordBatch::num_rows).sum();
@@ -372,4 +401,30 @@ fn sample(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<(Vec<RecordBatc
         return Some((batches, scale));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::prelude::SessionContext;
+    use arrow_array::{ArrayRef, Int32Array};
+
+    #[tokio::test]
+    async fn small_ordered_dimension_estimate_reads_its_tail() {
+        let ctx = SessionContext::new();
+        let batch = RecordBatch::try_from_iter([(
+            "date_key",
+            Arc::new(Int32Array::from_iter_values(0..3000)) as ArrayRef,
+        )])
+        .unwrap();
+        ctx.register_batch("dates", batch).unwrap();
+        let plan = ctx
+            .sql("SELECT date_key FROM dates WHERE date_key >= 2000")
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        assert_eq!(rows(&plan), Some(1000.0));
+    }
 }

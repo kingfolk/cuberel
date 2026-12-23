@@ -1,4 +1,4 @@
-//! GROUP BY on one integer key with many groups, on the CPU.
+//! GROUP BY with many groups, on the CPU.
 //!
 //! DataFusion aggregates each input partition into a hash table of its own,
 //! repartitions the partial groups and aggregates them again. With millions
@@ -20,6 +20,9 @@
 //! The output partition of a key is the one DataFusion's repartition gives
 //! it, so parents that rely on the hash partitioning keep it.
 //!
+//! A key is an array of words ([`keys`]), over which the first step, the parts
+//! and the merge are compiled per length.
+//!
 //! The partial groups are held in memory (reserved in the query's pool) and
 //! never spilled. A query with a memory limit that may not hold them runs the
 //! DataFusion aggregate, which can spill.
@@ -27,7 +30,6 @@ use super::QueryPool;
 use ::datafusion::{
     common::{
         DataFusionError, Result, exec_datafusion_err, exec_err,
-        hash_utils::create_hashes,
         runtime::JoinSet,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
@@ -36,11 +38,12 @@ use ::datafusion::{
         memory_pool::{MemoryConsumer, MemoryLimit, MemoryReservation},
     },
     functions_aggregate::{
+        average::Avg,
         count::Count,
         min_max::{Max, Min},
         sum::Sum,
     },
-    physical_expr::PhysicalExpr,
+    physical_expr::{PhysicalExpr, expressions::CastExpr},
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, InputOrderMode, Partitioning, PlanProperties,
@@ -48,26 +51,30 @@ use ::datafusion::{
         aggregates::{AggregateExec, AggregateMode},
         metrics::{BaselineMetrics, Count as Counter, ExecutionPlanMetricsSet, MetricBuilder},
         metrics::{MetricsSet, Time},
-        repartition::{REPARTITION_RANDOM_STATE, RepartitionExec},
+        repartition::RepartitionExec,
         stream::RecordBatchStreamAdapter,
     },
 };
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch,
+    Array, ArrayRef, ArrowPrimitiveType, Date32Array, Decimal128Array, Float64Array, Int8Array,
+    Int16Array, Int32Array, Int64Array, RecordBatch, RecordBatchOptions, StringViewArray,
     cast::AsArray,
-    types::{Date32Type, Decimal128Type, Int32Type, Int64Type},
+    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
 };
-use arrow_buffer::{BooleanBuffer, NullBuffer};
+use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::{DataType, SchemaRef};
 use futures::{
     FutureExt, StreamExt, TryFutureExt, TryStreamExt,
     future::{BoxFuture, Shared},
 };
+use keys::{Arena, Keys, Layout};
 use std::{
     fmt,
-    ops::Range,
+    ops::{Deref, Range},
     sync::{Arc, Mutex, Weak},
 };
+
+mod keys;
 
 /// Partial groups collected before they are scattered.
 const BLOCK: usize = 1 << 16;
@@ -75,6 +82,8 @@ const BLOCK: usize = 1 << 16;
 const COMPACT: usize = 16;
 /// Recent keys one task finds again, as a power of two: 16 bytes each.
 const RECENT_BITS: u32 = 12;
+/// At most, for keys that repeat but miss the recent ones.
+const MAX_RECENT_BITS: u32 = 16;
 /// Parts over all output partitions: 15M groups leave 30K per part.
 const SPLITS: usize = 512;
 /// The largest sum of magnitudes one partial group may take.
@@ -92,6 +101,7 @@ enum Kind {
     Max,
 }
 
+/// A state and how its value is computed.
 #[derive(Clone, Debug)]
 struct Aggregate {
     kind: Kind,
@@ -100,10 +110,25 @@ struct Aggregate {
     output: DataType,
 }
 
-/// An integer that fits a word, as keys and MIN/MAX arguments must.
+/// What an output column is made of.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    Aggregate(usize),
+    /// The mean of integers, from their sum and their count.
+    Mean(usize, usize),
+}
+
+#[derive(Debug)]
+struct Aggregates {
+    states: Vec<Aggregate>,
+    outputs: Vec<Output>,
+}
+
+/// An integer that fits a word, as MIN/MAX arguments must.
 fn word_type(data_type: &DataType) -> bool {
     match data_type {
-        DataType::Int32 | DataType::Int64 | DataType::Date32 => true,
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => true,
+        DataType::Date32 => true,
         DataType::Decimal128(precision, _) => *precision <= 18,
         _ => false,
     }
@@ -112,16 +137,16 @@ fn word_type(data_type: &DataType) -> bool {
 /// The values of `array` as words; a NULL's word is unspecified but cannot
 /// fail.
 fn words(array: &dyn Array, out: &mut Vec<i64>) -> Result<()> {
+    fn extend<T: ArrowPrimitiveType<Native: Into<i64>>>(array: &dyn Array, out: &mut Vec<i64>) {
+        let values = array.as_primitive::<T>().values();
+        out.extend(values.iter().map(|&v| v.into()));
+    }
     out.clear();
     match array.data_type() {
-        DataType::Int32 => {
-            let values = array.as_primitive::<Int32Type>().values();
-            out.extend(values.iter().map(|&v| i64::from(v)));
-        }
-        DataType::Date32 => {
-            let values = array.as_primitive::<Date32Type>().values();
-            out.extend(values.iter().map(|&v| i64::from(v)));
-        }
+        DataType::Int8 => extend::<Int8Type>(array, out),
+        DataType::Int16 => extend::<Int16Type>(array, out),
+        DataType::Int32 => extend::<Int32Type>(array, out),
+        DataType::Date32 => extend::<Date32Type>(array, out),
         DataType::Int64 => out.extend_from_slice(array.as_primitive::<Int64Type>().values()),
         DataType::Decimal128(..) => {
             let values = array.as_primitive::<Decimal128Type>().values();
@@ -148,6 +173,14 @@ fn words(array: &dyn Array, out: &mut Vec<i64>) -> Result<()> {
 fn array(data_type: &DataType, words: Vec<i64>, nulls: Option<NullBuffer>) -> Result<ArrayRef> {
     Ok(match data_type {
         DataType::Int64 => Arc::new(Int64Array::try_new(words.into(), nulls)?),
+        DataType::Int8 => {
+            let values: Vec<i8> = words.iter().map(|&v| v as i8).collect();
+            Arc::new(Int8Array::try_new(values.into(), nulls)?)
+        }
+        DataType::Int16 => {
+            let values: Vec<i16> = words.iter().map(|&v| v as i16).collect();
+            Arc::new(Int16Array::try_new(values.into(), nulls)?)
+        }
         DataType::Int32 => {
             let values: Vec<i32> = words.iter().map(|&v| v as i32).collect();
             Arc::new(Int32Array::try_new(values.into(), nulls)?)
@@ -177,46 +210,52 @@ struct States {
 }
 
 /// Partial groups ordered by part.
-struct Block {
-    keys: Vec<i64>,
+struct Block<const N: usize> {
+    keys: Vec<[u64; N]>,
     states: Vec<States>,
     /// Where each part starts, then the total.
     offsets: Vec<u32>,
-    /// The group of the NULL key, whose word is meaningless.
+    /// The NULL group, see [`Keys::nulls`].
     null: Option<u32>,
     /// Bound on the magnitude of any exact sum.
     used: u128,
 }
 
 /// What one input partition left.
-struct Partial {
-    blocks: Vec<Block>,
+struct Partial<const N: usize> {
+    blocks: Vec<Block<N>>,
+    /// The long strings of its keys.
+    buffers: Vec<Buffer>,
     _reservation: MemoryReservation,
 }
 
 #[derive(Clone, Copy)]
 struct Recent {
-    key: i64,
+    hash: u64,
     group: u32,
 }
 
-fn mix(key: i64) -> u64 {
-    (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-}
+const NONE: Recent = Recent {
+    hash: 0,
+    group: EMPTY,
+};
 
 /// Aggregates one input partition into [`Block`]s.
-struct Builder<'a> {
+struct Builder<'a, const N: usize> {
+    layout: &'a Layout,
     aggregates: &'a [Aggregate],
-    key_type: DataType,
     partitions: usize,
     recent: Vec<Recent>,
-    keys: Vec<i64>,
+    keys: Vec<[u64; N]>,
+    /// The part of every key, when its hash is at hand.
+    parts: Vec<u32>,
+    arena: Arena,
     null: Option<u32>,
     states: Vec<States>,
     /// Bound on the magnitude of any exact sum in the open block.
     used: u128,
     groups: Vec<u32>,
-    blocks: Vec<Block>,
+    blocks: Vec<Block<N>>,
     /// The blocks at which to look for repeated keys next.
     compact_at: usize,
     merger: Merger,
@@ -230,20 +269,22 @@ struct Argument {
     largest: u64,
 }
 
-impl<'a> Builder<'a> {
-    fn new(aggregates: &'a [Aggregate], key_type: DataType, partitions: usize) -> Self {
+/// The part of a key, by its hash in DataFusion's repartition.
+#[inline]
+fn part(hash: u64, partitions: u64, splits: u32) -> u32 {
+    (hash % partitions) as u32 * splits + (hash >> 40) as u32 % splits
+}
+
+impl<'a, const N: usize> Builder<'a, N> {
+    fn new(layout: &'a Layout, aggregates: &'a [Aggregate], partitions: usize) -> Self {
         Self {
+            layout,
             aggregates,
-            key_type,
             partitions,
-            recent: vec![
-                Recent {
-                    key: 0,
-                    group: EMPTY
-                };
-                1 << RECENT_BITS
-            ],
+            recent: vec![NONE; 1 << RECENT_BITS],
             keys: vec![],
+            parts: vec![],
+            arena: Arena::default(),
             null: None,
             states: aggregates.iter().map(|_| States::default()).collect(),
             used: 0,
@@ -254,13 +295,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push(
-        &mut self,
-        keys: &[i64],
-        nulls: Option<&NullBuffer>,
-        arguments: &[Argument],
-        rows: Range<usize>,
-    ) -> Result<()> {
+    fn push(&mut self, keys: &Keys<N>, arguments: &[Argument], rows: Range<usize>) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -268,14 +303,14 @@ impl<'a> Builder<'a> {
         let need = u128::from(largest) * rows.len() as u128;
         if rows.len() > 1 && (need > HEADROOM || rows.len() > BLOCK) {
             let middle = rows.start + rows.len() / 2;
-            self.push(keys, nulls, arguments, rows.start..middle)?;
-            return self.push(keys, nulls, arguments, middle..rows.end);
+            self.push(keys, arguments, rows.start..middle)?;
+            return self.push(keys, arguments, middle..rows.end);
         }
         if self.keys.len() + rows.len() > BLOCK || self.used + need > HEADROOM {
             self.flush()?;
         }
         self.used += need;
-        self.assign(&keys[rows.clone()], nulls, rows.start);
+        self.assign(keys, rows.clone());
         for ((aggregate, states), argument) in
             self.aggregates.iter().zip(&mut self.states).zip(arguments)
         {
@@ -300,24 +335,40 @@ impl<'a> Builder<'a> {
     }
 
     /// The partial group of every key, in `self.groups`.
-    fn assign(&mut self, keys: &[i64], nulls: Option<&NullBuffer>, start: usize) {
+    fn assign(&mut self, keys: &Keys<N>, rows: Range<usize>) {
         self.groups.clear();
-        for (i, &key) in keys.iter().enumerate() {
-            if nulls.is_some_and(|n| n.is_null(start + i)) {
+        let text = self.layout.has_text::<N>();
+        let (partitions, splits) = (self.partitions as u64, splits(self.partitions) as u32);
+        let shift = 64 - self.recent.len().trailing_zeros();
+        let nulls = keys.nulls.as_ref();
+        for i in rows {
+            if nulls.is_some_and(|n| n.is_null(i)) {
                 let group = *self.null.get_or_insert_with(|| {
-                    self.keys.push(0);
+                    self.parts.push(part(keys.hashes[i], partitions, splits));
+                    self.keys.push([0; N]);
                     self.keys.len() as u32 - 1
                 });
                 self.groups.push(group);
                 continue;
             }
-            let recent = &mut self.recent[(mix(key) >> (64 - RECENT_BITS)) as usize];
-            if recent.key != key || recent.group == EMPTY {
+            let hash = self.layout.hash(&keys.rows[i]);
+            let recent = &mut self.recent[(hash >> shift) as usize];
+            let found = recent.hash == hash
+                && recent.group != EMPTY
+                // Keys of one word have their own hash.
+                && (N == 1
+                    || self.layout.found(keys, i, &self.keys[recent.group as usize], &self.arena));
+            if !found {
                 *recent = Recent {
-                    key,
+                    hash,
                     group: self.keys.len() as u32,
                 };
-                self.keys.push(key);
+                self.parts.push(part(keys.hashes[i], partitions, splits));
+                if text {
+                    self.keys.push(self.layout.keep(keys, i, &mut self.arena));
+                } else {
+                    self.keys.push(keys.rows[i]);
+                }
             }
             self.groups.push(recent.group);
         }
@@ -331,33 +382,16 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let splits = splits(self.partitions);
-        // The hash of the keys as DataFusion's repartition sees them.
-        let nulls = self
-            .null
-            .map(|null| NullBuffer::new(BooleanBuffer::collect_bool(n, |i| i as u32 != null)));
-        let keys = array(&self.key_type, self.keys.clone(), nulls)?;
-        let mut hashes = vec![0u64; n];
-        create_hashes(
-            [&keys],
-            REPARTITION_RANDOM_STATE.random_state(),
-            &mut hashes,
-        )?;
-        let partitions = self.partitions as u64;
-        let parts: Vec<u32> = hashes
-            .iter()
-            .map(|h| {
-                ((h % partitions) as usize * splits) as u32 + ((h >> 40) as u32 % splits as u32)
-            })
-            .collect();
         let mut offsets = vec![0u32; self.partitions * splits + 1];
-        for &p in &parts {
+        for &p in &self.parts {
             offsets[p as usize + 1] += 1;
         }
         for i in 1..offsets.len() {
             offsets[i] += offsets[i - 1];
         }
         let mut next = offsets.clone();
-        let targets: Vec<u32> = parts
+        let targets: Vec<u32> = self
+            .parts
             .iter()
             .map(|&p| {
                 let at = next[p as usize];
@@ -370,29 +404,57 @@ impl<'a> Builder<'a> {
             .iter_mut()
             .map(|s| {
                 let states = States {
-                    words: scatter(&s.words, &targets),
-                    seen: s.seen.take().map(|seen| scatter(&seen, &targets)),
+                    words: scatter(&s.words, &targets, 0),
+                    seen: s.seen.take().map(|seen| scatter(&seen, &targets, false)),
                 };
                 s.words.clear();
                 states
             })
             .collect();
         self.blocks.push(Block {
-            keys: scatter(&self.keys, &targets),
+            keys: scatter(&self.keys, &targets, [0; N]),
             states,
             offsets,
             null: self.null.take().map(|null| targets[null as usize]),
             used,
         });
         self.keys.clear();
-        self.recent.fill(Recent {
-            key: 0,
-            group: EMPTY,
-        });
+        self.parts.clear();
+        self.recent.fill(NONE);
+        if self.blocks.len() == 1 {
+            self.resize_recent();
+        }
         if self.blocks.len() >= self.compact_at {
             self.compact();
         }
         Ok(())
+    }
+
+    /// Make the recent keys fit the distinct keys of the first block, when
+    /// fewer than a quarter of its partial groups. More of them only miss
+    /// the recent ones; a larger table is slower to fill.
+    fn resize_recent(&mut self) {
+        let parts = self.partitions * splits(self.partitions);
+        let block = &self.blocks[0];
+        let (mut partial, mut distinct) = (0, 0);
+        let step = parts.div_ceil(8);
+        for part in (0..parts).step_by(step) {
+            let slices = slices([(block, 0)], part);
+            partial += slices.iter().map(|s| s.rows.len()).sum::<usize>();
+            distinct += (self.merger)
+                .keys(self.layout, &slices, self.arena.chunks())
+                .0
+                .len();
+        }
+        let distinct = distinct * step;
+        if partial == 0 || distinct * 4 > partial * step {
+            return;
+        }
+        let bits = (distinct * 2).next_power_of_two().trailing_zeros();
+        let bits = bits.clamp(RECENT_BITS, MAX_RECENT_BITS);
+        if bits > self.recent.len().trailing_zeros() {
+            self.recent = vec![NONE; 1 << bits];
+        }
     }
 
     /// Merge the blocks into one when that at least halves them.
@@ -401,9 +463,10 @@ impl<'a> Builder<'a> {
         let used: u128 = self.blocks.iter().map(|b| b.used).sum();
         let (mut partial, mut groups) = (0, 0);
         for part in (0..parts).step_by(parts.div_ceil(4)) {
-            let slices = slices(&self.blocks, part);
-            partial += slices.iter().map(|(_, r)| r.len()).sum::<usize>();
-            groups += self.merger.keys(&slices).0.len();
+            let slices = slices(self.blocks.iter().map(|b| (b, 0)), part);
+            partial += slices.iter().map(|s| s.rows.len()).sum::<usize>();
+            let keys = (self.merger).keys(self.layout, &slices, self.arena.chunks());
+            groups += keys.0.len();
         }
         // The merged sums must still fit their words.
         if groups * 2 > partial || used > HEADROOM {
@@ -417,9 +480,15 @@ impl<'a> Builder<'a> {
             null: None,
             used,
         };
+        let mut arena = Arena::default();
         for part in 0..parts {
-            let slices = slices(&self.blocks, part);
-            let (keys, null) = self.merger.keys(&slices);
+            let slices = slices(self.blocks.iter().map(|b| (b, 0)), part);
+            let (mut keys, null) = (self.merger).keys(self.layout, &slices, self.arena.chunks());
+            if self.layout.texts() > 0 {
+                for key in &mut keys {
+                    self.layout.relocate(key, &self.arena, &mut arena);
+                }
+            }
             let before = merged.keys.len();
             merged.null = merged.null.or(null.map(|null| before as u32 + null));
             merged.keys.extend(&keys);
@@ -438,6 +507,7 @@ impl<'a> Builder<'a> {
             merged.offsets.push(merged.keys.len() as u32);
         }
         self.blocks = vec![merged];
+        self.arena = arena;
         self.compact_at = COMPACT;
     }
 }
@@ -447,8 +517,8 @@ fn splits(partitions: usize) -> usize {
     (SPLITS / partitions).max(1)
 }
 
-fn scatter<T: Copy + Default>(values: &[T], targets: &[u32]) -> Vec<T> {
-    let mut out = vec![T::default(); values.len()];
+fn scatter<T: Copy>(values: &[T], targets: &[u32], zero: T) -> Vec<T> {
+    let mut out = vec![zero; values.len()];
     for (&v, &t) in values.iter().zip(targets) {
         out[t as usize] = v;
     }
@@ -549,69 +619,127 @@ struct Merger {
     groups: Vec<u32>,
 }
 
-/// A part's range in each block that has some of it.
-type Slices<'a> = [(&'a Block, Range<usize>)];
+/// The rows of one part in one block, whose strings' buffers come after `base`
+/// others.
+struct Slice<'a, const N: usize> {
+    block: &'a Block<N>,
+    rows: Range<usize>,
+    base: u32,
+}
 
-fn slices<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
+fn slices<'a, const N: usize>(
+    blocks: impl IntoIterator<Item = (&'a Block<N>, u32)>,
     part: usize,
-) -> Vec<(&'a Block, Range<usize>)> {
+) -> Vec<Slice<'a, N>> {
     blocks
         .into_iter()
-        .map(|b| (b, b.offsets[part] as usize..b.offsets[part + 1] as usize))
-        .filter(|(_, r)| !r.is_empty())
+        .map(|(block, base)| Slice {
+            block,
+            rows: block.offsets[part] as usize..block.offsets[part + 1] as usize,
+            base,
+        })
+        .filter(|s| !s.rows.is_empty())
         .collect()
 }
 
-impl Merger {
-    /// Part `part` of `partials` as one output batch.
+/// What all input partitions left, whatever the length of the keys.
+trait Parts: Send + Sync {
+    /// Part `part` as one output batch.
     fn merge(
-        &mut self,
-        partials: &[Partial],
+        &self,
+        merger: &mut Merger,
         part: usize,
-        key_type: &DataType,
-        aggregates: &[Aggregate],
+        aggregates: &Aggregates,
+        schema: &SchemaRef,
+    ) -> Result<Option<RecordBatch>>;
+}
+
+struct Partials<const N: usize> {
+    layout: Arc<Layout>,
+    partials: Vec<Partial<N>>,
+    /// The buffers of all partials.
+    buffers: Arc<[Buffer]>,
+}
+
+impl<const N: usize> Parts for Partials<N> {
+    fn merge(
+        &self,
+        merger: &mut Merger,
+        part: usize,
+        aggregates: &Aggregates,
         schema: &SchemaRef,
     ) -> Result<Option<RecordBatch>> {
-        let slices = slices(partials.iter().flat_map(|p| &p.blocks), part);
-        let (keys, null) = self.keys(&slices);
+        let mut base = 0;
+        let blocks = self.partials.iter().flat_map(|p| {
+            let start = base;
+            base += p.buffers.len() as u32;
+            p.blocks.iter().map(move |b| (b, start))
+        });
+        let slices = slices(blocks, part);
+        let (keys, null) = merger.keys(&self.layout, &slices, &self.buffers);
         let total = keys.len();
         if total == 0 {
             return Ok(None);
         }
-        let nulls = null.map(|null| {
-            NullBuffer::new(BooleanBuffer::collect_bool(total, |i| i != null as usize))
-        });
-        let mut columns = vec![array(key_type, keys, nulls)?];
-        for (i, aggregate) in aggregates.iter().enumerate() {
-            columns.push(merge_states(aggregate, || self.states(&slices, i), total)?);
+        let mut columns = self.layout.decode(keys, null, &self.buffers)?;
+        for output in &aggregates.outputs {
+            columns.push(match *output {
+                Output::Aggregate(i) => {
+                    merge_states(&aggregates.states[i], || merger.states(&slices, i), total)?
+                }
+                Output::Mean(sum, count) => {
+                    let words = |i: usize| {
+                        let kind = aggregates.states[i].kind;
+                        merge_words(kind, merger.states(&slices, i), total).0
+                    };
+                    let (sums, counts) = (words(sum), words(count));
+                    // Exact while a sum stays below 2^53, like DataFusion's.
+                    let means = sums.iter().zip(&counts).map(|(&s, &n)| s as f64 / n as f64);
+                    let nulls: NullBuffer = counts.iter().map(|&n| n > 0).collect();
+                    let nulls = Some(nulls).filter(|n| n.null_count() > 0);
+                    Arc::new(Float64Array::new(means.collect(), nulls))
+                }
+            });
         }
-        Ok(Some(RecordBatch::try_new(schema.clone(), columns)?))
+        let options = RecordBatchOptions::new().with_row_count(Some(total));
+        Ok(Some(RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &options,
+        )?))
     }
+}
 
-    /// The distinct keys of one part and the NULL key's group; leaves the
+impl Merger {
+    /// The distinct keys of one part and the NULL group, if any; leaves the
     /// group of every partial group in `self.groups`.
-    fn keys(&mut self, slices: &Slices) -> (Vec<i64>, Option<u32>) {
-        let rows: usize = slices.iter().map(|(_, r)| r.len()).sum();
+    fn keys<const N: usize, B: Deref<Target = [u8]>>(
+        &mut self,
+        layout: &Layout,
+        slices: &[Slice<N>],
+        buffers: &[B],
+    ) -> (Vec<[u64; N]>, Option<u32>) {
+        let rows: usize = slices.iter().map(|s| s.rows.len()).sum();
         let capacity = (rows * 2).next_power_of_two().max(2);
         let shift = 64 - capacity.trailing_zeros();
         self.table.clear();
         self.table.resize(capacity, EMPTY);
         self.groups.clear();
-        let mut keys: Vec<i64> = Vec::with_capacity(rows);
+        let mut keys: Vec<[u64; N]> = Vec::with_capacity(rows);
         let mut null = None;
-        for (block, range) in slices {
-            let null_at = block.null.map(|n| n as usize);
-            for (i, &key) in range.clone().zip(&block.keys[range.clone()]) {
+        for slice in slices {
+            let null_at = slice.block.null.map(|n| n as usize);
+            for i in slice.rows.clone() {
                 if null_at == Some(i) {
                     let group = *null.get_or_insert_with(|| {
-                        keys.push(0);
+                        keys.push([0; N]);
                         keys.len() as u32 - 1
                     });
                     self.groups.push(group);
                     continue;
                 }
-                let mut slot = (mix(key) >> shift) as usize;
+                let key = layout.rebase(&slice.block.keys[i], slice.base);
+                let mut slot = (layout.hash(&key) >> shift) as usize;
                 let group = loop {
                     let group = self.table[slot];
                     if group == EMPTY {
@@ -619,7 +747,7 @@ impl Merger {
                         keys.push(key);
                         break keys.len() as u32 - 1;
                     }
-                    if keys[group as usize] == key {
+                    if layout.equal(&keys[group as usize], &key, buffers) {
                         break group;
                     }
                     slot = (slot + 1) & (capacity - 1);
@@ -632,16 +760,16 @@ impl Merger {
 
     /// Aggregate `i`'s states in each slice, with the groups [`Self::keys`]
     /// gave them.
-    fn states<'a>(
+    fn states<'a, const N: usize>(
         &'a self,
-        slices: &'a Slices<'a>,
+        slices: &'a [Slice<'a, N>],
         i: usize,
     ) -> impl Iterator<Item = (&'a States, Range<usize>, &'a [u32])> {
         let mut at = 0;
-        slices.iter().map(move |(block, range)| {
-            let groups = &self.groups[at..at + range.len()];
-            at += range.len();
-            (&block.states[i], range.clone(), groups)
+        slices.iter().map(move |s| {
+            let groups = &self.groups[at..at + s.rows.len()];
+            at += s.rows.len();
+            (&s.block.states[i], s.rows.clone(), groups)
         })
     }
 }
@@ -721,13 +849,13 @@ where
     Ok(Arc::new(sums.with_data_type(aggregate.output.clone())))
 }
 
-type Partials = Shared<BoxFuture<'static, Result<Arc<Vec<Partial>>, Arc<DataFusionError>>>>;
+type Merging = Shared<BoxFuture<'static, Result<Arc<dyn Parts>, Arc<DataFusionError>>>>;
 
 /// One execution of the first step, which every output partition awaits.
 struct Round {
     task: Weak<TaskContext>,
     opened: Vec<bool>,
-    partials: Partials,
+    partials: Merging,
 }
 
 /// See the module documentation.
@@ -735,8 +863,9 @@ pub(crate) struct RadixAggregateExec {
     /// The DataFusion aggregate it replaces, over the same input.
     source: Arc<dyn ExecutionPlan>,
     input: Arc<dyn ExecutionPlan>,
-    key: Arc<dyn PhysicalExpr>,
-    aggregates: Arc<[Aggregate]>,
+    keys: Vec<Arc<dyn PhysicalExpr>>,
+    layout: Arc<Layout>,
+    aggregates: Arc<Aggregates>,
     /// Bound on the bytes the first step may hold; `None` when unknown.
     bytes: Option<u64>,
     /// Estimate of them.
@@ -766,27 +895,27 @@ impl RadixAggregateExec {
         }
         let first = partial(last)?;
         let group = first.group_expr();
-        if group.expr().len() != 1
+        if group.expr().is_empty()
             || !group.null_expr().is_empty()
             || group.groups().len() > 1
             || [last, first].iter().any(|a| {
                 a.limit_options().is_some() || !a.dynamic_expressions_produced().is_empty()
             })
-            || first.aggr_expr().is_empty()
             || first.aggr_expr() != last.aggr_expr()
             || first.filter_expr().iter().any(Option::is_some)
         {
             return None;
         }
         let schema = first.input_schema();
-        let key = group.expr()[0].0.clone();
-        if !matches!(
-            key.data_type(&schema).ok()?,
-            DataType::Int32 | DataType::Int64 | DataType::Date32
-        ) {
-            return None;
-        }
-        let aggregates = first
+        let keys: Vec<_> = group.expr().iter().map(|(key, _)| key.clone()).collect();
+        let types = keys
+            .iter()
+            .map(|k| Ok((k.data_type(&schema)?, k.nullable(&schema)?)))
+            .collect::<Result<Vec<_>>>()
+            .ok()?;
+        let layout = Layout::new(types)?;
+        let mut states = vec![];
+        let outputs = first
             .aggr_expr()
             .iter()
             .map(|a| {
@@ -800,6 +929,30 @@ impl RadixAggregateExec {
                 };
                 let output = a.field().data_type().clone();
                 let input = arg.data_type(&schema).ok()?;
+                let mut add = |kind, arg: Option<&Arc<dyn PhysicalExpr>>, output| {
+                    states.push(Aggregate {
+                        kind,
+                        arg: arg.cloned(),
+                        output,
+                    });
+                    states.len() - 1
+                };
+                if udf.is::<Avg>() {
+                    let cast = arg.downcast_ref::<CastExpr>()?;
+                    let integer = cast.expr();
+                    if (&input, &output) != (&DataType::Float64, &DataType::Float64)
+                        || !matches!(
+                            integer.data_type(&schema).ok()?,
+                            DataType::Int8 | DataType::Int16 | DataType::Int32
+                        )
+                    {
+                        return None;
+                    }
+                    return Some(Output::Mean(
+                        add(Kind::WrappingSum, Some(integer), DataType::Int64),
+                        add(Kind::Count, Some(integer), DataType::Int64),
+                    ));
+                }
                 let kind = if udf.is::<Count>() {
                     Kind::Count
                 } else if udf.is::<Min>() && word_type(&input) && input == output {
@@ -821,14 +974,11 @@ impl RadixAggregateExec {
                 };
                 let literal = arg.is::<::datafusion::physical_expr::expressions::Literal>();
                 let rows = kind == Kind::Count && literal && !arg.nullable(&schema).ok()?;
-                Some(Aggregate {
-                    kind,
-                    arg: (!rows).then(|| arg.clone()),
-                    output,
-                })
+                Some(Output::Aggregate(add(kind, (!rows).then_some(arg), output)))
             })
-            .collect::<Option<Arc<[_]>>>()?;
-        let width = 8 + 9 * aggregates.len() as u64;
+            .collect::<Option<Vec<_>>>()?;
+        // A guess for the bytes of a long string.
+        let width = (layout.words() * 8 + layout.texts() * 32 + 9 * states.len()) as u64;
         let rows = super::global::row_bound(first.input(), 0).ok();
         if rows.is_some_and(|rows| rows < min_rows) {
             return None;
@@ -836,10 +986,14 @@ impl RadixAggregateExec {
         Some(Self {
             source: plan.clone(),
             input: first.input().clone(),
-            key,
-            aggregates,
-            bytes: rows.and_then(|rows| rows.checked_mul(width)),
+            // Nothing bounds the strings.
+            bytes: rows
+                .filter(|_| layout.texts() == 0)
+                .and_then(|rows| rows.checked_mul(width)),
             likely: super::estimate::rows(first.input()).map(|rows| rows * width as f64),
+            keys,
+            layout: Arc::new(layout),
+            aggregates: Arc::new(Aggregates { states, outputs }),
             rounds: Mutex::default(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
@@ -868,7 +1022,7 @@ impl RadixAggregateExec {
     }
 
     /// The first step of `task`, started by its first output partition.
-    fn partials(&self, partition: usize, task: &Arc<TaskContext>) -> Result<Partials> {
+    fn partials(&self, partition: usize, task: &Arc<TaskContext>) -> Result<Merging> {
         let mut rounds = self.rounds.lock().unwrap();
         rounds.retain(|r| r.task.strong_count() > 0);
         let mine = |r: &Round| r.task.as_ptr() == Arc::as_ptr(task);
@@ -882,35 +1036,18 @@ impl RadixAggregateExec {
                 rounds[i].partials.clone()
             });
         }
-        let mut tasks = JoinSet::new();
         let partitions = self.partitions();
-        let key_type = self.key.data_type(&self.input.schema())?;
-        let merged = MetricBuilder::new(&self.metrics).global_counter("partial_groups");
-        for p in 0..self.input.output_partitioning().partition_count() {
-            let input = self.input.execute(p, task.clone())?;
-            let reservation = MemoryConsumer::new(format!("RadixAggregateExec[{p}]"))
-                .register(task.memory_pool());
-            tasks.spawn(aggregate(
-                input,
-                self.key.clone(),
-                key_type.clone(),
-                self.aggregates.clone(),
-                partitions,
-                reservation,
-                MetricBuilder::new(&self.metrics).subset_time("partial_time", p),
-                merged.clone(),
-            ));
-        }
-        let partials = async move {
-            let mut partials = vec![];
-            while let Some(done) = tasks.join_next().await {
-                let done = done.map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)));
-                partials.push(done.and_then(|partial| partial).map_err(Arc::new)?);
-            }
-            Ok(Arc::new(partials))
-        }
-        .boxed()
-        .shared();
+        let partials = match self.layout.words() {
+            1 => self.start::<1>(task),
+            2 => self.start::<2>(task),
+            3 => self.start::<3>(task),
+            4 => self.start::<4>(task),
+            5 => self.start::<5>(task),
+            6 => self.start::<6>(task),
+            7 => self.start::<7>(task),
+            8 => self.start::<{ keys::MAX_WORDS }>(task),
+            words => exec_err!("unexpected radix aggregate key of {words} words"),
+        }?;
         let mut opened = vec![false; partitions];
         opened[partition] = true;
         // A partition opened twice starts this task's input again.
@@ -924,22 +1061,59 @@ impl RadixAggregateExec {
         }
         Ok(partials)
     }
+
+    /// Spawn the first step for every input partition.
+    fn start<const N: usize>(&self, task: &Arc<TaskContext>) -> Result<Merging> {
+        let mut tasks = JoinSet::new();
+        let merged = MetricBuilder::new(&self.metrics).global_counter("partial_groups");
+        for p in 0..self.input.output_partitioning().partition_count() {
+            let input = self.input.execute(p, task.clone())?;
+            let reservation = MemoryConsumer::new(format!("RadixAggregateExec[{p}]"))
+                .register(task.memory_pool());
+            tasks.spawn(aggregate::<N>(
+                input,
+                self.keys.clone(),
+                self.layout.clone(),
+                self.aggregates.clone(),
+                self.partitions(),
+                reservation,
+                MetricBuilder::new(&self.metrics).subset_time("partial_time", p),
+                merged.clone(),
+            ));
+        }
+        let layout = self.layout.clone();
+        Ok(async move {
+            let mut partials = vec![];
+            while let Some(done) = tasks.join_next().await {
+                let done = done.map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)));
+                partials.push(done.and_then(|partial| partial).map_err(Arc::new)?);
+            }
+            let buffers = partials.iter().flat_map(|p: &Partial<N>| &p.buffers);
+            Ok(Arc::new(Partials {
+                buffers: buffers.cloned().collect(),
+                layout,
+                partials,
+            }) as Arc<dyn Parts>)
+        }
+        .boxed()
+        .shared())
+    }
 }
 
 /// The first step for one input partition.
-#[allow(clippy::too_many_arguments)]
-async fn aggregate(
+async fn aggregate<const N: usize>(
     mut input: SendableRecordBatchStream,
-    key: Arc<dyn PhysicalExpr>,
-    key_type: DataType,
-    aggregates: Arc<[Aggregate]>,
+    keys: Vec<Arc<dyn PhysicalExpr>>,
+    layout: Arc<Layout>,
+    aggregates: Arc<Aggregates>,
     partitions: usize,
     reservation: MemoryReservation,
     time: Time,
     groups: Counter,
-) -> Result<Partial> {
-    let mut builder = Builder::new(&aggregates, key_type, partitions);
-    let mut keys = vec![];
+) -> Result<Partial<N>> {
+    let aggregates = &aggregates.states;
+    let mut builder = Builder::<N>::new(&layout, aggregates, partitions);
+    let mut encoded = Keys::default();
     let mut arguments: Vec<Argument> = aggregates
         .iter()
         .map(|_| Argument {
@@ -952,8 +1126,11 @@ async fn aggregate(
         let batch = batch?;
         let _timer = time.timer();
         let rows = batch.num_rows();
-        let evaluated = key.evaluate(&batch)?.into_array(rows)?;
-        words(&evaluated, &mut keys)?;
+        let evaluated = keys
+            .iter()
+            .map(|key| key.evaluate(&batch)?.into_array(rows))
+            .collect::<Result<Vec<_>>>()?;
+        layout.encode(&evaluated, &mut encoded)?;
         for (aggregate, argument) in aggregates.iter().zip(&mut arguments) {
             let Some(arg) = &aggregate.arg else {
                 continue;
@@ -975,27 +1152,36 @@ async fn aggregate(
                 };
             }
         }
-        let nulls = evaluated.logical_nulls().filter(|n| n.null_count() > 0);
-        builder.push(&keys, nulls.as_ref(), &arguments, 0..rows)?;
-        let held = builder.blocks.iter().map(Block::bytes).sum();
+        builder.push(&encoded, &arguments, 0..rows)?;
+        let held = builder.bytes();
         if held != reservation.size() {
             reservation.try_resize(held)?;
         }
     }
     let _timer = time.timer();
     builder.flush()?;
-    reservation.try_resize(builder.blocks.iter().map(Block::bytes).sum())?;
+    reservation.try_resize(builder.bytes())?;
     groups.add(builder.blocks.iter().map(|b| b.keys.len()).sum());
     Ok(Partial {
         blocks: builder.blocks,
+        buffers: builder.arena.into_buffers(),
         _reservation: reservation,
     })
 }
 
-impl Block {
+impl<const N: usize> Builder<'_, N> {
+    /// What it holds, but for the open block.
+    fn bytes(&self) -> usize {
+        self.arena.bytes() + self.blocks.iter().map(Block::bytes).sum::<usize>()
+    }
+}
+
+impl<const N: usize> Block<N> {
     fn bytes(&self) -> usize {
         let states = |s: &States| s.words.len() * 8 + s.seen.as_ref().map_or(0, Vec::len);
-        self.keys.len() * 8 + self.offsets.len() * 4 + self.states.iter().map(states).sum::<usize>()
+        self.keys.len() * N * 8
+            + self.offsets.len() * 4
+            + self.states.iter().map(states).sum::<usize>()
     }
 }
 
@@ -1028,8 +1214,8 @@ impl ExecutionPlan for RadixAggregateExec {
         &self,
         f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
     ) -> Result<TreeNodeRecursion> {
-        let args = self.aggregates.iter().filter_map(|a| a.arg.as_ref());
-        for expr in [&self.key].into_iter().chain(args) {
+        let args = self.aggregates.states.iter().filter_map(|a| a.arg.as_ref());
+        for expr in self.keys.iter().chain(args) {
             if f(expr)? == TreeNodeRecursion::Stop {
                 return Ok(TreeNodeRecursion::Stop);
             }
@@ -1062,17 +1248,22 @@ impl ExecutionPlan for RadixAggregateExec {
         let metrics = BaselineMetrics::new(&self.metrics, partition);
         let schema = self.source.schema();
         let aggregates = self.aggregates.clone();
-        let key_type = schema.field(0).data_type().clone();
         let splits = splits(self.partitions());
         let batch_size = context.session_config().batch_size();
         let merged = schema.clone();
+        // Operators that reserve their input count every string this one
+        // holds once per batch.
+        let limited = !matches!(context.memory_pool().memory_limit(), MemoryLimit::Infinite);
         let stream = async move {
             let partials = partials.await.map_err(|e| DataFusionError::from(&e))?;
             let mut merger = Merger::default();
             let batches = futures::stream::iter(partition * splits..(partition + 1) * splits)
                 .map(move |part| {
                     let _timer = metrics.elapsed_compute().timer();
-                    let batch = merger.merge(&partials, part, &key_type, &aggregates, &merged)?;
+                    let mut batch = partials.merge(&mut merger, part, &aggregates, &merged)?;
+                    if limited {
+                        batch = batch.map(compact).transpose()?;
+                    }
                     let rows = batch.as_ref().map_or(0, RecordBatch::num_rows);
                     metrics.record_output(rows);
                     let slices = batch.into_iter().flat_map(move |batch| {
@@ -1088,6 +1279,15 @@ impl ExecutionPlan for RadixAggregateExec {
         .try_flatten_stream();
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
     }
+}
+
+/// `batch` with string views over only their own bytes.
+fn compact(batch: RecordBatch) -> Result<RecordBatch> {
+    let columns = batch.columns().iter().map(|c| match c.data_type() {
+        DataType::Utf8View => Arc::new(StringViewArray::gc(c.as_string_view())),
+        _ => c.clone(),
+    });
+    Ok(RecordBatch::try_new(batch.schema(), columns.collect())?)
 }
 
 /// `source` with `input` below its partial aggregate.

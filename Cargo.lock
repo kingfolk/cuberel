@@ -1693,6 +1693,7 @@ dependencies = [
  "datafusion",
  "futures",
  "libc",
+ "log",
  "rustyline",
  "serde_json",
  "tokio",

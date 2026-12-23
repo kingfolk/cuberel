@@ -83,6 +83,17 @@ pub(crate) struct Workload {
     /// or without a cache. The first query over a snapshot uploads it all the
     /// same; placing by the steady state is what lets it become resident.
     pub(crate) resident: f64,
+    /// The alternative CPU filter plan when the throughput preset stages it.
+    pub(crate) staged_filter: Option<StagedFilterWork>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StagedFilterWork {
+    pub(crate) ns_per_row: f64,
+    pub(crate) kept_fraction: f64,
+    /// Comparisons and arithmetic above the filter, performed only on rows
+    /// that pass it.
+    pub(crate) remaining_operations: usize,
 }
 
 /// Calibrated cost functions over estimated rows:
@@ -434,7 +445,21 @@ impl CostModel {
         } else {
             &streamed
         };
-        let (device_ms, cpu_ms) = Self::scan(sides, rows, work);
+        let (device_ms, mut cpu_ms) = Self::scan(sides, rows, work);
+        if snapshot && let Some(filter) = work.staged_filter {
+            // The calibrated dense expression count charges every filter and
+            // aggregate argument on all rows. A staged CPU filter instead
+            // measures its selective pipeline; only its output is aggregated.
+            let kept = rows * filter.kept_fraction;
+            let aggregate_ms = sides.cpu.ms([
+                kept,
+                kept * work.sql_aggregates as f64,
+                kept * filter.remaining_operations as f64,
+            ]);
+            let staged_ms =
+                aggregate_ms + rows * filter.ns_per_row / (self.partitions.max(1) as f64 * 1e6);
+            cpu_ms = cpu_ms.min(staged_ms);
+        }
         let cost = CostEstimate {
             device_margin: self.device_margin,
             names: GLOBAL_FEATURES,
@@ -464,6 +489,43 @@ impl CostModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_filter_cost_applies_only_to_snapshot_global() {
+        use ::datafusion::physical_plan::empty::EmptyExec;
+        let input: Arc<dyn ExecutionPlan> =
+            Arc::new(EmptyExec::new(Arc::new(arrow_schema::Schema::empty())));
+        let model = CostModel {
+            partitions: 1,
+            ..CostModel::default()
+        };
+        let dense = Workload {
+            sql_aggregates: 1,
+            device_aggregates: 2,
+            columns: 4,
+            operations: 6,
+            resident: 1.0,
+            staged_filter: None,
+        };
+        let staged = Workload {
+            staged_filter: Some(StagedFilterWork {
+                ns_per_row: 0.5,
+                kept_fraction: 0.02,
+                remaining_operations: 1,
+            }),
+            ..dense
+        };
+        let rows = 60e6;
+        let before = model.global_at(&input, true, rows, &dense);
+        let after = model.global_at(&input, true, rows, &staged);
+        assert_eq!(before.device_ms, after.device_ms);
+        assert!(before.device());
+        assert!(!after.device());
+        assert_eq!(
+            model.global_at(&input, false, rows, &dense),
+            model.global_at(&input, false, rows, &staged)
+        );
+    }
     use ::datafusion::physical_plan::empty::EmptyExec;
 
     /// The early answer must agree with [`CostModel::group`] at every groups
@@ -493,6 +555,7 @@ mod tests {
                             columns: 3,
                             operations: 2,
                             resident,
+                            staged_filter: None,
                         };
                         let early = model.group_on_cpu(
                             &input,
@@ -533,6 +596,7 @@ mod tests {
             columns: 1,
             operations: 2,
             resident: 0.0,
+            staged_filter: None,
         };
         let global = model.global_on_cpu(&input, false, 1e6, 1..=3, work);
         assert!(!global.unwrap().device());

@@ -36,6 +36,13 @@ struct Scope {
 }
 tokio::task_local! { static CURRENT: RefCell<Scope>; }
 
+/// Time a physical planning phase only during an explicit query profile.
+pub(super) fn planning_span(name: &str) -> Option<crate::trace::TraceSpan> {
+    CURRENT
+        .try_with(|scope| scope.borrow().trace.context().span(name))
+        .ok()
+}
+
 struct Journal {
     engine: Option<Arc<Engine>>,
     results: Option<JoinResultCache>,

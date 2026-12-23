@@ -1,0 +1,5 @@
+CREATE EXTERNAL TABLE lineorder STORED AS PARQUET LOCATION '{data}/lineorder.parquet';
+CREATE EXTERNAL TABLE customer STORED AS PARQUET LOCATION '{data}/customer.parquet';
+CREATE EXTERNAL TABLE supplier STORED AS PARQUET LOCATION '{data}/supplier.parquet';
+CREATE EXTERNAL TABLE part STORED AS PARQUET LOCATION '{data}/part.parquet';
+CREATE EXTERNAL TABLE dwdate STORED AS PARQUET LOCATION '{data}/dwdate.parquet';

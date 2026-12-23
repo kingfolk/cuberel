@@ -1,0 +1,129 @@
+{"query": 1, "engine": "duckdb", "first_ms": 37.707666866481304, "repeat_ms": 2.8093750588595867}
+{"query": 2, "engine": "duckdb", "first_ms": 6.5453327260911465, "repeat_ms": 6.589333992451429}
+{"query": 3, "engine": "duckdb", "first_ms": 14.534750021994114, "repeat_ms": 14.319709036499262}
+{"query": 4, "engine": "duckdb", "first_ms": 13.014458119869232, "repeat_ms": 12.487666215747595}
+{"query": 5, "engine": "duckdb", "first_ms": 74.06966714188457, "repeat_ms": 75.26991702616215}
+{"query": 6, "engine": "duckdb", "first_ms": 39.00374984368682, "repeat_ms": 35.35087499767542}
+{"query": 7, "engine": "duckdb", "first_ms": 12.601708993315697, "repeat_ms": 11.980833020061255}
+{"query": 8, "engine": "duckdb", "first_ms": 7.717499975115061, "repeat_ms": 6.850334350019693}
+{"query": 9, "engine": "duckdb", "first_ms": 126.55466701835394, "repeat_ms": 122.98620818182826}
+{"query": 10, "engine": "duckdb", "first_ms": 150.68962518125772, "repeat_ms": 152.14533312246203}
+{"query": 11, "engine": "duckdb", "first_ms": 28.66962505504489, "repeat_ms": 27.250292245298624}
+{"query": 12, "engine": "duckdb", "first_ms": 35.46129073947668, "repeat_ms": 33.32212474197149}
+{"query": 13, "engine": "duckdb", "first_ms": 45.85158359259367, "repeat_ms": 45.51637498661876}
+{"query": 14, "engine": "duckdb", "first_ms": 82.26733282208443, "repeat_ms": 83.47258297726512}
+{"query": 15, "engine": "duckdb", "first_ms": 52.04254202544689, "repeat_ms": 51.570792216807604}
+{"query": 16, "engine": "duckdb", "first_ms": 92.01220935210586, "repeat_ms": 88.23533309623599}
+{"query": 17, "engine": "duckdb", "first_ms": 188.9814999885857, "repeat_ms": 192.39062489941716}
+{"query": 18, "engine": "duckdb", "first_ms": 172.00795793905854, "repeat_ms": 171.91979102790356}
+{"query": 19, "engine": "duckdb", "first_ms": 302.60950000956655, "repeat_ms": 275.308792013675}
+{"query": 20, "engine": "duckdb", "first_ms": 17.907166853547096, "repeat_ms": 11.861999984830618}
+{"query": 21, "engine": "duckdb", "first_ms": 101.07833333313465, "repeat_ms": 102.47170878574252}
+{"query": 22, "engine": "duckdb", "first_ms": 89.60808301344514, "repeat_ms": 85.01641731709242}
+{"query": 23, "engine": "duckdb", "first_ms": 126.38966692611575, "repeat_ms": 124.40979201346636}
+{"query": 24, "engine": "duckdb", "first_ms": 156.01479215547442, "repeat_ms": 157.76137495413423}
+{"query": 25, "engine": "duckdb", "first_ms": 53.77812497317791, "repeat_ms": 48.226125072687864}
+{"query": 26, "engine": "duckdb", "first_ms": 29.883041977882385, "repeat_ms": 25.69224964827299}
+{"query": 27, "engine": "duckdb", "first_ms": 48.47758309915662, "repeat_ms": 44.350665993988514}
+{"query": 28, "engine": "duckdb", "first_ms": 96.23970882967114, "repeat_ms": 90.55704157799482}
+{"query": 29, "engine": "duckdb", "first_ms": 923.9455000497401, "repeat_ms": 916.5482083335519}
+{"query": 30, "engine": "duckdb", "first_ms": 17.66866585239768, "repeat_ms": 14.80549992993474}
+{"query": 31, "engine": "duckdb", "first_ms": 58.721958193928, "repeat_ms": 52.78549995273352}
+{"query": 32, "engine": "duckdb", "first_ms": 67.57729081436992, "repeat_ms": 65.62741613015532}
+{"query": 33, "engine": "duckdb", "first_ms": 228.83416712284088, "repeat_ms": 221.7300827614963}
+{"query": 34, "engine": "duckdb", "first_ms": 338.6435001157224, "repeat_ms": 336.3625421188772}
+{"query": 35, "engine": "duckdb", "first_ms": 381.47416710853577, "repeat_ms": 349.2322922684252}
+{"query": 36, "engine": "duckdb", "first_ms": 114.68858318403363, "repeat_ms": 116.62154085934162}
+{"query": 37, "engine": "duckdb", "first_ms": 88.55716604739428, "repeat_ms": 83.0602920614183}
+{"query": 38, "engine": "duckdb", "first_ms": 64.79045888409019, "repeat_ms": 67.06799985840917}
+{"query": 39, "engine": "duckdb", "first_ms": 78.31858331337571, "repeat_ms": 79.08683409914374}
+{"query": 40, "engine": "duckdb", "first_ms": 129.7535407356918, "repeat_ms": 126.05108320713043}
+{"query": 41, "engine": "duckdb", "first_ms": 56.361124850809574, "repeat_ms": 45.77945824712515}
+{"query": 42, "engine": "duckdb", "first_ms": 39.22204067930579, "repeat_ms": 41.74058372154832}
+{"query": 43, "engine": "duckdb", "first_ms": 44.80666667222977, "repeat_ms": 42.66620799899101}
+{"engine": "datafusion", "first_ms": 15.348458, "query": 1, "repeat_ms": 0.42208300000000004}
+{"column_bytes": 0, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 0.837125, "operators": [], "pool": null, "query": 1, "repeat_ms": 0.48262499999999997, "same_rows": true}
+{"engine": "datafusion", "first_ms": 14.594249999999999, "query": 2, "repeat_ms": 5.346166}
+{"column_bytes": 20000000, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 9.310125000000001, "operators": [], "pool": null, "query": 2, "repeat_ms": 1.8157500000000002, "same_rows": true}
+{"engine": "datafusion", "first_ms": 8.121417000000001, "query": 3, "repeat_ms": 6.737500000000001}
+{"column_bytes": 40000000, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 10.065208, "operators": [], "pool": null, "query": 3, "repeat_ms": 3.347292, "same_rows": true}
+{"engine": "datafusion", "first_ms": 11.579666000000001, "query": 4, "repeat_ms": 11.057125}
+{"column_bytes": 85308416, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 14.374875000000001, "operators": [], "pool": null, "query": 4, "repeat_ms": 2.5795839999999997, "same_rows": true}
+{"engine": "datafusion", "first_ms": 112.19645799999999, "query": 5, "repeat_ms": 109.539917}
+{"column_bytes": 85308416, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 47.0655, "operators": [], "pool": null, "query": 5, "repeat_ms": 29.315792000000002, "same_rows": true}
+{"engine": "datafusion", "first_ms": 53.712333, "query": 6, "repeat_ms": 49.165459}
+{"column_bytes": 199191214, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 51.521167, "operators": [], "pool": null, "query": 6, "repeat_ms": 33.218417, "same_rows": true}
+{"engine": "datafusion", "first_ms": 2.0527919999999997, "query": 7, "repeat_ms": 0.488041}
+{"column_bytes": 20000000, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 6.870208, "operators": [], "pool": null, "query": 7, "repeat_ms": 1.973417, "same_rows": true}
+{"engine": "datafusion", "first_ms": 8.966208, "query": 8, "repeat_ms": 6.206375}
+{"column_bytes": 20000000, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 6.954625, "operators": [], "pool": null, "query": 8, "repeat_ms": 2.3776669999999998, "same_rows": true}
+{"engine": "datafusion", "first_ms": 405.883959, "query": 9, "repeat_ms": 218.50633299999998}
+{"column_bytes": 127962624, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 93.351583, "operators": [], "pool": null, "query": 9, "repeat_ms": 76.080208, "same_rows": true}
+{"engine": "datafusion", "first_ms": 373.79275, "query": 10, "repeat_ms": 413.885708}
+{"column_bytes": 167962624, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 438.01675, "operators": [], "pool": null, "query": 10, "repeat_ms": 343.78533300000004, "same_rows": true}
+{"engine": "datafusion", "first_ms": 57.058375, "query": 11, "repeat_ms": 44.568208}
+{"column_bytes": 256087104, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 51.382749999999994, "operators": [], "pool": null, "query": 11, "repeat_ms": 15.126000000000001, "same_rows": true}
+{"engine": "datafusion", "first_ms": 34.510416, "query": 12, "repeat_ms": 32.938417}
+{"column_bytes": 276087104, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 48.180916999999994, "operators": [], "pool": null, "query": 12, "repeat_ms": 15.783375, "same_rows": true}
+{"engine": "datafusion", "first_ms": 48.248375, "query": 13, "repeat_ms": 47.140417}
+{"column_bytes": 199191214, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 46.532333, "operators": [], "pool": null, "query": 13, "repeat_ms": 30.908125000000002, "same_rows": true}
+{"engine": "datafusion", "first_ms": 99.18549999999999, "query": 14, "repeat_ms": 85.181125}
+{"column_bytes": 284499630, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 96.403084, "operators": [], "pool": null, "query": 14, "repeat_ms": 61.179875, "same_rows": true}
+{"engine": "datafusion", "first_ms": 57.290333, "query": 15, "repeat_ms": 50.15479199999999}
+{"column_bytes": 219191214, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 66.888583, "operators": [], "pool": null, "query": 15, "repeat_ms": 36.502083, "same_rows": true}
+{"engine": "datafusion", "first_ms": 143.8785, "query": 16, "repeat_ms": 137.74662500000002}
+{"column_bytes": 85308416, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 72.77958299999999, "operators": [], "pool": null, "query": 16, "repeat_ms": 44.452833, "same_rows": true}
+{"engine": "datafusion", "first_ms": 313.210375, "query": 17, "repeat_ms": 261.719042}
+{"column_bytes": 284499630, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 159.27808399999998, "operators": [], "pool": null, "query": 17, "repeat_ms": 99.889375, "same_rows": true}
+{"engine": "datafusion", "first_ms": 356.838667, "query": 18, "repeat_ms": 259.97845800000005}
+{"column_bytes": 284499630, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 95.851875, "operators": [], "pool": null, "query": 18, "repeat_ms": 55.563083, "same_rows": false}
+{"engine": "datafusion", "first_ms": 787.074792, "query": 19, "repeat_ms": 437.70670900000005}
+{"column_bytes": 369808046, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 230.935916, "operators": [], "pool": null, "query": 19, "repeat_ms": 147.605, "same_rows": true}
+{"engine": "datafusion", "first_ms": 16.084792, "query": 20, "repeat_ms": 15.729750000000001}
+{"column_bytes": 85308416, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 25.828416999999998, "operators": [], "pool": null, "query": 20, "repeat_ms": 2.286209, "same_rows": true}
+{"engine": "datafusion", "first_ms": 82.052667, "query": 21, "repeat_ms": 79.02179199999999}
+{"column_bytes": 688938370, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 85.014458, "operators": [], "pool": null, "query": 21, "repeat_ms": 14.63625, "same_rows": true}
+{"engine": "datafusion", "first_ms": 97.751875, "query": 22, "repeat_ms": 81.120083}
+{"column_bytes": 888129584, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 103.208333, "operators": [], "pool": null, "query": 22, "repeat_ms": 17.47325, "same_rows": false}
+{"engine": "datafusion", "first_ms": 148.601291, "query": 23, "repeat_ms": 138.047834}
+{"column_bytes": 1511520227, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 200.511958, "operators": [], "pool": null, "query": 23, "repeat_ms": 20.638707999999998, "same_rows": true}
+{"engine": "datafusion", "first_ms": 341.085458, "query": 24, "repeat_ms": 315.064333}
+{"column_bytes": 2945152825, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 610.77525, "operators": [], "pool": null, "query": 24, "repeat_ms": 20.034708, "same_rows": true}
+{"engine": "datafusion", "first_ms": 41.629917, "query": 25, "repeat_ms": 38.478417}
+{"column_bytes": 284499630, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 51.001334, "operators": [], "pool": null, "query": 25, "repeat_ms": 10.667917000000001, "same_rows": true}
+{"engine": "datafusion", "first_ms": 22.159833, "query": 26, "repeat_ms": 20.210042}
+{"column_bytes": 199191214, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 26.728624999999997, "operators": [], "pool": null, "query": 26, "repeat_ms": 8.658707999999999, "same_rows": true}
+{"engine": "datafusion", "first_ms": 37.102292, "query": 27, "repeat_ms": 36.333290999999996}
+{"column_bytes": 284499630, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 49.149667, "operators": [], "pool": null, "query": 27, "repeat_ms": 11.128459, "same_rows": true}
+{"engine": "datafusion", "first_ms": 101.2475, "query": 28, "repeat_ms": 85.736625}
+{"column_bytes": 731592578, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 98.896833, "operators": [], "pool": null, "query": 28, "repeat_ms": 18.96725, "same_rows": true}
+{"engine": "datafusion", "first_ms": 557.130792, "query": 29, "repeat_ms": 536.4394169999999}
+{"column_bytes": 553657622, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 611.216167, "operators": [], "pool": null, "query": 29, "repeat_ms": 542.932709, "same_rows": true}
+{"engine": "datafusion", "first_ms": 38.97975, "query": 30, "repeat_ms": 22.250209}
+{"column_bytes": 20000000, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 31.296040999999995, "operators": [], "pool": null, "query": 30, "repeat_ms": 18.478334, "same_rows": true}
+{"engine": "datafusion", "first_ms": 68.117875, "query": 31, "repeat_ms": 61.390834}
+{"column_bytes": 301845422, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 69.76075, "operators": [], "pool": null, "query": 31, "repeat_ms": 21.647667, "same_rows": true}
+{"engine": "datafusion", "first_ms": 71.56120800000001, "query": 32, "repeat_ms": 72.17120800000001}
+{"column_bytes": 367153838, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 94.049542, "operators": [], "pool": null, "query": 32, "repeat_ms": 27.934458, "same_rows": false}
+{"engine": "datafusion", "first_ms": 2216.05875, "query": 33, "repeat_ms": 1208.1654159999998}
+{"column_bytes": 167962624, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 216.19774999999998, "operators": [], "pool": null, "query": 33, "repeat_ms": 152.445042, "same_rows": false}
+{"engine": "datafusion", "first_ms": 696.87775, "query": 34, "repeat_ms": 537.0939999999999}
+{"column_bytes": 688938370, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 271.312167, "operators": [], "pool": null, "query": 34, "repeat_ms": 181.901208, "same_rows": true}
+{"engine": "datafusion", "first_ms": 822.0548749999999, "query": 35, "repeat_ms": 548.549667}
+{"column_bytes": 688938370, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 260.82295799999997, "operators": [], "pool": null, "query": 35, "repeat_ms": 179.72454199999999, "same_rows": true}
+{"engine": "datafusion", "first_ms": 129.95341599999998, "query": 36, "repeat_ms": 124.488542}
+{"column_bytes": 42654208, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 77.02458399999999, "operators": [], "pool": null, "query": 36, "repeat_ms": 51.213583, "same_rows": true}
+{"engine": "datafusion", "first_ms": 100.680917, "query": 37, "repeat_ms": 96.820125}
+{"column_bytes": 791592578, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 105.822208, "operators": [], "pool": null, "query": 37, "repeat_ms": 10.761875, "same_rows": true}
+{"engine": "datafusion", "first_ms": 66.016667, "query": 38, "repeat_ms": 63.110125000000004}
+{"column_bytes": 640736435, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 82.004958, "operators": [], "pool": null, "query": 38, "repeat_ms": 10.766667, "same_rows": true}
+{"engine": "datafusion", "first_ms": 85.982958, "query": 39, "repeat_ms": 88.413958}
+{"column_bytes": 811592578, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 107.414791, "operators": [], "pool": null, "query": 39, "repeat_ms": 9.634209, "same_rows": false}
+{"engine": "datafusion", "first_ms": 138.57920800000002, "query": 40, "repeat_ms": 132.06179200000003}
+{"column_bytes": 1385250200, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 176.13341599999998, "operators": [], "pool": null, "query": 40, "repeat_ms": 15.728459, "same_rows": false}
+{"engine": "datafusion", "first_ms": 50.056791000000004, "query": 41, "repeat_ms": 41.229416}
+{"column_bytes": 273271040, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 74.73058300000001, "operators": [], "pool": null, "query": 41, "repeat_ms": 10.700083000000001, "same_rows": false}
+{"engine": "datafusion", "first_ms": 41.234667, "query": 42, "repeat_ms": 37.701083000000004}
+{"column_bytes": 227962624, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 63.12125, "operators": [], "pool": null, "query": 42, "repeat_ms": 10.12875, "same_rows": true}
+{"engine": "datafusion", "first_ms": 43.923666, "query": 43, "repeat_ms": 37.732542}
+{"column_bytes": 187962624, "device_nodes": [], "direct_scans": 4, "engine": "cuberel", "first_ms": 51.425125, "operators": [], "pool": null, "query": 43, "repeat_ms": 8.919542000000002, "same_rows": true}

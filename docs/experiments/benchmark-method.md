@@ -12,7 +12,7 @@
 | 第二层：加速比 | GPU 引擎比自己的 CPU 宿主快多少 | DuckDB 与 DataFusion 的执行器差距 | 宿主越弱，加速比越容易做高 |
 | 第三层：端到端 | 在这台机器上谁最快 | 不排除，这是产品口径 | 差距来自哪里 |
 
-第二层的配对是 Cuberel / DataFusion 和 gpudb / DuckDB。Cuberel 现在还改写计划、改变 CPU join 的方式，所以 Cuberel / DataFusion 不等于 GPU 的贡献；要单独看 GPU，用同一个二进制对比默认放置和 `--cuberel-flags=--cpu-placement`，并且只算计划里有设备算子的题（这个开关会顺带关掉个别 CPU 改写，例如 Q7 的 nation 键集合过滤）。gpudb 借助 DuckDB 是它的设计，不是要剔除的偏差；第三层如实计入。
+第二层的配对是 Cuberel / DataFusion 和 gpudb / DuckDB。Cuberel 现在还改写计划、改变 CPU join 的方式，所以 Cuberel / DataFusion 不等于 GPU 的贡献；要单独看 GPU，用同一个二进制对比默认放置和 `--cuberel-flags=--cpu-placement`。自 #247 和 #248 起，严格 CPU 模式会检查设备节点、请求和峰值设备字节，CPU 键域改写独立于设备开关。用没有设备算子的题检查测量噪声，不将其差异计作 GPU 加速。gpudb 借助 DuckDB 是它的设计，不是要剔除的偏差；第三层如实计入。
 
 ## 场景
 

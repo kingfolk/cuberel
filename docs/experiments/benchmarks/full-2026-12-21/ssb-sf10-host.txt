@@ -1,0 +1,17 @@
+started Mon Dec 21 11:19:26 EST 2026; 11:19  up 101 days,  2:34, 6 users, load averages: 2.37 5.61 6.70
+query | datafusion first, resident | cuberel first, resident | device
+q1.1 | 39, 36.0 | 33, 31.3 | 0
+q1.2 | 70, 72.2 | 31, 31.1 | 0
+q1.3 | 73, 71.0 | 30, 28.9 | 0
+q2.1 | 520, 493.6 | 154, 40.9 | 0
+q2.2 | 448, 444.7 | 35, 33.5 | 0
+q2.3 | 420, 424.1 | 31, 29.6 | 0
+q3.1 | 246, 246.7 | 145, 78.6 | 0
+q3.2 | 174, 174.4 | 36, 35.3 | 0
+q3.3 | 174, 173.3 | 30, 29.6 | 0
+q3.4 | 171, 172.5 | 29, 29.3 | 0
+q4.1 | 18475, 18359.9 | 88, 85.6 | 0
+q4.2 | 265, 250.8 | 239, 238.5 | 0
+q4.3 | 236, 231.2 | 210, 213.8 | 0
+first: cuberel / datafusion = 0.224 (geometric mean)
+resident: cuberel / datafusion = 0.193 (geometric mean)

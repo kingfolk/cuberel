@@ -1,0 +1,168 @@
+{
+  "sources": [
+    {
+      "file": "00946e59b9bc391010830be72e4a30824e6097b1c4af95a8b624860a566a2d5a.msl",
+      "size": 9169
+    },
+    {
+      "file": "0260bd2c46c234b5e68e4ba46b694f878ede835da0a02a021e281f6c11578caf.msl",
+      "size": 2528
+    },
+    {
+      "file": "05304f201c57dc918957228e8e8e1811f9b33ba034ecae2ec56783a71a83b9b0.msl",
+      "size": 57197
+    },
+    {
+      "file": "22344af4ee13bfcce5b303001ffc888052cbc0195bad3e092f02395729f03f3c.msl",
+      "size": 6203
+    },
+    {
+      "file": "3abc689fb7ac64c7ddcbd8147ebc2e20dc5dab7d51bf6bff6fd5d7ad20ca6e34.msl",
+      "size": 5612
+    },
+    {
+      "file": "4018928ae6b836309bebb282a9eddd358b54bb5233d766fe03f25fdcb8820e2d.msl",
+      "size": 4027
+    },
+    {
+      "file": "46087307fc2212251b68d629a1d4ddf427974320043e755b0a51a34a65d222da.msl",
+      "size": 2038
+    },
+    {
+      "file": "52a78a4a79e74b2534839c11be119638dd85c5198ba66ec891ab5dd20cbf7baf.msl",
+      "size": 2038
+    },
+    {
+      "file": "79722edf00722da4c70b3f2e77168e74e35afebbf7bda8231941aaad565d0b18.msl",
+      "size": 3078
+    },
+    {
+      "file": "86dd73a57730e6ced3033d02c8c153e72b7f65a3f60f7fdb3a781ab3e9914bed.msl",
+      "size": 10356
+    },
+    {
+      "file": "87e3af51c3cd7ac7f095dea815e8bd227e0f37e2a4944e4a8483fe7d7058a3ef.msl",
+      "size": 2047
+    },
+    {
+      "file": "a6c1f93a4061d68733d05ad7b4d570726968505aaa55592a5ef07b3322c2162d.msl",
+      "size": 2528
+    },
+    {
+      "file": "a6dde095fa8f39b254c0938a1719d3eeb81091cf5b635228c87700c43d28fb8a.msl",
+      "size": 5414
+    },
+    {
+      "file": "b629222680fc86778f6e92504070115e0db7dc3d728d85bc0e368d3651dbc160.msl",
+      "size": 2528
+    },
+    {
+      "file": "b9bff9b0c8f91b41ce02b8346f0524eacc436b24a74622cac753fe3e21051cbb.msl",
+      "size": 5411
+    },
+    {
+      "file": "cf486f72bbbca202e5adff32a46c3a0c0a2928b9f936aba9c1cd52ab4b3e7b06.msl",
+      "size": 5200
+    },
+    {
+      "file": "f5759dcb235cb61787994fe11b063c2c5a89c088527e47f9178ea8d7535d8855.msl",
+      "size": 2038
+    },
+    {
+      "file": "fc7237dbf223b04fa5f7835243d8b47c1de7e78acd05b195823dfcb8b1c9adf9.msl",
+      "size": 2038
+    }
+  ],
+  "archives": [
+    {
+      "file": "00946e59b9bc391010830be72e4a30824e6097b1c4af95a8b624860a566a2d5a-cuberel_group_fused_d588a4de.metallib",
+      "size": 25500,
+      "sha256": "bb265478e07ff07f91f486fcf1bfb1a19fb064c9cb4611e3a7e6c0fdcb86b009"
+    },
+    {
+      "file": "0260bd2c46c234b5e68e4ba46b694f878ede835da0a02a021e281f6c11578caf-cuberel_group_init_230a7d5f.metallib",
+      "size": 17276,
+      "sha256": "d9b7daa35315528771190e7ce2bbc9707a0f4bbc5008c50029897153305dc2b3"
+    },
+    {
+      "file": "05304f201c57dc918957228e8e8e1811f9b33ba034ecae2ec56783a71a83b9b0-cuberel_group_fused_7ea67128.metallib",
+      "size": 57660,
+      "sha256": "8259b0b0550c16230b376685f3653a687507df17d6e644142f7f6287d10abfa7"
+    },
+    {
+      "file": "22344af4ee13bfcce5b303001ffc888052cbc0195bad3e092f02395729f03f3c-cuberel_join_probe_e37cfdd6.metallib",
+      "size": 19836,
+      "sha256": "2596433e0b0d1eb09e6445f22dedecbac897434ea6be2267abf3107a18fd4656"
+    },
+    {
+      "file": "3abc689fb7ac64c7ddcbd8147ebc2e20dc5dab7d51bf6bff6fd5d7ad20ca6e34-cuberel_group_fused_f977144f.metallib",
+      "size": 22060,
+      "sha256": "8e8f9d35c594ac44156d2cf59662766535f91e5187011b3800e509911f8cf0c0"
+    },
+    {
+      "file": "4018928ae6b836309bebb282a9eddd358b54bb5233d766fe03f25fdcb8820e2d-cuberel_group_compact_5cf2b5b5.metallib",
+      "size": 19632,
+      "sha256": "28f2f5cadde96bdf9d3589724b5967d86cc3f3714b43474023c9ac1cda662cb3"
+    },
+    {
+      "file": "46087307fc2212251b68d629a1d4ddf427974320043e755b0a51a34a65d222da-cuberel_group_init_656b397a.metallib",
+      "size": 15916,
+      "sha256": "82c9403d8a640e4316bb7c42667a5f1053a4d92e3d471e2744c7d6921c54e3ad"
+    },
+    {
+      "file": "52a78a4a79e74b2534839c11be119638dd85c5198ba66ec891ab5dd20cbf7baf-cuberel_group_init_656b397a.metallib",
+      "size": 15916,
+      "sha256": "2a4c5646c8f6a243c5f8991f08d80763f983b06d8dcc7a74aea967373ba8d3af"
+    },
+    {
+      "file": "79722edf00722da4c70b3f2e77168e74e35afebbf7bda8231941aaad565d0b18-cuberel_group_compact_ee4cdf7c.metallib",
+      "size": 18944,
+      "sha256": "dce2e64471448870410c03f7820d2e5c93ccc7593e14a6e1cf2f83894ea866b7"
+    },
+    {
+      "file": "86dd73a57730e6ced3033d02c8c153e72b7f65a3f60f7fdb3a781ab3e9914bed-cuberel_group_compact_8909354e.metallib",
+      "size": 25072,
+      "sha256": "1237a6d273aebc596a2458200ec214d5bf26aa7b008a71d45e6cb8ba409b8302"
+    },
+    {
+      "file": "87e3af51c3cd7ac7f095dea815e8bd227e0f37e2a4944e4a8483fe7d7058a3ef-cuberel_group_init_77ae0dc1.metallib",
+      "size": 15916,
+      "sha256": "9372181e08d6d89248afa0c74ecf6d5105cdbf109f90f0aada83f1e97616856d"
+    },
+    {
+      "file": "a6c1f93a4061d68733d05ad7b4d570726968505aaa55592a5ef07b3322c2162d-cuberel_group_init_e85aa7a6.metallib",
+      "size": 17276,
+      "sha256": "e683d1b8325c5c4106fa85254f126efa0140c57eddcd83d21a41eb3f49e14f92"
+    },
+    {
+      "file": "a6dde095fa8f39b254c0938a1719d3eeb81091cf5b635228c87700c43d28fb8a-cuberel_join_duplicates_b83f5520.metallib",
+      "size": 20336,
+      "sha256": "790bafadf96e84bc5cd30a041b635527d01e0dcbcf30c230e1c75e3b6f35d7e8"
+    },
+    {
+      "file": "b629222680fc86778f6e92504070115e0db7dc3d728d85bc0e368d3651dbc160-cuberel_group_init_b9a6512e.metallib",
+      "size": 17276,
+      "sha256": "dee5161be98fe321caab1565d315c760d13550a2bf2e592176c37b59d2bcf864"
+    },
+    {
+      "file": "b9bff9b0c8f91b41ce02b8346f0524eacc436b24a74622cac753fe3e21051cbb-cuberel_group_rehash_6401bfda.metallib",
+      "size": 21872,
+      "sha256": "8effcc377d19547ac4d7d7f60d3c311d06963a342a6ac6095a0756fddae383d8"
+    },
+    {
+      "file": "cf486f72bbbca202e5adff32a46c3a0c0a2928b9f936aba9c1cd52ab4b3e7b06-cuberel_join_build_d13ec2bb.metallib",
+      "size": 20764,
+      "sha256": "b9c8fa6832b7abfbbca69ba8d23f5d7c2a8b3bf66207dab938e8f50a1f18d9f7"
+    },
+    {
+      "file": "f5759dcb235cb61787994fe11b063c2c5a89c088527e47f9178ea8d7535d8855-cuberel_group_init_656b397a.metallib",
+      "size": 15916,
+      "sha256": "50405cc0af9867caa9a54f2008be26140ce3afed94a7f67957926b169e114424"
+    },
+    {
+      "file": "fc7237dbf223b04fa5f7835243d8b47c1de7e78acd05b195823dfcb8b1c9adf9-cuberel_group_init_656b397a.metallib",
+      "size": 15916,
+      "sha256": "1f11188b93897fc036b76a8f6f93d9ca89763e0e7e246696cc7bb022bd7c7489"
+    }
+  ]
+}

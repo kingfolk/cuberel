@@ -79,6 +79,8 @@ pub(crate) struct Engine {
     /// of `min_device_rows`, `max_device_groups`, `large_group_rows` and
     /// `partitioned_joins` (see [`super::CostModel`]).
     pub(crate) cost_model: Option<super::CostModel>,
+    /// CPU filter staging threshold used by the alternative aggregate cost.
+    pub(crate) filter_order_rows: u64,
     /// Evaluate chains of device joins as row IDs, materializing columns
     /// only for the rows the top emits (`docs/experiments/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
@@ -156,6 +158,7 @@ impl Engine {
             partitioned_semi_joins: false,
             scan_semi_joins: true,
             cost_model: None,
+            filter_order_rows: 0,
             join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
@@ -936,11 +939,6 @@ pub(crate) fn place(
     cache: Option<&super::JoinResultCache>,
     capture: &mut super::profile::Capture,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let plan = if engine.joins == super::Placement::Device {
-        super::semijoin::rewrite(plan)?
-    } else {
-        plan
-    };
     let budget = Budget::new(engine.resources.limits());
     rewrite_at(plan, engine, cache, "root", &budget, capture)
 }
@@ -981,6 +979,7 @@ fn rewrite_at(
                 max_device_groups: engine.compile_groups(),
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
+                filter_order_rows: engine.filter_order_rows,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1046,6 +1045,7 @@ fn rewrite_at(
                 max_device_groups: 0,
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
+                filter_order_rows: engine.filter_order_rows,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1059,7 +1059,7 @@ fn rewrite_at(
                 m.global(
                     &exec.plan.input,
                     exec.plan.snapshot.is_some(),
-                    &exec.plan.workload(engine.input_cache.as_ref()),
+                    &exec.plan.global_workload(engine.input_cache.as_ref(), engine.filter_order_rows),
                 )
             });
             exec.cost

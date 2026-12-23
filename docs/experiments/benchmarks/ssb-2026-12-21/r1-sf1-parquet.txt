@@ -1,0 +1,19 @@
+started Sun Dec 20 23:18:20 EST 2026; 23:18  up 100 days, 14:33, 6 users, load averages: 2.38 4.93 8.18
+query | duckdb first, repeat | datafusion first, repeat | cuberel first, repeat | device
+q1.1 | 23, 19.8 | 25, 17.9 | 25, 5.6 | 0
+q1.2 | 17, 15.9 | 27, 24.5 | 28, 10.7 | 0
+q1.3 | 16, 15.5 | 26, 23.9 | 28, 10.8 | 0
+q2.1 | 28, 27.3 | 40, 40.1 | 39, 7.2 | 0
+q2.2 | 27, 25.7 | 44, 43.9 | 37, 6.1 | 0
+q2.3 | 27, 24.6 | 41, 40.9 | 35, 5.8 | 0
+q3.1 | 42, 37.7 | 34, 30.8 | 40, 10.7 | 0
+q3.2 | 32, 33.2 | 34, 30.1 | 36, 7.3 | 0
+q3.3 | 30, 32.4 | 29, 27.5 | 34, 6.0 | 0
+q3.4 | 27, 25.7 | 31, 28.8 | 34, 5.7 | 0
+q4.1 | 51, 49.6 | 55, 54.0 | 60, 11.6 | 0
+q4.2 | 48, 47.4 | 46, 46.8 | 82, 30.5 | 0
+q4.3 | 47, 44.7 | 52, 48.9 | 80, 28.1 | 0
+first: cuberel / duckdb = 1.327 (geometric mean)
+first: cuberel / datafusion = 1.107 (geometric mean)
+repeat: cuberel / duckdb = 0.326 (geometric mean)
+repeat: cuberel / datafusion = 0.279 (geometric mean)

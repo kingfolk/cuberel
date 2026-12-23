@@ -17,7 +17,8 @@ fn count(p: &Arc<dyn ExecutionPlan>) -> usize {
 async fn exercise(executor: Executor) {
     let cpu = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     let model = QueryCostModel::new(8);
-    let options = AdapterOptions::with_executor(executor).with_query_cost_model(model.clone());
+    let options =
+        AdapterOptions::with_executor(executor.clone()).with_query_cost_model(model.clone());
     let device = SessionContext::new_with_state(
         register(
             SessionStateBuilder::new_with_default_features()
@@ -69,6 +70,77 @@ async fn exercise(executor: Executor) {
         Placement::Device
     );
     assert_eq!(model.choice(&original).unwrap().cpu_ns, 11);
+    // A cold adapter costs 30 more, then saves 10 on every steady call.
+    // Four calls tie. Cached timings must not substitute for steady timings.
+    let measured_runs = QueryCostModel::new(4);
+    let runs = |n| measured_runs.for_executions(std::num::NonZeroU32::new(n).unwrap());
+    let initial = measured_runs.for_phase(QueryCostPhase::First);
+    assert!(initial.record(&original, &[20], &[50]));
+    assert!(
+        measured_runs
+            .for_phase(QueryCostPhase::Cached)
+            .record(&original, &[50], &[1])
+    );
+    assert_eq!(runs(1).choice(&original).unwrap().placement, Placement::Cpu);
+    assert!(runs(2).choice(&original).is_none());
+    assert!(!runs(4).record(&original, &[1], &[2]));
+    assert!(measured_runs.record(&original, &[15], &[5]));
+    for (n, expected, cpu_ns, adapter_ns) in
+        [(4, Placement::Cpu, 65, 65), (5, Placement::Device, 80, 70)]
+    {
+        let view = runs(n);
+        let config =
+            AdapterOptions::with_executor(executor.clone()).with_query_cost_model(view.clone());
+        let ctx = SessionContext::new_with_state(
+            register(
+                SessionStateBuilder::new_with_default_features()
+                    .with_config(SessionConfig::new().with_target_partitions(1)),
+                config.clone(),
+            )
+            .build(),
+        );
+        ctx.register_batch("t", batch.clone()).unwrap();
+        let plan = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let placed = view.applied_choice(&plan).unwrap();
+        assert_eq!(
+            (placed.placement, placed.cpu_ns, placed.adapter_ns),
+            (expected, cpu_ns, adapter_ns)
+        );
+        assert_eq!(count(&plan), usize::from(expected == Placement::Device));
+        if expected == Placement::Cpu {
+            assert!(
+                placement_report(plan.clone(), &config)
+                    .unwrap()
+                    .decisions
+                    .iter()
+                    .any(|d| d.reason.detail.contains("total over 4"))
+            );
+        }
+        let rows = collect(plan, ctx.task_ctx()).await.unwrap();
+        let got: Vec<_> = rows
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(got, [8, 9]);
+    }
+    assert!(measured_runs.record(&original, &[u64::MAX], &[1]));
+    assert!(runs(2).choice(&original).is_none());
+    assert!(runs(3).choice(&original).is_none());
+    assert!(measured_runs.record(&original, &[15], &[5]));
     let bounded = QueryCostModel::new(1);
     assert!(bounded.record(&original, &[12], &[15]));
     assert!(
@@ -77,6 +149,12 @@ async fn exercise(executor: Executor) {
             .record(&original, &[1], &[2])
     );
     assert!(bounded.choice(&original).is_none());
+    assert!(
+        bounded
+            .for_executions(std::num::NonZeroU32::new(2).unwrap())
+            .choice(&original)
+            .is_none()
+    );
     let chosen = device
         .sql(sql)
         .await
@@ -187,6 +265,7 @@ async fn exercise(executor: Executor) {
         .await
         .unwrap();
     assert!(model.choice(&changed).is_none());
+    assert!(runs(5).choice(&changed).is_none());
     let equal = RecordBatch::try_from_iter([
         (
             "k",
@@ -209,6 +288,7 @@ async fn exercise(executor: Executor) {
         .await
         .unwrap();
     assert!(model.choice(&other).is_none());
+    assert!(runs(5).choice(&other).is_none());
 }
 #[cfg(feature = "cpu")]
 #[tokio::test]

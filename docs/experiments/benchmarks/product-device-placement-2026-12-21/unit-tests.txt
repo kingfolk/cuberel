@@ -1,0 +1,20 @@
+
+running 16 tests
+test datafusion::cost::tests::early_refusal_matches_every_estimate_it_covers ... ok
+test datafusion::cost::tests::staged_filter_cost_applies_only_to_snapshot_global ... ok
+test datafusion::dictionary::tests::a_cost_refusal_builds_no_dictionary ... ok
+test datafusion::dictionary::tests::an_untranslatable_predicate_builds_no_dictionary ... ok
+test datafusion::dictionary::tests::encode_sorts_by_bytes_and_recognizes_slices ... ok
+test datafusion::dictionary::tests::group_bound_can_skip_a_later_dictionary_only_during_placement ... ok
+test datafusion::dictionary::tests::index_finds_an_earlier_overlapping_slice_and_checks_identity ... ok
+test datafusion::dictionary::tests::parallel_build_codes_every_row_by_sorted_value ... ok
+test datafusion::dictionary::tests::short_values_mix_with_nulls_and_longer_ones ... ok
+test datafusion::dictionary::tests::unsupported_string_aggregate_does_not_build_dictionary ... ok
+test datafusion::dictionary::tests::view_arrays ... ok
+test datafusion::estimate::tests::small_ordered_dimension_estimate_reads_its_tail ... ok
+test datafusion::lineage::tests::long_runs_and_disorder_fall_back_without_losing_prior_keys ... ok
+test datafusion::lineage::tests::ordered_proofs_accept_interleaved_partition_batches ... ok
+test datafusion::lineage::tests::ordered_proofs_match_hashing_across_nulls_and_batch_boundaries ... ok
+test datafusion::preset_tests::metal_throughput_preset_sets_verified_modes ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 162 filtered out; finished in 0.95s

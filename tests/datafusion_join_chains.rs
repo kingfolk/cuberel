@@ -155,8 +155,16 @@ async fn domains(executor: &Executor) {
         o.with_join_placement(Placement::Device)
             .with_min_device_rows(1 << 40)
     });
+    let host = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config()),
+            AdapterOptions::throughput_cpu(),
+        )
+        .build(),
+    );
     tables(&cpu);
     tables(&on);
+    tables(&host);
     for (filter, expect) in [
         ("AND r_name = 2", Some(vec![2, 7, 12, 17, 22])),
         ("", None),
@@ -164,31 +172,33 @@ async fn domains(executor: &Executor) {
     ] {
         let sql = sql(filter);
         let (_, expected) = run(&cpu, &sql).await;
-        let (plan, got) = run(&on, &sql).await;
-        let text = shown(&plan);
-        assert_eq!(got, expected, "{sql}\n{text}");
-        let lists: Vec<_> = text
-            .lines()
-            .filter(|l| l.contains("s_nation") && l.contains("IN (SET)"))
-            .collect();
-        match expect {
-            // Once, though the rewrite runs before and after distribution.
-            Some(nations) => {
-                assert_eq!(lists.len(), 1, "{text}");
-                let list = lists[0].split_once("([").unwrap().1;
-                let mut kept: Vec<i64> = list
-                    .split_once("])")
-                    .unwrap()
-                    .0
-                    .split(", ")
-                    .map(|v| v.parse().unwrap())
-                    .collect();
-                kept.sort_unstable();
-                assert_eq!(kept, nations, "{text}");
-                assert_eq!(lists[0].matches("IN (SET)").count(), 1, "{text}");
+        for ctx in [&on, &host] {
+            let (plan, got) = run(ctx, &sql).await;
+            let text = shown(&plan);
+            assert_eq!(got, expected, "{sql}\n{text}");
+            let lists: Vec<_> = text
+                .lines()
+                .filter(|l| l.contains("s_nation") && l.contains("IN (SET)"))
+                .collect();
+            match &expect {
+                // Once, though the rewrite runs before and after distribution.
+                Some(nations) => {
+                    assert_eq!(lists.len(), 1, "{text}");
+                    let list = lists[0].split_once("([").unwrap().1;
+                    let mut kept: Vec<i64> = list
+                        .split_once("])")
+                        .unwrap()
+                        .0
+                        .split(", ")
+                        .map(|v| v.parse().unwrap())
+                        .collect();
+                    kept.sort_unstable();
+                    assert_eq!(&kept, nations, "{text}");
+                    assert_eq!(lists[0].matches("IN (SET)").count(), 1, "{text}");
+                }
+                // Every nation, or none: nothing to pass on.
+                None => assert!(!text.contains("[0, 1, 2, 3"), "{text}"),
             }
-            // Every nation, or none: nothing to pass on.
-            None => assert!(!text.contains("[0, 1, 2, 3"), "{text}"),
         }
     }
 }

@@ -21,6 +21,7 @@ mod dictionary;
 mod distinct;
 mod estimate;
 mod exec;
+mod filter_order;
 mod fixes;
 mod fragment;
 mod global;
@@ -135,12 +136,14 @@ impl AdapterOptions {
         self.with_native_grouped_distinct(true)
             .with_scalar_subquery_joins(true)
             .with_magic_sets(true)
+            .with_join_domains(true)
             .with_collected_builds(THROUGHPUT_COLLECTED_BUILD_ROWS)
             .with_key_filtered_builds(THROUGHPUT_KEY_FILTERED_BUILD_ROWS)
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
+            .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
 
     /// Throughput preset: the configuration the CPU-win acceptance and later
@@ -183,6 +186,8 @@ impl AdapterOptions {
     ///   CPU ([`Self::with_scan_semi_joins`]);
     /// - GROUP BY inputs filtered by the keys their join looks up
     ///   ([`Self::with_magic_sets`]);
+    /// - propagate exact key domains from small filtered memory dimensions
+    ///   through inner join chains, on both CPU and Metal;
     /// - hash join builds estimated at up to
     ///   [`THROUGHPUT_COLLECTED_BUILD_ROWS`] rows, and no larger than their
     ///   probe, collected once for every partition
@@ -200,14 +205,16 @@ impl AdapterOptions {
     /// - GROUP BY over [`THROUGHPUT_LATE_COLUMN_ROWS`] rows or more below a
     ///   limit on the key alone, where it determines string columns that are
     ///   looked up after the limit ([`Self::with_late_columns`]);
-    /// - CPU GROUP BY on one integer key over a million rows or more as a
+    /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
-    /// - on the native Metal runtime, GROUP BY regions, hash joins (inner,
-    ///   and semi and anti without a join filter) and global aggregates over
-    ///   a streamed input placed by the calibrated [`CostModel`]
-    ///   ([`Self::with_cost_model`]), which replaces the rows, groups,
-    ///   `Partitioned` join and scan semi join rules above for them; other
-    ///   runtimes keep the rules.
+    /// - the conjuncts of CPU filters over memory snapshots of
+    ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
+    ///   ordered by their sampled cost ([`Self::with_filter_order`]);
+    /// - on the native Metal runtime, GROUP BY regions and hash joins are
+    ///   eligible for device placement. The calibrated [`CostModel`]
+    ///   ([`Self::with_cost_model`]) decides for the supported GROUP BY,
+    ///   join and global aggregate shapes, replacing their thresholds;
+    ///   other runtimes keep GROUP BY and joins on CPU.
     ///
     /// Crate and adapter defaults are unchanged. Later builder calls override
     /// individual settings.
@@ -217,6 +224,11 @@ impl AdapterOptions {
     ) -> Self {
         let metal = executor.client.name() == "metal";
         let min_rows = if metal { THROUGHPUT_MIN_DEVICE_ROWS } else { 0 };
+        let placement = if metal {
+            Placement::Device
+        } else {
+            Placement::Cpu
+        };
         let upload = if matches!(executor.client.name(), "cpu" | "metal") {
             crate::InputUploadMode::Batched
         } else {
@@ -233,6 +245,8 @@ impl AdapterOptions {
             .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
             .with_aggregate_request_rows(THROUGHPUT_AGGREGATE_REQUEST_ROWS)
             .with_row_fragment_placement(Placement::Cpu)
+            .with_group_aggregate_placement(placement)
+            .with_join_placement(placement)
             .with_min_device_rows(min_rows)
             .with_max_device_groups(THROUGHPUT_MAX_DEVICE_GROUPS)
             .with_large_group_rows(THROUGHPUT_LARGE_GROUP_ROWS)
@@ -421,6 +435,14 @@ impl AdapterOptions {
         if let Some(engine) = &mut self.engine {
             Arc::make_mut(engine).joins = placement;
         }
+        self
+    }
+
+    /// Propagate exact key domains from small filtered memory dimensions
+    /// through inner join chains. The throughput presets enable this CPU
+    /// rewrite. Without an explicit setting, device join opt-in enables it.
+    pub fn with_join_domains(mut self, enabled: bool) -> Self {
+        self.rewrites.join_domains = Some(enabled);
         self
     }
     /// Evaluate a device GROUP BY's key, aggregate arguments and filters
@@ -632,6 +654,25 @@ impl AdapterOptions {
         self.rewrites.late_columns = min_rows;
         self
     }
+    /// Evaluate the conjuncts of a CPU filter over a memory snapshot of
+    /// `min_rows` rows or more (default: 0, never) as a chain of filters,
+    /// cheap conjuncts that drop most rows first, each stage keeping only the
+    /// columns the ones after it read. The order and the stages are chosen by
+    /// the rows each prefix keeps on a sample of the snapshot, and by what
+    /// each conjunct and copying each column took on it: a few hundred
+    /// microseconds the first time a filter over a snapshot is planned, a
+    /// few after. Only filters whose conjuncts cannot fail (comparisons, `IN`, `LIKE`,
+    /// `IS NULL`, boolean logic, casts that widen, `+`, `-` and `*` of
+    /// numbers) are rewritten, and only when the estimate falls by a fifth or
+    /// more. Shared subplans are left alone. Applies to sessions registered
+    /// with these options.
+    pub fn with_filter_order(mut self, min_rows: u64) -> Self {
+        self.rewrites.filter_order = min_rows;
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).filter_order_rows = min_rows;
+        }
+        self
+    }
     /// Address a CPU hash join build on one integer key directly by the key,
     /// without a hash table, from `density` build rows per value of the key's
     /// range (default: 0, the session's own setting); below it, where the
@@ -646,10 +687,13 @@ impl AdapterOptions {
         self.rewrites.direct_join_density = density;
         self
     }
-    /// Run a two-phase CPU GROUP BY on one integer key (SUM, COUNT, MIN and
-    /// MAX of integers and of decimals up to 18 digits) as one radix
-    /// partitioned aggregate when its input has no proven bound below
-    /// `min_rows` rows (default: 0, never). Its output keeps the hash
+    /// Run a two-phase CPU GROUP BY as one radix partitioned aggregate when
+    /// its input has no proven bound below `min_rows` rows (default: 0,
+    /// never). Its keys are integers, decimals, booleans, dates, timestamps
+    /// and strings, up to 64 bytes a row, where a string takes 16 and its hash
+    /// another 8. It computes SUM, COUNT, MIN and MAX of integers and of
+    /// decimals up to 18 digits, AVG of integers up to 32 bits, or nothing
+    /// (DISTINCT). Its output keeps the hash
     /// partitioning. It holds its partial groups in memory; a query whose
     /// memory limit may be too low for them runs DataFusion's own aggregate,
     /// which can spill.
@@ -720,8 +764,15 @@ pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 /// per build row, where a hash table takes about 30.
 pub const THROUGHPUT_DIRECT_JOIN_DENSITY: f64 = 0.04;
 
+/// Snapshot rows from which [`AdapterOptions::throughput`] orders a filter's
+/// conjuncts by their sampled cost ([`AdapterOptions::with_filter_order`]).
+/// A stage saves a few nanoseconds a row: on TPC-H SF10's part table (2
+/// million rows) Q2 took about 1 ms longer with its stages, for the planning
+/// and the second filter.
+pub const THROUGHPUT_FILTER_ORDER_ROWS: u64 = 4 << 20;
+
 /// Input rows from which [`AdapterOptions::throughput`] runs a CPU GROUP BY on
-/// one integer key as a radix aggregate
+/// integer or string keys as a radix aggregate
 /// ([`AdapterOptions::with_radix_aggregates`]).
 pub const THROUGHPUT_RADIX_AGGREGATE_ROWS: u64 = 1 << 20;
 
@@ -797,7 +848,12 @@ pub fn register(
             builder,
             rewrites.collected_builds,
             rewrites.key_filtered_builds,
-            (options.engine.as_ref()).is_some_and(|e| e.joins == Placement::Device),
+            rewrites.join_domains.unwrap_or_else(|| {
+                options
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| e.joins == Placement::Device)
+            }),
             rewrites.direct_join_density,
         );
     }
@@ -851,6 +907,7 @@ impl PhysicalOptimizerRule for CubeRule {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let _span = profile::planning_span("cuberel_rule");
         let mut capture = profile::Capture::start(&self.options);
         if self.options.placement_mode == PlacementMode::CpuOnly {
             return Ok(capture.finish(exec::restore_cpu(plan)?, "cpu_only"));
@@ -939,6 +996,14 @@ mod preset_tests {
             super::THROUGHPUT_AGGREGATE_REQUEST_ROWS
         );
         assert_eq!(engine.row_fragments, Placement::Cpu);
+        let placement = if e.client.name() == "metal" {
+            Placement::Device
+        } else {
+            Placement::Cpu
+        };
+        assert_eq!(engine.group_aggregates, placement);
+        assert_eq!(engine.joins, placement);
+        assert_eq!(engine.cost_model.is_some(), e.client.name() == "metal");
         let min_rows = if e.client.name() == "metal" {
             super::THROUGHPUT_MIN_DEVICE_ROWS
         } else {
@@ -953,6 +1018,7 @@ mod preset_tests {
         assert!(engine.partitioned_semi_joins);
         assert!(!engine.scan_semi_joins);
         assert!(rewrites.magic_sets);
+        assert_eq!(rewrites.join_domains, Some(true));
         assert_eq!(
             rewrites.collected_builds,
             super::THROUGHPUT_COLLECTED_BUILD_ROWS
@@ -967,6 +1033,11 @@ mod preset_tests {
         );
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
+        assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
+        assert_eq!(
+            engine.filter_order_rows,
+            super::THROUGHPUT_FILTER_ORDER_ROWS
+        );
         assert_eq!(engine.large_group_rows, super::THROUGHPUT_LARGE_GROUP_ROWS);
         // Later builder calls still override one setting.
         let options = options

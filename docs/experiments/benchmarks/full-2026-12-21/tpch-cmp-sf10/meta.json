@@ -1,0 +1,41 @@
+{
+ "args": {
+  "cmd": "run",
+  "out": "/Users/devilhill/Library/Caches/cuberel-bench/runs/2026-12-21-full/tpch-cmp-sf10",
+  "sf": 10,
+  "threads": 8,
+  "queries": "22",
+  "binary": "/Users/devilhill/Codes/cuberel/target/release/examples/tpch",
+  "rounds": 3,
+  "engines": "cuberel,duckdb",
+  "engine_rounds": "",
+  "resume": true,
+  "cuberel_flags": "",
+  "cuberel_env": ""
+ },
+ "commit": "1eb949df31945379112a513c681016b14ff5ecd9",
+ "dirty": true,
+ "binary_sha256": "1572c8283cb001d86b2c721477bb8c373bbbde33e6bdc05817912ef025e29d2f",
+ "duckdb": "1.5.5",
+ "gpudb": "0.7.5",
+ "pyarrow": "26.0.1",
+ "machine": "Apple M1",
+ "cores": [
+  "4",
+  "4"
+ ],
+ "memory": "17179869184",
+ "macos": "15.5",
+ "started": "Mon Dec 21 11:59:39 2026",
+ "load": [
+  8.71337890625,
+  8.63818359375,
+  8.4755859375
+ ],
+ "cuberel_env": {
+  "TPCH_INPUT_CACHE_MIB": "512",
+  "TPCH_BUILD_CACHE_MIB": "128",
+  "TPCH_RESULT_CACHE_MIB": "256",
+  "TPCH_COMPACT_RESULTS": "1"
+ }
+}
