@@ -32,7 +32,8 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 - A Python package for pandas, Polars and pyarrow.
 - Metal on a Mac where it is faster. The first run of a query is on the CPU
   while the device gets ready in the background.
-- Rewrites of joins and aggregates on the CPU everywhere.
+- Rewrites of joins and aggregates on the CPU everywhere. Subqueries that a
+  query repeats are computed once, within `Config::shared_subplan_limit`.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
   DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
   `DECIMAL(38, 0)` for larger totals.
