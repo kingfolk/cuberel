@@ -33,5 +33,6 @@ the documents, and [compiler.md](docs/design/compiler.md) the layers of the code
 
 - Start a long command in the background and go on with something else. Its end
   is reported to you, so do not poll it with `sleep`.
-- A failed `metal` job without a failed step means that GitHub had no macOS
-  runner. Run it again with `gh run rerun ID --failed`.
+- The `metal` job only compiles, on Linux. The tests on a Mac run once a day in
+  [mac.yml](.github/workflows/mac.yml); a cancelled run there means that GitHub
+  had no Mac.
