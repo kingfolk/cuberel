@@ -40,18 +40,22 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 |计算|位置|
 |---|---|
 |`WHERE` 和投影，32 位整数、日期的比较和加减|GPU|
+|全局汇总：32 位整数和日期的 `count`、`sum`、`min`、`max`、`avg`|GPU|
+|`GROUP BY` 32 位整数、日期和字符串列，汇总同上|GPU|
+|等值连接：内、外、半、反连接，键是 32 位或 64 位整数、日期|GPU 上建表和匹配，CPU 按匹配结果取列|
 |用到 I64、U8、U16 的表达式|CPU：WGSL 没有这些类型。SQL 的整数字面量是 I64，所以 `amount - 5` 也在 CPU，`amount - CAST(5 AS INT)` 在 GPU；`amount > 5` 不受影响|
-|读很多可空列的表达式|CPU：WebGPU 的一个内核只能绑定 8 到 10 个缓冲区，可空列要占两个|
+|读很多列的 `GROUP BY` 或表达式，键很多的连接|CPU：WebGPU 的一个内核只能绑定 8 到 10 个缓冲区。可空列占两个，分组表和它的键也要占几个|
 |I32 乘法|CPU：没有 I64 时，CubeCL 算出的高位不对，会误报溢出|
 |浮点数的比较和运算|CPU：各平台都如此，见 [SQL 语义](design/sql-semantics.md)|
-|汇总、`GROUP BY`、连接|CPU：这些算子等待设备时会阻塞线程，浏览器不允许|
 
-不经过 SQL，用 `Executor` 和 `Pipeline` 可以在 WebGPU 上做 F32 的过滤和投影，也可以做全局汇总，读结果用 `DevicePipeline::materialize_async`。页面上的“不经过 SQL 的对比”就是这样算的。
+不经过 SQL，用 `Executor` 和 `Pipeline` 可以在 WebGPU 上对 F32 做过滤、投影和全局汇总，读结果用 `DevicePipeline::materialize_async`。页面上的“不经过 SQL 的对比”就是这样算的。
 
 ## 与原生版的差别
 
-- 等待设备的代码只有一份异步实现（[completion.rs](../src/completion.rs)）。原生版在工作线程里用 `block_on` 等它，浏览器里直接 `await`。同步的 `materialize`、`complete` 在浏览器里会 panic。
-- 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它的 `GROUP BY` 会创建任务。
+- 等待设备的代码只有一份异步实现（[completion.rs](../src/completion.rs)）。原生版在工作线程里用 `block_on` 等它，浏览器里直接 `await`。同步的 `materialize`、`complete`、`probe` 等在浏览器里会 panic，它们各有一个异步版本。
+- 规划时就检查设备的上限（[global.rs](../src/datafusion/global.rs)、[group.rs](../src/datafusion/group.rs)、[join.rs](../src/datafusion/join.rs)），放不下的算子留在 CPU，不会到执行时才失败。
+- WebGPU 拒绝一个内核时只发一个事件，不返回错误，后面的结果就是错的。页面收到这种事件时让正在执行的查询失败。
+- 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它在 CPU 上的 `GROUP BY` 会创建任务。页面用 `with_group_aggregate_placement` 和 `with_join_placement` 把分组和连接放到 GPU。
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询的第一次执行明显更慢。
 
@@ -72,7 +76,7 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 - **浏览器里每次请求大多多花约 2 ms。** 100 万行时，同样的求和在 Metal 上是 0.6 ms，在 WebGPU 上是 2.4 ms。请求要大，来回要少。
 - **上传很贵：** 这五列共 80 MB，原生 21 ms，浏览器 35 到 41 ms。只查一次的数据不值得上传。
 - **GPU 一侧还没有调到最好。** F32 的过滤、计算、求和是分开的几遍，所以 3 次运算和 120 次运算花的时间几乎一样。
-- 一次请求最多约 419 万行：WebGPU 每个维度最多 65535 个工作组。
+- 过滤和求和的一次请求最多约 419 万行：WebGPU 每个维度最多 65535 个工作组。分组表和连接表可以更大，它们的内核按二维派发。
 
 ## SQL 初测
 
