@@ -3,6 +3,7 @@
 //! ```text
 //! manifest.json     the tables and views of the last committed version
 //! data/N.parquet    rows of one table; a file never changes once written
+//! data/N-R.parquet  the same rows after an UPDATE or DELETE, in place of N
 //! lock              held by the process that has the database open
 //! ```
 //!
@@ -24,6 +25,16 @@
 //! tables while it holds the gate that a commit closes, so it sees one
 //! version. Plans keep the files they read: a file that no version needs goes
 //! with the last plan that does.
+//!
+//! # Formats
+//!
+//! A manifest says which format it has. It is the lowest that can express the
+//! version: [`FORMAT_1`] knows neither `N-R` files nor columns with defaults or
+//! with other names in the files ([`Layout`]).
+mod alter;
+mod change;
+mod layout;
+mod read;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -34,8 +45,8 @@ use ::datafusion::{
     arrow::ipc::{reader::StreamReader, writer::StreamWriter},
     catalog::{SchemaProvider, Session, TableProvider},
     common::{
-        DataFusionError, SchemaExt, TableReference, exec_datafusion_err, exec_err, not_impl_err,
-        plan_err,
+        Column, DFSchema, DataFusionError, SchemaExt, TableReference, exec_datafusion_err,
+        exec_err, not_impl_err, plan_err,
     },
     config::ConfigOptions,
     datasource::{
@@ -49,20 +60,20 @@ use ::datafusion::{
     error::Result as DfResult,
     execution::SessionState,
     logical_expr::{
-        CreateMemoryTable, CreateView, DdlStatement, DmlStatement, Expr, LogicalPlan,
-        TableProviderFilterPushDown, TableType, WriteOp, dml::InsertOp,
+        CreateMemoryTable, CreateView, DdlStatement, DmlStatement, Expr, ExprSchemable,
+        LogicalPlan, TableProviderFilterPushDown, TableType, WriteOp, dml::InsertOp,
     },
     optimizer::analyzer::{Analyzer, type_coercion::TypeCoercion},
     parquet::{
-        arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder},
+        arrow::ArrowWriter,
         basic::{Compression, ZstdLevel},
         file::properties::WriterProperties,
     },
-    physical_plan::{ExecutionPlan, empty::EmptyExec},
+    physical_expr::{PhysicalExpr, expressions::Column as Place},
+    physical_plan::{ExecutionPlan, empty::EmptyExec, projection::ProjectionExec},
     prelude::SessionContext,
     sql::{parser::Statement, sqlparser},
 };
-use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Map, Value, json};
@@ -78,8 +89,10 @@ use std::{
 };
 use tokio::sync::{RwLock, RwLockReadGuard};
 
-/// The version of the layout above. A higher one is refused.
-const FORMAT: u64 = 1;
+/// The format of 0.1.0's first databases.
+const FORMAT_1: u64 = 1;
+/// The newest one. A higher one is refused.
+const FORMAT: u64 = 2;
 const MANIFEST: &str = "manifest.json";
 const NEXT_MANIFEST: &str = "manifest.json.new";
 const DATA: &str = "data";
@@ -93,6 +106,9 @@ const MERGE_FILES: usize = if cfg!(test) { 4 } else { 32 };
 const MERGE_ROWS: u64 = 1 << 20;
 const MERGE_BYTES: u64 = 64 << 20;
 
+pub(super) use alter::text as default_text;
+pub(super) use change::has_changes;
+use layout::Layout;
 use write::{GROUP_ROWS, Insertion, WriteExec};
 
 /// A place where a crash must do no harm. Tests crash here.
@@ -101,10 +117,50 @@ fn step() {}
 #[cfg(test)]
 use tests::step;
 
+/// The name of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FileId {
+    /// Its place among the files of its table.
+    number: u64,
+    /// Not zero for a file that took the place of another one. No two files
+    /// have the same.
+    revision: u64,
+}
+
+impl FileId {
+    fn new(number: u64) -> Self {
+        Self {
+            number,
+            revision: 0,
+        }
+    }
+
+    /// Scans read files in the order of their names, which has to be that of
+    /// their numbers. A table has one file of each number.
+    fn name(self) -> String {
+        let Self { number, revision } = self;
+        match revision {
+            0 => format!("{number:010}.parquet"),
+            _ => format!("{number:010}-{revision}.parquet"),
+        }
+    }
+
+    /// 17 and 0 for `0000000017.parquet`.
+    fn parse(name: &str) -> Option<Self> {
+        let stem = name.strip_suffix(".parquet")?;
+        let (number, revision) = stem.split_once('-').unwrap_or((stem, "0"));
+        let id = Self {
+            number: number.parse().ok()?,
+            revision: revision.parse().ok()?,
+        };
+        (id.name() == name).then_some(id)
+    }
+}
+
 /// One file in `data`.
 #[derive(Debug)]
 struct DataFile {
-    number: u64,
+    id: FileId,
     path: PathBuf,
     rows: u64,
     bytes: u64,
@@ -124,12 +180,6 @@ impl Drop for DataFile {
 }
 
 impl DataFile {
-    /// Scans read files in the order of their names, which has to be that of
-    /// their numbers.
-    fn name(number: u64) -> String {
-        format!("{number:010}.parquet")
-    }
-
     /// The written file, once it is safe on the disk.
     async fn finish(mut self, rows: u64) -> DfResult<Arc<Self>> {
         step();
@@ -170,7 +220,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 struct Table {
     /// Another table of the same name has another id.
     id: u64,
-    schema: SchemaRef,
+    layout: Arc<Layout>,
     /// By number, which is the order of their rows.
     files: Vec<Arc<DataFile>>,
     /// None without files.
@@ -181,12 +231,12 @@ impl Table {
     /// `before` is the version this one replaces, if there is one.
     fn new(
         id: u64,
-        schema: SchemaRef,
+        layout: Arc<Layout>,
         mut files: Vec<Arc<DataFile>>,
         columns: &ColumnCache,
         before: Option<&Table>,
     ) -> DfResult<Arc<Self>> {
-        files.sort_by_key(|f| f.number);
+        files.sort_by_key(|f| f.id.number);
         let parquet = (!files.is_empty())
             .then(|| {
                 let urls = files
@@ -194,12 +244,12 @@ impl Table {
                     .map(|f| url(&f.path))
                     .collect::<DfResult<_>>()?;
                 let before = before.and_then(|t| t.parquet.as_ref());
-                ParquetTable::of_files(urls, schema.clone(), columns.clone(), before)
+                ParquetTable::of_files(urls, layout.stored_schema(), columns.clone(), before)
             })
             .transpose()?;
         Ok(Arc::new(Self {
             id,
-            schema,
+            layout,
             files,
             parquet,
         }))
@@ -233,16 +283,18 @@ impl Version {
     fn manifest(&self, next: u64) -> DfResult<String> {
         let mut tables = Map::new();
         for (name, table) in &self.tables {
-            let file = |f: &Arc<DataFile>| json!({ "file": DataFile::name(f.number), "rows": f.rows, "bytes": f.bytes });
-            let table = json!({
-                "id": table.id,
-                "schema": encode(&table.schema)?,
-                "files": table.files.iter().map(file).collect::<Vec<_>>(),
-            });
-            tables.insert(name.clone(), table);
+            let file = |f: &Arc<DataFile>| json!({ "file": f.id.name(), "rows": f.rows, "bytes": f.bytes });
+            let mut entry = Map::new();
+            entry.insert("id".into(), table.id.into());
+            table.layout.write(&mut entry)?;
+            let files: Vec<_> = table.files.iter().map(file).collect();
+            entry.insert("files".into(), files.into());
+            tables.insert(name.clone(), entry.into());
         }
+        let first = self.tables.values().all(|t| t.layout.is_plain())
+            && self.files().all(|f| f.id.revision == 0);
         let manifest = json!({
-            "format": FORMAT,
+            "format": if first { FORMAT_1 } else { FORMAT },
             "next": next,
             "tables": tables,
             "views": self.views,
@@ -286,6 +338,9 @@ pub(super) struct Store {
     session: Mutex<BTreeMap<String, Arc<dyn TableProvider>>>,
     /// The settings of the connection, while it is open.
     state: OnceLock<StateOf>,
+    /// Held by a statement that needs the files of a table to stay as they are
+    /// until it commits: `UPDATE`, `DELETE`, `ALTER TABLE` and merges.
+    changing: Arc<tokio::sync::Mutex<()>>,
     /// Held while a commit is prepared.
     turn: tokio::sync::Mutex<()>,
     /// Open while statements look up tables, closed while a commit lands.
@@ -348,6 +403,7 @@ impl Store {
             current: Mutex::default(),
             session: Mutex::default(),
             state: OnceLock::new(),
+            changing: Arc::default(),
             turn: tokio::sync::Mutex::new(()),
             gate: RwLock::new(()),
             broken: AtomicBool::new(false),
@@ -388,7 +444,7 @@ impl Store {
             serde_json::from_str(&text).map_err(|e| damaged(&format!("{MANIFEST}: {e}")))?;
         let unreadable = || damaged(&format!("{MANIFEST} has an unknown content"));
         match manifest["format"].as_u64() {
-            Some(FORMAT) => {}
+            Some(FORMAT_1..=FORMAT) => {}
             Some(format) if format > FORMAT => {
                 return Err(Error::user(format!(
                     "the database {} was written by a newer version of Cuberel",
@@ -402,10 +458,10 @@ impl Store {
             let mut files = Vec::new();
             for file in table["files"].as_array().ok_or_else(unreadable)? {
                 let name = file["file"].as_str().ok_or_else(unreadable)?;
-                let number = number(name).ok_or_else(unreadable)?;
+                let id = FileId::parse(name).ok_or_else(unreadable)?;
                 let file = DataFile {
-                    number,
-                    path: self.path(number),
+                    id,
+                    path: self.path(id),
                     rows: file["rows"].as_u64().ok_or_else(unreadable)?,
                     bytes: file["bytes"].as_u64().ok_or_else(unreadable)?,
                     unused: AtomicBool::new(false),
@@ -419,9 +475,8 @@ impl Store {
                 files.push(Arc::new(file));
             }
             let id = table["id"].as_u64().ok_or_else(unreadable)?;
-            let schema = table["schema"].as_str().and_then(decode);
-            let schema = schema.ok_or_else(unreadable)?;
-            let table = Table::new(id, schema, files, &self.columns, None)?;
+            let layout = Arc::new(Layout::read(table).ok_or_else(unreadable)?);
+            let table = Table::new(id, layout, files, &self.columns, None)?;
             version.tables.insert(name.clone(), table);
         }
         for (name, sql) in manifest["views"].as_object().ok_or_else(unreadable)? {
@@ -437,16 +492,16 @@ impl Store {
     /// Remove what a crash left behind.
     fn clean(&self) -> io::Result<()> {
         let version = self.current.lock().unwrap();
-        let used: HashSet<u64> = version.files().map(|f| f.number).collect();
+        let used: HashSet<FileId> = version.files().map(|f| f.id).collect();
         for entry in fs::read_dir(self.root.join(DATA))? {
             let entry = entry?;
             let name = entry.file_name();
             // A name with a suffix belongs to a file that was not complete.
             let ours = name.to_str().and_then(|name| {
                 let (name, rest) = name.split_once('#').unwrap_or((name, ""));
-                Some((number(name)?, rest))
+                Some((FileId::parse(name)?, rest))
             });
-            if ours.is_some_and(|(n, rest)| !rest.is_empty() || !used.contains(&n)) {
+            if ours.is_some_and(|(id, rest)| !rest.is_empty() || !used.contains(&id)) {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -469,8 +524,8 @@ impl Store {
         let _ = self.state.set(state);
     }
 
-    fn path(&self, number: u64) -> PathBuf {
-        self.root.join(DATA).join(DataFile::name(number))
+    fn path(&self, id: FileId) -> PathBuf {
+        self.root.join(DATA).join(id.name())
     }
 
     /// The first of `count` numbers that nothing else has.
@@ -479,10 +534,10 @@ impl Store {
     }
 
     /// A file to write. It goes away unless it is committed.
-    fn file(&self, number: u64) -> DataFile {
+    fn file(&self, id: FileId) -> DataFile {
         DataFile {
-            number,
-            path: self.path(number),
+            id,
+            path: self.path(id),
             rows: 0,
             bytes: 0,
             unused: AtomicBool::new(true),
@@ -509,13 +564,15 @@ impl Store {
     }
 
     /// Make the version that `change` makes of the current one the new one,
-    /// and wait until it is safe.
-    async fn commit(&self, change: impl FnOnce(&mut Version) -> DfResult<()>) -> DfResult<()> {
+    /// and wait until it is safe. Nothing happens if `change` returns false.
+    async fn commit(&self, change: impl FnOnce(&mut Version) -> DfResult<bool>) -> DfResult<()> {
         let _turn = self.turn.lock().await;
         self.writable()?;
         let before = self.current.lock().unwrap().clone();
         let mut after = before.clone();
-        change(&mut after)?;
+        if !change(&mut after)? {
+            return Ok(());
+        }
         let manifest = after.manifest(self.next.load(Ordering::Relaxed))?;
         let (root, lock) = (self.root.clone(), self.lock.clone());
         // The thread keeps the lock, also when nobody waits for it any more.
@@ -539,8 +596,8 @@ impl Store {
             return Err(e.into());
         }
         step();
-        let used: HashSet<u64> = after.files().map(|f| f.number).collect();
-        for file in before.files().filter(|f| !used.contains(&f.number)) {
+        let used: HashSet<FileId> = after.files().map(|f| f.id).collect();
+        for file in before.files().filter(|f| !used.contains(&f.id)) {
             file.unused.store(true, Ordering::Relaxed);
         }
         *self.current.lock().unwrap() = after;
@@ -549,9 +606,45 @@ impl Store {
         Ok(())
     }
 
+    /// Hold off other statements that change rows, and merges.
+    pub(super) async fn change(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.changing.clone().lock_owned().await
+    }
+
+    /// Commit `copies` in place of files of a table; None removes the file.
+    async fn replace(
+        &self,
+        name: &str,
+        id: u64,
+        copies: Vec<(FileId, Option<Arc<DataFile>>)>,
+    ) -> DfResult<()> {
+        self.commit(|version| {
+            let Some(now) = version.tables.get_mut(name).filter(|t| t.id == id) else {
+                return exec_err!("table '{name}' was dropped, replaced or altered meanwhile");
+            };
+            let mut files = now.files.clone();
+            for (old, copy) in copies {
+                let Some(at) = files.iter().position(|f| f.id == old) else {
+                    return exec_err!("the rows of table '{name}' were overwritten meanwhile");
+                };
+                match copy {
+                    Some(copy) => files[at] = copy,
+                    None => drop(files.remove(at)),
+                }
+            }
+            *now = Table::new(id, now.layout.clone(), files, &self.columns, Some(now))?;
+            Ok(true)
+        })
+        .await
+    }
+
     /// Merge the small files at the end of a table, so that many small
     /// inserts do not leave as many files. Rows keep their order.
     async fn merge(&self, name: &str, id: u64) -> DfResult<()> {
+        // A later insert merges them.
+        let Ok(_changing) = self.changing.try_lock() else {
+            return Ok(());
+        };
         loop {
             let table = self.current.lock().unwrap().tables.get(name).cloned();
             let Some(table) = table.filter(|t| t.id == id) else {
@@ -563,9 +656,9 @@ impl Store {
             }
             let small = table.files[table.files.len() - count..].to_vec();
             let merged = merge_files(
-                self.file(self.numbers(1)),
+                self.file(FileId::new(self.numbers(1))),
                 small.clone(),
-                table.schema.clone(),
+                table.layout.clone(),
             )
             .await?;
             self.commit(|version| {
@@ -573,19 +666,19 @@ impl Store {
                     return exec_err!("the table is gone");
                 };
                 // Others may have added files behind them, or merged them.
-                let first = small[0].number;
-                let at = now.files.iter().position(|f| f.number == first);
+                let first = small[0].id;
+                let at = now.files.iter().position(|f| f.id == first);
                 let same = |at: usize| {
                     let found = now.files.get(at..at + small.len());
-                    found.is_some_and(|f| f.iter().zip(&small).all(|(a, b)| a.number == b.number))
+                    found.is_some_and(|f| f.iter().zip(&small).all(|(a, b)| a.id == b.id))
                 };
                 let Some(at) = at.filter(|&at| same(at)) else {
                     return exec_err!("the files are gone");
                 };
                 let mut files = now.files.clone();
                 files.splice(at..at + small.len(), [merged]);
-                *now = Table::new(id, now.schema.clone(), files, &self.columns, Some(now))?;
-                Ok(())
+                *now = Table::new(id, now.layout.clone(), files, &self.columns, Some(now))?;
+                Ok(true)
             })
             .await?;
         }
@@ -600,18 +693,20 @@ impl Store {
     }
 
     /// Take over statements that change the database. The caller must not
-    /// hold [`Self::pinned`].
+    /// hold [`Self::pinned`]. `defaults` has the text of the DEFAULT of each
+    /// column that a `CREATE TABLE` declares.
     pub(super) async fn statement(
         self: &Arc<Self>,
         state: &SessionState,
         plan: LogicalPlan,
+        defaults: Vec<Option<String>>,
     ) -> DfResult<Step> {
         let LogicalPlan::Ddl(ddl) = plan else {
-            return Ok(Step::Run(plan));
+            return Ok(Step::Run(self.changes(plan)?));
         };
         match ddl {
             DdlStatement::CreateMemoryTable(create) if !create.temporary => {
-                self.create_table(state, create)
+                self.create_table(state, create, defaults)
             }
             DdlStatement::CreateView(create) if !create.temporary => {
                 self.create_view(state, create).await
@@ -632,7 +727,7 @@ impl Store {
                 if let Some(name) = found {
                     self.commit(|version| {
                         version.views.remove(name);
-                        Ok(())
+                        Ok(true)
                     })
                     .await?;
                 }
@@ -654,14 +749,12 @@ impl Store {
         self: &Arc<Self>,
         state: &SessionState,
         create: CreateMemoryTable,
+        mut defaults: Vec<Option<String>>,
     ) -> DfResult<Step> {
         self.writable()?;
         let Some(name) = self.local(state, &create.name) else {
             return plan_err!("a database on disk has one schema, {SCHEMA}");
         };
-        if !create.column_defaults.is_empty() {
-            return not_impl_err!("DEFAULT in a database on disk");
-        }
         let exists = self.exists(name);
         if exists && create.if_not_exists {
             return Ok(Step::Done);
@@ -683,16 +776,28 @@ impl Store {
             let field = field.as_ref().clone().with_nullable(nullable);
             fields.push(field.with_metadata(HashMap::new()));
         }
-        let schema = Arc::new(Schema::new(fields));
+        if !create.column_defaults.is_empty() && defaults.iter().all(Option::is_none) {
+            return not_impl_err!("DEFAULT in a prepared CREATE TABLE of a database on disk");
+        }
+        for (name, default) in &create.column_defaults {
+            let field = fields.iter().find(|f| f.name() == name);
+            let field = field.ok_or_else(|| exec_datafusion_err!("no column '{name}'"))?;
+            default
+                .clone()
+                .cast_to(field.data_type(), &DFSchema::empty())?;
+        }
+        defaults.resize(fields.len(), None);
+        let layout = Arc::new(Layout::new(Arc::new(Schema::new(fields)), defaults));
         let target = Target::Create {
             replace: create.or_replace,
             keep: create.if_not_exists,
         };
-        let table = Table::new(self.numbers(1), schema, Vec::new(), &self.columns, None)?;
+        let table = Table::new(self.numbers(1), layout, Vec::new(), &self.columns, None)?;
         let provider = Stored {
             store: self.clone(),
             name: name.to_owned(),
             table,
+            defaults: HashMap::new(),
             target,
         };
         Ok(Step::Write(LogicalPlan::Dml(DmlStatement::new(
@@ -744,7 +849,7 @@ impl Store {
                 return exec_err!("View '{name}' already exists");
             }
             version.views.insert(name.to_owned(), sql);
-            Ok(())
+            Ok(true)
         })
         .await?;
         Ok(Step::Done)
@@ -760,7 +865,7 @@ impl Store {
         let mut dropped = false;
         self.commit(|version| {
             dropped = version.tables.remove(name).is_some();
-            Ok(())
+            Ok(dropped)
         })
         .await?;
         Ok(dropped)
@@ -786,31 +891,30 @@ impl Store {
     /// statement may be older.
     pub(super) fn refreshed(&self, plan: LogicalPlan) -> DfResult<LogicalPlan> {
         use ::datafusion::common::tree_node::Transformed;
+        let find = |name: &str, id: u64| {
+            let now = self.current.lock().unwrap().tables.get(name).cloned();
+            match now.filter(|now| now.id == id) {
+                Some(table) => Ok(table),
+                None => plan_err!(
+                    "table '{name}' was dropped, replaced or altered since the statement was \
+                     prepared"
+                ),
+            }
+        };
         let plan = plan.transform_up_with_subqueries(|node| {
             let LogicalPlan::TableScan(mut scan) = node else {
-                return Ok(Transformed::no(node));
+                return change::current(node, find);
             };
             let provider = source_as_provider(&scan.source)?;
             let Some(stored) = provider.downcast_ref::<Stored>() else {
-                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+                return change::current(LogicalPlan::TableScan(scan), find);
             };
-            let now = self
-                .current
-                .lock()
-                .unwrap()
-                .tables
-                .get(&stored.name)
-                .cloned();
-            let Some(table) = now.filter(|now| now.id == stored.table.id) else {
-                return plan_err!(
-                    "table '{}' was dropped or replaced since the statement was prepared",
-                    stored.name
-                );
-            };
+            let table = find(&stored.name, stored.table.id)?;
             scan.source = provider_as_source(Arc::new(Stored {
                 store: stored.store.clone(),
                 name: stored.name.clone(),
                 table,
+                defaults: HashMap::new(),
                 target: Target::Existing,
             }));
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
@@ -848,12 +952,6 @@ fn view(plan: LogicalPlan, definition: Option<String>) -> DfResult<ViewTable> {
         }
     }
     Ok(ViewTable::new(plan, definition))
-}
-
-/// 17 for `0000000017.parquet`.
-fn number(name: &str) -> Option<u64> {
-    let number = name.strip_suffix(".parquet")?.parse().ok()?;
-    (DataFile::name(number) == name).then_some(number)
 }
 
 fn lock(root: &Path, read_only: bool) -> io::Result<fs::File> {
@@ -911,7 +1009,7 @@ fn small(files: &[Arc<DataFile>]) -> usize {
 async fn merge_files(
     into: DataFile,
     files: Vec<Arc<DataFile>>,
-    schema: SchemaRef,
+    layout: Arc<Layout>,
 ) -> DfResult<Arc<DataFile>> {
     let rows = files.iter().map(|f| f.rows).sum();
     let work = move || -> DfResult<DataFile> {
@@ -920,12 +1018,11 @@ async fn merge_files(
             .set_max_row_group_row_count(Some(GROUP_ROWS))
             .build();
         let file = fs::File::create(&into.path)?;
-        let mut writer = ArrowWriter::try_new(file, schema.clone(), Some(properties))?;
+        let mut writer = ArrowWriter::try_new(file, layout.stored_schema(), Some(properties))?;
+        let columns: Vec<usize> = (0..layout.stored.len()).collect();
         for file in files {
-            let reader = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(&file.path)?)?;
-            for batch in reader.build()? {
-                let batch = RecordBatch::try_new(schema.clone(), batch?.columns().to_vec())?;
-                writer.write(&batch)?;
+            for batch in read::batches(&file, &layout, &columns, None)? {
+                writer.write(&batch?)?;
             }
         }
         writer.close()?;
@@ -956,6 +1053,7 @@ struct Stored {
     store: Arc<Store>,
     name: String,
     table: Arc<Table>,
+    defaults: HashMap<String, Expr>,
     target: Target,
 }
 
@@ -968,14 +1066,56 @@ impl fmt::Debug for Stored {
     }
 }
 
+impl Stored {
+    /// `filter` with the names that the files have.
+    fn stored(&self, filter: &Expr) -> DfResult<Expr> {
+        use ::datafusion::common::tree_node::{Transformed, TreeNode};
+        let layout = &self.table.layout;
+        if !layout.renamed() {
+            return Ok(filter.clone());
+        }
+        let filter = filter.clone().transform(|expr| {
+            let Expr::Column(column) = &expr else {
+                return Ok(Transformed::no(expr));
+            };
+            let stored = &layout.stored[layout.schema.index_of(&column.name)?];
+            let column = Column::new(column.relation.clone(), stored);
+            Ok(Transformed::yes(Expr::Column(column)))
+        })?;
+        Ok(filter.data)
+    }
+
+    /// `plan`, a scan of the files, which must stay until it is gone.
+    fn holding(&self, plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+        let scan = plan.downcast_ref::<DataSourceExec>();
+        let files = scan.and_then(|s| s.data_source().downcast_ref::<FileScanConfig>());
+        let Some(mut scan) = files.cloned() else {
+            // The columns are in memory, or there is nothing to read.
+            return plan;
+        };
+        for group in &mut scan.file_groups {
+            let held = std::mem::take(group)
+                .into_inner()
+                .into_iter()
+                .map(|file| file.with_extension(Held(self.table.clone())));
+            *group = FileGroup::new(held.collect());
+        }
+        DataSourceExec::from_data_source(scan)
+    }
+}
+
 #[async_trait::async_trait]
 impl TableProvider for Stored {
     fn schema(&self) -> SchemaRef {
-        self.table.schema.clone()
+        self.table.layout.schema.clone()
     }
 
     fn table_type(&self) -> TableType {
         TableType::Base
+    }
+
+    fn get_column_default(&self, column: &str) -> Option<&Expr> {
+        self.defaults.get(column)
     }
 
     async fn scan(
@@ -987,26 +1127,30 @@ impl TableProvider for Stored {
     ) -> DfResult<Arc<dyn ExecutionPlan>> {
         let Some(parquet) = &self.table.parquet else {
             let schema = match projection {
-                Some(p) => Arc::new(self.table.schema.project(p)?),
-                None => self.table.schema.clone(),
+                Some(p) => Arc::new(self.schema().project(p)?),
+                None => self.schema(),
             };
             return Ok(Arc::new(EmptyExec::new(schema)));
         };
-        let plan = parquet.scan(state, projection, filters, limit).await?;
-        let scan = plan.downcast_ref::<DataSourceExec>();
-        let files = scan.and_then(|s| s.data_source().downcast_ref::<FileScanConfig>());
-        let Some(mut scan) = files.cloned() else {
-            // The columns are in memory, or there is nothing to read.
-            return Ok(plan);
-        };
-        for group in &mut scan.file_groups {
-            let held = std::mem::take(group).into_inner().into_iter().map(|file| {
-                // Until the plan is gone, its files must not be.
-                file.with_extension(Held(self.table.clone()))
+        let layout = &self.table.layout;
+        if layout.renamed() {
+            let filters: Vec<Expr> = filters
+                .iter()
+                .map(|filter| self.stored(filter))
+                .collect::<DfResult<_>>()?;
+            let plan = parquet.scan(state, projection, &filters, limit).await?;
+            let plan = self.holding(plan);
+            let every: Vec<usize> = (0..layout.stored.len()).collect();
+            let columns = projection.unwrap_or(&every).iter().enumerate();
+            let columns = columns.map(|(at, &column)| {
+                let name = layout.schema.field(column).name().clone();
+                (Arc::new(Place::new(&layout.stored[column], at)) as _, name)
             });
-            *group = FileGroup::new(held.collect());
+            let columns: Vec<(Arc<dyn PhysicalExpr>, String)> = columns.collect();
+            return Ok(Arc::new(ProjectionExec::try_new(columns, plan)?));
         }
-        Ok(DataSourceExec::from_data_source(scan))
+        let plan = parquet.scan(state, projection, filters, limit).await?;
+        Ok(self.holding(plan))
     }
 
     fn supports_filters_pushdown(
@@ -1014,7 +1158,13 @@ impl TableProvider for Stored {
         filters: &[&Expr],
     ) -> DfResult<Vec<TableProviderFilterPushDown>> {
         match &self.table.parquet {
-            Some(parquet) => parquet.supports_filters_pushdown(filters),
+            Some(parquet) => {
+                let filters: Vec<Expr> = filters
+                    .iter()
+                    .map(|filter| self.stored(filter))
+                    .collect::<DfResult<_>>()?;
+                parquet.supports_filters_pushdown(&filters.iter().collect::<Vec<_>>())
+            }
             None => Ok(vec![
                 TableProviderFilterPushDown::Unsupported;
                 filters.len()
@@ -1029,18 +1179,22 @@ impl TableProvider for Stored {
         op: InsertOp,
     ) -> DfResult<Arc<dyn ExecutionPlan>> {
         self.store.writable()?;
-        (self.table.schema).logically_equivalent_names_and_types(&input.schema())?;
+        (self.schema()).logically_equivalent_names_and_types(&input.schema())?;
+        let overwrite = match op {
+            InsertOp::Append => false,
+            InsertOp::Overwrite => true,
+            InsertOp::Replace => return not_impl_err!("REPLACE INTO"),
+        };
         let insertion = Insertion {
             store: self.store.clone(),
             name: self.name.clone(),
-            schema: self.table.schema.clone(),
+            layout: match overwrite {
+                true => Arc::new(self.table.layout.fresh()),
+                false => self.table.layout.clone(),
+            },
             id: self.table.id,
             target: self.target,
-            overwrite: match op {
-                InsertOp::Append => false,
-                InsertOp::Overwrite => true,
-                InsertOp::Replace => return not_impl_err!("REPLACE INTO"),
-            },
+            overwrite,
         };
         Ok(Arc::new(WriteExec::new(input, insertion)))
     }
@@ -1072,8 +1226,21 @@ impl SchemaProvider for Tables {
     async fn table(&self, name: &str) -> DfResult<Option<Arc<dyn TableProvider>>> {
         let store = &self.0;
         let version = store.current.lock().unwrap().clone();
+        let state = || {
+            let state = store.state.get().and_then(|state| state());
+            state.ok_or_else(|| exec_datafusion_err!("the connection is closed"))
+        };
         if let Some(table) = version.tables.get(name) {
+            let mut defaults = HashMap::new();
+            let fields = table.layout.schema.fields().iter();
+            for (field, default) in fields.zip(&table.layout.defaults) {
+                if let Some(default) = default {
+                    let default = state()?.create_logical_expr(default, &DFSchema::empty())?;
+                    defaults.insert(field.name().clone(), default);
+                }
+            }
             return Ok(Some(Arc::new(Stored {
+                defaults,
                 store: store.clone(),
                 name: name.to_owned(),
                 table: table.clone(),
@@ -1083,8 +1250,7 @@ impl SchemaProvider for Tables {
         let Some(sql) = version.views.get(name) else {
             return Ok(store.session.lock().unwrap().get(name).cloned());
         };
-        let state = store.state.get().and_then(|state| state());
-        let state = state.ok_or_else(|| exec_datafusion_err!("the connection is closed"))?;
+        let state = state()?;
         let plan = Box::pin(state.create_logical_plan(sql))
             .await
             .map_err(|e| e.context(format!("the view '{name}' cannot be used")))?;
