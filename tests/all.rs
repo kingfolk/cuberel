@@ -30,6 +30,7 @@ mod datafusion_execution;
 mod datafusion_expressions;
 mod datafusion_filter_order;
 mod datafusion_fragments;
+mod datafusion_fused_aggregate;
 mod datafusion_fuzz;
 mod datafusion_global;
 mod datafusion_global_stored;

@@ -1,0 +1,96 @@
+{"suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [600.75, 507.36, 493.09, 531.76, 526.43, 509.81], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 0, "times": [197.01, 183.82, 193.19, 183.82, 188.92, 183.67], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 3, "round": 0, "times": [96.89, 88.19, 81.17, 82.79, 82.39, 228.9], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 3, "round": 0, "times": [103.14, 101.18, 118.26, 120.14, 90.45, 85.95], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 0, "times": [46.35, 43.02, 42.86, 43.08, 42.91, 42.86], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 0, "times": [67.49, 60.77, 61.66, 58.35, 58.2, 59.02], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 11, "round": 0, "times": [30.1, 23.63, 23.49, 23.25, 24.01, 24.16], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 11, "round": 0, "times": [24.48, 24.84, 23.58, 23.53, 23.19, 23.94], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 12, "round": 0, "times": [86.65, 79.8, 78.24, 76.71, 78.74, 78.78], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 12, "round": 0, "times": [92.47, 77.06, 77.48, 78.02, 76.85, 77.33], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 0, "times": [123.05, 121.98, 122.54, 124.13, 122.15, 122.73], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 0, "times": [129.16, 122.27, 121.61, 121.96, 121.43, 123.05], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 0, "times": [52.11, 47.01, 47.41, 46.83, 45.7, 46.48], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 0, "times": [52.11, 50.93, 47.15, 48.15, 48.16, 46.36], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 0, "times": [55.34, 43.46, 45.36, 46.52, 44.24, 46.53], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 0, "times": [53.44, 42.62, 43.36, 46.55, 46.68, 47.14], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 1, "times": [199.05, 179.87, 181.92, 178.59, 179.25, 180.16], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 1, "round": 1, "times": [514.06, 498.4, 492.56, 500.42, 495.86, 484.57], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 3, "round": 1, "times": [92.8, 80.12, 78.18, 78.39, 77.85, 77.34], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 3, "round": 1, "times": [88.85, 83.12, 80.44, 79.98, 82.17, 80.71], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 1, "times": [58.98, 55.17, 56.24, 54.55, 54.87, 55.33], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 1, "times": [46.48, 42.52, 43.51, 42.64, 43.17, 44.86], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 11, "round": 1, "times": [23.36, 22.94, 23.9, 22.93, 22.92, 24.79], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 11, "round": 1, "times": [23.91, 23.53, 23.62, 23.12, 23.46, 24.02], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 12, "round": 1, "times": [84.49, 77.68, 75.22, 84.4, 77.01, 75.12], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 12, "round": 1, "times": [89.08, 78.79, 77.78, 75.95, 79.87, 76.51], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 1, "times": [133.75, 130.51, 130.25, 125.24, 126.32, 121.68], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 1, "times": [128.44, 122.85, 123.14, 120.91, 122.36, 125.45], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 1, "times": [50.36, 45.86, 45.5, 46.45, 46.52, 46.0], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 1, "times": [51.07, 47.69, 45.4, 45.93, 46.22, 45.97], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 1, "times": [53.96, 42.62, 45.78, 44.78, 43.96, 43.68], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 1, "times": [55.86, 46.92, 44.79, 45.4, 45.82, 46.26], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 1, "round": 2, "times": [521.7, 501.59, 504.73, 502.31, 491.3, 492.53], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 2, "times": [192.01, 182.13, 184.94, 247.41, 183.22, 187.12], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 3, "round": 2, "times": [91.04, 80.67, 82.88, 82.63, 81.39, 78.0], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 3, "round": 2, "times": [93.68, 78.68, 81.27, 80.11, 85.08, 82.66], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 2, "times": [45.78, 43.53, 42.58, 42.59, 42.29, 42.31], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 2, "times": [60.99, 56.5, 57.43, 57.63, 56.44, 55.72], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 11, "round": 2, "times": [24.14, 24.62, 23.7, 23.31, 23.6, 23.91], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 11, "round": 2, "times": [23.69, 22.67, 22.96, 22.69, 22.65, 22.69], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 12, "round": 2, "times": [75.71, 64.82, 63.01, 64.49, 63.33, 63.54], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 12, "round": 2, "times": [83.7, 73.6, 76.35, 74.23, 76.62, 73.8], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 2, "times": [122.5, 115.08, 119.85, 122.51, 115.63, 117.37], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 2, "times": [118.96, 123.33, 117.64, 118.76, 119.81, 116.68], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 2, "times": [50.21, 46.16, 46.26, 46.04, 46.44, 45.78], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 2, "times": [52.07, 47.2, 46.12, 46.43, 47.54, 45.81], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 2, "times": [55.3, 42.35, 43.1, 45.63, 46.52, 42.04], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 2, "times": [57.13, 43.41, 45.07, 43.47, 45.18, 47.16], "nodes": [], "device": "host"}
+{"suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [1037.43, 79.27, 73.38, 72.47, 78.62, 72.8], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 0, "times": [982.04, 80.89, 75.15, 73.55, 75.42, 72.16], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 0, "times": [50.21, 43.72, 43.22, 43.14, 43.31, 43.06], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 0, "times": [63.06, 58.14, 60.74, 62.14, 59.75, 57.03], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 0, "times": [590.42, 65.07, 65.04, 65.12, 64.43, 65.1], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 0, "times": [620.58, 63.72, 63.47, 63.57, 64.42, 63.94], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 0, "times": [51.82, 47.65, 45.74, 45.67, 46.24, 46.47], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 0, "times": [53.92, 46.16, 45.95, 45.25, 45.33, 46.24], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 0, "times": [54.76, 48.36, 44.06, 46.79, 45.32, 45.58], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 0, "times": [57.22, 49.79, 45.93, 47.22, 45.65, 45.19], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 1, "times": [915.27, 79.84, 73.42, 72.13, 73.74, 72.33], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 1, "round": 1, "times": [915.12, 78.86, 73.59, 71.66, 72.78, 72.28], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 1, "times": [63.76, 55.43, 56.97, 60.7, 56.94, 56.78], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 1, "times": [49.42, 43.08, 43.0, 43.14, 42.95, 43.56], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 1, "times": [607.26, 64.15, 63.61, 63.65, 63.7, 64.07], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 1, "times": [593.67, 63.89, 64.45, 64.11, 63.51, 64.31], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 1, "times": [55.45, 46.32, 46.62, 46.07, 45.58, 45.62], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 1, "times": [53.14, 45.3, 46.29, 45.59, 45.85, 47.57], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 1, "times": [58.74, 44.61, 45.29, 44.78, 44.86, 46.04], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 1, "times": [59.46, 47.16, 46.17, 44.14, 46.9, 47.82], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 1, "round": 2, "times": [920.81, 78.21, 73.02, 72.34, 72.11, 72.0], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 1, "round": 2, "times": [911.35, 77.05, 72.66, 71.45, 72.34, 72.66], "nodes": ["CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 6, "round": 2, "times": [52.26, 43.4, 43.83, 43.26, 43.22, 43.14], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 6, "round": 2, "times": [63.03, 56.71, 56.58, 55.72, 57.86, 58.75], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 15, "round": 2, "times": [595.73, 63.45, 64.16, 64.71, 64.44, 63.22], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 15, "round": 2, "times": [596.03, 64.79, 64.05, 64.47, 63.94, 64.81], "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 17, "round": 2, "times": [52.41, 47.52, 46.21, 45.71, 46.08, 46.14], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 17, "round": 2, "times": [54.89, 47.27, 46.54, 45.92, 46.35, 45.74], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "base", "query": 19, "round": 2, "times": [57.4, 40.58, 41.36, 42.67, 42.92, 44.15], "nodes": [], "device": "metal"}
+{"suite": "tpch", "bin": "new", "query": 19, "round": 2, "times": [63.5, 49.13, 48.37, 47.63, 51.28, 48.6], "nodes": [], "device": "metal"}
+{"suite": "ssb", "bin": "base", "query": 1, "round": 0, "times": [32.18, 30.52, 31.16, 28.02, 29.06, 28.64, 30.44, 31.98], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 1, "round": 0, "times": [33.84, 31.65, 28.19, 31.17, 31.58, 31.74, 31.47, 30.45], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 2, "round": 0, "times": [28.54, 27.89, 28.68, 28.19, 28.0, 28.5, 35.38, 28.97], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 2, "round": 0, "times": [30.65, 29.35, 28.83, 28.61, 29.77, 28.16, 29.68, 31.78], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 3, "round": 0, "times": [29.09, 25.55, 25.22, 26.04, 25.5, 26.12, 26.46, 28.89], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 3, "round": 0, "times": [27.65, 26.36, 26.25, 26.63, 26.71, 26.2, 26.82, 27.34], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 1, "round": 1, "times": [33.05, 29.15, 31.69, 30.77, 30.81, 31.04, 30.81, 28.66], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 1, "round": 1, "times": [31.87, 29.55, 29.31, 29.76, 30.4, 30.39, 29.83, 28.75], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 2, "round": 1, "times": [29.61, 29.46, 28.8, 28.46, 27.05, 29.63, 28.2, 28.44], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 2, "round": 1, "times": [30.98, 29.08, 29.81, 28.85, 27.16, 27.21, 28.86, 29.67], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 3, "round": 1, "times": [27.56, 26.96, 26.85, 27.76, 25.97, 26.85, 25.6, 26.0], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 3, "round": 1, "times": [31.15, 26.1, 27.03, 26.2, 26.12, 25.79, 25.38, 25.73], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 1, "round": 2, "times": [30.83, 32.19, 37.12, 48.63, 40.28, 42.19, 40.51, 34.83], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 1, "round": 2, "times": [31.68, 29.68, 29.47, 30.86, 28.99, 31.03, 31.61, 29.95], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 2, "round": 2, "times": [32.33, 27.95, 28.87, 28.74, 28.82, 28.66, 28.53, 30.73], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 2, "round": 2, "times": [30.43, 28.28, 29.1, 28.86, 29.03, 27.82, 30.23, 35.77], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "base", "query": 3, "round": 2, "times": [28.04, 27.18, 25.69, 25.41, 27.12, 28.57, 30.18, 30.43], "nodes": [], "device": "host"}
+{"suite": "ssb", "bin": "new", "query": 3, "round": 2, "times": [31.51, 32.5, 30.76, 28.64, 30.16, 30.27, 28.76, 29.31], "nodes": [], "device": "host"}
