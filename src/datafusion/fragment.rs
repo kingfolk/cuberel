@@ -268,19 +268,6 @@ pub(crate) struct Fragment {
     /// The region input schema plus the code columns, when there are any.
     coded_schema: Option<SchemaRef>,
 }
-/// Whether the device has every type the programs compute with.
-pub(crate) fn has_types<'a>(
-    executor: &Executor,
-    programs: impl IntoIterator<Item = &'a KernelProgram>,
-) -> std::result::Result<(), Unsupported> {
-    let missing = programs.into_iter().find_map(|p| executor.missing_type(p));
-    missing.map_or(Ok(()), |ty| {
-        Err(reject(
-            "device_type",
-            format!("{ty:?} is not a type of this device"),
-        ))
-    })
-}
 pub(crate) fn too_many_buffers() -> Unsupported {
     reject(
         "device_bindings",
@@ -295,10 +282,6 @@ pub(crate) enum SelectedOutput {
 impl Fragment {
     /// Whether this device can run every expression, whatever the rows hold.
     pub(crate) fn supported_by(&self, executor: &Executor) -> std::result::Result<(), Unsupported> {
-        has_types(
-            executor,
-            self.pipeline.programs().chain([&self.input_program]),
-        )?;
         if !self.pipeline.binds_on(executor) {
             return Err(too_many_buffers());
         }

@@ -4,7 +4,7 @@ use super::{AggregateState, Dependency, DeviceAggregates, Entry, FusedPlan, Spec
 use crate::kernel_key::WithSettings;
 use crate::{
     Aggregate, DeviceBatch, ExecutionError, Executor, Parameters,
-    abi::{BufferAccess, BufferSource, ScalarArgument},
+    abi::{BufferAccess, BufferSource},
     cubecl_abi::LauncherGuard,
     emitter::emit_scalar,
     executor::SubmittedExpression,
@@ -157,12 +157,7 @@ pub(super) fn submit(
                 .layout
                 .bind_scalars(plan.layout.extent(u64::from(rows))?, parameters)?
             {
-                match scalar {
-                    ScalarArgument::U32(v) => launcher.register_scalar(v),
-                    ScalarArgument::F32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I64(v) => launcher.register_scalar(v),
-                }
+                scalar.register(launcher, &executor.client);
             }
         } else {
             launcher.register_scalar(rows);

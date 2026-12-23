@@ -4,7 +4,7 @@ use super::{AggregateState, Dependency, DeviceAggregates, Entry, ReductionPlan};
 use crate::kernel_key::WithSettings;
 use crate::{
     Aggregate, DeviceBatch, ExecutionError, Executor, ExprId, KernelProgram, Parameters,
-    abi::{BindingLayout, BufferAccess, BufferSource, ScalarArgument},
+    abi::{BindingLayout, BufferAccess, BufferSource},
     cubecl_abi::LauncherGuard,
     emitter::{ExpressionKernel, emit_scalar},
     executor::SubmittedExpression,
@@ -332,12 +332,7 @@ impl FusedPlan {
             for scalar in
                 layout.bind_scalars(layout.extent(u64::from(batch.row_count()))?, parameters)?
             {
-                match scalar {
-                    ScalarArgument::U32(v) => launcher.register_scalar(v),
-                    ScalarArgument::F32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I64(v) => launcher.register_scalar(v),
-                }
+                scalar.register(launcher, &executor.client);
             }
             guard.0.take().expect("registered launcher").launch(
                 CubeCount::Static(self.reduction.levels[0].1, 1, 1),

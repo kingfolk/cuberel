@@ -91,6 +91,7 @@ mod selected;
 mod selection;
 mod selection_kernel;
 mod upload;
+mod wide;
 
 pub use aggregate::{
     Aggregate, AggregateReadbackMode, AggregateResult, AggregateStats, AggregateValue,

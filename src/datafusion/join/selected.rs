@@ -41,11 +41,9 @@ impl Input {
             // Keep the execution-local filtered result shared by semi/anti branches.
             return Ok(None);
         }
-        // The pairs of the selected rows take 7 bindings, and their keys I64.
+        // The pairs of the selected rows take 7 bindings.
         let executor = &cube.engine.executor;
-        if executor.client.properties().hardware.max_bindings < 7
-            || !executor.has_type(crate::DataType::I64)
-        {
+        if executor.client.properties().hardware.max_bindings < 7 {
             return Ok(None);
         }
         let Some(key) = join.on()[0].1.downcast_ref::<Column>() else {

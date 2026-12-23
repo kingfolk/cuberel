@@ -346,27 +346,6 @@ impl Executor {
         }
     }
 
-    #[cfg(feature = "datafusion")]
-    pub(crate) fn has_type(&self, ty: DataType) -> bool {
-        let ty = PhysicalType::for_numeric(ty).elem_type();
-        self.client.properties().supports_type(ty)
-    }
-
-    /// A type that `program` needs and this device lacks. WebGPU has only 32-bit
-    /// integers.
-    #[cfg(feature = "datafusion")]
-    pub(crate) fn missing_type(&self, program: &KernelProgram) -> Option<DataType> {
-        program.nodes().iter().find_map(|node| {
-            let ty = match (node.op(), node.data_type()) {
-                // Without I64, CubeCL takes the upper half of an unsigned
-                // product here, which reports overflows that are none.
-                (crate::ScalarOp::Mul(..), DataType::I32) => DataType::I64,
-                (_, DataType::Bool) => return None,
-                (_, ty) => ty,
-            };
-            (!self.has_type(ty)).then_some(ty)
-        })
-    }
     pub(crate) fn require_output_type(
         &self,
         program: &KernelProgram,

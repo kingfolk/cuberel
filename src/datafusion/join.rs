@@ -363,9 +363,7 @@ impl DeviceFilter {
         let program = &translated.program;
         // All but the output are inputs; the marks are one more.
         let inputs = crate::abi::BindingLayout::new(program).buffers().len();
-        if executor.missing_type(program).is_some()
-            || !crate::join::probes_on(executor, join.on().len(), inputs + 1)
-        {
+        if !crate::join::probes_on(executor, join.on().len(), inputs + 1) {
             return None;
         }
         Some(Self {

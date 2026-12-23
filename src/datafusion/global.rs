@@ -2094,8 +2094,6 @@ impl GlobalPlan {
         // immutable snapshot: the input cache then keeps whole columns
         // (TPC-H Q6 at SF10 in 458 MiB instead of 1.6 GiB), so a changed
         // literal reuses them instead of uploading a prefiltered range.
-        let mut bytes = [crate::DataType::U8, crate::DataType::U16].into_iter();
-        let narrow = prune.device.is_none_or(|e| bytes.all(|ty| e.has_type(ty)));
         let stored: BTreeMap<String, Stored> = if grouped || snapshot(&cursor).is_some() {
             columns
                 .iter()
@@ -2115,9 +2113,7 @@ impl GlobalPlan {
                         },
                     };
                     let storage = match Storage::for_range(range, wide)? {
-                        Storage::U8 { .. } | Storage::U16 { .. }
-                            if !narrow || build_side.contains(&i) =>
-                        {
+                        Storage::U8 { .. } | Storage::U16 { .. } if build_side.contains(&i) => {
                             wide.then_some(Storage::I32)?
                         }
                         storage => storage,
@@ -2220,16 +2216,9 @@ impl GlobalPlan {
             prepare(&Expr::from_nodes(nodes, root), &schema)
                 .map_err(|e| reject("binding", e.to_string()))?
         };
-        if let Some(executor) = prune.device {
-            let programs = keys
-                .iter()
-                .chain(&filter_programs)
-                .chain(specs.iter().filter_map(|(_, a)| a.program()));
-            super::fragment::has_types(executor, programs.chain([&input_program]))?;
-            // The kernel of a GROUP BY depends on more than its programs.
-            if !grouped && !pipeline.binds_on(executor) {
-                return Err(super::fragment::too_many_buffers());
-            }
+        // The kernel of a GROUP BY depends on more than its programs.
+        if !grouped && prune.device.is_some_and(|e| !pipeline.binds_on(e)) {
+            return Err(super::fragment::too_many_buffers());
         }
         let merges_partitions = cursor.output_partitioning().partition_count() != 1;
         let input: Arc<dyn ExecutionPlan> = if merges_partitions {
