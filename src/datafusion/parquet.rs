@@ -1435,7 +1435,7 @@ fn scanned_keys(aggregate: &Aggregate) -> Result<Option<Vec<String>>> {
 /// Whether `table` scans with a [`ParquetTable`].
 fn reads_parquet(table: &dyn TableProvider) -> bool {
     #[cfg(feature = "database")]
-    if crate::db::is_stored(table) {
+    if crate::db::reads_parquet(table) {
         return true;
     }
     table.is::<ParquetTable>()

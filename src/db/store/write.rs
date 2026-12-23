@@ -1,6 +1,5 @@
 //! The plan node that writes rows to files and commits them.
-use super::{DataFile, Store, Target, Version, merge_files, step, url};
-use crate::db::store::Table;
+use super::{DataFile, FileId, Layout, Store, Table, Target, Version, merge_files, step, url};
 use ::datafusion::{
     common::{
         config::TableParquetOptions, exec_err, internal_err, runtime::SpawnedTask,
@@ -26,8 +25,8 @@ use ::datafusion::{
     },
 };
 use arrow_array::{RecordBatch, UInt64Array};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
-use futures::stream;
+use arrow_schema::{DataType, Field, Schema};
+use futures::{StreamExt, stream};
 use std::{fmt, sync::Arc};
 
 /// Rows of a row group: enough to compress well, few enough that reading a
@@ -39,7 +38,8 @@ pub(super) const GROUP_ROWS: usize = 256 * 1024;
 pub(super) struct Insertion {
     pub(super) store: Arc<Store>,
     pub(super) name: String,
-    pub(super) schema: SchemaRef,
+    /// Its files get the names of the columns from here.
+    pub(super) layout: Arc<Layout>,
     pub(super) id: u64,
     pub(super) target: Target,
     /// They replace those that the table has.
@@ -155,7 +155,7 @@ impl ExecutionPlan for WriteExec {
         let partitions = self.input.output_partitioning().partition_count();
         let inputs = (0..partitions)
             .map(|partition| {
-                let schema = self.insertion.schema.clone();
+                let schema = self.insertion.layout.schema.clone();
                 execute_input_stream(self.input.clone(), schema, partition, context.clone())
             })
             .collect::<Result<Vec<_>>>()?;
@@ -189,12 +189,12 @@ impl Insertion {
             .into_iter()
             .zip((first..).step_by(2))
             .map(|(rows, number)| {
-                let file = self.store.file(number);
+                let file = self.store.file(FileId::new(number));
                 let (insertion, context) = (self.clone(), context.clone());
                 // Dropped with the statement, which stops all of them.
-                SpawnedTask::spawn(
-                    async move { insertion.write(file, rows, alone, &context).await },
-                )
+                SpawnedTask::spawn(async move {
+                    write_file(file, &insertion.layout, rows, alone, &context).await
+                })
             })
             .collect();
         let mut files = Vec::new();
@@ -212,7 +212,9 @@ impl Insertion {
             return Ok(0);
         }
         let store = &self.store;
-        store.commit(|version| self.change(version, files)).await?;
+        store
+            .commit(|version| self.change(version, files).map(|()| true))
+            .await?;
         if let Target::Create { replace: true, .. } = self.target {
             store.session.lock().unwrap().remove(&self.name);
         }
@@ -221,42 +223,6 @@ impl Insertion {
             let _ = store.merge(&self.name, self.id).await;
         }
         Ok(count)
-    }
-
-    /// Write `rows` to `file`, unless there are none.
-    async fn write(
-        &self,
-        file: DataFile,
-        rows: SendableRecordBatchStream,
-        alone: bool,
-        context: &Arc<TaskContext>,
-    ) -> Result<Option<Arc<DataFile>>> {
-        step();
-        let url = url(&file.path)?;
-        let config = FileSinkConfig {
-            original_url: String::new(),
-            object_store_url: url.object_store(),
-            file_group: FileGroup::default(),
-            table_paths: vec![url],
-            output_schema: self.schema.clone(),
-            table_partition_cols: Vec::new(),
-            insert_op: InsertOp::Append,
-            keep_partition_by_columns: false,
-            file_extension: "parquet".into(),
-            file_output_mode: FileOutputMode::SingleFile,
-        };
-        let mut options = TableParquetOptions::new();
-        options.global = context.session_config().options().execution.parquet.clone();
-        options.global.max_row_group_size = GROUP_ROWS;
-        // Otherwise the partitions already keep the threads busy.
-        options.global.allow_single_file_parallelism &= alone;
-        match ParquetSink::new(config, options)
-            .write_all(rows, context)
-            .await?
-        {
-            0 => Ok(None),
-            rows => Ok(Some(file.finish(rows).await?)),
-        }
     }
 
     /// `files` without small ones next to each other: a few rows in many
@@ -274,8 +240,8 @@ impl Insertion {
             tidy.push(match run.len() {
                 1 => run.pop().unwrap(),
                 _ => {
-                    let into = self.store.file(run[0].number + 1);
-                    merge_files(into, run, self.schema.clone()).await?
+                    let into = self.store.file(FileId::new(run[0].id.number + 1));
+                    merge_files(into, run, self.layout.clone()).await?
                 }
             });
         }
@@ -289,7 +255,7 @@ impl Insertion {
             Target::Existing => {
                 let now = version.tables.get(name).filter(|t| t.id == self.id);
                 let Some(now) = now.cloned() else {
-                    return exec_err!("table '{name}' was dropped or replaced meanwhile");
+                    return exec_err!("table '{name}' was dropped, replaced or altered meanwhile");
                 };
                 let mut files = match self.overwrite {
                     true => Vec::new(),
@@ -315,9 +281,58 @@ impl Insertion {
                 (new, None)
             }
         };
-        let schema = self.schema.clone();
-        let table = Table::new(self.id, schema, files, columns, before.as_deref())?;
+        let layout = self.layout.clone();
+        let table = Table::new(self.id, layout, files, columns, before.as_deref())?;
         version.tables.insert(name.clone(), table);
         Ok(())
+    }
+}
+
+/// Write `rows` to `file`, unless there are none.
+pub(super) async fn write_file(
+    file: DataFile,
+    layout: &Layout,
+    rows: SendableRecordBatchStream,
+    alone: bool,
+    context: &Arc<TaskContext>,
+) -> Result<Option<Arc<DataFile>>> {
+    step();
+    let schema = layout.stored_schema();
+    let rows: SendableRecordBatchStream = match rows.schema() == schema {
+        true => rows,
+        // Only the names differ.
+        false => {
+            let to = schema.clone();
+            let named = move |batch: RecordBatch| {
+                Ok(RecordBatch::try_new(to.clone(), batch.columns().to_vec())?)
+            };
+            let rows = rows.map(move |batch| batch.and_then(&named));
+            Box::pin(RecordBatchStreamAdapter::new(schema.clone(), rows))
+        }
+    };
+    let url = url(&file.path)?;
+    let config = FileSinkConfig {
+        original_url: String::new(),
+        object_store_url: url.object_store(),
+        file_group: FileGroup::default(),
+        table_paths: vec![url],
+        output_schema: schema,
+        table_partition_cols: Vec::new(),
+        insert_op: InsertOp::Append,
+        keep_partition_by_columns: false,
+        file_extension: "parquet".into(),
+        file_output_mode: FileOutputMode::SingleFile,
+    };
+    let mut options = TableParquetOptions::new();
+    options.global = context.session_config().options().execution.parquet.clone();
+    options.global.max_row_group_size = GROUP_ROWS;
+    // Otherwise the partitions already keep the threads busy.
+    options.global.allow_single_file_parallelism &= alone;
+    match ParquetSink::new(config, options)
+        .write_all(rows, context)
+        .await?
+    {
+        0 => Ok(None),
+        rows => Ok(Some(file.finish(rows).await?)),
     }
 }

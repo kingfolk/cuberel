@@ -25,7 +25,9 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
   data, with one memory limit for queries and caches, a time limit, interrupts,
   and errors that say who can act on them.
 - `cuberel::open()`: tables and views in a directory. One statement is one
-  transaction, and queries see one version.
+  transaction, and queries see one version. `UPDATE` and `DELETE` write only the
+  files anew that have rows to change. `ALTER TABLE` adds, drops and renames
+  columns, renames tables and changes defaults.
 - The `cuberel` command: a prompt, scripts, and output as tables, CSV or JSON.
 - A Python package for pandas, Polars and pyarrow.
 - Metal on a Mac where it is faster, and rewrites of joins and aggregates on the
@@ -38,6 +40,9 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 
 ### From earlier revisions
 
+- Databases whose tables have a `DEFAULT`, updated or deleted rows, or renamed
+  or dropped columns have format 2, which earlier revisions refuse to open.
+  Others keep format 1.
 - `AdapterOptions` registers checked integer arithmetic too.
   `with_checked_integers(false)` keeps DataFusion's.
 - The default feature is `database`, not `cpu`. Code that runs kernels on

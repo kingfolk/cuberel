@@ -156,17 +156,24 @@ fn types_and_values_are_kept() {
     );
 }
 
+/// A copy of a database that an earlier version wrote.
+fn written(name: &str) -> Place {
+    let place = Place::new(name);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/storage_{name}/db"));
+    fs::create_dir_all(place.0.join("data")).unwrap();
+    fs::copy(from.join("manifest.json"), place.0.join("manifest.json")).unwrap();
+    for file in fs::read_dir(from.join("data")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), place.0.join("data").join(file.file_name())).unwrap();
+    }
+    place
+}
+
 /// `tests/storage_v1/db` was written by 0.1.0. Every later version opens it:
 /// never write it anew. A new format gets its own directory and test.
 #[test]
 fn the_first_format_opens() {
-    let place = Place::new("v1");
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/storage_v1/db");
-    fs::create_dir_all(place.0.join("data")).unwrap();
-    let data = [4, 7, 9].map(|n| format!("data/{n:010}.parquet"));
-    for file in data.iter().map(String::as_str).chain(["manifest.json"]) {
-        fs::copy(from.join(file), place.0.join(file)).unwrap();
-    }
+    let place = written("v1");
     let db = place.open();
     let table = db.sql("SELECT * FROM every").unwrap().table().unwrap();
     for value in [
@@ -180,6 +187,30 @@ fn the_first_format_opens() {
         .unwrap();
     let total = "SELECT s || ' ' || n || ' ' || (SELECT count(*) FROM empty) FROM total";
     assert_eq!(rows(&db, total), ["15 5 1"]);
+    // Older versions can still open it.
+    assert_eq!(format(&place), 1);
+    db.execute("DELETE FROM \"Two files\" WHERE v = 5; UPDATE empty SET a = 2")
+        .unwrap();
+    assert_eq!(rows(&db, total), ["10 4 1"]);
+}
+
+/// `tests/storage_v2/db` has what the first format does not: rows that were
+/// updated and deleted, columns that were renamed, dropped and added again,
+/// and defaults. Never write it anew either.
+#[test]
+fn the_second_format_opens() {
+    let place = written("v2");
+    assert_eq!(format(&place), 2);
+    let db = place.open();
+    let all = "SELECT * FROM changed ORDER BY a";
+    let found = ["1 1.50 1 ", "2  2 ", "3 6.50 5 ", "5  5 2024-02-29"];
+    assert_eq!(rows(&db, all), found);
+    assert_eq!(rows(&db, "SELECT * FROM total"), ["4 8.00 1"]);
+    db.execute("INSERT INTO changed (a) VALUES (6); DELETE FROM changed WHERE a < 5")
+        .unwrap();
+    drop(db);
+    let found = ["5  5 2024-02-29", "6  5 2024-02-29"];
+    assert_eq!(rows(&place.open(), all), found);
 }
 
 #[test]
@@ -212,6 +243,9 @@ fn one_writer_or_many_readers() {
             "CREATE TABLE u AS SELECT 1 AS a",
             "CREATE VIEW u AS SELECT 1 AS a",
             "DROP TABLE t",
+            "UPDATE t SET a = 2",
+            "DELETE FROM t",
+            "ALTER TABLE t ADD COLUMN b INT",
         ] {
             fails(db, sql, "read-only");
         }
@@ -265,7 +299,7 @@ fn what_is_refused() {
     for (sql, with) in [
         ("CREATE TABLE k (a INT PRIMARY KEY)", "PRIMARY KEY"),
         ("CREATE TABLE k (a INT UNIQUE)", "UNIQUE"),
-        ("CREATE TABLE k (a INT DEFAULT 3)", "DEFAULT"),
+        ("CREATE TABLE k (a INT DEFAULT b)", "b"),
         ("CREATE TABLE k AS SELECT 1 AS a, 2 AS a", "a"),
         ("CREATE TABLE t AS SELECT 1 AS a", "already exists"),
         ("CREATE TABLE v AS SELECT 1 AS a", "already exists"),
@@ -278,8 +312,26 @@ fn what_is_refused() {
         ("CREATE TABLE other.k AS SELECT 1 AS a", "one schema"),
         ("INSERT INTO t VALUES ('x')", "x"),
         ("INSERT INTO v VALUES (1)", "not implemented"),
-        ("DELETE FROM t", "DELETE"),
-        ("UPDATE t SET a = 2", "UPDATE"),
+        ("DELETE FROM v", "DELETE"),
+        ("UPDATE v SET a = 2", "UPDATE"),
+        ("UPDATE t SET b = 2", "b"),
+        ("UPDATE t SET a = u.a FROM t AS u", "FROM"),
+        ("ALTER TABLE v ADD COLUMN b INT", "not a table"),
+        ("ALTER TABLE k ADD COLUMN b INT", "doesn't exist"),
+        ("ALTER TABLE t ADD COLUMN a INT", "a column named 'a'"),
+        ("ALTER TABLE t ADD COLUMN b INT UNIQUE", "UNIQUE"),
+        ("ALTER TABLE t ADD COLUMN b INT NOT NULL", "needs a DEFAULT"),
+        (
+            "ALTER TABLE t ADD COLUMN b DOUBLE DEFAULT random()",
+            "differs",
+        ),
+        ("ALTER TABLE t DROP COLUMN a", "only column"),
+        ("ALTER TABLE t DROP COLUMN b", "no column named 'b'"),
+        ("ALTER TABLE t RENAME COLUMN b TO c", "no column named 'b'"),
+        ("ALTER TABLE t RENAME TO v", "a table or view named"),
+        ("ALTER TABLE t ALTER COLUMN a SET DEFAULT b + 1", "b"),
+        ("ALTER TABLE t ALTER COLUMN a SET NOT NULL", "SET NOT NULL"),
+        ("ALTER TABLE t ALTER COLUMN a TYPE VARCHAR", "TYPE"),
     ] {
         let error = db.execute(sql).expect_err(sql);
         assert_eq!(error.kind(), ErrorKind::User, "{sql}: {error}");
@@ -555,8 +607,29 @@ fn narrow_columns_see_new_rows() {
     db.execute("INSERT INTO t VALUES (2000, 1, 0.01, 'flag 0'), (2001, 1, 0.02, 'flag 1')")
         .unwrap();
     same(&db);
+    db.execute(
+        "UPDATE t SET price = price + 7000000 WHERE id % 1000 = 3; DELETE FROM t WHERE id = 2001",
+    )
+    .unwrap();
+    same(&db);
     drop(db);
-    same(&place.open());
+    let db = place.open();
+    same(&db);
+    // The files keep the old names: here even that of another column.
+    let renamed = |sql: &str| {
+        sql.replace("id", "#")
+            .replace("price", "id")
+            .replace('#', "price")
+    };
+    let expected = rows(&db, sum);
+    db.execute(
+        "ALTER TABLE t RENAME COLUMN id TO other; ALTER TABLE t RENAME COLUMN price TO id;
+         ALTER TABLE t RENAME COLUMN other TO price",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(rows(&db, &renamed(sum)), expected);
+    }
 }
 
 #[test]
@@ -668,7 +741,7 @@ fn places_that_are_not_databases() {
     refused("damaged");
     fs::write(&manifest, "{}").unwrap();
     refused("damaged");
-    fs::write(&manifest, good.replace("\"format\": 1", "\"format\": 2")).unwrap();
+    fs::write(&manifest, good.replace("\"format\": 1", "\"format\": 3")).unwrap();
     refused("newer version");
     fs::write(&manifest, &good).unwrap();
     // A refused database is left as it was.
@@ -704,4 +777,425 @@ fn names_of_every_kind() {
         .join("../")
         .join(place.0.file_name().unwrap());
     assert_eq!(rows(&config().open(up).unwrap(), sql), ["3"]);
+}
+
+/// The names of the data files.
+fn data(place: &Place) -> Vec<String> {
+    let files = fs::read_dir(place.0.join("data")).unwrap();
+    let mut names: Vec<_> = files
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The number at the start of `manifest.json`.
+fn format(place: &Place) -> u64 {
+    let manifest = fs::read_to_string(place.0.join("manifest.json")).unwrap();
+    let (_, rest) = manifest.split_once("\"format\": ").unwrap();
+    rest.split(',').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn only_files_with_changed_rows_are_written() {
+    let place = Place::new("changes");
+    let db = place.open();
+    db.execute("CREATE TABLE t (a BIGINT, s VARCHAR)").unwrap();
+    for i in 0..4 {
+        db.execute(&format!(
+            "INSERT INTO t SELECT v + {i} * 1000, 'row' FROM generate_series(1, 1000) g(v)"
+        ))
+        .unwrap();
+    }
+    let before = data(&place);
+    assert_eq!(before.len(), 4);
+    let kept = |after: &[String]| after.iter().filter(|f| before.contains(f)).count();
+    let count = |sql: &str| rows(&db, sql);
+
+    // Nothing to change writes nothing.
+    assert_eq!(count("UPDATE t SET s = 'x' WHERE a < 0"), ["0"]);
+    assert_eq!(count("DELETE FROM t WHERE a > 5000"), ["0"]);
+    assert_eq!(data(&place), before);
+    assert_eq!(format(&place), 1);
+
+    assert_eq!(
+        count("UPDATE t SET s = 'x' || a WHERE a BETWEEN 1500 AND 1509"),
+        ["10"]
+    );
+    let after = data(&place);
+    assert_eq!((after.len(), kept(&after)), (4, 3));
+    assert_eq!(format(&place), 2);
+    assert_eq!(
+        count("DELETE FROM t WHERE a % 1000 = 1 AND a > 3000"),
+        ["1"]
+    );
+    let after = data(&place);
+    assert_eq!((after.len(), kept(&after)), (4, 2));
+    // A file without rows goes.
+    assert_eq!(count("DELETE FROM t WHERE a <= 1000"), ["1000"]);
+    let after = data(&place);
+    assert_eq!((after.len(), kept(&after)), (3, 1));
+
+    let sql = "SELECT count(*), min(a), max(a), count(*) FILTER (WHERE s <> 'row') FROM t";
+    let check = |db: &Connection| {
+        assert_eq!(rows(db, sql), ["2999 1001 4000 10"]);
+        assert_eq!(rows(db, "SELECT s FROM t WHERE a = 1503"), ["x1503"]);
+    };
+    check(&db);
+    drop(db);
+    let db = config().threads(1).open(&place.0).unwrap();
+    check(&db);
+    // The rows are where they were.
+    let mut last = 0;
+    for batch in db.sql("SELECT a FROM t").unwrap() {
+        let batch = batch.unwrap();
+        for &a in batch.column(0).as_primitive::<Int64Type>().values() {
+            assert!(a > last, "{a} after {last}");
+            last = a;
+        }
+    }
+    drop(db);
+    let db = place.open();
+    assert_eq!(rows(&db, "DELETE FROM t"), ["2999"]);
+    assert_eq!(place.files(), 0);
+    // Nothing is left that the first format cannot say.
+    assert_eq!(format(&place), 1);
+    db.execute("INSERT INTO t VALUES (1, 'again')").unwrap();
+    assert_eq!(rows(&db, "SELECT * FROM t"), ["1 again"]);
+}
+
+#[test]
+fn changes_with_any_expression() {
+    let place = Place::new("expressions");
+    let db = place.open();
+    db.execute(
+        "CREATE TABLE t (a BIGINT NOT NULL, b INT, \"C d\" VARCHAR);
+         INSERT INTO t VALUES (1, 10, 'x'), (2, 20, NULL), (3, NULL, 'z');
+         CREATE TABLE u AS SELECT 2 AS a, 'two' AS s UNION ALL SELECT 3, 'three';",
+    )
+    .unwrap();
+    let all = || rows(&db, "SELECT * FROM t ORDER BY a");
+    // Every assignment sees the old values.
+    db.execute("UPDATE t SET a = a + b, b = a WHERE b IS NOT NULL")
+        .unwrap();
+    assert_eq!(all(), ["3  z", "11 1 x", "22 2 "]);
+    db.execute("UPDATE t SET a = b, b = b * 10 WHERE b > 0")
+        .unwrap();
+    assert_eq!(all(), ["1 10 x", "2 20 ", "3  z"]);
+    // Subqueries, also over the table itself.
+    db.execute(
+        "UPDATE t SET \"C d\" = (SELECT max(s) FROM u WHERE u.a = t.a) WHERE a IN (SELECT a FROM u)",
+    )
+    .unwrap();
+    assert_eq!(all(), ["1 10 x", "2 20 two", "3  three"]);
+    db.execute("UPDATE t SET b = (SELECT max(b) FROM t) + 1 WHERE b IS NULL")
+        .unwrap();
+    assert_eq!(all(), ["1 10 x", "2 20 two", "3 21 three"]);
+    // An alias, a value to cast, and a parameter.
+    db.execute("UPDATE t AS x SET b = '7' WHERE x.a = 1")
+        .unwrap();
+    let values = vec![cuberel::db::ScalarValue::from(5_i64)];
+    db.sql_with("UPDATE t SET b = $1 WHERE a = 2", values)
+        .unwrap();
+    assert_eq!(all(), ["1 7 x", "2 5 two", "3 21 three"]);
+    // The same value, and NULL where none may be.
+    assert_eq!(rows(&db, "UPDATE t SET a = a"), ["3"]);
+    fails(&db, "UPDATE t SET a = NULL WHERE a = 1", "null");
+    fails(&db, "UPDATE t SET a = 9223372036854775807 + a", "verflow");
+    fails(&db, "DELETE FROM t WHERE 1 / (a - 3) = 0", "ivide by zero");
+    assert_eq!(all(), ["1 7 x", "2 5 two", "3 21 three"]);
+    db.execute("DELETE FROM t WHERE a = (SELECT min(a) FROM t)")
+        .unwrap();
+    db.execute("DELETE FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a AND s = 'two')")
+        .unwrap();
+    assert_eq!(all(), ["3 21 three"]);
+    // What is never true changes nothing, and a limit is one.
+    assert_eq!(rows(&db, "DELETE FROM t WHERE false"), ["0"]);
+    assert_eq!(rows(&db, "DELETE FROM t WHERE a IN (SELECT 99)"), ["0"]);
+    assert_eq!(rows(&db, "UPDATE t SET b = 0 WHERE NULL"), ["0"]);
+    db.execute("INSERT INTO t VALUES (3, 21, 'three')").unwrap();
+    assert_eq!(rows(&db, "DELETE FROM t LIMIT 1"), ["1"]);
+    assert_eq!(all(), ["3 21 three"]);
+    // Prepared, they change the rows there are when they run.
+    db.execute(
+        "PREPARE more AS UPDATE t SET b = b + $1; PREPARE less AS DELETE FROM t WHERE a < $1",
+    )
+    .unwrap();
+    db.execute("INSERT INTO t VALUES (4, 1, 'four')").unwrap();
+    db.execute("EXECUTE more(100)").unwrap();
+    assert_eq!(all(), ["3 121 three", "4 101 four"]);
+    drop(db.sql("EXECUTE less(4)").unwrap());
+    assert_eq!(all(), ["4 101 four"]);
+    // EXPLAIN shows the plan and changes nothing.
+    let plan = rows(&db, "EXPLAIN UPDATE t SET b = 0").join("\n");
+    assert!(plan.contains("ChangeExec: update t, columns=[b]"), "{plan}");
+    let plan = rows(&db, "EXPLAIN DELETE FROM t").join("\n");
+    assert!(plan.contains("ChangeExec: delete from t"), "{plan}");
+    assert_eq!(all(), ["4 101 four"]);
+    db.execute("EXPLAIN ANALYZE DELETE FROM t").unwrap();
+    assert_eq!(all(), [""; 0]);
+}
+
+#[test]
+fn defaults_are_kept() {
+    let place = Place::new("defaults");
+    let db = place.open();
+    db.execute(
+        "CREATE TABLE t (a INT, b INT DEFAULT 2 + 3, \"S\" VARCHAR DEFAULT 'it''s', n BIGINT NOT NULL DEFAULT 7);
+         INSERT INTO t (a) VALUES (1);",
+    )
+    .unwrap();
+    assert_eq!(format(&place), 2);
+    drop(db);
+    let db = place.open();
+    db.execute(
+        "INSERT INTO t (a, b) VALUES (2, NULL);
+         ALTER TABLE t ALTER COLUMN b DROP DEFAULT, ALTER COLUMN \"S\" SET DEFAULT upper('x');
+         INSERT INTO t (a) VALUES (3);
+         INSERT INTO t VALUES (4, 4, '4', 4);",
+    )
+    .unwrap();
+    let all = ["1 5 it's 7", "2  it's 7", "3  X 7", "4 4 4 4"];
+    assert_eq!(rows(&db, "SELECT * FROM t ORDER BY a"), all);
+    fails(&db, "INSERT INTO t VALUES (5, 5, '5', NULL)", "null");
+    // A new value for each row.
+    db.execute("CREATE TABLE r (a INT, x DOUBLE DEFAULT random())")
+        .unwrap();
+    db.execute("INSERT INTO r (a) VALUES (1), (2), (3)")
+        .unwrap();
+    assert_eq!(rows(&db, "SELECT count(DISTINCT x) FROM r"), ["3"]);
+}
+
+#[test]
+fn columns_come_and_go() {
+    let place = Place::new("alter");
+    {
+        let mut db = place.open();
+        db.execute(
+            "CREATE TABLE t AS SELECT v AS a, v * 2 AS b, 'x' || v AS s FROM generate_series(1, 300000) g(v)",
+        )
+        .unwrap();
+        let first = data(&place);
+        let run = |db: &mut Connection, sql: &str| {
+            db.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            // As good after it is opened again.
+            drop(std::mem::replace(db, config().connect().unwrap()));
+            *db = place.open();
+        };
+        run(&mut db, "ALTER TABLE t RENAME COLUMN b TO c");
+        run(&mut db, "ALTER TABLE t ADD COLUMN b VARCHAR");
+        // The old b is c, and the new b is not the old one.
+        let some = "SELECT * FROM t WHERE a = 7";
+        assert_eq!(rows(&db, some), ["7 14 x7 "]);
+        assert_eq!(
+            rows(&db, "SELECT count(*), sum(c), count(b) FROM t WHERE c > 10"),
+            ["299995 90000299970 0"]
+        );
+        assert_eq!(
+            rows(&db, "SELECT c FROM t WHERE c = 14 AND b IS NULL"),
+            ["14"]
+        );
+        run(&mut db, "ALTER TABLE t DROP COLUMN s");
+        run(&mut db, "ALTER TABLE t ADD COLUMN s BIGINT");
+        assert_eq!(rows(&db, "SELECT count(s), count(*) FROM t"), ["0 300000"]);
+        // None of it wrote a row.
+        assert_eq!(data(&place), first);
+
+        run(&mut db, "INSERT INTO t VALUES (0, 0, 'b', 5)");
+        run(&mut db, "UPDATE t SET s = c, b = 'seven' WHERE a = 7");
+        assert_eq!(
+            rows(&db, "SELECT * FROM t WHERE b IS NOT NULL ORDER BY a"),
+            ["0 0 b 5", "7 14 seven 14"]
+        );
+        assert_eq!(
+            rows(&db, "SELECT count(*), sum(s), sum(c) FROM t"),
+            ["300001 19 90000300000"]
+        );
+        // A default for the rows that are there writes them.
+        run(
+            &mut db,
+            "ALTER TABLE t ADD COLUMN d DATE NOT NULL DEFAULT DATE '2024-02-29'",
+        );
+        assert!(data(&place).iter().all(|f| !first.contains(f)));
+        assert_eq!(rows(&db, some), ["7 14 seven 14 2024-02-29"]);
+        assert_eq!(
+            rows(&db, "SELECT count(d), count(DISTINCT d), sum(c) FROM t"),
+            ["300001 1 90000300000"]
+        );
+        run(&mut db, "ALTER TABLE t RENAME TO \"New\"");
+        fails(&db, "SELECT * FROM t", "t");
+        run(
+            &mut db,
+            "INSERT OVERWRITE \"New\" SELECT * FROM \"New\" WHERE a < 2",
+        );
+        assert_eq!(
+            rows(&db, "SELECT * FROM \"New\" ORDER BY a"),
+            ["0 0 b 5 2024-02-29", "1 2   2024-02-29"]
+        );
+        run(
+            &mut db,
+            "ALTER TABLE \"New\" ALTER COLUMN d DROP DEFAULT, ALTER COLUMN d DROP NOT NULL",
+        );
+        run(&mut db, "INSERT INTO \"New\" (a) VALUES (2)");
+        assert_eq!(rows(&db, "SELECT count(*), count(d) FROM \"New\""), ["3 2"]);
+        assert_eq!(format(&place), 1, "names and files are as at first");
+        run(&mut db, "ALTER TABLE IF EXISTS gone ADD COLUMN a INT");
+        run(
+            &mut db,
+            "ALTER TABLE \"New\" ADD COLUMN IF NOT EXISTS a INT, DROP COLUMN IF EXISTS gone",
+        );
+        assert_eq!(rows(&db, "SELECT count(*), sum(a) FROM \"New\""), ["3 3"]);
+    }
+}
+
+#[test]
+fn files_without_a_column() {
+    // Columns with lists are not kept in memory: scans read the files.
+    let place = Place::new("lists");
+    let db = place.open();
+    db.execute(
+        "CREATE TABLE t AS SELECT v AS a, [v] AS l FROM generate_series(1, 9) g(v);
+         ALTER TABLE t RENAME COLUMN a TO b, ADD COLUMN a VARCHAR;
+         INSERT INTO t VALUES (10, [10], 'ten');",
+    )
+    .unwrap();
+    let some = "SELECT * FROM t WHERE b >= 9 ORDER BY b";
+    assert_eq!(rows(&db, some), ["9 [9] ", "10 [10] ten"]);
+    assert_eq!(
+        rows(&db, "SELECT l, a FROM t WHERE a = 'ten'"),
+        ["[10] ten"]
+    );
+    assert_eq!(rows(&db, "SELECT count(l) FROM t WHERE a IS NULL"), ["9"]);
+    db.execute("UPDATE t SET l = [a, 'x'] WHERE b = 10")
+        .unwrap_err();
+    db.execute("UPDATE t SET l = [b, 0] WHERE b > 8; DELETE FROM t WHERE l[1] = 10")
+        .unwrap();
+    assert_eq!(rows(&db, some), ["9 [9, 0] "]);
+}
+
+#[test]
+fn statements_planned_for_other_columns_fail() {
+    let place = Place::new("planned");
+    let db = place.open();
+    db.execute(
+        "CREATE TABLE t AS SELECT 1 AS a, 2 AS b;
+         PREPARE all AS SELECT * FROM t;
+         PREPARE more AS INSERT INTO t VALUES (3, 4);
+         PREPARE less AS DELETE FROM t;
+         ALTER TABLE t DROP COLUMN b;",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    for name in ["more", "less"] {
+        fails(&db, &format!("EXECUTE {name}"), "altered");
+    }
+    assert_eq!(rows(&db, "SELECT * FROM t"), ["1"]);
+}
+
+#[test]
+fn changes_at_the_same_time() {
+    let place = Place::new("concurrent changes");
+    let db = place.open();
+    db.execute("CREATE TABLE t (w BIGINT, v BIGINT)").unwrap();
+    db.execute("INSERT INTO t SELECT 9, 0 FROM generate_series(1, 5000)")
+        .unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..2 {
+            let db = &db;
+            scope.spawn(move || {
+                for i in 0..60 {
+                    db.execute(&format!("INSERT INTO t VALUES ({writer}, {i})"))
+                        .unwrap();
+                }
+            });
+        }
+        for _ in 0..2 {
+            let db = &db;
+            scope.spawn(move || {
+                for _ in 0..25 {
+                    // None of these is lost, although the inserts merge files.
+                    db.execute("UPDATE t SET v = v + 1 WHERE w = 9").unwrap();
+                }
+            });
+        }
+    });
+    let check = |db: &Connection| {
+        let found = rows(
+            db,
+            "SELECT w, count(*), sum(v) FROM t GROUP BY w ORDER BY w",
+        );
+        assert_eq!(found, ["0 60 1770", "1 60 1770", "9 5000 250000"]);
+    };
+    check(&db);
+    drop(db);
+    check(&place.open());
+}
+
+/// Random statements, and the same on rows in memory.
+#[test]
+fn changes_match_a_model() {
+    type Row = (i64, Option<i64>);
+    let place = Place::new("model");
+    let mut seed = 11u64;
+    let mut random = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for round in 0..4 {
+        let _ = fs::remove_dir_all(&place.0);
+        let mut db = place.open();
+        db.execute("CREATE TABLE t (a BIGINT, b BIGINT)").unwrap();
+        let mut model: Vec<Row> = Vec::new();
+        for step in 0..60 {
+            let (m, r, x) = (random(9) as i64 + 1, random(4) as i64, random(100) as i64);
+            let sql = match random(8) {
+                0..=2 => {
+                    let count = [1, 50, 9000][random(3) as usize];
+                    model.extend((0..count).map(|v| (v + x, Some(v % 7).filter(|b| *b > 0))));
+                    format!(
+                        "INSERT INTO t SELECT v + {x}, nullif(v % 7, 0) FROM generate_series(0, {}) g(v)",
+                        count - 1
+                    )
+                }
+                3 => {
+                    model.retain(|(a, _)| a % m != r);
+                    format!("DELETE FROM t WHERE a % {m} = {r}")
+                }
+                4 => {
+                    model.retain(|(a, b)| !(*a > x * 90 && b.is_none()));
+                    format!("DELETE FROM t WHERE a > {} AND b IS NULL", x * 90)
+                }
+                5 => {
+                    for row in model.iter_mut().filter(|(a, _)| a % m == r) {
+                        *row = (row.0 + 1, Some(row.0));
+                    }
+                    format!("UPDATE t SET a = a + 1, b = a WHERE a % {m} = {r}")
+                }
+                6 => {
+                    for row in model.iter_mut().filter(|(_, b)| b.is_some_and(|b| b < x)) {
+                        row.1 = None;
+                    }
+                    format!("UPDATE t SET b = NULL WHERE b < {x}")
+                }
+                _ => {
+                    drop(db);
+                    db = place.open();
+                    continue;
+                }
+            };
+            db.execute(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let mut found: Vec<Row> = Vec::new();
+            for batch in db.sql("SELECT a, b FROM t").unwrap() {
+                let batch = batch.unwrap();
+                let b = batch.column(1).as_primitive::<Int64Type>().iter();
+                let a = batch.column(0).as_primitive::<Int64Type>().iter();
+                found.extend(a.flatten().zip(b));
+            }
+            found.sort_unstable();
+            let mut expected = model.clone();
+            expected.sort_unstable();
+            assert!(found == expected, "round {round}, step {step}: {sql}");
+        }
+    }
 }

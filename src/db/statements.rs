@@ -30,6 +30,32 @@ pub(super) fn refuse_ignored(statement: &Statement) -> Result<()> {
     }
 }
 
+/// The `ALTER TABLE` that `statement` is.
+pub(super) fn alters(statement: &Statement) -> Option<&ast::AlterTable> {
+    match statement {
+        Statement::Statement(statement) => match statement.as_ref() {
+            ast::Statement::AlterTable(alter) => Some(alter),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The text of the DEFAULT of each column that `statement` declares.
+pub(super) fn defaults(statement: &Statement) -> Vec<Option<String>> {
+    match statement {
+        Statement::Statement(statement) => match statement.as_ref() {
+            ast::Statement::CreateTable(create) => create
+                .columns
+                .iter()
+                .map(super::store::default_text)
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 struct Ignored;
 
 impl Visitor for Ignored {

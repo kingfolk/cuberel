@@ -1,0 +1,62 @@
+{
+  "format": 2,
+  "next": 21,
+  "tables": {
+    "changed": {
+      "columns": [
+        {
+          "default": null,
+          "stored": "a"
+        },
+        {
+          "default": null,
+          "stored": "Old name"
+        },
+        {
+          "default": "2 + 3",
+          "stored": "n"
+        },
+        {
+          "default": "DATE '2024-02-29'",
+          "stored": "gone#10"
+        }
+      ],
+      "dropped": [
+        "gone"
+      ],
+      "files": [
+        {
+          "bytes": 1360,
+          "file": "0000000004-16.parquet",
+          "rows": 2
+        },
+        {
+          "bytes": 1343,
+          "file": "0000000006-17.parquet",
+          "rows": 1
+        },
+        {
+          "bytes": 1343,
+          "file": "0000000013.parquet",
+          "rows": 1
+        }
+      ],
+      "id": 12,
+      "schema": "/////zgBAAAQAAAAAAAKAAwACgAJAAQACgAAABAAAAAAAQQACAAIAAAABAAIAAAABAAAAAQAAADIAAAAfAAAADwAAAAEAAAAoP///xwAAAAMAAAAAAABCBgAAAAAAAAAAAAGAAgABgAGAAAAAAAAAAQAAABnb25lAAAAANT///8QAAAAGAAAAAAAAQIUAAAAfP///yAAAAAAAAABAAAAAAEAAABuAAAAEAAUABAADgAPAAQAAAAIABAAAAAcAAAADAAAAAAAAQccAAAAAAAAAAgADAAIAAQACAAAAAIAAAAJAAAABQAAAHByaWNlAAAAEAAUABAAAAAPAAQAAAAIABAAAAAYAAAAIAAAAAAAAAIcAAAACAAMAAQACwAIAAAAQAAAAAAAAAEAAAAAAQAAAGEAAAAAAAAAAAAAAAAAAAD/////AAAAAA=="
+    },
+    "plain": {
+      "files": [
+        {
+          "bytes": 501,
+          "file": "0000000019.parquet",
+          "rows": 1
+        }
+      ],
+      "id": 18,
+      "schema": "/////3gAAAAQAAAAAAAKAAwACgAJAAQACgAAABAAAAAAAQQACAAIAAAABAAIAAAABAAAAAEAAAAUAAAAEAAUABAADgAPAAQAAAAIABAAAAAYAAAAIAAAAAAAAQIcAAAACAAMAAQACwAIAAAAQAAAAAAAAAEAAAAAAQAAAGEAAAD/////AAAAAA=="
+    }
+  },
+  "views": {
+    "total": "CREATE VIEW total AS SELECT count(*) AS n, sum(price) AS price, count(gone) AS dates FROM changed"
+  }
+}
