@@ -190,6 +190,12 @@ strip = "debuginfo"
 [profile.ci.package."*"]
 opt-level = 2
 
+# To try a performance idea: a release build that recompiles in seconds. It
+# keeps the default LTO, without which some operators run three times slower.
+[profile.quick]
+inherits = "release"
+incremental = true
+
 [dev-dependencies]
 log = { version = "0.4", default-features = false }
 # TPC-H data for tests/tpch.rs and examples/tpch.rs. `arrow_59` builds the
