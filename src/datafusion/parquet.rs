@@ -43,12 +43,12 @@ use ::datafusion::{
         array::{
             Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions, make_array, new_null_array,
         },
-        compute::{CastOptions, cast_with_options},
+        compute::{CastOptions, cast_with_options, concat},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
     catalog::{DynamicFileCatalog, Session, TableProvider, TableProviderFactory, UrlTableFactory},
     common::{
-        Constraints, DataFusionError, Result, exec_datafusion_err, exec_err,
+        Constraints, DataFusionError, Result, exec_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{
@@ -240,6 +240,8 @@ pub struct ColumnCache {
     decoding: Arc<tokio::sync::Mutex<()>>,
     /// [`FIRST_SCAN`], less in tests.
     first_scan: u64,
+    /// Arrays are joined up to this many rows.
+    array_rows: usize,
 }
 
 impl fmt::Debug for ColumnCache {
@@ -259,7 +261,17 @@ impl ColumnCache {
             state: Arc::default(),
             decoding: Arc::default(),
             first_scan: FIRST_SCAN,
+            array_rows: 0,
         }
+    }
+
+    /// Join the arrays of a decoded column while they have at most `rows` rows
+    /// together. Scans return batches of up to that size, if the session's
+    /// batch size allows it, and so make fewer device requests. By default
+    /// arrays have 65,536 rows, or those of a smaller row group.
+    pub fn with_array_rows(mut self, rows: usize) -> Self {
+        self.array_rows = rows;
+        self
     }
 
     pub fn stats(&self) -> ColumnCacheStats {
@@ -893,11 +905,17 @@ impl ParquetTable {
             };
             // A task of its own: decoding is CPU work, and `buffered` alone
             // would run all of it on the planning thread.
+            // A browser has only that one, and no runtime.
+            #[cfg(target_arch = "wasm32")]
+            tasks.push(async move { Ok::<_, DataFusionError>((at, task.await?)) });
+            #[cfg(not(target_arch = "wasm32"))]
             tasks.push(async move {
                 let arrays: Result<Vec<ArrayRef>> =
                     ::datafusion::common::runtime::SpawnedTask::spawn(task)
                         .await
-                        .map_err(|e| exec_datafusion_err!("Parquet decode task failed: {e}"))?;
+                        .map_err(|e| {
+                            DataFusionError::Execution(format!("Parquet decode task failed: {e}"))
+                        })?;
                 Ok::<_, DataFusionError>((at, arrays?))
             });
         }
@@ -923,14 +941,39 @@ impl ParquetTable {
                 return exec_err!("{} changed while it was being read", file.path);
             }
         }
-        Ok(columns
+        columns
             .into_iter()
-            .map(|arrays| Column {
-                bytes: buffer_bytes(&arrays),
-                arrays,
+            .map(|arrays| {
+                let arrays = joined(arrays, self.cache.array_rows)?;
+                let bytes = buffer_bytes(&arrays);
+                Ok(Column { arrays, bytes })
             })
-            .collect())
+            .collect()
     }
+}
+
+/// `arrays` with neighbors made into one while they have at most `rows` rows.
+/// Only lengths decide, so the columns of a file still align.
+fn joined(arrays: Vec<ArrayRef>, rows: usize) -> Result<Vec<ArrayRef>> {
+    let mut result = Vec::new();
+    let mut from = 0;
+    while from < arrays.len() {
+        let mut total = arrays[from].len();
+        let mut to = from + 1;
+        while to < arrays.len() && total + arrays[to].len() <= rows {
+            total += arrays[to].len();
+            to += 1;
+        }
+        result.push(match &arrays[from..to] {
+            [one] => one.clone(),
+            several => {
+                let several: Vec<&dyn Array> = several.iter().map(AsRef::as_ref).collect();
+                concat(&several)?
+            }
+        });
+        from = to;
+    }
+    Ok(result)
 }
 
 /// The listing options of a table of Parquet files in this session.

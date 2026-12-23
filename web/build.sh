@@ -7,4 +7,4 @@ RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\" -C target-feature=
     cargo build --locked --package cuberel-web --profile web --target wasm32-unknown-unknown
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir web/dist \
     "$target/wasm32-unknown-unknown/web/cuberel_web.wasm"
-cp web/index.html web/dist/
+cp web/index.html web/worker.js web/dist/

@@ -19,6 +19,22 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 
 然后打开 <http://localhost:8123>。WebGPU 只在安全上下文里可用：`localhost` 或 HTTPS。没有 WebGPU 时页面照常工作，全部在 CPU 上执行。
 
+## 打开 Parquet 文件
+
+页面可以打开本地的 Parquet 文件，也可以打开 URL。文件名就是表名（小写，其他字符换成 `_`）。代码里是 `Database.add_parquet(name, source)`，`source` 是 `File`、别的 `Blob` 或 URL。
+
+- 文件不会整个读进内存：先读文件尾，再按查询用到的列读。URL 用 HTTP 范围请求。
+- 服务器不支持范围请求，或不给出文件长度时，打开时就下载整个文件。
+- 别的网站上的文件，要那台服务器允许跨域访问（CORS）。
+- 解码后的列放进 `ColumnCache`，上限 1 GiB。估计超过 16 MiB 的列，第二次用到时才保留，见[首次扫描](parquet.md#首次扫描)。行组往往比较小，缓存把它们拼成最多约 100 万行一批（`ColumnCache::with_array_rows`），这样 GPU 请求少而大。
+- 同名的表再打开一次，就换成新文件。
+
+## 后台线程和取消
+
+数据库在 Web Worker（[worker.js](../web/worker.js)）里，查询时页面照常响应。
+
+JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以查询每算约 30 ms 就停一下（[pace.rs](../web/src/pace.rs)），这时才收得到“取消”。能停的位置在两批数据之间：CPU 算子读扫描的地方都插了 `YieldExec`，GPU 算子每次等设备时也会停。一次排序、一批数据的计算中途停不下来，取消会等它做完。在 602 万行的表上试过几条查询，取消都在 0.25 秒内生效；例外是没有等值条件、又几乎不出结果的大连接，DataFusion 算完一整批才返回，100 万行连 100 万行时等了 23 秒。这时只能刷新页面。
+
 ## 哪些在 GPU 上
 
 |计算|位置|
@@ -36,8 +52,7 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 
 - 等待设备的代码只有一份异步实现（[completion.rs](../src/completion.rs)）。原生版在工作线程里用 `block_on` 等它，浏览器里直接 `await`。同步的 `materialize`、`complete` 在浏览器里会 panic。
 - 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它的 `GROUP BY` 会创建任务。
-- 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`。
-- 查询在网页的主线程上运行，CPU 部分执行时页面不响应。
+- 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询的第一次执行明显更慢。
 
 ## GPU 在浏览器里更有优势吗

@@ -5,6 +5,9 @@
 //! loop or cross join makes many batches out of one: under an aggregate, such
 //! a join kept every thread for seconds. [`YieldExec`] above it returns the
 //! thread after [`TURN`].
+//!
+//! In a browser there is only one thread, and nothing counts the batches of a
+//! scan: there, [`ScanYieldRule`] does the same above the scans.
 use ::datafusion::{
     common::{
         Result, Statistics,
@@ -35,7 +38,7 @@ use std::{
     time::Duration,
 };
 
-/// How long a join may keep its thread.
+/// How long an operator may keep its thread.
 const TURN: Duration = Duration::from_millis(10);
 
 /// Puts a [`YieldExec`] above every join without keys.
@@ -61,6 +64,48 @@ impl PhysicalOptimizerRule for YieldRule {
 
     fn name(&self) -> &str {
         "cuberel_yield"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// Puts a [`YieldExec`] above every scan that an operator of the CPU reads.
+/// Those of the GPU wait for each request, and look at their scan.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug)]
+pub(super) struct ScanYieldRule;
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl PhysicalOptimizerRule for ScanYieldRule {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        use ::datafusion::physical_plan::execution_plan::replace_children_if_necessary;
+        plan.transform_up(|plan| {
+            let scans = |p: &Arc<dyn ExecutionPlan>| p.children().is_empty();
+            let children = plan.children();
+            if plan.name().starts_with("Cube") || !children.iter().any(|c| scans(c)) {
+                return Ok(Transformed::no(plan));
+            }
+            let children = children
+                .into_iter()
+                .cloned()
+                .map(|input| match scans(&input) {
+                    true => Arc::new(YieldExec { input }) as _,
+                    false => input,
+                });
+            let children = children.collect();
+            replace_children_if_necessary(plan, children).map(Transformed::yes)
+        })
+        .data()
+    }
+
+    fn name(&self) -> &str {
+        "cuberel_yield_scans"
     }
 
     fn schema_check(&self) -> bool {
@@ -170,5 +215,71 @@ impl Stream for Yielding {
             self.turn = None;
         }
         polled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::datafusion::{
+        arrow::{array::Int32Array, util::pretty::pretty_format_batches},
+        datasource::MemTable,
+        physical_plan::{collect, displayable},
+        prelude::{SessionConfig, SessionContext},
+    };
+    use futures::{FutureExt, future::poll_fn};
+
+    /// One table of `batches` batches.
+    fn context(batches: usize) -> SessionContext {
+        let config = SessionConfig::new().with_target_partitions(1);
+        let ctx = SessionContext::new_with_config(config);
+        let ids = Arc::new(Int32Array::from_iter_values(0..100));
+        let batch = RecordBatch::try_from_iter([("id", ids as _)]).unwrap();
+        let table = MemTable::try_new(batch.schema(), vec![vec![batch; batches]]).unwrap();
+        ctx.register_table("t", Arc::new(table)).unwrap();
+        ctx
+    }
+
+    #[tokio::test]
+    async fn scans_give_their_thread_back() {
+        let ctx = context(4);
+        let sql = "SELECT a.id % 3 AS k, count(*) AS n FROM t a JOIN t b ON a.id = b.id \
+                   WHERE a.id < 50 GROUP BY k ORDER BY k";
+        let plan = ctx.sql(sql).await.unwrap();
+        let plan = plan.create_physical_plan().await.unwrap();
+        let expected = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+        let options = ConfigOptions::new();
+        let yielding = ScanYieldRule.optimize(plan, &options).unwrap();
+        let shown = displayable(yielding.as_ref()).indent(true).to_string();
+        let lines: Vec<&str> = shown.lines().map(str::trim).collect();
+        let scans = lines.iter().enumerate();
+        let scans: Vec<usize> = scans
+            .filter(|(_, line)| line.starts_with("DataSourceExec"))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(scans.len(), 2, "{shown}");
+        assert!(
+            scans.iter().all(|&at| lines[at - 1] == "YieldExec"),
+            "{shown}"
+        );
+        let found = collect(yielding, ctx.task_ctx()).await.unwrap();
+        let table = |batches: &[RecordBatch]| pretty_format_batches(batches).unwrap().to_string();
+        assert_eq!(table(&found), table(&expected));
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_between_batches() {
+        let ctx = context(3);
+        let scan = ctx.table("t").await.unwrap();
+        let input = scan.create_physical_plan().await.unwrap();
+        let mut stream = Arc::new(YieldExec { input })
+            .execute(0, ctx.task_ctx())
+            .unwrap();
+        assert!(stream.next().now_or_never().flatten().is_some());
+        std::thread::sleep(TURN + Duration::from_millis(1));
+        // Once pending, and then the next batch.
+        let first = poll_fn(|cx| Poll::Ready(stream.poll_next_unpin(cx).is_pending())).await;
+        assert!(first);
+        assert!(stream.next().now_or_never().flatten().is_some());
     }
 }

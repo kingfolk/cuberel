@@ -48,6 +48,8 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 `ColumnCache::stats()` 给出命中、未命中、淘汰和直接扫描的次数。
 
+缓存的一批数据最多 65,536 行，不会跨 row group。row group 小、又想让设备一次处理更多行时，用 `ColumnCache::with_array_rows` 把相邻的批次拼起来，会话的 `batch_size` 也要相应调大。
+
 ## 没有标注的文本
 
 有些文件不注明哪些字节列是文本（例如 ClickBench），`SET datafusion.execution.parquet.binary_as_string = true` 把它们当文本读。DataFusion 自己的扫描不检查这些字节是不是 UTF-8；Cuberel 两种扫描都检查，不是就报错。
