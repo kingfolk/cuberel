@@ -30,11 +30,16 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 - A Python package for pandas, Polars and pyarrow.
 - Metal on a Mac where it is faster, and rewrites of joins and aggregates on the
   CPU everywhere.
+- Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
+  DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
+  `DECIMAL(38, 0)` for larger totals.
 - Unlike DataFusion, a connection refuses statements that it would accept and
   ignore, such as `PRIMARY KEY` and `TABLESAMPLE`.
 
 ### From earlier revisions
 
+- `AdapterOptions` registers checked integer arithmetic too.
+  `with_checked_integers(false)` keeps DataFusion's.
 - The default feature is `database`, not `cpu`. Code that runs kernels on
   CubeCL's CPU runtime has to enable `cpu`.
 - `docs/` holds what users need. Design notes are in `docs/design`, measurements

@@ -26,7 +26,10 @@
 //! The partial groups are held in memory (reserved in the query's pool) and
 //! never spilled. A query with a memory limit that may not hold them runs the
 //! DataFusion aggregate, which can spill.
-use super::QueryPool;
+use super::{
+    QueryPool,
+    checked::{CheckedSum, is_sum, out_of_range},
+};
 use ::datafusion::{
     common::{
         DataFusionError, Result, exec_datafusion_err, exec_err,
@@ -41,7 +44,6 @@ use ::datafusion::{
         average::Avg,
         count::Count,
         min_max::{Max, Min},
-        sum::Sum,
     },
     physical_expr::{PhysicalExpr, expressions::CastExpr},
     physical_plan::{
@@ -97,6 +99,8 @@ enum Kind {
     Sum,
     /// Int64, wrapping like DataFusion.
     WrappingSum,
+    /// Int64, exact, and an error if the total does not fit.
+    CheckedSum,
     Min,
     Max,
 }
@@ -206,6 +210,8 @@ type Seen = Option<Vec<bool>>;
 #[derive(Default)]
 struct States {
     words: Vec<i64>,
+    /// How often each checked sum's word wrapped around upwards, if any did.
+    high: Option<Vec<i64>>,
     seen: Seen,
 }
 
@@ -405,6 +411,7 @@ impl<'a, const N: usize> Builder<'a, N> {
             .map(|s| {
                 let states = States {
                     words: scatter(&s.words, &targets, 0),
+                    high: s.high.take().map(|high| scatter(&high, &targets, 0)),
                     seen: s.seen.take().map(|seen| scatter(&seen, &targets, false)),
                 };
                 s.words.clear();
@@ -494,9 +501,21 @@ impl<'a, const N: usize> Builder<'a, N> {
             merged.keys.extend(&keys);
             for (i, aggregate) in self.aggregates.iter().enumerate() {
                 let parts = self.merger.states(&slices, i);
-                let (words, seen) = merge_words(aggregate.kind, parts, keys.len());
                 let states = &mut merged.states[i];
-                states.words.extend(words);
+                let seen = if aggregate.kind == Kind::CheckedSum {
+                    let (sums, seen) = merge_sums(parts, keys.len());
+                    states.words.extend(sums.iter().map(|&sum| sum as i64));
+                    let high = |sum: &i128| ((sum - i128::from(*sum as i64)) >> 64) as i64;
+                    if states.high.is_some() || sums.iter().any(|sum| high(sum) != 0) {
+                        let all = states.high.get_or_insert_with(|| vec![0; before]);
+                        all.extend(sums.iter().map(high));
+                    }
+                    seen
+                } else {
+                    let (words, seen) = merge_words(aggregate.kind, parts, keys.len());
+                    states.words.extend(words);
+                    seen
+                };
                 if let Some(seen) = seen {
                     let all = states.seen.get_or_insert_with(|| vec![true; before]);
                     all.extend(seen);
@@ -538,6 +557,9 @@ impl States {
     ) {
         let before = self.words.len();
         self.words.resize(total, initial(kind));
+        if let Some(high) = &mut self.high {
+            high.resize(total, 0);
+        }
         if kind == Kind::Count {
             match nulls {
                 None => groups.iter().for_each(|&g| self.words[g as usize] += 1),
@@ -565,6 +587,26 @@ impl States {
             }
         }
         let states = &mut self.words[..];
+        if kind == Kind::CheckedSum {
+            let high = &mut self.high;
+            let mut add = |g: u32, v: i64| {
+                let s = &mut states[g as usize];
+                let (sum, over) = s.overflowing_add(v);
+                *s = sum;
+                if over {
+                    high.get_or_insert_with(|| vec![0; total])[g as usize] += v.signum();
+                }
+            };
+            let rows = groups.iter().zip(words);
+            match nulls {
+                None => rows.for_each(|(&g, &v)| add(g, v)),
+                Some(nulls) => rows
+                    .zip(nulls)
+                    .filter(|(_, valid)| *valid)
+                    .for_each(|((&g, &v), _)| add(g, v)),
+            }
+            return;
+        }
         match nulls {
             None => {
                 let rows = groups.iter().zip(words);
@@ -793,6 +835,27 @@ fn merge_words<'a>(
     (values, seen.finish())
 }
 
+/// [`merge_words`] of exact sums.
+fn merge_sums<'a>(
+    parts: impl Iterator<Item = (&'a States, Range<usize>, &'a [u32])>,
+    total: usize,
+) -> (Vec<i128>, Seen) {
+    let mut sums = vec![0i128; total];
+    let mut seen = Merge::new(total);
+    for (states, range, groups) in parts {
+        for (&g, &v) in groups.iter().zip(&states.words[range.clone()]) {
+            sums[g as usize] += i128::from(v);
+        }
+        if let Some(high) = &states.high {
+            for (&g, &v) in groups.iter().zip(&high[range.clone()]) {
+                sums[g as usize] += i128::from(v) << 64;
+            }
+        }
+        seen.add(states, range, groups);
+    }
+    (sums, seen.finish())
+}
+
 /// Merges [`States::seen`].
 struct Merge {
     seen: Vec<bool>,
@@ -832,20 +895,20 @@ where
     I: Iterator<Item = (&'a States, Range<usize>, &'a [u32])>,
 {
     let nulls = |seen: Seen| seen.map(NullBuffer::from).filter(|n| n.null_count() > 0);
+    if aggregate.kind == Kind::CheckedSum {
+        let (sums, seen) = merge_sums(parts(), total);
+        let words = (sums.iter())
+            .map(|&s| i64::try_from(s).map_err(|_| out_of_range(s, &aggregate.output)))
+            .collect::<Result<_>>()?;
+        return array(&aggregate.output, words, nulls(seen));
+    }
     if aggregate.kind != Kind::Sum {
         let (values, seen) = merge_words(aggregate.kind, parts(), total);
         return array(&aggregate.output, values, nulls(seen));
     }
     // The total of exact sums may need more than a word.
-    let mut sums = vec![0i128; total];
-    let mut seen = Merge::new(total);
-    for (states, range, groups) in parts() {
-        for (&g, &v) in groups.iter().zip(&states.words[range.clone()]) {
-            sums[g as usize] += i128::from(v);
-        }
-        seen.add(states, range, groups);
-    }
-    let sums = Decimal128Array::try_new(sums.into(), nulls(seen.finish()))?;
+    let (sums, seen) = merge_sums(parts(), total);
+    let sums = Decimal128Array::try_new(sums.into(), nulls(seen))?;
     Ok(Arc::new(sums.with_data_type(aggregate.output.clone())))
 }
 
@@ -959,8 +1022,11 @@ impl RadixAggregateExec {
                     Kind::Min
                 } else if udf.is::<Max>() && word_type(&input) && input == output {
                     Kind::Max
-                } else if udf.is::<Sum>() {
+                } else if is_sum(udf) {
                     match (&input, &output) {
+                        (DataType::Int64, DataType::Int64) if udf.is::<CheckedSum>() => {
+                            Kind::CheckedSum
+                        }
                         (DataType::Int64, DataType::Int64) => Kind::WrappingSum,
                         (DataType::Decimal128(p, s), DataType::Decimal128(_, t))
                             if *p <= 18 && s == t =>
@@ -1178,7 +1244,10 @@ impl<const N: usize> Builder<'_, N> {
 
 impl<const N: usize> Block<N> {
     fn bytes(&self) -> usize {
-        let states = |s: &States| s.words.len() * 8 + s.seen.as_ref().map_or(0, Vec::len);
+        let states = |s: &States| {
+            (s.words.len() + s.high.as_ref().map_or(0, Vec::len)) * 8
+                + s.seen.as_ref().map_or(0, Vec::len)
+        };
         self.keys.len() * N * 8
             + self.offsets.len() * 4
             + self.states.iter().map(states).sum::<usize>()

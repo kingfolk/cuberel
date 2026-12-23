@@ -48,23 +48,34 @@ use std::{
     sync::Arc,
 };
 
-/// Wrap the session's rules that need it.
-pub(super) fn install(mut builder: SessionStateBuilder) -> SessionStateBuilder {
+/// `builder` with `wrap` around its optimizer rule named `name`, if it has it.
+pub(super) fn rewrite_rule(
+    mut builder: SessionStateBuilder,
+    name: &str,
+    wrap: impl Fn(Arc<dyn OptimizerRule + Send + Sync>) -> Arc<dyn OptimizerRule + Send + Sync>,
+) -> SessionStateBuilder {
     let rules = builder
         .optimizer()
         .take()
         .unwrap_or_default()
         .rules
         .into_iter()
-        .map(|rule| -> Arc<dyn OptimizerRule + Send + Sync> {
-            if rule.name() == "eliminate_duplicated_expr" {
-                Arc::new(KeepSortKeys { inner: rule })
+        .map(|rule| {
+            if rule.name() == name {
+                wrap(rule)
             } else {
                 rule
             }
         })
         .collect();
-    builder = builder.with_optimizer_rules(rules);
+    builder.with_optimizer_rules(rules)
+}
+
+/// Wrap the session's rules that need it.
+pub(super) fn install(builder: SessionStateBuilder) -> SessionStateBuilder {
+    let mut builder = rewrite_rule(builder, "eliminate_duplicated_expr", |inner| {
+        Arc::new(KeepSortKeys { inner })
+    });
     let rules = builder
         .physical_optimizers()
         .take()

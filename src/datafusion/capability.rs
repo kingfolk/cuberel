@@ -540,6 +540,9 @@ impl Translator<'_> {
         }
         if let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>() {
             let udf = function.fun().inner();
+            if let Some(binary) = super::checked::arithmetic_of(expr) {
+                return self.binary(expr, &binary, depth);
+            }
             if udf.is::<DatePartFunc>() {
                 return self.date_part(expr, function, depth);
             }

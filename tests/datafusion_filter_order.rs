@@ -150,7 +150,7 @@ fn queries() -> Vec<(String, bool)> {
         // Strings, LIKE, NOT, IS NULL, a widening cast and arithmetic.
         (
             "SELECT k, note FROM line WHERE note LIKE '%number 1%' AND NOT (qty > 40) \
-             AND mode IS NOT NULL AND CAST(qty AS DOUBLE) * 2 < 70 AND qty + 1 < k \
+             AND mode IS NOT NULL AND CAST(qty AS DOUBLE) * 2 < 70 AND qty < k \
              AND receipt < DATE '1970-01-01' + INTERVAL '500' DAY ORDER BY k"
                 .into(),
             true,
@@ -163,7 +163,12 @@ fn queries() -> Vec<(String, bool)> {
             ),
             true,
         ),
-        // A division may fail on rows another conjunct dropped.
+        // An addition may overflow on rows another conjunct dropped.
+        (
+            format!("SELECT k FROM line WHERE {Q12} AND qty + 1 < k ORDER BY k"),
+            false,
+        ),
+        // A division may fail on them.
         (
             format!("SELECT k FROM line WHERE {Q12} AND 100 / (qty + 1) > 3 ORDER BY k"),
             false,

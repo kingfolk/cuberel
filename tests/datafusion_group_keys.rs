@@ -202,8 +202,12 @@ async fn run_string_case_rows(
 /// Same sorted rows as DataFusion, with `device` GROUP BY regions on the
 /// device and no CPU aggregate left.
 async fn check(executor: &Executor, sql: &str, device: usize) -> Arc<dyn ExecutionPlan> {
+    check_with(options(executor), sql, device).await
+}
+
+async fn check_with(options: AdapterOptions, sql: &str, device: usize) -> Arc<dyn ExecutionPlan> {
     let (_, expected) = run(&context(None), sql).await;
-    let (plan, actual) = run(&context(Some(executor)), sql).await;
+    let (plan, actual) = run(&context_with(Some(options)), sql).await;
     let text = displayable(plan.as_ref()).indent(true).to_string();
     assert_eq!(
         count::<CubeGroupAggregateExec>(&plan),
@@ -286,7 +290,18 @@ async fn exact_sums(executor: Executor) {
         // A narrowed column as key, filter and argument at once.
         "SELECT p, sum(b) AS a, max(p) AS m FROM w WHERE p < 1000 GROUP BY p ORDER BY p",
     ] {
-        check(&executor, sql, 1).await;
+        // Some sums leave the range of Int64. DataFusion wraps them, which
+        // also shows that the device's are exact; checked ones fail.
+        let wrapping = options(&executor).with_checked_integers(false);
+        check_with(wrapping, sql, 1).await;
+        let fits = !sql.contains("sum(v)");
+        if fits {
+            check(&executor, sql, 1).await;
+        } else {
+            let frame = context(Some(&executor)).sql(sql).await.unwrap();
+            let error = frame.collect().await.unwrap_err().to_string();
+            assert!(error.contains("out of range for Int64"), "{sql}: {error}");
+        }
     }
 }
 

@@ -9,6 +9,7 @@ mod compact;
 pub(super) mod grouped;
 use super::{
     CubeExec,
+    checked::{CheckedSum, is_sum},
     clustered::ClusteredAggregateExec,
     global::CubeAggregateExec,
     group::CubeGroupAggregateExec,
@@ -351,7 +352,7 @@ impl Builder {
             // name. Its behavior and state are not covered by the key.
             let implementation = f.fun().inner();
             if !(implementation.is::<Count>()
-                || implementation.is::<Sum>()
+                || is_sum(implementation)
                 || implementation.is::<Min>()
                 || implementation.is::<Max>()
                 || implementation.is::<Avg>()
@@ -362,7 +363,8 @@ impl Builder {
                 return None;
             }
             self.push(Part::Text(format!(
-                "{name}|{}|{}|{:?}",
+                "{name}|{}|{}|{}|{:?}",
+                implementation.is::<CheckedSum>(),
                 f.is_distinct(),
                 f.ignore_nulls(),
                 f.field()
