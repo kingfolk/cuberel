@@ -238,10 +238,7 @@ impl Warm {
         interrupted.mark_unchanged();
         let background = self.pool.background();
         let mut busy = self.busy.subscribe();
-        let mut state = work.state.clone();
-        // A query of its own: what it reads for the second time is kept.
-        state.mark_start_execution();
-        let frame = DataFrame::new(state, work.plan.clone());
+        let frame = DataFrame::new(work.state.clone(), work.plan.clone());
         // A task of its own, as planning does not wait for anything.
         let ready = async move {
             let context = Arc::new(frame.task_ctx());

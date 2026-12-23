@@ -92,7 +92,6 @@ use ::datafusion::{
     prelude::SessionContext,
 };
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use std::{
     collections::{HashMap, HashSet},
@@ -109,13 +108,9 @@ use std::{
 const DECODE_ROWS: usize = 64 * 1024;
 /// Values an integer key may take for its groups to be few.
 const FEW_KEYS: i128 = 4096;
-/// Estimated bytes of columns from which the first query that needs them scans
-/// the files instead of keeping them: of any columns if it reads nothing else,
-/// and of strings in any query.
-const FIRST_SCAN: FirstScan = FirstScan {
-    alone: 16 << 20,
-    strings: 256 << 20,
-};
+/// Estimated bytes of columns from which the first query that needs them, and
+/// scans nothing else, reads the files instead of keeping them.
+const FIRST_SCAN: u64 = 16 << 20;
 /// Columns to remember that a query needed.
 const ASKED: usize = 64 * 1024;
 /// Arrays of a cached column that one task converts to its other form.
@@ -151,12 +146,6 @@ struct Key {
     data_type: DataType,
     /// Whether the arrays may have narrower types.
     narrow: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FirstScan {
-    alone: u64,
-    strings: u64,
 }
 
 /// The aggregate a scan is read for.
@@ -211,9 +200,8 @@ impl Drop for Held {
 #[derive(Default)]
 struct State {
     entries: HashMap<Key, Entry>,
-    /// When the query was planned that first needed a column and scanned the
-    /// files instead of keeping it.
-    asked: HashMap<Key, Option<DateTime<Utc>>>,
+    /// Columns that a query needed and did not keep.
+    asked: HashSet<Key>,
     clock: u64,
     stats: ColumnCacheStats,
 }
@@ -250,7 +238,8 @@ pub struct ColumnCache {
     /// One query decodes at a time, in parallel itself: the next one finds
     /// its columns cached.
     decoding: Arc<tokio::sync::Mutex<()>>,
-    first: FirstScan,
+    /// [`FIRST_SCAN`], less in tests.
+    first_scan: u64,
 }
 
 impl fmt::Debug for ColumnCache {
@@ -269,7 +258,7 @@ impl ColumnCache {
             live: Arc::default(),
             state: Arc::default(),
             decoding: Arc::default(),
-            first: FIRST_SCAN,
+            first_scan: FIRST_SCAN,
         }
     }
 
@@ -406,23 +395,15 @@ impl ColumnCache {
         })
     }
 
-    /// Whether an earlier query needed all of `keys`. A query that scans a
-    /// table more than once asks more than once, but all planned at `now`;
-    /// `alone` tells that this one does not.
-    fn asked_before(&self, keys: Vec<Key>, now: Option<DateTime<Utc>>, alone: bool) -> bool {
+    /// Whether earlier queries needed all of `keys`.
+    fn asked_before(&self, keys: Vec<Key>) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.asked.len() + keys.len() > ASKED {
             state.asked.clear();
         }
-        let mut before = true;
-        for key in keys {
-            let known = state.asked.get(&key).copied();
-            before &= known.is_some_and(|asked| alone || asked != now);
-            if known.is_none() {
-                state.asked.insert(key, now);
-            }
-        }
-        before
+        let before = state.asked.len();
+        state.asked.extend(keys);
+        state.asked.len() == before
     }
 
     fn direct(&self) {
@@ -677,16 +658,30 @@ impl ParquetTable {
             if limit.is_some() || estimate(&|_, _| true) > self.cache.limit() {
                 return Ok(None);
             }
-            if self.scans_first(state, &files, &projected, &|f, c| {
+            // Keeping a column takes much longer than reading it once: all of
+            // its memory is new, and nothing is pruned. The second query that
+            // needs it makes up for that, but the first may be the last. Narrow
+            // columns are cheap to keep, and joins gain from what is known
+            // about kept ones.
+            let alone = ALONE.try_with(|()| ()).is_ok() && summary.is_none();
+            let missing = |f: usize, c: usize| {
                 let key = key(&files[f], c);
-                let other = Key {
-                    narrow: !key.narrow,
-                    ..key.clone()
-                };
-                let missing = columns[f][c].is_none() && self.cache.peek(&other).is_none();
-                missing.then_some(key)
-            }) {
-                return Ok(None);
+                columns[f][c].is_none()
+                    && self
+                        .cache
+                        .peek(&Key {
+                            narrow: true,
+                            ..key
+                        })
+                        .is_none()
+            };
+            if alone && estimate(&missing) >= self.cache.first_scan {
+                let all = (0..files.len()).flat_map(|f| (0..width).map(move |c| (f, c)));
+                let keys = all.filter(|&(f, c)| missing(f, c));
+                let keys = keys.map(|(f, c)| key(&files[f], c)).collect();
+                if !self.cache.asked_before(keys) {
+                    return Ok(None);
+                }
             }
             let _decoding = self.cache.decoding.lock().await;
             columns = lookup(&self.cache);
@@ -830,52 +825,6 @@ impl ParquetTable {
             .with_schema(Arc::new(schema));
         let statistics = state.runtime_env().cache_manager.get_file_statistic_cache();
         Ok(ListingTable::try_new(config)?.with_cache(statistics))
-    }
-
-    /// Whether to scan `files` for the query being planned, although their
-    /// columns fit the cache. `missing` gives the key of a (file, column) pair
-    /// that has to be read from its file.
-    ///
-    /// Keeping a column takes much longer than reading it once: all of its
-    /// memory is new, and nothing is pruned. The second query that needs it
-    /// makes up for that, the first one may be the last. But joins gain more
-    /// from what is known about kept columns, so they only scan long strings.
-    fn scans_first(
-        &self,
-        state: &dyn Session,
-        files: &[File],
-        schema: &Schema,
-        missing: &dyn Fn(usize, usize) -> Option<Key>,
-    ) -> bool {
-        let (mut all, mut strings) = (Vec::new(), Vec::new());
-        let (mut all_bytes, mut string_bytes) = (0, 0);
-        for (f, file) in files.iter().enumerate() {
-            for (c, field) in schema.fields().iter().enumerate() {
-                let Some(key) = missing(f, c) else {
-                    continue;
-                };
-                let bytes = match key.narrow {
-                    true => narrow_bytes(file, field),
-                    false => decoded_bytes(file, field),
-                };
-                let coded = key.narrow && few_values(file, field.name());
-                let string = matches!(field.data_type(), DataType::Utf8View | DataType::BinaryView);
-                if string && !coded {
-                    string_bytes += bytes;
-                    strings.push(key.clone());
-                }
-                all_bytes += bytes;
-                all.push(key);
-            }
-        }
-        let alone = ALONE.try_with(|()| ()).is_ok();
-        let keys = match alone && all_bytes >= self.cache.first.alone {
-            true => all,
-            false if string_bytes >= self.cache.first.strings => strings,
-            false => return false,
-        };
-        let now = state.execution_props().query_execution_start_time;
-        !self.cache.asked_before(keys, now, alone)
     }
 
     /// Decode `missing` (file, column) pairs, row groups in parallel, or make
@@ -1864,9 +1813,8 @@ mod tests {
         prelude::SessionConfig,
     };
 
-    /// 1000 rows of an integer and a string, whose scans count as large from
-    /// `first` on.
-    async fn table(name: &str, first: FirstScan) -> (SessionContext, ColumnCache, Removed) {
+    /// 1000 rows of an integer and a string, large from `first_scan` on.
+    async fn table(name: &str, first_scan: u64) -> (SessionContext, ColumnCache, Removed) {
         let id: ArrayRef = Arc::new(Int64Array::from_iter_values(0..1000));
         let s = (0..1000).map(|i| Some(format!("a longer value {}", i % 7)));
         let s: ArrayRef = Arc::new(s.collect::<StringArray>());
@@ -1878,7 +1826,7 @@ mod tests {
         writer.write(&batch).unwrap();
         writer.close().unwrap();
         let mut cache = ColumnCache::new(1 << 30);
-        cache.first = first;
+        cache.first_scan = first_scan;
         let config = SessionConfig::new().with_target_partitions(2);
         let ctx = enable_parquet(SessionContext::new_with_config(config), &cache);
         register_parquet(&ctx, "t", path.to_str().unwrap(), &cache)
@@ -1905,14 +1853,9 @@ mod tests {
         (rows, stats.direct_scans - before, stats.entries)
     }
 
-    const LONE: FirstScan = FirstScan {
-        alone: 1000,
-        strings: u64::MAX,
-    };
-
     #[tokio::test]
     async fn the_second_query_of_one_table_keeps_its_columns() {
-        let (ctx, cache, _file) = table("lone", LONE).await;
+        let (ctx, cache, _file) = table("lone", 1000).await;
         let sum = "SELECT SUM(id) FROM t WHERE id > 10";
         let (first, direct, kept) = run(&ctx, &cache, sum).await;
         assert_eq!((direct, kept), (1, 0));
@@ -1932,7 +1875,7 @@ mod tests {
 
     #[tokio::test]
     async fn running_one_plan_again_keeps_its_columns() {
-        let (ctx, cache, _file) = table("again", LONE).await;
+        let (ctx, cache, _file) = table("again", 1000).await;
         let frame = ctx.sql("SELECT MAX(s) FROM t").await.unwrap();
         for kept in [0, 1] {
             frame.clone().collect().await.unwrap();
@@ -1941,26 +1884,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queries_with_more_scans_keep_what_is_not_long_strings() {
-        let join = "SELECT COUNT(*) FROM t a JOIN t b ON a.id = b.id WHERE a.s < b.s";
-        let (ctx, cache, _file) = table("join", LONE).await;
-        assert_eq!(run(&ctx, &cache, join).await.1, 0);
-        let inner = "SELECT id FROM t WHERE id = (SELECT MAX(id) FROM t)";
-        let (ctx, cache, _file) = table("subquery", LONE).await;
-        assert_eq!(run(&ctx, &cache, inner).await.1, 0);
-
-        let strings = FirstScan {
-            alone: u64::MAX,
-            strings: 1000,
-        };
-        let (ctx, cache, _file) = table("strings", strings).await;
-        // No string is read.
-        assert_eq!(run(&ctx, &cache, inner).await.1, 0);
-        cache.clear();
-        // Both scans are of the first query.
-        let (first, direct, kept) = run(&ctx, &cache, join).await;
-        assert_eq!((direct, kept), (2, 0));
-        assert_eq!(run(&ctx, &cache, join).await, (first, 0, 2));
+    async fn queries_with_more_scans_keep_columns_at_once() {
+        for sql in [
+            "SELECT COUNT(*) FROM t a JOIN t b ON a.id = b.id WHERE a.s < b.s",
+            "SELECT id FROM t WHERE id = (SELECT MAX(id) FROM t)",
+        ] {
+            let (ctx, cache, _file) = table("scans", 1000).await;
+            assert_eq!(run(&ctx, &cache, sql).await.1, 0, "{sql}");
+            assert!(cache.stats().entries > 0);
+        }
     }
 
     #[tokio::test]

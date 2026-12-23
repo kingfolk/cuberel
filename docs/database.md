@@ -53,7 +53,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 3. 准备好以后，同样的查询才用设备。一直没有空闲的查询，在 CPU 上累计跑满 2 秒后直接用设备。
 4. 在设备上连续两次明显慢于 CPU 的查询，以后都留在 CPU 上。
 
-后台的工作计入内存上限，查询要用内存时停止，关闭连接或调用 `interrupt()` 时也停止。`EXPLAIN` 显示的是设备准备好之后的计划。要跳过这个准备过程、直接用设备，设 `DeviceChoice::Metal`（`--device metal`、`device="metal"`）。无论哪种设置，磁盘表和 Parquet 文件里的大列[第一次用到时直接从文件扫描](parquet.md#首次扫描)，那一次在 CPU 上。测量数据见[首次运行](experiments/first-run-2026-12-23.md)。
+后台的工作计入内存上限，查询要用内存时停止，关闭连接或调用 `interrupt()` 时也停止。`EXPLAIN` 显示的是设备准备好之后的计划。要跳过这个准备过程、直接用设备，设 `DeviceChoice::Metal`（`--device metal`、`device="metal"`）。无论哪种设置，只读一张表的查询第一次用到磁盘表或 Parquet 文件里的大列时，[可能直接扫描文件](parquet.md#首次扫描)，那一次在 CPU 上。测量数据见[首次运行](experiments/first-run-2026-12-23.md)。
 
 ## 错误
 
