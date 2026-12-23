@@ -324,9 +324,9 @@ async fn placement(executor: Executor) {
         // `datafusion_strings.rs`; Int64, Date32 and decimal keys:
         // `datafusion_group_keys.rs`).
         "SELECT k, count(*) FROM t GROUP BY ROLLUP(k)",
-        // DataFusion's I32 `+` wraps; it is placed only when the snapshot
-        // range proves it cannot overflow, which this constant prevents.
-        "SELECT k + CAST(2147483647 AS INT), count(*) FROM t GROUP BY k + CAST(2147483647 AS INT)",
+        // DataFusion's I32 `+` wraps, and is placed only when the snapshot
+        // range proves it cannot overflow; a checked Int64 one likewise.
+        "SELECT (k - k) * 9223372036854775807, count(*) FROM t GROUP BY (k - k) * 9223372036854775807",
     ] {
         let ctx = context(data.clone(), 1, Some(executor.clone()));
         let (plan, _) = run(&ctx, sql).await;

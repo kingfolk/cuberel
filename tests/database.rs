@@ -257,6 +257,15 @@ fn errors_say_who_can_fix_them() {
         ("SELECT 1 / x FROM (VALUES (0)) t(x)", "Divide by zero"),
         ("SELECT CAST(x AS INT) FROM (VALUES ('a')) t(x)", "'a'"),
         ("SET datafusion.runtime.memory_limit = '1G'", "opened"),
+        ("SELECT 9223372036854775807 + 1", "9223372036854775807 + 1"),
+        (
+            "SELECT -x FROM (VALUES (-9223372036854775808)) t(x)",
+            "verflow",
+        ),
+        (
+            "SELECT sum(x) FROM (VALUES (9223372036854775807), (1)) t(x)",
+            "the sum 9223372036854775808 is out of range for Int64",
+        ),
     ] {
         let (kind, text) = kind(sql);
         assert_eq!(kind, ErrorKind::User, "{sql}: {text}");

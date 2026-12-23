@@ -124,15 +124,28 @@ async fn exercise(executor: Executor) {
     for ctx in [&cpu, &gpu] {
         assert!(ctx.sql("SELECT x AS same, x AS same FROM t").await.is_err());
     }
-    // Wrapping arithmetic that the snapshot range cannot prove stays a CPU node.
     let sql = "SELECT x + CAST(2147483647 AS INT) AS y FROM t";
+    // Wrapping arithmetic that the snapshot range cannot prove stays a CPU node.
+    let wrapping = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features(),
+            AdapterOptions::with_executor(executor.clone()).with_checked_integers(false),
+        )
+        .build(),
+    );
+    wrapping
+        .register_table("t", gpu.table_provider("t").await.unwrap())
+        .unwrap();
     let before = executor.stats();
-    let actual = gpu.sql(sql).await.unwrap().collect().await.unwrap();
+    let actual = wrapping.sql(sql).await.unwrap().collect().await.unwrap();
     assert_eq!(executor.stats(), before);
     assert_eq!(
         flattened(&actual),
         flattened(&cpu.sql(sql).await.unwrap().collect().await.unwrap())
     );
+    // A checked addition that it cannot prove fails on the device.
+    let error = gpu.sql(sql).await.unwrap().collect().await.unwrap_err();
+    assert!(error.to_string().contains("overflow"), "{error}");
     let text_schema = Arc::new(Schema::new(vec![
         Field::new("x", DataType::Int32, false),
         Field::new("label", DataType::Utf8, false),

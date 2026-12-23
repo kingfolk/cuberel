@@ -206,6 +206,15 @@ fn table(partitions: usize) -> MemTable {
 }
 
 fn context(radix: Option<&Executor>, partitions: usize, memory: Option<usize>) -> SessionContext {
+    context_with(radix, partitions, memory, true)
+}
+
+fn context_with(
+    radix: Option<&Executor>,
+    partitions: usize,
+    memory: Option<usize>,
+    checked: bool,
+) -> SessionContext {
     let mut config = SessionConfig::new().with_target_partitions(partitions);
     // Both join sides repartitioned: the aggregate's partitioning is used.
     let optimizer = &mut config.options_mut().optimizer;
@@ -226,7 +235,8 @@ fn context(radix: Option<&Executor>, partitions: usize, memory: Option<usize>) -
                 .with_min_device_rows(u64::MAX)
                 .with_cost_model(None)
                 .with_collected_builds(0)
-                .with_radix_aggregates(1);
+                .with_radix_aggregates(1)
+                .with_checked_integers(checked);
         builder = register(builder, options);
     }
     let ctx = SessionContext::new_with_state(builder.build());
@@ -276,7 +286,9 @@ async fn same_rows_as_datafusion() {
     let executor = executor();
     for partitions in [2, 3, 8] {
         let cpu = context(None, partitions, None);
-        let ctx = context(Some(&executor), partitions, None);
+        let checked = context(Some(&executor), partitions, None);
+        // As DataFusion, whose sums of `w` wrap.
+        let ctx = context_with(Some(&executor), partitions, None, false);
         for (sql, replaced) in [
             ("SELECT b, sum(p), count(*) FROM g GROUP BY b", 1),
             (
@@ -358,6 +370,16 @@ async fn same_rows_as_datafusion() {
                     .await
                     .unwrap(),
             );
+            let sum = plan(&checked, sql).await;
+            assert_eq!(radix(&sum), replaced, "{partitions} {sql}");
+            match collect(sum, checked.task_ctx()).await {
+                Ok(got) => assert_eq!(sorted(&got), expected, "{partitions} {sql}"),
+                Err(error) => {
+                    assert!(sql.contains("sum(w)"), "{partitions} {sql}: {error}");
+                    let error = error.to_string();
+                    assert!(error.contains("out of range for Int64"), "{error}");
+                }
+            }
             let plan = plan(&ctx, sql).await;
             assert_eq!(radix(&plan), replaced, "{partitions} {sql}");
             // A plan runs again, for the same task and for a new one, as far

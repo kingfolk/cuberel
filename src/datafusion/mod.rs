@@ -8,6 +8,7 @@ pub use admission::{AdmissionExec, TimeLimit};
 mod batch_policy;
 mod capability;
 mod capture;
+mod checked;
 mod clustered;
 mod collected;
 pub use collected::SharedViewsExec;
@@ -101,6 +102,7 @@ pub struct AdapterOptions {
     pub(crate) query_cost_model: Option<QueryCostModel>,
     pub(crate) native_grouped_distinct: bool,
     pub(crate) scalar_subquery_joins: bool,
+    pub(crate) checked_integers: bool,
 }
 
 impl AdapterOptions {
@@ -116,6 +118,7 @@ impl AdapterOptions {
             query_cost_model: None,
             native_grouped_distinct: false,
             scalar_subquery_joins: false,
+            checked_integers: true,
         }
     }
 
@@ -290,6 +293,7 @@ impl AdapterOptions {
             query_cost_model: None,
             native_grouped_distinct: false,
             scalar_subquery_joins: false,
+            checked_integers: true,
         }
     }
     /// Keep a native grouped COUNT(DISTINCT Int32/Int64) with string keys.
@@ -308,6 +312,16 @@ impl AdapterOptions {
     /// scalar-subquery planning configuration. Rebuild queries after changing it.
     pub fn with_scalar_subquery_joins(mut self, enabled: bool) -> Self {
         self.scalar_subquery_joins = enabled;
+        self
+    }
+
+    /// Fail a query whose integer `+`, `-`, `*`, unary `-` or `sum` overflows
+    /// (default), where DataFusion wraps to a wrong number. `sum` adds exactly
+    /// and fails only if its total does not fit, whatever the order of the
+    /// rows. Set false for DataFusion's own arithmetic. Applies to sessions
+    /// registered with these options.
+    pub fn with_checked_integers(mut self, checked: bool) -> Self {
+        self.checked_integers = checked;
         self
     }
 
@@ -663,7 +677,7 @@ impl AdapterOptions {
     /// microseconds the first time a filter over a snapshot is planned, a
     /// few after. Only filters whose conjuncts cannot fail (comparisons, `IN`, `LIKE`,
     /// `IS NULL`, boolean logic, casts that widen, `+`, `-` and `*` of
-    /// numbers) are rewritten, and only when the estimate falls by a fifth or
+    /// floating point numbers) are rewritten, and only when the estimate falls by a fifth or
     /// more. Shared subplans are left alone. Applies to sessions registered
     /// with these options.
     pub fn with_filter_order(mut self, min_rows: u64) -> Self {
@@ -812,6 +826,10 @@ pub fn register(
 ) -> SessionStateBuilder {
     if !options.enabled {
         return builder;
+    }
+    // Before the pool's planner, which plans a query again with this one.
+    if options.checked_integers {
+        builder = checked::install(builder);
     }
     let pool = builder
         .runtime_env()

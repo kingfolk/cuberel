@@ -195,7 +195,10 @@ fn context_config(
                     .with_group_fusion(fusion)
                     .with_partitioned_joins(place_partitioned)
                     .with_partitioned_semi_joins(semi)
-                    .with_join_chains(chains),
+                    .with_join_chains(chains)
+                    // Join filters have no value ranges, so checked Int64
+                    // arithmetic in them stays on the CPU.
+                    .with_checked_integers(false),
             )
             .build(),
         ),

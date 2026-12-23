@@ -125,6 +125,12 @@ fn kind(error: &DataFusionError) -> ErrorKind {
         | E::NotImplemented(_)
         | E::ObjectStore(_) => ErrorKind::User,
         // The adapter's own errors, which a statement should not cause.
+        // Of an operator on the device.
+        E::Execution(message)
+            if message.starts_with("Cuberel: checked I32 arithmetic overflow") =>
+        {
+            ErrorKind::User
+        }
         E::Execution(message) if message.starts_with("Cuberel: ") => ErrorKind::Internal,
         E::Execution(_) => ErrorKind::User,
         E::ResourcesExhausted(_) => ErrorKind::Resource,

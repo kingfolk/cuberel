@@ -10,9 +10,11 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 | Typed Int32/Float32/Int64/Date32/Decimal128 literal/NULL | Immutable scalar binding, not a kernel constant |
 | Int32/Date32/Int64/Decimal128 comparisons | Six signed comparisons of same-type payloads; NULL propagates |
 | AND/OR/NOT, IS NULL/IS NOT NULL | 3VL for pure supported subtrees |
-| Checked Int32 add/subtract/multiply | BinaryExpr configured to fail on overflow |
+| Checked Int32 add/subtract/multiply | BinaryExpr configured to fail on overflow, or the `checked_*` functions that registration plans by default |
 | Wrapping Int32 arithmetic | Device only when the snapshot range proves no overflow; otherwise CPU `semantic_mismatch` |
-| Wrapping Int64 arithmetic | Device I64 wraps identically; checked Int64 needs a range proof |
+| Checked Int64 arithmetic | Device only with a range proof; otherwise CPU `range_unproven`. Join filters have no ranges |
+| Wrapping Int64 arithmetic (`with_checked_integers(false)`) | Device I64 wraps identically |
+| SUM of Int64 | Exact on the device; the total is checked, or wrapped with `with_checked_integers(false)` |
 | Decimal128 add/subtract/multiply | Arrow's scale rules (sum: rescale to the larger scale; product: scales add); every node must be proven to fit I64, otherwise CPU `range_unproven` |
 | Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager (proven arithmetic has no effect) |
 | Float arithmetic/comparisons | CPU: rounding/total-order/NaN compatibility is unverified |
