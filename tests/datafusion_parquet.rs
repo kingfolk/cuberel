@@ -185,6 +185,36 @@ async fn columns_of_small_row_groups_take_no_more_than_their_rows() {
 }
 
 #[tokio::test]
+async fn small_row_groups_can_be_joined_into_larger_batches() {
+    let dir = Directory::new("joined-groups");
+    write(&dir.file("a.parquet"), &batch(0, 10_500), 1_000);
+    write(&dir.file("b.parquet"), &batch(10_500, 700), 1_000);
+    let cache = ColumnCache::new(1 << 30).with_array_rows(4_000);
+    let config = SessionConfig::new()
+        .with_target_partitions(1)
+        .with_batch_size(1 << 20);
+    let ctx = SessionContext::new_with_config(config);
+    let url = dir.0.to_str().unwrap();
+    register_parquet(&ctx, "t", url, &cache).await.unwrap();
+    // The second query adds a column to those that are cached.
+    for sql in ["SELECT id, s FROM t", "SELECT id, k, d, s FROM t"] {
+        let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+        let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+        assert_eq!(rows, [4_000, 4_000, 2_500, 700]);
+        let ids = batches.iter().flat_map(|b| {
+            let ids = b.column(0).as_any().downcast_ref::<Int64Array>();
+            ids.unwrap().values().to_vec()
+        });
+        assert!(ids.eq(0..11_200));
+    }
+    let direct = SessionContext::new();
+    let files = ParquetReadOptions::default();
+    direct.register_parquet("t", url, files).await.unwrap();
+    let sql = "SELECT s, count(*), count(k), min(d), sum(id) FROM t GROUP BY s ORDER BY s";
+    assert_eq!(query(&ctx, sql).await, query(&direct, sql).await);
+}
+
+#[tokio::test]
 async fn new_and_replaced_files_are_seen() {
     for capacity in [1 << 30, 0] {
         let directory = Directory::new(&format!("replace-{capacity}"));

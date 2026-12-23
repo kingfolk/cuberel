@@ -20,18 +20,22 @@
     <select id="rows"><option>100000<option selected>1000000<option>4000000<option>16000000</select></label>
   <label>示例 <select id="examples"></select></label>
 </p>
+<p>
+  <label>打开 Parquet 文件 <input type="file" id="files" accept=".parquet" multiple></label>
+  <label>或 URL <input type="url" id="url" size="40"></label><button id="load" disabled>打开</button>
+</p>
+<ul id="tables"></ul>
 <textarea id="sql" rows="6" spellcheck="false" aria-label="SQL"></textarea>
 <div>
   <button id="run" disabled>运行并核对</button>
   <button id="time" disabled>运行 7 次，取中位数</button>
   <button id="measure" disabled>不经过 SQL 的对比</button>
+  <button id="cancel" disabled>取消</button> <span id="clock"></span>
 </div>
 <div id="summary" role="status"></div>
 <div id="result" class="scroll"></div>
 <details><summary>物理计划</summary><pre id="plans"></pre></details>
 <script type="module">
-import init, { Database, Place } from "./cuberel_web.js";
-
 const EXAMPLES = {
   "过滤并取列": "SELECT id, day, amount - fee AS net, city\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 9000",
   "过滤后汇总（汇总在 CPU）": "SELECT city, count(*) AS n, sum(net) AS total\nFROM (SELECT city, amount - fee AS net FROM sales\n      WHERE day >= 90 AND day < 180 AND amount > 5000)\nGROUP BY city\nORDER BY city",
@@ -41,7 +45,25 @@ const EXAMPLES = {
 const $ = (id) => document.getElementById(id);
 const ms = (x) => `${x.toFixed(1)} ms`;
 const median = (xs) => xs.toSorted((a, b) => a - b)[xs.length >> 1];
-let database;
+let ready = false, gpu = false;
+
+// The database is in the worker; see there for the messages.
+const worker = new Worker("./worker.js", { type: "module" });
+const calls = new Map();
+let calledId = 0;
+worker.onmessage = ({ data: [id, result, error] }) => {
+  const { resolve, reject } = calls.get(id);
+  calls.delete(id);
+  if (error === undefined) resolve(result); else reject(new Error(error));
+};
+worker.onerror = (event) => {
+  for (const { reject } of calls.values()) reject(new Error(event.message ?? "worker 没有加载"));
+  calls.clear();
+};
+const call = (...message) => new Promise((resolve, reject) => {
+  calls.set(++calledId, { resolve, reject });
+  worker.postMessage([calledId, ...message]);
+});
 
 function table(head, rows) {
   const element = document.createElement("table");
@@ -53,26 +75,34 @@ function table(head, rows) {
 }
 
 async function open() {
-  database?.free();
-  database = undefined;
-  const rows = Number($("rows").value);
-  $("status").textContent = `正在生成 ${rows} 行…`;
-  database = await Database.open(rows);
+  const error = await call("open");
+  gpu = error === undefined;
+  await addSales();
+  ready = true;
   const info = (await navigator.gpu?.requestAdapter())?.info;
-  $("status").textContent = database.gpu_error === undefined
+  $("status").textContent = gpu
     ? `WebGPU：${info?.vendor} ${info?.architecture}`
-    : `没有 WebGPU，只用 CPU：${database.gpu_error}`;
+    : `没有 WebGPU，只用 CPU：${error}`;
 }
 
-/** The query in every place. Throws when a result differs from the CPU's. */
-async function everywhere(sql) {
-  const cpu = await database.sql(sql, Place.Cpu);
-  if (database.gpu_error !== undefined) return { cpu };
-  const gpu = await database.sql(sql, Place.Gpu);
-  const resident = await database.sql(sql, Place.GpuResident);
-  if (!gpu.equals(cpu) || !resident.equals(cpu)) throw new Error("CPU 和 GPU 的结果不同");
-  return { cpu, gpu, resident };
+async function addSales() {
+  await call("addSales", Number($("rows").value));
+  $("summary").textContent = `sales 有 ${$("rows").value} 行`;
 }
+
+/** A table for each [file name, File or URL]. */
+async function addParquet(sources) {
+  for (const [file, source] of sources) {
+    const name = file.replace(/\.parquet$/i, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^(?=\d|$)/, "t");
+    const columns = await call("addParquet", name, source);
+    document.getElementById(`table-${name}`)?.remove();
+    $("tables").append(Object.assign(document.createElement("li"), {
+      id: `table-${name}`, textContent: `${name}（${columns.join("，")}）` }));
+    $("sql").value = `SELECT * FROM ${name} LIMIT 20`;
+    $("summary").textContent = `${file} 是表 ${name}`;
+  }
+}
+
 const PLACES = { cpu: "CPU", gpu: "GPU（每次上传）", resident: "GPU（数据已在显存）" };
 const WORKLOADS = {
   Sum: "I32 过滤后求和",
@@ -85,7 +115,7 @@ const megabytes = (x) => `${(x / 1e6).toFixed(1)} MB`;
 
 const actions = {
   async run() {
-    const answers = await everywhere($("sql").value);
+    const answers = await call("everywhere", $("sql").value);
     const { columns, cells, rows } = answers.cpu;
     const width = columns.length;
     $("summary").replaceChildren(
@@ -99,7 +129,7 @@ const actions = {
   async time() {
     const times = {};
     for (let i = 0; i < 7; i++) {
-      for (const [place, answer] of Object.entries(await everywhere($("sql").value))) {
+      for (const [place, answer] of Object.entries(await call("everywhere", $("sql").value))) {
         (times[place] ??= []).push(answer.milliseconds);
       }
     }
@@ -107,7 +137,7 @@ const actions = {
       Object.entries(times).map(([place, t]) => [PLACES[place], ms(median(t)), ms(Math.min(...t)), ms(t[0])])));
   },
   async measure() {
-    const all = await database.measure(Number($("rows").value), 15);
+    const all = await call("measure", Number($("rows").value), 15);
     $("summary").replaceChildren(
       `${all.every((m) => m.equal) ? "结果相同" : "结果不同"}；15 次的中位数，数据已在显存`,
       table(["计算", "CPU", "GPU", "GPU 第一次", "CPU / GPU", "上传全部列"], all.map((m) =>
@@ -115,23 +145,39 @@ const actions = {
   },
 };
 
+const CONTROLS = [...Object.keys(actions), "rows", "files", "load"].map($);
+
 async function guarded(work) {
-  const buttons = Object.keys(actions).map($);
-  for (const button of [...buttons, $("rows")]) button.disabled = true;
+  for (const control of CONTROLS) control.disabled = true;
+  $("cancel").disabled = false;
+  const start = performance.now();
+  const clock = setInterval(() => { $("clock").textContent = `${((performance.now() - start) / 1e3).toFixed(1)} s`; }, 100);
   try {
     await work();
   } catch (error) {
     $("summary").textContent = `出错：${error.message ?? error}`;
   }
-  $("rows").disabled = false;
-  for (const button of buttons) button.disabled = !database || (button.id === "measure" && database.gpu_error !== undefined);
+  clearInterval(clock);
+  $("clock").textContent = "";
+  $("cancel").disabled = true;
+  for (const control of CONTROLS) control.disabled = !ready || (control.id === "measure" && !gpu);
 }
 
 for (const name of Object.keys(EXAMPLES)) $("examples").append(new Option(name));
 $("examples").onchange = () => { $("sql").value = EXAMPLES[$("examples").value]; };
 $("examples").onchange();
-$("rows").onchange = () => guarded(open);
+$("rows").onchange = () => guarded(addSales);
+$("files").onchange = () => {
+  const files = Array.from($("files").files, (f) => [f.name, f]);
+  $("files").value = ""; // Or the same file could not be chosen again.
+  guarded(() => addParquet(files));
+};
+$("load").onclick = () => guarded(async () => {
+  const url = new URL($("url").value, location.href);
+  await addParquet([[url.pathname.split("/").pop(), url.href]]);
+});
+$("cancel").onclick = () => call("cancel");
 for (const [id, action] of Object.entries(actions)) $(id).onclick = () => guarded(action);
-await guarded(async () => { await init(); await open(); });
+await guarded(open);
 </script>
 </html>

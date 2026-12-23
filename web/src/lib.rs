@@ -1,5 +1,5 @@
-//! Prototype of cuberel in a browser. SQL runs on the only thread of the page;
-//! filters and projections of 32-bit integers run on WebGPU.
+//! Prototype of cuberel in a browser. SQL runs on one thread, best that of a
+//! worker; filters and projections of 32-bit integers run on WebGPU.
 #![cfg(target_arch = "wasm32")]
 
 use cubecl::{
@@ -10,7 +10,7 @@ use cubecl::{
 };
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, InputCache, register},
+    datafusion::{AdapterOptions, ColumnCache, InputCache, ParquetTable, register},
 };
 use datafusion::{
     arrow::{
@@ -18,23 +18,36 @@ use datafusion::{
         compute::concat_batches,
         util::display::array_value_to_string,
     },
+    catalog::TableProvider,
+    common::TableReference,
     datasource::MemTable,
-    execution::SessionStateBuilder,
+    execution::{SessionStateBuilder, object_store::ObjectStoreUrl},
     physical_plan::{collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
-use std::{cell::OnceCell, sync::Arc};
-use wasm_bindgen::prelude::*;
+use files::Blob;
+use futures::future::{AbortHandle, Abortable};
+use std::{
+    cell::{OnceCell, RefCell},
+    sync::Arc,
+};
+use wasm_bindgen::{JsCast, prelude::*};
 use workloads::{Columns, DeviceWorkload, Workload, median};
 
+mod files;
+mod pace;
 mod workloads;
 
 /// Rows of a batch of the table, and so of one device request.
 const BATCH_ROWS: usize = 1 << 20;
+/// Where the files of [`files::shared`] are.
+const FILES: &str = "browser://files/";
 /// Rows of a result that go to the page.
 const SHOWN_ROWS: usize = 100;
 /// GPU memory for the columns that stay there.
 const RESIDENT_BYTES: u64 = 512 << 20;
+/// Memory for the decoded columns of files. All of wasm has at most 4 GiB.
+const COLUMN_BYTES: u64 = 1 << 30;
 
 /// Where filters and projections run.
 #[wasm_bindgen]
@@ -111,35 +124,96 @@ struct Gpu {
     resident: SessionContext,
 }
 
-/// The table `sales` in one session for each [`Place`].
+/// Tables in one session for each [`Place`].
 #[wasm_bindgen]
 pub struct Database {
     cpu: SessionContext,
     /// Or why there is none.
     gpu: Result<Gpu, String>,
+    /// Of the Parquet files, for all sessions.
+    columns: ColumnCache,
+    /// The running query.
+    running: RefCell<Option<AbortHandle>>,
 }
 
 #[wasm_bindgen]
 impl Database {
     /// Without WebGPU, `gpu_error` says why, and only [`Place::Cpu`] works.
-    pub async fn open(rows: usize) -> Result<Database, JsError> {
-        let batches = sales(rows)?;
+    pub async fn open() -> Result<Database, JsError> {
         // Not the throughput preset, whose GROUP BY spawns tasks. The sessions
         // differ only in where filters and projections run.
-        let cpu = session(AdapterOptions::planning_only(), 8192, &batches)?;
+        let cpu = session(AdapterOptions::planning_only(), 8192)?;
         let gpu = match device().await {
             Ok(executor) => {
                 let options = AdapterOptions::with_executor(executor.clone());
                 let cache = InputCache::new(RESIDENT_BYTES);
                 Ok(Gpu {
-                    uploading: session(options.clone(), BATCH_ROWS, &batches)?,
-                    resident: session(options.with_input_cache(cache), BATCH_ROWS, &batches)?,
+                    uploading: session(options.clone(), BATCH_ROWS)?,
+                    resident: session(options.with_input_cache(cache), BATCH_ROWS)?,
                     executor,
                 })
             }
             Err(error) => Err(error),
         };
-        Ok(Self { cpu, gpu })
+        Ok(Self {
+            cpu,
+            gpu,
+            columns: ColumnCache::new(COLUMN_BYTES).with_array_rows(BATCH_ROWS),
+            running: RefCell::default(),
+        })
+    }
+
+    fn sessions(&self) -> impl Iterator<Item = &SessionContext> {
+        let gpu = self.gpu.iter().flat_map(|g| [&g.uploading, &g.resident]);
+        std::iter::once(&self.cpu).chain(gpu)
+    }
+
+    /// The table `sales` of made-up rows.
+    pub fn add_sales(&self, rows: usize) -> Result<(), JsError> {
+        let batches = sales(rows)?;
+        let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
+        self.add("sales", Arc::new(table))
+    }
+
+    /// A Parquet file as table `name`: a `File`, another `Blob`, or a URL.
+    /// Queries read only the columns they need, and keep them. Returns the
+    /// names and types of the file's columns.
+    pub async fn add_parquet(&self, name: String, source: JsValue) -> Result<Vec<String>, JsError> {
+        let files = files::shared();
+        let file = format!("{name}.parquet");
+        let path = match source.as_string() {
+            Some(url) => files.add_url(&file, &url).await.map_err(failure)?,
+            None => files.add_blob(&file, source.unchecked_into::<Blob>()),
+        };
+        let url = format!("{FILES}{path}");
+        let table = ParquetTable::try_new(&self.cpu.state(), url, self.columns.clone()).await;
+        let table: Arc<dyn TableProvider> = Arc::new(table.map_err(failure)?);
+        let schema = table.schema();
+        let columns = schema
+            .fields()
+            .iter()
+            .map(|f| format!("{} {}", f.name(), f.data_type()));
+        let columns = columns.collect();
+        self.add(&name, table)?;
+        Ok(columns)
+    }
+
+    fn add(&self, name: &str, table: Arc<dyn TableProvider>) -> Result<(), JsError> {
+        for session in self.sessions() {
+            let name = TableReference::bare(name);
+            session.deregister_table(name.clone()).map_err(failure)?;
+            session
+                .register_table(name, table.clone())
+                .map_err(failure)?;
+        }
+        Ok(())
+    }
+
+    /// Stop the running query, which then fails.
+    pub fn cancel(&self) {
+        if let Some(running) = self.running.borrow_mut().take() {
+            running.abort();
+        }
     }
 
     #[wasm_bindgen(getter)]
@@ -147,7 +221,17 @@ impl Database {
         self.gpu.as_ref().err().cloned()
     }
 
+    /// One query at a time.
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
+        let (handle, registration) = AbortHandle::new_pair();
+        self.running.replace(Some(handle));
+        let query = pace::paced(self.query(sql, place));
+        let result = Abortable::new(query, registration).await;
+        self.running.replace(None);
+        result.unwrap_or_else(|_| Err(JsError::new("the query was cancelled")))
+    }
+
+    async fn query(&self, sql: String, place: Place) -> Result<Answer, JsError> {
         let (session, executor) = match (place, &self.gpu) {
             (Place::Cpu, _) => (&self.cpu, None),
             (Place::Gpu, Ok(gpu)) => (&gpu.uploading, Some(&gpu.executor)),
@@ -247,11 +331,7 @@ async fn device() -> Result<Executor, String> {
     Ok(EXECUTOR.with(|e| e.get_or_init(|| executor).clone()))
 }
 
-fn session(
-    options: AdapterOptions,
-    batch_rows: usize,
-    batches: &[RecordBatch],
-) -> Result<SessionContext, JsError> {
+fn session(options: AdapterOptions, batch_rows: usize) -> Result<SessionContext, JsError> {
     // There is no runtime to spawn the tasks of further partitions on.
     let config = SessionConfig::new()
         .with_target_partitions(1)
@@ -260,10 +340,8 @@ fn session(
         .with_default_features()
         .with_config(config);
     let session = SessionContext::new_with_state(register(builder, options).build());
-    let table = MemTable::try_new(batches[0].schema(), vec![batches.to_vec()]).map_err(failure)?;
-    session
-        .register_table("sales", Arc::new(table))
-        .map_err(failure)?;
+    let url = ObjectStoreUrl::parse(FILES).map_err(failure)?;
+    session.register_object_store(url.as_ref(), files::shared());
     Ok(session)
 }
 

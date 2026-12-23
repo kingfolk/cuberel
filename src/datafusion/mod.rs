@@ -926,9 +926,12 @@ pub fn register(
         let config = builder.config().take().unwrap_or_default();
         builder = builder.with_config(config.with_batch_size(policy.source_rows()));
     }
-    builder
-        .with_physical_optimizer_rule(Arc::new(CubeRule { options }))
-        .with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
+    builder = builder.with_physical_optimizer_rule(Arc::new(CubeRule { options }));
+    #[cfg(target_arch = "wasm32")]
+    {
+        builder = builder.with_physical_optimizer_rule(Arc::new(yields::ScanYieldRule));
+    }
+    builder.with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
 }
 
 /// `state`, whose session was registered with `options`, without their device:
