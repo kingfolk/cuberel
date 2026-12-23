@@ -321,29 +321,18 @@ pub(super) fn sample(
         return None;
     }
     if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-        let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
-        let all: Vec<&RecordBatch> = memory.partitions().iter().flatten().collect();
-        let total: usize = all.iter().map(|b| b.num_rows()).sum();
+        let all = super::narrow::Batches::of(source)?;
+        let total = super::narrow::snapshot_rows(source)?;
         let complete = total <= SAMPLE_BATCHES * SAMPLE_ROWS;
         let step = if complete {
             1
         } else {
             all.len().div_ceil(SAMPLE_BATCHES).max(1)
         };
-        let batches = all
-            .iter()
+        let rows = if complete { usize::MAX } else { SAMPLE_ROWS };
+        let batches = (0..all.len())
             .step_by(step)
-            .map(|b| {
-                let b = match memory.projection() {
-                    Some(cols) => b.project(cols).ok()?,
-                    None => (*b).clone(),
-                };
-                Some(if complete {
-                    b
-                } else {
-                    b.slice(0, b.num_rows().min(SAMPLE_ROWS))
-                })
-            })
+            .map(|i| all.head(i, rows))
             .collect::<Option<Vec<_>>>()?;
         let taken: usize = batches.iter().map(RecordBatch::num_rows).sum();
         let scale = if taken == 0 {

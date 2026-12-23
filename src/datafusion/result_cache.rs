@@ -15,6 +15,7 @@ use super::{
     group::CubeGroupAggregateExec,
     join::CubeHashJoinExec,
     join::detached,
+    narrow::NarrowSource,
     pool::{Charge, Evict, QueryPool, Rank},
     resources::batch_buffers,
     shared::SharedSubplanExec,
@@ -553,6 +554,24 @@ impl Builder {
             single_input
         } else {
             let data = plan.downcast_ref::<DataSourceExec>()?;
+            if let Some(narrow) = NarrowSource::of(plan) {
+                if plan.fetch().is_some() {
+                    return None;
+                }
+                self.push(Part::Tag("narrow"))?;
+                for partition in narrow.partitions() {
+                    let chunks: Vec<_> = partition.collect();
+                    self.push(Part::Num(chunks.len() as u64))?;
+                    for chunk in chunks {
+                        self.push(Part::Num(chunk.rows as u64))?;
+                        self.push(Part::Num(chunk.columns.len() as u64))?;
+                        for c in &chunk.columns {
+                            self.push(Part::Array(Arc::downgrade(c)))?;
+                        }
+                    }
+                }
+                return Some(true);
+            }
             let memory = data.data_source().downcast_ref::<MemorySourceConfig>()?;
             self.push(Part::Tag("memory"))?;
             self.push(Part::Text(format!("{:?}", memory.projection())))?;

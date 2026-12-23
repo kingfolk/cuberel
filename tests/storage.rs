@@ -516,6 +516,49 @@ fn a_query_keeps_the_files_it_reads() {
     panic!("the old file is still there");
 }
 
+/// Aggregates with few groups keep a table's columns in fewer bytes.
+#[test]
+fn narrow_columns_see_new_rows() {
+    let place = Place::new("narrow");
+    let db = place.open();
+    db.execute(
+        "CREATE TABLE t AS SELECT v AS id, CAST(v % 5 AS INT) AS k,
+         CAST(v % 1000 AS DECIMAL(12, 2)) AS price,
+         CAST('flag ' || (v % 3) AS VARCHAR) AS flag
+         FROM generate_series(1, 300000) g(v)",
+    )
+    .unwrap();
+    let sum = "SELECT flag, k, count(*) AS n, sum(price) AS s, max(id) AS m FROM t
+               WHERE id > 1000 GROUP BY flag, k ORDER BY flag, k";
+    let plan = |db: &Connection| rows(db, &format!("EXPLAIN {sum}")).join("\n");
+    // The same from other operators: the text of `price` is not fused.
+    let slow =
+        "SELECT flag, k, count(*) AS n, sum(CAST(CAST(price AS VARCHAR) AS DECIMAL(12, 2))) AS s,
+                max(id) AS m FROM t WHERE id > 1000 GROUP BY flag, k ORDER BY flag, k";
+    let same = |db: &Connection| {
+        assert!(plan(db).contains("narrow"), "{}", plan(db));
+        let expected = rows(db, slow);
+        assert_eq!(expected.len(), 15);
+        // The second time from the cache.
+        for _ in 0..2 {
+            assert_eq!(rows(db, sum), expected);
+        }
+    };
+    same(&db);
+    // Values that need more bytes, and one more file.
+    db.execute(
+        "INSERT INTO t SELECT v * 100000, CAST(v % 5 AS INT), CAST(v AS DECIMAL(12, 2)) * 1000,
+         'flag ' || (v % 3) FROM generate_series(1, 100000) g(v)",
+    )
+    .unwrap();
+    same(&db);
+    db.execute("INSERT INTO t VALUES (2000, 1, 0.01, 'flag 0'), (2001, 1, 0.02, 'flag 1')")
+        .unwrap();
+    same(&db);
+    drop(db);
+    same(&place.open());
+}
+
 #[test]
 fn queries_see_one_version() {
     let place = Place::new("versions");

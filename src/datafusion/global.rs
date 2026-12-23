@@ -373,23 +373,13 @@ pub(crate) fn row_bound(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Placemen
         return Err(reject("unknown_aggregate_bound", "bound traversal limit"));
     }
     if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-        let memory = source
-            .data_source()
-            .downcast_ref::<MemorySourceConfig>()
-            .ok_or_else(|| {
-                reject(
-                    "unknown_aggregate_bound",
-                    "source is not an immutable memory snapshot",
-                )
-            })?;
-        return memory
-            .partitions()
-            .iter()
-            .flatten()
-            .try_fold(0_u64, |n, b| {
-                n.checked_add(b.num_rows() as u64)
-                    .ok_or_else(|| reject("unknown_aggregate_bound", "row bound overflow"))
-            });
+        let rows = super::narrow::snapshot_rows(source).ok_or_else(|| {
+            reject(
+                "unknown_aggregate_bound",
+                "source is not an immutable memory snapshot",
+            )
+        })?;
+        return Ok(rows as u64);
     }
     if plan.is::<FilterExec>()
         || plan.is::<ProjectionExec>()

@@ -36,6 +36,12 @@ macro_rules! each {
 }
 pub(super) use each;
 
+impl Values<'_> {
+    pub(super) fn at(&self, i: usize) -> i128 {
+        each!(self, v => v[i].wide())
+    }
+}
+
 /// An integer a column stores.
 pub(super) trait Stored: Copy + PartialOrd {
     /// Its low 64 bits.
@@ -168,7 +174,7 @@ pub(super) enum Comparison {
 
 impl Comparison {
     #[inline(always)]
-    fn of<T: PartialOrd>(self, a: T, b: T) -> bool {
+    pub(super) fn of<T: PartialOrd>(self, a: T, b: T) -> bool {
         match self {
             Self::Equal => a == b,
             Self::Unequal => a != b,

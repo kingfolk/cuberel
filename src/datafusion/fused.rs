@@ -31,10 +31,19 @@
 //! next rows from a common list, since a partition on one of the slow cores
 //! would otherwise keep the others waiting.
 //!
+//! Columns that [`super::narrow`] keeps in fewer bytes are read as they are:
+//! words are loaded from any integer type, and a string's code finds the
+//! key's code without looking at the string.
+//!
 //! A `GROUP BY` is only rewritten when a sample of its snapshot has few
 //! groups. Should there be many after all, the states collected so far are
 //! output early, as often as needed.
-use super::{dictionary::columns, estimate, global::row_bound};
+use super::{
+    dictionary::columns,
+    estimate,
+    global::row_bound,
+    narrow::{Chunk, NarrowSource},
+};
 use ::datafusion::{
     common::{
         Result, internal_err,
@@ -68,8 +77,9 @@ mod kernel;
 mod program;
 mod worker;
 
-/// Groups a sample may have for a `GROUP BY` to be rewritten.
-const SAMPLED_GROUPS: usize = 64;
+/// Groups a sample may have for a `GROUP BY` over columns of their SQL types to
+/// be rewritten.
+const WIDE_GROUPS: usize = 64;
 /// Sampled rows per group from which the sample is taken to have seen most.
 const SAMPLED_ROWS: usize = 8;
 /// Rows a partition takes from the common list at a time.
@@ -77,7 +87,7 @@ const MORSEL: usize = 1 << 16;
 
 /// Consecutive rows of a snapshot's batch.
 struct Piece {
-    batch: RecordBatch,
+    batch: Arc<Chunk>,
     start: usize,
     rows: usize,
 }
@@ -93,18 +103,26 @@ impl Morsels {
     /// Of a scan of a memory snapshot without a limit.
     fn new(input: &Arc<dyn ExecutionPlan>) -> Option<Self> {
         let source = input.downcast_ref::<DataSourceExec>()?;
-        let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
         if source.fetch().is_some() {
             return None;
         }
+        let batches: Vec<Chunk> = match NarrowSource::of(input) {
+            Some(narrow) => narrow.partitions().flatten().collect(),
+            None => {
+                let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
+                let batches = memory.partitions().iter().flatten();
+                let project = |batch: &RecordBatch| match memory.projection() {
+                    Some(p) => Some(Chunk::from(&batch.project(p).ok()?)),
+                    None => Some(Chunk::from(batch)),
+                };
+                batches.map(project).collect::<Option<_>>()?
+            }
+        };
         let (mut pieces, mut open, mut held) = (vec![], vec![], 0);
-        for batch in memory.partitions().iter().flatten() {
-            let batch = match memory.projection() {
-                Some(p) => batch.project(p).ok()?,
-                None => batch.clone(),
-            };
-            for start in (0..batch.num_rows()).step_by(MORSEL) {
-                let rows = MORSEL.min(batch.num_rows() - start);
+        for batch in batches {
+            let batch = Arc::new(batch);
+            for start in (0..batch.rows).step_by(MORSEL) {
+                let rows = MORSEL.min(batch.rows - start);
                 open.push(Piece {
                     batch: batch.clone(),
                     start,
@@ -182,6 +200,12 @@ impl FusedAggregateExec {
             return false;
         };
         let keys = aggregate.group_expr().expr();
+        // Rows of narrow columns are widened for any other aggregate, which
+        // costs more than groups that do not fit.
+        let (most, rows_each) = match NarrowSource::of(&self.input) {
+            Some(_) => (groups::MAX_GROUPS, 0),
+            None => (WIDE_GROUPS, SAMPLED_ROWS),
+        };
         let mut groups = groups::Groups::new(keys.len());
         let mut numbers = [0; kernel::BLOCK];
         let mut rows = 0;
@@ -197,11 +221,11 @@ impl FusedAggregateExec {
             };
             rows += n;
             let assigned = groups.assign(&keys, groups::Rows::All(n), &mut numbers);
-            if !matches!(assigned, Ok(true)) || groups.len() > SAMPLED_GROUPS {
+            if !matches!(assigned, Ok(true)) || groups.len() > most {
                 return false;
             }
         }
-        rows >= SAMPLED_ROWS * groups.len()
+        rows >= rows_each * groups.len()
     }
 
     /// The input of `partition` in the execution `task`.
@@ -351,7 +375,8 @@ impl Run {
                     Some(batch) => {
                         let batch = batch?;
                         let _timer = self.metrics.elapsed_compute().timer();
-                        self.worker.push(&batch, 0, batch.num_rows())?;
+                        self.worker
+                            .push(&Chunk::from(&batch), 0, batch.num_rows())?;
                         true
                     }
                     None => false,
@@ -391,10 +416,11 @@ fn replace_input(
 }
 
 /// Replace every supported aggregate left on the CPU whose input may have
-/// `min_rows` rows or more.
+/// `min_rows` rows or more; with `narrow`, only those over narrow columns.
 pub(super) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     min_rows: u64,
+    narrow: bool,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     Ok(plan
         .transform_down(|plan| {
@@ -402,6 +428,7 @@ pub(super) fn rewrite(
                 return Ok(Transformed::no(plan));
             }
             let fused = FusedAggregateExec::try_new(&plan)
+                .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
                 .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
                 .filter(FusedAggregateExec::few_groups);
             Ok(match fused {

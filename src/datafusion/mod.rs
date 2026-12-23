@@ -35,6 +35,7 @@ mod late_columns;
 pub use key_bitmap::{KeyBitmapJoinExec, KeyFilterExec};
 mod key_filter;
 mod lineage;
+mod narrow;
 mod observation;
 #[cfg(feature = "parquet")]
 mod parquet;
@@ -727,8 +728,14 @@ impl AdapterOptions {
     /// AVG, MIN and MAX of integers and decimals and of their sums,
     /// differences and products, without groups or with the few groups a
     /// sample of the memory snapshot below shows. Its output are the partial
-    /// states DataFusion's final aggregate merges. Rebuild queries to apply
-    /// it. See `docs/experiments/cpu-fused-aggregate-2026-12-22.md`.
+    /// states DataFusion's final aggregate merges.
+    ///
+    /// The columns that such an aggregate reads from Parquet files or from a
+    /// database on disk are cached in the fewest bytes that hold their values.
+    /// It then runs on the CPU whatever the placement of aggregates, unless
+    /// [`PlacementMode::RequireCandidates`] is set. Rebuild queries to apply
+    /// it. See `docs/experiments/cpu-fused-aggregate-2026-12-22.md` and
+    /// `docs/experiments/cpu-narrow-columns-2026-12-23.md`.
     pub fn with_fused_aggregates(mut self, min_rows: u64) -> Self {
         self.rewrites.fused_aggregates = min_rows;
         self
@@ -881,6 +888,11 @@ pub fn register(
         builder = scalar::install(builder);
     }
     let rewrites = &options.rewrites;
+    #[cfg(feature = "parquet")]
+    // Those scans never get to the device.
+    if rewrites.fused_aggregates > 0 && options.placement_mode != PlacementMode::RequireCandidates {
+        builder = parquet::mark_fused_scans(builder, rewrites.fused_aggregates);
+    }
     if rewrites.late_columns > 0 {
         builder = late_columns::install(builder, rewrites.late_columns);
     }

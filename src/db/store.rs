@@ -951,6 +951,11 @@ enum Target {
     },
 }
 
+/// Whether `table` is one of a database on disk.
+pub(crate) fn is_stored(table: &dyn TableProvider) -> bool {
+    table.is::<Stored>()
+}
+
 /// A table at one version.
 struct Stored {
     store: Arc<Store>,
