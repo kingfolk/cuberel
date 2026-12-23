@@ -1,6 +1,11 @@
 // Experimental resident star-schema kernel. The SQL adapter is not involved.
 // The host prepares one dense integer lookup per selected dimension; the
 // kernel filters, computes a mixed-radix group key and aggregates each row.
+//
+// With --best-order the kernel gets what the tuned CPU control has as well: maps
+// of 16 bits, and the dimensions in the order that is the fastest of all when
+// tried. The buffers below are then bound in that order, whatever their names
+// say.
 import Foundation
 import Metal
 
@@ -30,10 +35,10 @@ kernel void star(
     device const int *part [[buffer(3)]],
     device const int *revenue [[buffer(4)]],
     device const int *cost [[buffer(5)]],
-    device const int *date_map [[buffer(6)]],
-    device const int *cust_map [[buffer(7)]],
-    device const int *supp_map [[buffer(8)]],
-    device const int *part_map [[buffer(9)]],
+    device const CODE *date_map [[buffer(6)]],
+    device const CODE *cust_map [[buffer(7)]],
+    device const CODE *supp_map [[buffer(8)]],
+    device const CODE *part_map [[buffer(9)]],
     device atomic_uint *out [[buffer(10)]],
     constant int *p [[buffer(11)]],
     uint row [[thread_position_in_grid]]) {
@@ -150,8 +155,9 @@ struct CPUScan: @unchecked Sendable {
     }
 }
 
-let arguments = CommandLine.arguments
-precondition((4...5).contains(arguments.count), "usage: fusion_probe DATA ROUNDS SHARDS [CPU_PARTITIONS]")
+let bestOrder = CommandLine.arguments.contains("--best-order")
+let arguments = CommandLine.arguments.filter { $0 != "--best-order" }
+precondition((4...5).contains(arguments.count), "usage: fusion_probe DATA ROUNDS SHARDS [CPU_PARTITIONS] [--best-order]")
 let partitions = arguments.count == 5 ? Int(arguments[4])! : 0
 precondition(arguments.count == 4 || (1...256).contains(partitions))
 let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -162,10 +168,17 @@ let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: di
 let device = MTLCreateSystemDefaultDevice()!
 let queue = device.makeCommandQueue()!
 let compileStart = DispatchTime.now().uptimeNanoseconds
-let library = try device.makeLibrary(source: source, options: nil)
+let options = MTLCompileOptions()
+options.preprocessorMacros = ["CODE": (bestOrder ? "short" : "int") as NSString]
+let library = try device.makeLibrary(source: source, options: options)
 let pipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "star")!)
 let compileMs = Double(DispatchTime.now().uptimeNanoseconds - compileStart) / 1e6
 let width = min(256, pipeline.maxTotalThreadsPerThreadgroup)
+
+func permutations(_ items: [Int]) -> [[Int]] {
+    if items.isEmpty { return [[]] }
+    return items.flatMap { first in permutations(items.filter { $0 != first }).map { [first] + $0 } }
+}
 
 func load(_ name: String, _ count: Int) throws -> MTLBuffer {
     let data = try Data(contentsOf: directory.appendingPathComponent(name), options: .mappedIfSafe)
@@ -179,7 +192,23 @@ for (index, query) in manifest.queries.enumerated() {
     let mapLoadMs = Double(DispatchTime.now().uptimeNanoseconds - mapStart) / 1e6
     let words = query.groups * shards * 3
     let output = device.makeBuffer(length: words * 4, options: .storageModeShared)!
-    let params = query.bases + query.lengths + [Int32(query.groups), Int32(shards), query.mask, query.profit ? 1 : 0, Int32(manifest.rows)]
+    var bound = maps
+    if bestOrder {
+        bound = maps.map { map in
+            let codes = UnsafeBufferPointer(start: map.contents().bindMemory(to: Int32.self, capacity: map.length / 4),
+                                            count: map.length / 4)
+            let short = codes.map { Int16(exactly: $0)! }
+            return device.makeBuffer(bytes: short, length: short.count * 2, options: .storageModeShared)!
+        }
+    }
+    var inputs = [MTLBuffer](), params = [Int32]()
+    // The dimensions of the query come first if they are tested in another order.
+    func test(_ order: [Int], _ mask: Int32) {
+        inputs = order.map { fact[$0] } + Array(fact[4...]) + order.map { bound[$0] }
+        params = order.map { query.bases[$0] } + order.map { query.lengths[$0] }
+            + [Int32(query.groups), Int32(shards), mask, query.profit ? 1 : 0, Int32(manifest.rows)]
+    }
+    test(Array(0..<4), query.mask)
     var wall = [Double](), gpu = [Double]()
     func metalPass() {
         let start = DispatchTime.now().uptimeNanoseconds
@@ -187,7 +216,7 @@ for (index, query) in manifest.queries.enumerated() {
         let command = queue.makeCommandBuffer()!
         let encoder = command.makeComputeCommandEncoder()!
         encoder.setComputePipelineState(pipeline)
-        for (index, buffer) in (fact + maps + [output]).enumerated() {
+        for (index, buffer) in (inputs + [output]).enumerated() {
             encoder.setBuffer(buffer, offset: 0, index: index)
         }
         params.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 11) }
@@ -213,6 +242,19 @@ for (index, query) in manifest.queries.enumerated() {
         wall.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
         gpu.append((command.gpuEndTime - command.gpuStartTime) * 1e3)
         precondition(actual == query.expected, "\(query.name): wrong groups or sums")
+    }
+    var order = (0..<4).filter { query.mask >> $0 & 1 != 0 }
+    if bestOrder {
+        let rest = (0..<4).filter { !order.contains($0) }
+        let mask = Int32((1 << order.count) - 1)
+        let tried = permutations(order).map { order -> (Double, [Int]) in
+            test(order + rest, mask)
+            for _ in 0..<4 { metalPass() }
+            defer { wall = []; gpu = [] }
+            return (wall.min()!, order)
+        }
+        order = tried.min { $0.0 < $1.0 }!.1
+        test(order + rest, mask)
     }
     var cpu = [Double]()
     if partitions > 0 {
@@ -249,7 +291,7 @@ for (index, query) in manifest.queries.enumerated() {
     } else {
         for _ in 0...rounds { metalPass() }
     }
-    var record: [String: Any] = ["query": query.name, "first_ms": wall[0], "wall_ms": Array(wall.dropFirst()), "gpu_ms": Array(gpu.dropFirst()), "prepare_ms": query.prepare_ms, "map_load_ms": mapLoadMs, "compile_ms": compileMs, "correct": true, "groups": query.groups, "shards": shards]
+    var record: [String: Any] = ["query": query.name, "first_ms": wall[0], "wall_ms": Array(wall.dropFirst()), "gpu_ms": Array(gpu.dropFirst()), "prepare_ms": query.prepare_ms, "map_load_ms": mapLoadMs, "compile_ms": compileMs, "correct": true, "groups": query.groups, "shards": shards, "best_order": bestOrder, "order": order]
     if partitions > 0 {
         record["cpu_partitions"] = partitions
         record["cpu_first_ms"] = cpu[0]
