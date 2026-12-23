@@ -64,6 +64,7 @@
 - [全量基准：提升来自 CPU 还是 GPU（2026-12-21）](experiments/full-bench-2026-12-21.md)
 - [产品放置、首次规划与 SSB 融合实验（2026-12-21）](experiments/product-device-placement-2026-12-21.md)
 - [CPU 融合聚合：Q1、Q6（2026-12-22）](experiments/cpu-fused-aggregate-2026-12-22.md)
+- [CPU 窄列存储（2026-12-23）](experiments/cpu-narrow-columns-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
 - [GPU 引擎对比方法](experiments/benchmark-method.md)
 - [Build baseline: milestone 01, work item 1](experiments/build-baseline.md)

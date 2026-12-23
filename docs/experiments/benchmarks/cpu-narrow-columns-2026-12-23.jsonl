@@ -1,0 +1,512 @@
+{"part": "main", "suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [910.162, 768.415, 772.104, 748.827, 743.922, 748.739, 740.592], "nodes": [], "mib": 0, "direct": 7}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 1, "round": 0, "times": [583.688, 68.96, 69.362, 69.887, 70.133, 69.71, 70.565], "nodes": [], "mib": 686, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 6, "round": 0, "times": [314.845, 12.544, 12.515, 12.431, 12.381, 12.603, 12.556], "nodes": [], "mib": 515, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "base", "query": 6, "round": 0, "times": [356.446, 33.867, 33.911, 34.46, 34.162, 34.215, 34.043], "nodes": [], "mib": 2990, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 1, "round": 1, "times": [532.738, 70.351, 69.181, 70.073, 72.441, 71.118, 69.618], "nodes": [], "mib": 686, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "base", "query": 1, "round": 1, "times": [771.558, 739.451, 750.418, 768.507, 767.514, 762.929, 751.288], "nodes": [], "mib": 0, "direct": 7}
+{"part": "main", "suite": "tpch", "bin": "base", "query": 6, "round": 1, "times": [334.081, 34.13, 33.923, 34.318, 34.241, 33.927, 34.124], "nodes": [], "mib": 2990, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 6, "round": 1, "times": [315.634, 12.51, 12.518, 12.514, 12.493, 12.606, 12.71], "nodes": [], "mib": 515, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "base", "query": 1, "round": 2, "times": [757.007, 733.761, 729.271, 739.028, 748.407, 744.53, 744.274], "nodes": [], "mib": 0, "direct": 7}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 1, "round": 2, "times": [539.674, 69.15, 70.522, 68.723, 70.375, 69.801, 69.495], "nodes": [], "mib": 686, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "narrow", "query": 6, "round": 2, "times": [311.878, 12.592, 12.568, 12.538, 12.381, 12.478, 12.372], "nodes": [], "mib": 515, "direct": 0}
+{"part": "main", "suite": "tpch", "bin": "base", "query": 6, "round": 2, "times": [334.606, 33.708, 34.432, 33.889, 33.671, 33.719, 34.766], "nodes": [], "mib": 2990, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [751.843, 728.224, 742.351, 744.783, 731.44, 746.792], "nodes": [], "mib": 0, "direct": 6}
+{"part": "metal", "suite": "tpch", "bin": "narrow", "query": 1, "round": 0, "times": [536.735, 69.635, 68.93, 69.908, 69.509, 69.883], "nodes": [], "mib": 686, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "narrow", "query": 6, "round": 0, "times": [305.0, 12.488, 12.631, 12.713, 12.484, 12.584], "nodes": [], "mib": 515, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "base", "query": 6, "round": 0, "times": [323.969, 34.147, 33.875, 34.26, 33.991, 34.125], "nodes": [], "mib": 2990, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "narrow", "query": 1, "round": 1, "times": [533.205, 69.547, 69.471, 69.934, 68.565, 69.719], "nodes": [], "mib": 686, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "base", "query": 1, "round": 1, "times": [730.589, 743.791, 737.167, 738.056, 751.596, 742.905], "nodes": [], "mib": 0, "direct": 6}
+{"part": "metal", "suite": "tpch", "bin": "base", "query": 6, "round": 1, "times": [351.46, 34.201, 34.627, 34.084, 34.866, 34.372], "nodes": [], "mib": 2990, "direct": 0}
+{"part": "metal", "suite": "tpch", "bin": "narrow", "query": 6, "round": 1, "times": [309.265, 12.486, 12.457, 12.425, 12.962, 12.873], "nodes": [], "mib": 515, "direct": 0}
+{"part": "gate-metal", "suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [920.167, 81.524, 72.352, 73.567, 71.963, 71.304], "nodes": ["CubeGroupAggregateExec"]}
+{"part": "gate-metal", "suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [982.461, 79.882, 73.923, 72.677, 73.06, 71.9], "nodes": ["CubeGroupAggregateExec"]}
+{"part": "gate-metal", "suite": "tpch", "bin": "base", "query": 1, "round": 0, "times": [930.21, 78.467, 72.659, 73.101, 72.997, 72.528], "nodes": ["CubeGroupAggregateExec"]}
+{"part": "gate-cpu", "suite": "tpch", "bin": "narrow", "query": 1, "round": 0, "times": [553.522, 69.965, 69.489, 69.525, 69.477, 69.409], "nodes": [], "mib": 686, "direct": 0}
+{"part": "gate-cpu", "suite": "tpch", "bin": "narrow", "query": 1, "round": 0, "times": [537.014, 69.617, 68.825, 69.997, 68.904, 69.409], "nodes": [], "mib": 686, "direct": 0}
+{"part": "gate-cpu", "suite": "tpch", "bin": "narrow", "query": 1, "round": 0, "times": [537.831, 71.481, 69.073, 70.964, 69.147, 69.654], "nodes": [], "mib": 686, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 2, "round": 0, "times": [120.327, 17.803, 17.608, 17.43, 17.411], "nodes": [], "mib": 366, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 2, "round": 0, "times": [104.4, 17.554, 18.069, 17.504, 17.534], "nodes": [], "mib": 366, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 3, "round": 0, "times": [533.107, 82.997, 76.289, 82.829, 78.993], "nodes": [], "mib": 2966, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 3, "round": 0, "times": [493.847, 82.537, 78.018, 78.752, 78.595], "nodes": [], "mib": 2966, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 4, "round": 0, "times": [327.611, 78.748, 69.05, 68.263, 63.571], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 4, "round": 0, "times": [257.286, 67.636, 64.977, 67.088, 64.581], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 5, "round": 0, "times": [628.242, 50.85, 54.636, 52.066, 50.666], "nodes": [], "mib": 3132, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 5, "round": 0, "times": [593.022, 48.068, 49.282, 51.98, 52.183], "nodes": [], "mib": 3132, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 7, "round": 0, "times": [610.817, 69.171, 69.723, 66.782, 71.56], "nodes": [], "mib": 3315, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 7, "round": 0, "times": [622.924, 65.067, 68.032, 71.094, 71.907], "nodes": [], "mib": 3315, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 8, "round": 0, "times": [815.548, 98.529, 99.953, 100.935, 100.476], "nodes": [], "mib": 3669, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 8, "round": 0, "times": [781.615, 103.776, 101.387, 98.921, 98.832], "nodes": [], "mib": 3669, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 9, "round": 0, "times": [1088.538, 307.464, 307.596, 299.788, 299.448], "nodes": [], "mib": 4766, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 9, "round": 0, "times": [1074.944, 290.52, 302.853, 297.675, 292.326], "nodes": [], "mib": 4766, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 10, "round": 0, "times": [604.961, 107.178, 98.24, 105.079, 99.77], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 10, "round": 0, "times": [592.133, 104.534, 97.175, 98.097, 100.142], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 11, "round": 0, "times": [84.98, 23.566, 20.922, 21.675, 20.955], "nodes": [], "mib": 319, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 11, "round": 0, "times": [83.696, 21.796, 21.593, 21.585, 20.974], "nodes": [], "mib": 319, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 12, "round": 0, "times": [319.333, 65.489, 65.648, 66.019, 64.938], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 12, "round": 0, "times": [297.996, 55.747, 55.874, 57.74, 57.111], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 13, "round": 0, "times": [655.743, 284.274, 351.892, 372.484, 343.336], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 13, "round": 0, "times": [595.034, 363.738, 340.509, 364.939, 367.96], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 14, "round": 0, "times": [436.244, 40.929, 44.062, 39.417, 38.341], "nodes": [], "mib": 2612, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 14, "round": 0, "times": [433.245, 40.952, 39.252, 39.168, 38.905], "nodes": [], "mib": 2612, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 15, "round": 0, "times": [505.915, 110.397, 108.181, 107.638, 106.559], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 15, "round": 0, "times": [506.781, 106.091, 108.936, 109.625, 109.667], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 16, "round": 0, "times": [169.293, 121.795, 121.539, 119.972, 122.692], "nodes": [], "mib": 229, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 16, "round": 0, "times": [173.769, 121.782, 121.665, 122.322, 123.628], "nodes": [], "mib": 229, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 17, "round": 0, "times": [419.311, 43.394, 43.194, 42.988, 44.341], "nodes": [], "mib": 2400, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 17, "round": 0, "times": [424.745, 47.877, 43.628, 43.382, 44.25], "nodes": [], "mib": 2400, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 18, "round": 0, "times": [466.406, 198.792, 198.148, 204.027, 208.96], "nodes": [], "mib": 2006, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 18, "round": 0, "times": [449.776, 200.207, 194.11, 203.409, 201.453], "nodes": [], "mib": 2006, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 19, "round": 0, "times": [559.691, 524.651, 507.132, 520.422, 516.534], "nodes": [], "mib": 89, "direct": 5}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 19, "round": 0, "times": [536.33, 516.08, 519.669, 514.163, 522.644], "nodes": [], "mib": 89, "direct": 5}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 20, "round": 0, "times": [465.255, 46.257, 47.461, 51.918, 40.123], "nodes": [], "mib": 2460, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 20, "round": 0, "times": [465.867, 44.595, 44.557, 38.031, 45.072], "nodes": [], "mib": 2460, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 21, "round": 0, "times": [606.943, 260.2, 253.709, 263.413, 274.816], "nodes": [], "mib": 1836, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 21, "round": 0, "times": [575.807, 265.501, 263.011, 264.545, 266.318], "nodes": [], "mib": 1836, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 22, "round": 0, "times": [96.091, 36.232, 34.375, 37.648, 32.967], "nodes": [], "mib": 209, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 22, "round": 0, "times": [93.538, 33.445, 35.958, 34.384, 33.137], "nodes": [], "mib": 209, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 2, "round": 1, "times": [85.555, 18.104, 18.338, 17.469, 17.695], "nodes": [], "mib": 366, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 2, "round": 1, "times": [84.407, 17.871, 17.671, 17.596, 17.991], "nodes": [], "mib": 366, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 3, "round": 1, "times": [482.489, 79.857, 80.453, 75.127, 78.765], "nodes": [], "mib": 2966, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 3, "round": 1, "times": [481.589, 79.343, 79.55, 80.708, 75.349], "nodes": [], "mib": 2966, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 4, "round": 1, "times": [239.429, 62.655, 62.715, 64.934, 72.195], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 4, "round": 1, "times": [248.296, 64.893, 65.389, 70.084, 67.303], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 5, "round": 1, "times": [592.785, 50.653, 51.08, 54.102, 52.146], "nodes": [], "mib": 3132, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 5, "round": 1, "times": [587.3, 50.471, 50.837, 50.338, 49.117], "nodes": [], "mib": 3132, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 7, "round": 1, "times": [607.269, 73.951, 69.854, 67.378, 72.016], "nodes": [], "mib": 3315, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 7, "round": 1, "times": [607.763, 67.923, 66.27, 68.833, 71.58], "nodes": [], "mib": 3315, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 8, "round": 1, "times": [770.722, 102.376, 103.031, 107.064, 103.393], "nodes": [], "mib": 3669, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 8, "round": 1, "times": [774.352, 107.481, 105.072, 102.82, 102.11], "nodes": [], "mib": 3669, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 9, "round": 1, "times": [1093.391, 302.816, 294.983, 291.975, 302.153], "nodes": [], "mib": 4766, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 9, "round": 1, "times": [1063.038, 293.976, 290.957, 291.652, 311.92], "nodes": [], "mib": 4766, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 10, "round": 1, "times": [594.233, 98.681, 101.274, 96.462, 97.5], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 10, "round": 1, "times": [588.547, 101.128, 104.124, 102.871, 97.064], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 11, "round": 1, "times": [80.009, 21.318, 21.487, 21.599, 21.41], "nodes": [], "mib": 319, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 11, "round": 1, "times": [78.288, 21.931, 23.43, 20.814, 21.399], "nodes": [], "mib": 319, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 12, "round": 1, "times": [301.315, 55.643, 54.78, 55.279, 54.822], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 12, "round": 1, "times": [299.44, 56.791, 55.579, 57.747, 57.311], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 13, "round": 1, "times": [605.25, 380.665, 362.95, 346.285, 363.209], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 13, "round": 1, "times": [610.441, 359.092, 337.866, 345.26, 366.836], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 14, "round": 1, "times": [433.903, 40.365, 39.526, 41.106, 39.723], "nodes": [], "mib": 2612, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 14, "round": 1, "times": [436.353, 40.293, 39.47, 40.098, 39.04], "nodes": [], "mib": 2612, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 15, "round": 1, "times": [511.892, 112.892, 109.162, 111.5, 113.95], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 15, "round": 1, "times": [509.599, 107.001, 105.631, 112.557, 106.926], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 16, "round": 1, "times": [173.868, 120.659, 120.948, 120.797, 121.436], "nodes": [], "mib": 229, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 16, "round": 1, "times": [173.126, 122.923, 122.756, 122.254, 120.921], "nodes": [], "mib": 229, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 17, "round": 1, "times": [428.84, 43.788, 43.309, 43.906, 43.619], "nodes": [], "mib": 2400, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 17, "round": 1, "times": [422.045, 44.496, 43.846, 43.624, 43.451], "nodes": [], "mib": 2400, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 18, "round": 1, "times": [476.733, 189.969, 203.136, 206.892, 196.055], "nodes": [], "mib": 2006, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 18, "round": 1, "times": [463.039, 203.171, 210.441, 204.765, 197.294], "nodes": [], "mib": 2006, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 19, "round": 1, "times": [538.262, 534.49, 521.998, 517.595, 513.917], "nodes": [], "mib": 89, "direct": 5}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 19, "round": 1, "times": [524.816, 532.151, 511.237, 513.477, 519.024], "nodes": [], "mib": 89, "direct": 5}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 20, "round": 1, "times": [466.342, 44.227, 45.042, 46.371, 38.865], "nodes": [], "mib": 2460, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 20, "round": 1, "times": [470.753, 41.301, 44.755, 43.936, 40.849], "nodes": [], "mib": 2460, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 21, "round": 1, "times": [595.886, 267.471, 256.092, 263.81, 270.056], "nodes": [], "mib": 1836, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 21, "round": 1, "times": [597.496, 247.805, 259.493, 259.513, 265.5], "nodes": [], "mib": 1836, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "base", "query": 22, "round": 1, "times": [93.576, 34.315, 32.828, 32.6, 32.491], "nodes": [], "mib": 209, "direct": 0}
+{"part": "tpch", "suite": "tpch", "bin": "narrow", "query": 22, "round": 1, "times": [93.876, 34.541, 33.424, 33.762, 33.094], "nodes": [], "mib": 209, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 0, "times": [265.439, 26.222, 24.284, 25.188, 24.834, 25.7], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 0, "times": [169.751, 25.343, 24.975, 32.165, 27.4, 26.587], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 0, "times": [170.054, 28.898, 31.342, 31.354, 28.868, 28.871], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 0, "times": [166.973, 21.426, 23.625, 25.357, 25.267, 25.623], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 0, "times": [178.565, 24.796, 27.602, 25.623, 22.802, 25.608], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 0, "times": [168.507, 25.325, 22.857, 24.759, 25.99, 21.215], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 4, "round": 0, "times": [451.724, 38.435, 39.858, 40.165, 41.128, 35.687], "nodes": [], "mib": 1052, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 4, "round": 0, "times": [370.643, 41.044, 41.22, 42.024, 39.214, 44.441], "nodes": [], "mib": 1052, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 5, "round": 0, "times": [356.231, 26.566, 26.253, 30.604, 26.575, 26.088], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 5, "round": 0, "times": [358.164, 26.42, 26.218, 27.985, 26.275, 26.959], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 6, "round": 0, "times": [352.796, 22.41, 24.302, 22.62, 22.423, 22.484], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 6, "round": 0, "times": [350.631, 22.465, 22.603, 22.492, 22.323, 22.483], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 7, "round": 0, "times": [369.904, 82.812, 82.226, 83.131, 83.99, 79.501], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 7, "round": 0, "times": [367.927, 82.363, 80.219, 85.943, 81.966, 83.374], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 8, "round": 0, "times": [318.759, 32.028, 30.379, 33.155, 31.252, 30.011], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 8, "round": 0, "times": [316.282, 32.338, 30.484, 32.126, 31.341, 32.392], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 9, "round": 0, "times": [307.974, 23.835, 23.923, 24.188, 23.774, 23.841], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 9, "round": 0, "times": [308.971, 28.037, 23.988, 24.008, 23.977, 23.849], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 0, "times": [326.294, 41.72, 45.079, 43.929, 37.957, 45.04], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 0, "times": [323.451, 44.007, 39.395, 44.24, 41.789, 37.498], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 11, "round": 0, "times": [599.183, 77.775, 78.176, 76.28, 80.163, 80.822], "nodes": [], "mib": 1563, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 11, "round": 0, "times": [594.573, 79.379, 74.893, 79.706, 77.147, 82.338], "nodes": [], "mib": 1563, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 12, "round": 0, "times": [584.385, 58.63, 56.768, 61.241, 56.145, 59.852], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 12, "round": 0, "times": [579.631, 55.836, 57.534, 55.458, 55.097, 56.596], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 13, "round": 0, "times": [577.451, 49.919, 42.048, 43.222, 46.765, 50.455], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 13, "round": 0, "times": [589.161, 47.199, 48.308, 44.176, 45.694, 44.572], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 1, "times": [165.836, 26.26, 24.485, 24.427, 24.892, 27.164], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 1, "times": [167.218, 25.692, 25.14, 24.88, 24.857, 24.607], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 1, "times": [167.422, 27.726, 26.652, 25.369, 25.775, 25.237], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 1, "times": [167.729, 29.317, 29.942, 29.341, 22.414, 29.574], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 1, "times": [167.038, 22.087, 26.238, 21.169, 26.931, 26.678], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 1, "times": [164.269, 23.181, 27.959, 22.904, 20.278, 22.925], "nodes": [], "mib": 976, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 4, "round": 1, "times": [374.791, 37.759, 38.91, 41.144, 40.025, 41.623], "nodes": [], "mib": 1052, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 4, "round": 1, "times": [372.85, 40.958, 38.365, 41.254, 40.984, 39.859], "nodes": [], "mib": 1052, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 5, "round": 1, "times": [358.496, 30.083, 26.587, 26.479, 26.288, 26.445], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 5, "round": 1, "times": [359.198, 26.734, 26.109, 26.249, 26.272, 26.263], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 6, "round": 1, "times": [350.839, 22.444, 22.604, 22.264, 22.476, 22.633], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 6, "round": 1, "times": [351.871, 22.486, 22.624, 22.346, 22.654, 22.478], "nodes": [], "mib": 1020, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 7, "round": 1, "times": [365.134, 82.832, 82.465, 82.551, 83.601, 82.086], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 7, "round": 1, "times": [370.477, 79.699, 82.362, 81.662, 81.853, 83.387], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 8, "round": 1, "times": [319.013, 31.384, 32.95, 32.437, 32.997, 31.575], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 8, "round": 1, "times": [315.407, 31.216, 31.44, 31.841, 31.968, 30.123], "nodes": [], "mib": 1036, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 9, "round": 1, "times": [309.45, 23.824, 23.855, 23.796, 24.031, 23.811], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 9, "round": 1, "times": [306.711, 23.924, 23.91, 23.919, 23.686, 23.816], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 1, "times": [323.809, 42.349, 37.689, 42.933, 41.057, 38.794], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 1, "times": [323.171, 43.838, 44.473, 40.639, 44.064, 37.9], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 11, "round": 1, "times": [604.019, 78.987, 78.751, 78.925, 82.204, 80.74], "nodes": [], "mib": 1563, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 11, "round": 1, "times": [601.788, 79.076, 78.129, 77.92, 83.908, 72.712], "nodes": [], "mib": 1563, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 12, "round": 1, "times": [585.284, 56.9, 59.177, 59.754, 66.436, 55.436], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 12, "round": 1, "times": [580.149, 58.12, 55.645, 59.374, 57.793, 61.853], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "narrow", "query": 13, "round": 1, "times": [573.31, 47.653, 44.44, 44.587, 44.704, 37.945], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "ssb", "suite": "ssb", "bin": "base", "query": 13, "round": 1, "times": [566.001, 44.648, 46.289, 50.177, 50.282, 49.11], "nodes": [], "mib": 1573, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 1, "round": 0, "times": [1.653, 0.584, 0.582, 0.538, 0.546, 0.521, 0.533], "nodes": [], "mib": 0, "direct": 7}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 1, "round": 0, "times": [3.847, 0.609, 0.564, 0.54, 0.528, 0.521, 0.524], "nodes": [], "mib": 0, "direct": 7}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 2, "round": 0, "times": [5.868, 1.626, 1.569, 1.613, 1.529, 1.583, 1.519], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 2, "round": 0, "times": [7.043, 1.579, 1.532, 1.494, 1.546, 1.475, 1.424], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 3, "round": 0, "times": [10.266, 2.661, 3.656, 2.64, 3.158, 3.014, 2.669], "nodes": [], "mib": 38, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 3, "round": 0, "times": [11.025, 2.73, 2.723, 2.627, 2.666, 2.746, 2.647], "nodes": [], "mib": 38, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 0, "times": [36.999, 3.032, 3.105, 2.85, 3.061, 3.135, 3.064], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 4, "round": 0, "times": [15.538, 3.033, 2.897, 3.069, 3.563, 3.099, 3.029], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 5, "round": 0, "times": [41.8, 30.139, 29.562, 38.205, 32.011, 33.851, 33.41], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 5, "round": 0, "times": [46.508, 30.184, 28.656, 32.473, 30.103, 32.124, 29.15], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 6, "round": 0, "times": [56.973, 37.491, 33.017, 33.385, 33.06, 41.499, 35.718], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 6, "round": 0, "times": [47.516, 33.132, 34.925, 33.214, 33.013, 33.93, 37.7], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 7, "round": 0, "times": [12.42, 2.193, 2.189, 2.149, 2.178, 2.351, 2.283], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 7, "round": 0, "times": [8.782, 2.313, 2.328, 2.256, 2.095, 2.238, 2.193], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 8, "round": 0, "times": [8.46, 2.545, 2.482, 2.44, 2.411, 2.618, 2.506], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 8, "round": 0, "times": [8.422, 2.515, 2.426, 2.45, 2.385, 2.563, 3.124], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 9, "round": 0, "times": [94.56, 60.241, 60.196, 57.793, 58.812, 59.965, 58.79], "nodes": [], "mib": 122, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 9, "round": 0, "times": [81.98, 60.272, 60.931, 61.353, 59.154, 59.33, 62.658], "nodes": [], "mib": 122, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 10, "round": 0, "times": [239.835, 216.23, 216.724, 220.719, 222.361, 211.238, 219.598], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 10, "round": 0, "times": [233.419, 213.733, 215.307, 219.962, 214.325, 215.575, 218.075], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 11, "round": 0, "times": [39.121, 14.522, 14.278, 14.465, 14.141, 14.842, 14.53], "nodes": [], "mib": 244, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 11, "round": 0, "times": [35.764, 14.763, 15.186, 14.075, 14.167, 14.11, 13.738], "nodes": [], "mib": 244, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 12, "round": 0, "times": [45.243, 15.444, 15.783, 15.688, 15.604, 16.851, 16.218], "nodes": [], "mib": 263, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 12, "round": 0, "times": [41.126, 16.172, 15.76, 15.237, 15.936, 15.215, 15.271], "nodes": [], "mib": 263, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 13, "round": 0, "times": [43.805, 28.675, 30.422, 29.212, 28.339, 29.253, 29.71], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 13, "round": 0, "times": [43.959, 29.455, 29.046, 28.718, 30.107, 28.503, 28.581], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 14, "round": 0, "times": [87.244, 60.112, 60.649, 61.261, 60.066, 61.533, 59.638], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 14, "round": 0, "times": [84.164, 60.303, 59.002, 61.859, 59.827, 62.029, 59.022], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 15, "round": 0, "times": [55.142, 32.54, 33.093, 32.34, 31.624, 31.524, 34.439], "nodes": [], "mib": 209, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 15, "round": 0, "times": [51.266, 34.844, 31.968, 31.801, 33.625, 32.283, 31.696], "nodes": [], "mib": 209, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 16, "round": 0, "times": [54.857, 40.866, 40.593, 46.946, 40.183, 41.382, 42.583], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 16, "round": 0, "times": [54.299, 43.712, 43.323, 43.641, 48.133, 42.853, 44.907], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 17, "round": 0, "times": [127.137, 107.063, 96.513, 106.675, 101.527, 100.252, 100.845], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 17, "round": 0, "times": [132.654, 99.082, 95.315, 98.849, 106.54, 103.894, 96.982], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 18, "round": 0, "times": [82.467, 61.659, 68.008, 58.146, 58.36, 56.639, 56.508], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 18, "round": 0, "times": [82.88, 68.763, 55.561, 60.154, 56.468, 55.094, 55.099], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 19, "round": 0, "times": [205.946, 145.443, 146.07, 146.47, 153.558, 144.147, 154.206], "nodes": [], "mib": 353, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 0, "times": [202.293, 146.832, 149.745, 181.792, 152.644, 154.519, 160.661], "nodes": [], "mib": 353, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 20, "round": 0, "times": [14.975, 2.438, 2.352, 2.383, 2.284, 2.243, 2.338], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 20, "round": 0, "times": [14.749, 2.4, 2.587, 2.65, 2.497, 2.301, 2.251], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 21, "round": 0, "times": [96.904, 14.377, 14.442, 14.7, 14.534, 14.348, 14.872], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 0, "times": [85.973, 18.685, 15.231, 14.958, 15.149, 16.912, 16.802], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 22, "round": 0, "times": [98.424, 16.383, 16.05, 16.422, 18.086, 16.106, 16.266], "nodes": [], "mib": 847, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 22, "round": 0, "times": [97.981, 16.205, 16.018, 18.222, 16.012, 15.987, 16.16], "nodes": [], "mib": 847, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 23, "round": 0, "times": [170.885, 20.053, 20.068, 19.882, 19.842, 20.962, 21.073], "nodes": [], "mib": 1441, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 23, "round": 0, "times": [159.542, 21.343, 20.714, 20.64, 20.676, 20.085, 21.584], "nodes": [], "mib": 1441, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 24, "round": 0, "times": [433.807, 17.655, 18.128, 18.004, 19.417, 18.006, 17.577], "nodes": [], "mib": 2809, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 24, "round": 0, "times": [332.088, 17.739, 18.004, 18.301, 17.626, 19.283, 18.392], "nodes": [], "mib": 2809, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 25, "round": 0, "times": [41.292, 9.623, 9.116, 9.059, 9.13, 9.197, 9.101], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 25, "round": 0, "times": [40.419, 8.946, 9.039, 8.885, 9.321, 9.993, 9.036], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 26, "round": 0, "times": [22.712, 7.781, 7.782, 7.707, 7.814, 7.822, 7.77], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 26, "round": 0, "times": [21.519, 7.722, 7.911, 7.82, 7.755, 7.922, 7.752], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 27, "round": 0, "times": [41.828, 9.282, 9.348, 9.065, 9.148, 9.254, 9.179], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 27, "round": 0, "times": [39.728, 9.265, 9.286, 9.264, 9.376, 10.033, 9.72], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 28, "round": 0, "times": [95.394, 17.988, 18.158, 17.937, 18.627, 19.208, 18.47], "nodes": [], "mib": 698, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 28, "round": 0, "times": [95.692, 18.034, 18.019, 18.385, 17.729, 17.903, 17.78], "nodes": [], "mib": 698, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 29, "round": 0, "times": [502.076, 452.747, 501.556, 450.403, 463.982, 452.243, 449.734], "nodes": [], "mib": 528, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 29, "round": 0, "times": [533.608, 441.293, 450.792, 451.117, 458.676, 456.045, 448.941], "nodes": [], "mib": 528, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 30, "round": 0, "times": [25.218, 18.077, 18.175, 18.275, 18.16, 18.011, 18.38], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 30, "round": 0, "times": [24.452, 18.017, 18.038, 18.288, 18.245, 18.201, 17.972], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 31, "round": 0, "times": [50.851, 18.869, 18.633, 18.784, 18.827, 19.663, 19.329], "nodes": [], "mib": 288, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 31, "round": 0, "times": [51.291, 18.907, 18.541, 18.616, 18.622, 19.357, 19.616], "nodes": [], "mib": 288, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 32, "round": 0, "times": [67.217, 24.019, 25.021, 24.025, 23.293, 23.558, 24.285], "nodes": [], "mib": 350, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 32, "round": 0, "times": [68.795, 24.24, 23.038, 22.856, 23.39, 25.304, 23.681], "nodes": [], "mib": 350, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 33, "round": 0, "times": [148.948, 130.689, 132.153, 124.989, 121.682, 124.569, 133.988], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 33, "round": 0, "times": [150.551, 125.819, 119.037, 119.744, 128.905, 123.005, 126.008], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 34, "round": 0, "times": [327.412, 243.813, 238.298, 260.489, 255.392, 299.989, 242.284], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 34, "round": 0, "times": [322.597, 239.989, 245.591, 258.772, 259.501, 253.838, 246.926], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 35, "round": 0, "times": [330.241, 255.607, 256.922, 287.631, 240.904, 240.877, 241.334], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 35, "round": 0, "times": [324.634, 241.702, 241.23, 272.593, 240.184, 277.533, 257.831], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 36, "round": 0, "times": [58.035, 50.825, 52.294, 55.489, 47.131, 238.743, 48.017], "nodes": [], "mib": 41, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 36, "round": 0, "times": [52.033, 47.14, 51.193, 51.841, 48.225, 251.142, 48.273], "nodes": [], "mib": 41, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 37, "round": 0, "times": [91.514, 7.903, 7.388, 7.462, 7.326, 7.244, 7.833], "nodes": [], "mib": 755, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 37, "round": 0, "times": [91.402, 7.503, 7.402, 7.3, 7.407, 7.429, 7.214], "nodes": [], "mib": 755, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 38, "round": 0, "times": [67.031, 7.199, 8.431, 7.308, 7.07, 7.097, 7.342], "nodes": [], "mib": 611, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 38, "round": 0, "times": [68.474, 7.271, 6.923, 7.224, 7.674, 7.267, 7.404], "nodes": [], "mib": 611, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 39, "round": 0, "times": [96.48, 7.181, 7.126, 6.876, 7.011, 7.493, 6.839], "nodes": [], "mib": 774, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 39, "round": 0, "times": [91.432, 7.272, 7.004, 6.899, 7.054, 7.018, 6.998], "nodes": [], "mib": 774, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 40, "round": 0, "times": [161.622, 11.745, 11.444, 11.297, 11.332, 11.45, 11.274], "nodes": [], "mib": 1321, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 40, "round": 0, "times": [163.813, 12.008, 12.005, 11.231, 11.541, 11.852, 11.432], "nodes": [], "mib": 1321, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 41, "round": 0, "times": [45.337, 6.294, 6.062, 6.257, 6.288, 6.305, 6.003], "nodes": [], "mib": 261, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 0, "times": [45.678, 6.373, 6.128, 6.149, 6.041, 6.119, 6.284], "nodes": [], "mib": 261, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 42, "round": 0, "times": [39.101, 5.243, 5.308, 5.234, 5.269, 5.19, 5.145], "nodes": [], "mib": 196, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 42, "round": 0, "times": [40.644, 7.201, 7.297, 8.295, 7.501, 7.162, 7.264], "nodes": [], "mib": 217, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 43, "round": 0, "times": [39.702, 6.117, 6.002, 6.379, 6.388, 6.013, 6.219], "nodes": [], "mib": 179, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 43, "round": 0, "times": [40.548, 6.22, 7.075, 5.97, 6.146, 6.152, 6.161], "nodes": [], "mib": 179, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 1, "round": 1, "times": [1.069, 0.547, 0.516, 0.5, 0.503, 0.495, 0.492], "nodes": [], "mib": 0, "direct": 7}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 1, "round": 1, "times": [1.054, 0.532, 0.516, 0.508, 0.499, 0.497, 0.489], "nodes": [], "mib": 0, "direct": 7}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 2, "round": 1, "times": [5.907, 1.604, 1.539, 1.497, 1.6, 1.485, 1.483], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 2, "round": 1, "times": [5.769, 1.592, 1.491, 1.476, 1.615, 1.511, 1.605], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 3, "round": 1, "times": [11.241, 2.787, 2.708, 2.761, 2.639, 3.7, 2.644], "nodes": [], "mib": 38, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 3, "round": 1, "times": [10.291, 2.799, 2.763, 2.756, 2.62, 2.624, 2.672], "nodes": [], "mib": 38, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 4, "round": 1, "times": [15.665, 2.887, 2.908, 2.856, 2.83, 2.853, 2.839], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 1, "times": [16.857, 3.105, 3.036, 3.133, 3.024, 3.075, 2.996], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 5, "round": 1, "times": [45.965, 30.342, 30.171, 28.64, 29.66, 30.147, 28.882], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 5, "round": 1, "times": [42.161, 30.436, 29.41, 32.02, 30.07, 29.21, 28.961], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 6, "round": 1, "times": [51.984, 34.064, 37.639, 33.458, 35.168, 35.272, 35.231], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 6, "round": 1, "times": [54.519, 34.601, 33.246, 33.345, 33.16, 35.793, 38.756], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 7, "round": 1, "times": [6.616, 2.309, 2.331, 2.284, 2.232, 2.246, 2.349], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 7, "round": 1, "times": [7.956, 2.361, 2.373, 2.356, 2.309, 2.226, 2.415], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 8, "round": 1, "times": [6.733, 2.633, 2.503, 2.38, 2.391, 2.546, 2.394], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 8, "round": 1, "times": [6.703, 3.124, 2.656, 2.57, 2.414, 2.569, 2.423], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 9, "round": 1, "times": [80.129, 60.024, 58.212, 58.018, 58.003, 59.981, 58.691], "nodes": [], "mib": 122, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 9, "round": 1, "times": [78.394, 59.361, 57.638, 59.089, 61.322, 58.324, 63.01], "nodes": [], "mib": 122, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 10, "round": 1, "times": [235.547, 216.911, 210.077, 216.345, 220.785, 214.382, 213.241], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 10, "round": 1, "times": [237.455, 209.485, 214.642, 217.062, 220.954, 218.488, 220.165], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 11, "round": 1, "times": [35.986, 15.011, 13.976, 14.322, 14.918, 14.391, 14.453], "nodes": [], "mib": 244, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 11, "round": 1, "times": [35.371, 13.912, 14.826, 15.189, 14.123, 14.563, 14.613], "nodes": [], "mib": 244, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 12, "round": 1, "times": [40.034, 17.374, 15.702, 15.664, 15.793, 16.308, 15.6], "nodes": [], "mib": 263, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 12, "round": 1, "times": [41.146, 15.297, 15.665, 15.427, 15.939, 15.801, 16.854], "nodes": [], "mib": 263, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 13, "round": 1, "times": [45.02, 28.656, 29.338, 29.073, 29.982, 28.602, 29.118], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 13, "round": 1, "times": [43.058, 30.069, 28.712, 29.151, 30.172, 28.789, 27.871], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 14, "round": 1, "times": [85.146, 61.413, 59.359, 60.962, 59.245, 61.022, 59.816], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 14, "round": 1, "times": [84.313, 63.26, 59.991, 61.646, 60.39, 61.041, 59.678], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 15, "round": 1, "times": [51.526, 32.499, 31.394, 31.277, 34.055, 31.938, 32.579], "nodes": [], "mib": 209, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 15, "round": 1, "times": [51.68, 31.241, 33.74, 32.012, 31.005, 33.006, 31.432], "nodes": [], "mib": 209, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 16, "round": 1, "times": [54.616, 39.582, 43.765, 41.827, 44.65, 47.866, 47.518], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 16, "round": 1, "times": [55.297, 41.145, 40.007, 41.025, 41.217, 40.764, 46.93], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 17, "round": 1, "times": [127.124, 99.371, 94.801, 97.031, 113.372, 102.174, 97.389], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 17, "round": 1, "times": [125.665, 110.386, 100.075, 113.835, 104.668, 112.84, 93.475], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 18, "round": 1, "times": [82.97, 51.074, 59.202, 59.78, 53.576, 56.565, 57.789], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 18, "round": 1, "times": [83.456, 55.202, 62.677, 56.992, 56.632, 55.715, 53.071], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 1, "times": [188.137, 157.052, 160.781, 151.834, 152.217, 151.145, 162.262], "nodes": [], "mib": 353, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 19, "round": 1, "times": [187.298, 149.488, 149.066, 142.651, 157.585, 148.294, 156.794], "nodes": [], "mib": 353, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 20, "round": 1, "times": [15.047, 2.359, 2.296, 2.312, 2.239, 2.33, 2.263], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 20, "round": 1, "times": [14.698, 2.364, 2.36, 2.717, 2.719, 2.288, 2.217], "nodes": [], "mib": 81, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 1, "times": [84.703, 14.73, 14.993, 15.259, 15.018, 14.99, 14.794], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 21, "round": 1, "times": [84.467, 14.393, 14.304, 14.375, 14.556, 14.335, 14.403], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 22, "round": 1, "times": [99.448, 16.151, 16.094, 16.227, 16.32, 16.146, 17.206], "nodes": [], "mib": 847, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 22, "round": 1, "times": [99.537, 16.134, 16.341, 17.14, 16.201, 15.933, 16.175], "nodes": [], "mib": 847, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 23, "round": 1, "times": [159.403, 20.762, 20.159, 20.146, 20.712, 19.952, 21.864], "nodes": [], "mib": 1441, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 23, "round": 1, "times": [158.117, 21.552, 20.329, 19.979, 20.835, 22.575, 20.204], "nodes": [], "mib": 1441, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 24, "round": 1, "times": [335.386, 17.767, 17.741, 17.623, 17.71, 18.35, 17.894], "nodes": [], "mib": 2809, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 24, "round": 1, "times": [327.431, 18.324, 18.406, 17.875, 17.726, 17.565, 17.898], "nodes": [], "mib": 2809, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 25, "round": 1, "times": [40.208, 9.345, 9.616, 9.358, 9.072, 9.026, 9.139], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 25, "round": 1, "times": [40.065, 8.807, 8.897, 9.601, 9.094, 9.68, 9.049], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 26, "round": 1, "times": [22.946, 7.795, 7.724, 7.99, 7.683, 7.786, 7.778], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 26, "round": 1, "times": [21.859, 7.714, 7.631, 7.768, 9.003, 7.98, 7.789], "nodes": [], "mib": 190, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 27, "round": 1, "times": [40.18, 9.386, 10.375, 10.044, 9.532, 9.517, 9.388], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 27, "round": 1, "times": [39.428, 9.347, 9.208, 9.299, 9.301, 9.355, 10.679], "nodes": [], "mib": 271, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 28, "round": 1, "times": [92.894, 17.984, 17.753, 19.159, 17.923, 17.594, 17.747], "nodes": [], "mib": 698, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 28, "round": 1, "times": [91.773, 17.595, 18.308, 18.997, 17.948, 17.64, 17.892], "nodes": [], "mib": 698, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 29, "round": 1, "times": [510.675, 470.663, 453.33, 454.165, 454.141, 480.327, 498.671], "nodes": [], "mib": 528, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 29, "round": 1, "times": [517.525, 444.636, 476.875, 449.384, 468.241, 441.119, 454.431], "nodes": [], "mib": 528, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 30, "round": 1, "times": [23.286, 17.926, 18.024, 18.006, 18.017, 17.78, 18.136], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 30, "round": 1, "times": [22.653, 18.043, 18.054, 18.444, 18.311, 18.265, 18.034], "nodes": [], "mib": 19, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 31, "round": 1, "times": [50.442, 20.604, 18.976, 19.38, 19.198, 18.989, 18.522], "nodes": [], "mib": 288, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 31, "round": 1, "times": [50.486, 19.116, 19.953, 18.715, 18.622, 18.623, 18.632], "nodes": [], "mib": 288, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 32, "round": 1, "times": [66.725, 23.008, 24.206, 23.532, 23.106, 24.226, 23.167], "nodes": [], "mib": 350, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 32, "round": 1, "times": [68.317, 22.965, 22.8, 23.575, 23.291, 23.053, 22.92], "nodes": [], "mib": 350, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 33, "round": 1, "times": [158.347, 128.088, 123.479, 120.125, 124.451, 123.86, 125.166], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 33, "round": 1, "times": [152.037, 129.183, 121.484, 120.397, 117.771, 125.901, 120.91], "nodes": [], "mib": 160, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 34, "round": 1, "times": [327.917, 246.954, 235.184, 241.634, 244.263, 240.846, 245.358], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 34, "round": 1, "times": [328.862, 244.45, 244.936, 248.44, 246.243, 245.273, 258.953], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 35, "round": 1, "times": [311.682, 255.186, 249.418, 244.44, 255.674, 255.429, 245.027], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 35, "round": 1, "times": [356.062, 259.916, 267.501, 257.535, 282.875, 239.288, 262.553], "nodes": [], "mib": 657, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 36, "round": 1, "times": [55.407, 868.272, 47.456, 56.032, 47.864, 47.16, 50.648], "nodes": [], "mib": 41, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 36, "round": 1, "times": [58.376, 47.93, 47.046, 46.231, 47.749, 46.793, 52.38], "nodes": [], "mib": 41, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 37, "round": 1, "times": [92.042, 7.815, 7.587, 7.409, 7.905, 8.567, 7.405], "nodes": [], "mib": 755, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 37, "round": 1, "times": [90.626, 7.445, 7.422, 7.457, 7.43, 7.793, 7.364], "nodes": [], "mib": 755, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 38, "round": 1, "times": [67.554, 7.013, 6.955, 7.214, 7.203, 7.135, 7.16], "nodes": [], "mib": 611, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 38, "round": 1, "times": [69.11, 7.179, 7.242, 7.381, 7.246, 6.999, 7.199], "nodes": [], "mib": 611, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 39, "round": 1, "times": [96.656, 7.019, 7.32, 7.214, 7.04, 6.864, 7.182], "nodes": [], "mib": 774, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 39, "round": 1, "times": [94.745, 7.338, 7.26, 7.108, 7.381, 7.174, 6.938], "nodes": [], "mib": 774, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 40, "round": 1, "times": [160.49, 11.566, 11.599, 11.625, 11.655, 11.209, 11.503], "nodes": [], "mib": 1321, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 40, "round": 1, "times": [160.134, 11.494, 12.503, 11.347, 11.357, 11.463, 11.378], "nodes": [], "mib": 1321, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 1, "times": [45.09, 6.213, 6.175, 6.046, 6.119, 6.147, 6.189], "nodes": [], "mib": 261, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 41, "round": 1, "times": [43.843, 5.44, 5.363, 5.385, 5.653, 5.67, 5.393], "nodes": [], "mib": 261, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 42, "round": 1, "times": [40.485, 6.497, 6.326, 6.961, 6.86, 6.442, 6.459], "nodes": [], "mib": 217, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 42, "round": 1, "times": [39.651, 5.288, 5.47, 5.67, 5.244, 5.267, 5.265], "nodes": [], "mib": 196, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "narrow", "query": 43, "round": 1, "times": [38.85, 6.11, 6.146, 6.643, 6.34, 5.99, 6.155], "nodes": [], "mib": 179, "direct": 0}
+{"part": "hits", "suite": "hits", "bin": "base", "query": 43, "round": 1, "times": [39.544, 6.084, 6.248, 6.112, 6.217, 6.054, 6.205], "nodes": [], "mib": 179, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 1, "round": 0, "times": [345.922, 67.899, 70.114, 67.763, 67.51], "nodes": [], "mib": 2746, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 1, "round": 0, "times": [324.994, 54.13, 54.233, 53.946, 54.435], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 2, "round": 0, "times": [348.868, 74.937, 74.06, 75.228, 75.095], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 2, "round": 0, "times": [470.561, 209.009, 204.413, 211.869, 212.186], "nodes": [], "mib": 2746, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 3, "round": 0, "times": [377.687, 136.511, 138.854, 143.217, 151.543], "nodes": [], "mib": 2075, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 3, "round": 0, "times": [305.094, 58.571, 58.933, 59.392, 58.569], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 4, "round": 0, "times": [265.074, 20.365, 20.556, 20.159, 20.116], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 4, "round": 0, "times": [289.17, 48.963, 44.194, 50.793, 47.136], "nodes": [], "mib": 2075, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 5, "round": 0, "times": [589.297, 239.281, 256.835, 240.592, 242.038], "nodes": [], "mib": 3722, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 5, "round": 0, "times": [411.95, 83.004, 82.677, 86.113, 85.971], "nodes": [], "mib": 458, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 6, "round": 0, "times": [1063.534, 700.618, 690.772, 698.878, 686.323], "nodes": [], "mib": 515, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 6, "round": 0, "times": [1094.958, 727.324, 724.588, 725.267, 721.894], "nodes": [], "mib": 4027, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 7, "round": 0, "times": [435.334, 85.681, 87.961, 85.726, 85.615], "nodes": [], "mib": 4027, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 7, "round": 0, "times": [389.37, 23.685, 23.713, 23.513, 23.816], "nodes": [], "mib": 572, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 8, "round": 0, "times": [289.15, 21.2, 18.681, 18.781, 18.556], "nodes": [], "mib": 572, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 8, "round": 0, "times": [305.324, 44.008, 44.239, 44.316, 43.73], "nodes": [], "mib": 2319, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 1, "round": 1, "times": [337.871, 55.941, 54.095, 55.085, 54.374], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 1, "round": 1, "times": [343.279, 74.944, 74.734, 67.329, 67.583], "nodes": [], "mib": 2746, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 2, "round": 1, "times": [470.674, 208.2, 205.111, 210.776, 203.07], "nodes": [], "mib": 2746, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 2, "round": 1, "times": [353.018, 73.965, 74.618, 74.53, 74.163], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 3, "round": 1, "times": [302.361, 59.252, 58.918, 59.033, 58.324], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 3, "round": 1, "times": [383.75, 139.19, 152.589, 142.143, 138.52], "nodes": [], "mib": 2075, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 4, "round": 1, "times": [289.403, 48.057, 49.054, 49.545, 49.002], "nodes": [], "mib": 2075, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 4, "round": 1, "times": [267.012, 20.131, 20.248, 20.018, 20.313], "nodes": [], "mib": 400, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 5, "round": 1, "times": [412.667, 82.026, 92.594, 82.85, 90.256], "nodes": [], "mib": 458, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 5, "round": 1, "times": [560.881, 244.165, 252.124, 244.396, 248.993], "nodes": [], "mib": 3722, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 6, "round": 1, "times": [1075.421, 723.388, 726.71, 731.312, 730.396], "nodes": [], "mib": 4027, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 6, "round": 1, "times": [1053.285, 688.826, 696.629, 693.837, 680.651], "nodes": [], "mib": 515, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 7, "round": 1, "times": [388.005, 23.459, 23.416, 23.707, 24.064], "nodes": [], "mib": 572, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 7, "round": 1, "times": [418.802, 85.771, 85.909, 85.96, 85.872], "nodes": [], "mib": 4027, "direct": 0}
+{"part": "x", "suite": "x", "bin": "base", "query": 8, "round": 1, "times": [308.387, 43.827, 44.205, 43.808, 43.504], "nodes": [], "mib": 2319, "direct": 0}
+{"part": "x", "suite": "x", "bin": "narrow", "query": 8, "round": 1, "times": [300.82, 18.15, 18.075, 18.184, 17.944], "nodes": [], "mib": 572, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 1, "round": 0, "times": [389.893, 11.587, 11.252, 11.405, 11.216, 11.773, 11.504, 11.813, 11.644], "nodes": ["CubeGroupAggregateExec"], "mib": 587, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 1, "round": 0, "times": [64.322, 11.092, 11.042, 10.792, 10.698, 10.634, 10.607, 10.548, 10.492], "nodes": [], "mib": 69, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 6, "round": 0, "times": [35.823, 2.662, 2.65, 2.669, 2.624, 2.613, 2.602, 2.583, 2.501], "nodes": [], "mib": 52, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 6, "round": 0, "times": [35.296, 4.851, 4.89, 4.817, 4.796, 4.819, 4.795, 4.753, 4.724], "nodes": [], "mib": 299, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 1, "round": 1, "times": [60.995, 11.036, 10.493, 10.593, 10.441, 10.991, 10.661, 10.859, 10.532], "nodes": [], "mib": 69, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 1, "round": 1, "times": [384.696, 11.842, 11.339, 11.383, 11.551, 11.67, 11.877, 11.705, 11.61], "nodes": ["CubeGroupAggregateExec"], "mib": 587, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 6, "round": 1, "times": [35.591, 4.903, 4.843, 4.863, 4.803, 4.74, 4.785, 5.097, 5.201], "nodes": [], "mib": 299, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 6, "round": 1, "times": [35.699, 2.565, 2.707, 2.581, 2.552, 2.693, 2.551, 2.641, 2.562], "nodes": [], "mib": 52, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 1, "round": 2, "times": [420.65, 11.991, 11.445, 11.354, 11.447, 11.59, 11.526, 11.652, 11.425], "nodes": ["CubeGroupAggregateExec"], "mib": 587, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 1, "round": 2, "times": [61.986, 10.808, 11.021, 10.476, 11.5, 10.744, 10.542, 10.56, 10.85], "nodes": [], "mib": 69, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "narrow", "query": 6, "round": 2, "times": [35.777, 2.566, 2.615, 2.546, 2.612, 2.731, 2.642, 2.533, 2.553], "nodes": [], "mib": 52, "direct": 0}
+{"part": "sf1", "suite": "tpch1", "bin": "base", "query": 6, "round": 2, "times": [36.26, 4.949, 4.835, 5.205, 5.115, 4.97, 4.808, 4.859, 4.827], "nodes": [], "mib": 299, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 4, "round": 0, "times": [428.361, 72.996, 69.147, 69.647, 64.853, 66.101], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 4, "round": 0, "times": [250.435, 67.57, 71.525, 62.667, 59.902, 67.414], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 10, "round": 0, "times": [697.576, 103.808, 100.285, 104.484, 101.432, 105.801], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 10, "round": 0, "times": [603.417, 102.658, 103.732, 102.557, 105.996, 103.17], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 12, "round": 0, "times": [352.094, 57.92, 57.662, 56.592, 55.528, 57.01], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 12, "round": 0, "times": [293.464, 55.481, 55.805, 54.518, 54.733, 55.868], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 13, "round": 0, "times": [652.287, 377.71, 364.722, 353.653, 352.643, 345.753], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 13, "round": 0, "times": [633.854, 364.926, 339.384, 356.547, 338.129, 366.427], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 15, "round": 0, "times": [540.234, 110.841, 106.919, 109.28, 108.394, 116.338], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 15, "round": 0, "times": [509.957, 106.519, 104.725, 105.53, 110.748, 113.374], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 4, "round": 1, "times": [238.612, 63.495, 70.683, 66.217, 66.286, 64.763], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 4, "round": 1, "times": [237.059, 64.483, 72.458, 64.362, 64.195, 68.479], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 10, "round": 1, "times": [586.614, 102.593, 99.849, 95.774, 105.805, 102.497], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 10, "round": 1, "times": [594.324, 102.188, 99.245, 105.452, 103.834, 105.089], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 12, "round": 1, "times": [290.717, 56.695, 55.788, 54.899, 55.932, 54.909], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 12, "round": 1, "times": [290.816, 56.777, 56.746, 56.892, 56.318, 54.647], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 13, "round": 1, "times": [624.494, 342.752, 285.152, 354.948, 362.403, 367.294], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 13, "round": 1, "times": [613.299, 360.593, 360.543, 369.107, 343.936, 355.826], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 15, "round": 1, "times": [499.351, 105.65, 106.99, 105.178, 106.992, 108.989], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 15, "round": 1, "times": [502.374, 104.45, 108.105, 106.673, 108.812, 123.098], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 4, "round": 2, "times": [234.239, 66.663, 68.673, 69.424, 63.388, 65.452], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 4, "round": 2, "times": [241.329, 67.771, 68.551, 64.165, 70.135, 64.338], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 10, "round": 2, "times": [571.765, 103.805, 96.632, 103.535, 103.381, 98.978], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 10, "round": 2, "times": [582.343, 105.568, 97.617, 103.362, 101.085, 107.714], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 12, "round": 2, "times": [291.998, 56.89, 55.856, 56.232, 57.944, 56.897], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 12, "round": 2, "times": [289.525, 56.96, 57.752, 56.092, 57.148, 59.791], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 13, "round": 2, "times": [618.139, 371.462, 354.077, 363.816, 354.931, 344.712], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 13, "round": 2, "times": [596.903, 275.067, 371.597, 355.428, 277.761, 374.641], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 15, "round": 2, "times": [499.545, 111.255, 104.215, 110.588, 109.703, 114.502], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 15, "round": 2, "times": [502.792, 109.481, 106.366, 108.946, 108.413, 113.552], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 4, "round": 3, "times": [231.826, 65.841, 70.441, 63.941, 64.997, 68.705], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 4, "round": 3, "times": [234.864, 66.463, 63.356, 67.567, 67.637, 67.371], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 10, "round": 3, "times": [580.751, 103.081, 102.651, 99.456, 97.821, 103.033], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 10, "round": 3, "times": [575.889, 104.103, 81.949, 96.223, 103.824, 111.387], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 12, "round": 3, "times": [299.658, 66.612, 66.473, 65.075, 66.21, 67.922], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 12, "round": 3, "times": [294.813, 66.543, 67.269, 64.797, 69.647, 68.026], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 13, "round": 3, "times": [537.98, 355.793, 377.343, 276.688, 286.231, 283.153], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 13, "round": 3, "times": [530.391, 284.43, 344.976, 349.423, 347.685, 341.628], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 15, "round": 3, "times": [504.053, 112.628, 106.805, 105.704, 107.711, 113.489], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 15, "round": 3, "times": [505.727, 104.777, 109.209, 107.354, 113.335, 118.593], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 4, "round": 4, "times": [240.288, 69.493, 62.369, 69.397, 67.176, 66.011], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 4, "round": 4, "times": [241.049, 69.283, 69.982, 66.64, 66.6, 63.594], "nodes": [], "mib": 1404, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 10, "round": 4, "times": [587.15, 107.263, 102.29, 99.571, 98.085, 111.181], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 10, "round": 4, "times": [585.652, 102.681, 93.032, 103.033, 99.828, 106.141], "nodes": [], "mib": 3949, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 12, "round": 4, "times": [293.82, 56.847, 54.432, 54.514, 56.024, 55.321], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 12, "round": 4, "times": [290.031, 58.157, 56.083, 55.2, 54.644, 55.668], "nodes": [], "mib": 2563, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 13, "round": 4, "times": [625.791, 346.631, 370.111, 378.877, 366.895, 361.486], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 13, "round": 4, "times": [596.228, 363.682, 263.953, 356.669, 262.408, 362.407], "nodes": [], "mib": 1251, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "base", "query": 15, "round": 4, "times": [501.16, 110.538, 107.123, 110.909, 110.081, 120.066], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re", "suite": "tpch", "bin": "narrow", "query": 15, "round": 4, "times": [501.039, 110.624, 105.559, 110.305, 109.569, 115.879], "nodes": [], "mib": 2577, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 0, "times": [169.012, 24.569, 27.789, 24.839, 24.384, 25.216, 24.903, 27.115, 25.969, 25.08, 25.537], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 0, "times": [170.288, 27.075, 24.893, 24.767, 25.635, 24.844, 25.132, 25.697, 24.513, 27.745, 25.128], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 0, "times": [172.762, 28.785, 29.48, 29.734, 29.918, 30.729, 30.02, 29.309, 28.577, 29.179, 29.837], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 0, "times": [170.434, 25.673, 27.095, 27.315, 25.521, 26.974, 25.214, 23.854, 25.252, 26.187, 26.279], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 0, "times": [171.179, 25.718, 26.558, 21.993, 24.92, 26.196, 26.347, 26.15, 30.316, 27.43, 25.729], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 0, "times": [169.175, 25.424, 26.706, 25.086, 25.387, 24.529, 24.724, 25.746, 22.392, 26.088, 25.534], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 0, "times": [352.105, 42.385, 38.214, 42.959, 41.747, 38.057, 40.266, 43.833, 43.235, 41.334, 41.472], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 0, "times": [325.789, 37.858, 44.104, 43.435, 41.293, 40.618, 43.316, 41.615, 43.687, 43.799, 42.942], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 1, "times": [168.131, 24.423, 27.789, 25.406, 24.33, 27.348, 25.911, 27.762, 24.938, 27.212, 27.066], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 1, "times": [169.935, 25.394, 24.333, 24.348, 26.684, 27.786, 24.809, 24.525, 25.03, 24.873, 26.892], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 1, "times": [169.702, 27.933, 26.694, 25.793, 27.657, 25.167, 27.596, 28.065, 26.764, 25.756, 26.349], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 1, "times": [168.456, 26.371, 25.233, 27.679, 27.373, 25.697, 27.233, 25.285, 27.536, 24.421, 27.205], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 1, "times": [168.857, 25.798, 24.993, 25.833, 26.856, 26.401, 28.47, 25.9, 25.917, 21.317, 25.331], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 1, "times": [165.158, 25.203, 28.234, 26.188, 26.421, 26.649, 25.03, 26.635, 26.433, 27.035, 26.753], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 1, "times": [329.369, 41.845, 41.327, 43.827, 37.972, 41.273, 42.571, 37.767, 42.177, 38.393, 43.627], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 1, "times": [324.959, 42.553, 41.571, 37.693, 43.53, 45.386, 43.81, 41.703, 43.739, 41.329, 43.517], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 2, "times": [167.851, 24.881, 27.694, 25.208, 24.687, 26.269, 26.636, 24.768, 28.329, 25.177, 24.788], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 2, "times": [165.491, 25.556, 28.169, 27.577, 29.078, 27.858, 28.224, 25.935, 27.711, 24.888, 24.3], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 2, "times": [168.12, 27.438, 27.096, 22.105, 27.582, 25.55, 25.229, 26.194, 25.433, 25.481, 25.676], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 2, "times": [167.986, 27.221, 21.408, 28.154, 27.009, 26.095, 25.175, 27.349, 25.96, 25.326, 26.361], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 2, "times": [163.512, 26.1, 22.118, 22.069, 24.802, 26.577, 25.848, 26.808, 24.814, 21.195, 25.8], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 2, "times": [167.185, 24.941, 25.32, 23.012, 26.363, 27.363, 26.206, 26.529, 26.193, 25.445, 24.925], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 2, "times": [329.974, 41.488, 43.915, 43.854, 43.547, 41.426, 37.807, 41.316, 44.154, 44.726, 41.468], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 2, "times": [328.895, 44.108, 44.113, 43.845, 37.917, 43.811, 43.657, 43.697, 38.543, 43.146, 37.69], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 3, "times": [166.529, 28.244, 24.941, 25.935, 27.607, 25.396, 24.407, 28.905, 24.334, 27.581, 24.796], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 3, "times": [170.284, 27.001, 24.398, 26.721, 27.442, 25.849, 25.722, 25.324, 24.484, 28.458, 24.509], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 3, "times": [167.196, 28.185, 25.997, 25.956, 25.391, 26.354, 26.822, 23.026, 25.629, 27.664, 27.542], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 3, "times": [167.474, 26.649, 25.526, 23.177, 26.647, 25.398, 25.439, 27.519, 23.151, 25.282, 26.776], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 3, "times": [170.811, 26.027, 32.04, 26.072, 26.818, 24.521, 21.637, 26.028, 22.659, 25.265, 25.419], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 3, "times": [169.155, 30.489, 24.772, 21.718, 21.171, 27.045, 26.539, 25.071, 25.772, 26.445, 22.813], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 3, "times": [330.227, 41.528, 44.239, 42.816, 48.721, 41.731, 46.679, 43.106, 38.015, 40.182, 41.618], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 3, "times": [331.645, 41.784, 43.85, 38.066, 41.58, 40.074, 38.029, 37.987, 38.013, 43.967, 41.724], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 4, "times": [171.366, 28.536, 25.304, 25.035, 25.996, 24.72, 24.707, 24.718, 25.117, 28.647, 24.562], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 4, "times": [167.172, 25.573, 27.068, 25.624, 26.422, 24.581, 24.471, 26.367, 27.903, 26.476, 25.39], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 4, "times": [165.471, 25.842, 27.125, 25.404, 27.011, 26.856, 25.548, 26.628, 25.375, 28.622, 25.835], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 4, "times": [170.516, 26.416, 25.272, 27.141, 31.581, 26.155, 26.416, 27.393, 26.343, 25.928, 27.102], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 4, "times": [168.834, 29.354, 24.879, 25.521, 25.205, 21.591, 25.462, 21.321, 25.885, 25.178, 24.631], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 4, "times": [167.022, 24.55, 21.4, 24.488, 25.038, 26.114, 25.402, 26.557, 24.798, 26.213, 26.277], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 4, "times": [331.227, 38.165, 39.965, 39.41, 45.452, 43.793, 40.034, 45.211, 41.007, 41.105, 42.593], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 4, "times": [330.469, 42.03, 40.282, 45.767, 42.767, 37.82, 37.714, 44.887, 42.81, 43.977, 41.615], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 1, "round": 5, "times": [170.82, 26.481, 25.675, 24.643, 25.456, 25.713, 24.891, 26.36, 24.615, 25.83, 26.035], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 1, "round": 5, "times": [169.203, 26.731, 24.4, 27.038, 26.769, 24.359, 25.032, 24.545, 26.666, 28.769, 24.648], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 2, "round": 5, "times": [170.441, 27.88, 25.398, 27.144, 27.58, 26.741, 26.864, 21.589, 25.109, 26.35, 23.052], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 2, "round": 5, "times": [172.205, 26.217, 27.077, 29.755, 27.384, 27.252, 21.613, 26.602, 26.686, 27.003, 21.636], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 3, "round": 5, "times": [170.16, 22.114, 25.913, 22.37, 25.443, 26.255, 26.55, 26.233, 25.29, 24.53, 26.426], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 3, "round": 5, "times": [165.546, 25.773, 23.941, 23.017, 20.237, 22.749, 23.094, 23.464, 23.303, 23.135, 22.762], "nodes": [], "mib": 976, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "base", "query": 10, "round": 5, "times": [328.687, 41.423, 44.049, 40.665, 44.509, 40.256, 41.593, 41.276, 43.001, 40.666, 41.105], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-ssb", "suite": "ssb", "bin": "narrow", "query": 10, "round": 5, "times": [330.283, 44.665, 40.266, 38.184, 44.76, 44.973, 41.582, 44.206, 40.749, 44.038, 42.157], "nodes": [], "mib": 1009, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 0, "times": [15.729, 2.958, 2.923, 2.868, 3.093, 2.809, 3.052, 2.874, 2.989, 2.975, 2.89, 2.89, 2.909], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 4, "round": 0, "times": [15.392, 3.341, 3.421, 3.199, 2.961, 2.906, 3.002, 3.061, 2.945, 2.844, 2.942, 2.922, 3.004], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 19, "round": 0, "times": [191.043, 144.968, 145.969, 149.176, 150.904, 154.506, 162.023, 165.713, 148.341, 164.476, 155.258, 160.389, 152.41], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 0, "times": [196.732, 147.501, 149.203, 147.959, 150.485, 159.537, 166.632, 166.802, 150.461, 153.92, 163.274, 156.992, 167.73], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 21, "round": 0, "times": [82.763, 14.365, 14.335, 14.662, 14.462, 14.439, 15.11, 14.386, 15.372, 14.905, 14.299, 14.508, 14.574], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 0, "times": [85.949, 15.003, 14.931, 15.099, 15.57, 15.236, 14.78, 14.676, 14.79, 14.635, 14.932, 14.673, 15.008], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 41, "round": 0, "times": [44.406, 6.16, 5.997, 7.043, 6.245, 6.054, 6.028, 5.907, 6.125, 6.148, 6.138, 6.088, 6.094], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 0, "times": [45.905, 6.371, 6.162, 6.302, 6.174, 6.12, 6.068, 6.221, 6.044, 6.018, 6.089, 6.019, 6.143], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 4, "round": 1, "times": [16.687, 3.117, 2.959, 2.915, 2.966, 3.036, 2.901, 2.769, 2.829, 3.031, 3.011, 2.915, 2.881], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 1, "times": [15.339, 3.149, 3.032, 3.056, 2.926, 3.13, 2.978, 3.088, 3.006, 2.905, 2.969, 2.929, 2.935], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 1, "times": [197.407, 147.061, 155.021, 165.137, 155.297, 156.331, 164.387, 164.092, 154.677, 159.584, 159.246, 156.869, 163.652], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 19, "round": 1, "times": [191.639, 149.701, 156.635, 154.799, 159.124, 150.875, 169.161, 159.775, 158.411, 159.66, 166.54, 160.321, 160.583], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 1, "times": [87.422, 14.805, 14.879, 14.685, 15.003, 15.205, 15.353, 15.036, 15.023, 14.868, 14.961, 14.896, 15.221], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 21, "round": 1, "times": [83.734, 14.687, 14.471, 14.557, 14.669, 14.502, 14.476, 15.324, 14.441, 14.508, 14.351, 14.523, 14.352], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 1, "times": [44.619, 6.179, 6.111, 6.024, 6.803, 6.359, 6.108, 6.446, 6.141, 6.285, 6.051, 6.172, 6.038], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 41, "round": 1, "times": [45.444, 6.252, 6.151, 6.092, 5.96, 6.133, 6.077, 6.168, 6.195, 5.979, 6.087, 6.146, 6.117], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 2, "times": [15.635, 3.113, 3.1, 3.17, 3.105, 3.155, 2.934, 3.041, 2.97, 3.088, 3.032, 2.995, 2.988], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 4, "round": 2, "times": [15.872, 3.013, 3.31, 3.508, 3.255, 2.91, 3.037, 3.048, 2.915, 3.047, 3.115, 3.034, 2.967], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 19, "round": 2, "times": [196.839, 150.035, 163.08, 152.187, 155.283, 159.044, 170.479, 184.435, 163.364, 153.715, 157.754, 162.367, 175.823], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 2, "times": [187.36, 153.819, 153.811, 156.743, 156.891, 158.012, 165.374, 158.562, 154.657, 163.04, 154.019, 155.775, 157.901], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 21, "round": 2, "times": [86.632, 14.637, 14.482, 14.429, 14.831, 14.361, 14.602, 15.264, 14.805, 14.395, 14.879, 14.543, 14.523], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 2, "times": [84.756, 15.553, 14.981, 15.425, 14.963, 14.856, 14.801, 14.522, 14.639, 14.947, 15.499, 14.756, 14.638], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 41, "round": 2, "times": [44.859, 6.149, 6.236, 6.023, 6.168, 6.25, 6.05, 6.053, 6.022, 6.124, 6.083, 6.048, 6.092], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 2, "times": [44.976, 5.59, 5.539, 5.45, 5.381, 5.445, 5.351, 5.468, 5.444, 5.374, 5.335, 5.398, 5.314], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 4, "round": 3, "times": [16.784, 2.95, 3.046, 3.071, 3.023, 2.982, 2.863, 2.896, 2.839, 3.035, 2.88, 2.947, 2.833], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 3, "times": [15.825, 3.081, 2.938, 3.032, 2.964, 3.033, 3.006, 2.994, 3.066, 2.903, 2.874, 2.936, 2.937], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 3, "times": [193.045, 159.364, 147.778, 171.085, 151.467, 163.915, 160.111, 163.242, 158.271, 169.715, 157.751, 163.219, 165.593], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 19, "round": 3, "times": [196.523, 151.334, 152.666, 153.288, 155.114, 166.656, 166.505, 162.475, 159.685, 155.813, 163.053, 163.246, 164.621], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 3, "times": [86.084, 15.314, 14.781, 14.711, 14.838, 15.176, 14.889, 15.011, 14.665, 14.872, 14.912, 14.788, 14.853], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 21, "round": 3, "times": [84.82, 14.508, 14.528, 14.961, 14.795, 14.584, 15.038, 14.651, 14.619, 14.467, 14.522, 14.714, 14.654], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 3, "times": [43.477, 5.491, 5.786, 5.944, 5.495, 5.567, 5.671, 5.285, 5.444, 5.428, 5.422, 5.339, 5.372], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 41, "round": 3, "times": [45.342, 5.607, 5.506, 5.429, 5.404, 5.376, 5.329, 5.45, 5.348, 5.326, 5.322, 5.414, 5.308], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 4, "round": 4, "times": [15.658, 3.102, 2.992, 2.993, 2.904, 3.028, 2.907, 2.87, 2.91, 2.967, 2.945, 2.896, 2.993], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 4, "round": 4, "times": [15.47, 3.003, 3.075, 2.982, 3.088, 3.278, 3.396, 3.108, 3.014, 2.893, 2.95, 3.028, 2.986], "nodes": [], "mib": 81, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 19, "round": 4, "times": [190.394, 151.765, 155.815, 154.764, 153.573, 155.502, 167.292, 153.218, 169.555, 162.662, 158.519, 164.911, 162.063], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 19, "round": 4, "times": [197.658, 157.212, 156.928, 156.095, 152.812, 160.321, 158.781, 154.197, 155.315, 265.276, 176.6, 165.303, 155.065], "nodes": [], "mib": 353, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 21, "round": 4, "times": [83.63, 14.619, 14.613, 14.726, 14.872, 15.443, 14.628, 14.472, 14.379, 14.454, 14.525, 14.564, 14.42], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 21, "round": 4, "times": [93.692, 14.912, 15.238, 15.628, 15.81, 14.722, 14.955, 14.732, 14.708, 14.768, 14.735, 15.307, 15.722], "nodes": [], "mib": 657, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "base", "query": 41, "round": 4, "times": [44.188, 6.45, 6.249, 6.164, 6.042, 6.04, 6.104, 6.024, 6.9, 6.012, 6.091, 6.066, 6.098], "nodes": [], "mib": 261, "direct": 0}
+{"part": "re-hits", "suite": "hits", "bin": "narrow", "query": 41, "round": 4, "times": [44.944, 5.48, 5.505, 5.686, 5.584, 5.424, 5.385, 5.387, 5.283, 5.566, 5.52, 5.334, 5.325], "nodes": [], "mib": 261, "direct": 0}
