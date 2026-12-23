@@ -263,24 +263,25 @@ impl BindingLayout {
         for slot in self.scalars() {
             let mut read = |elem: ElemType| {
                 let id = builder.scalar(elem);
-                // The words of an I64 come before the U32 ordinals that follow.
-                assert!(
-                    id == slot.ordinal_within_type() || !long_parameters.is_empty(),
-                    "fresh builder scalar ordinal"
-                );
                 let scope = &builder.scope;
                 let ty = elem.to_type(scope.ctx());
-                scope.register_with_result(&ReadScalarOp::new(scope.ctx_mut(), ty, id))
+                let read = ReadScalarOp::new(scope.ctx_mut(), ty, id);
+                (id, scope.register_with_result(&read))
             };
             if in_words(client, slot.element_type())
                 && let ScalarSource::Parameter(id) = slot.source()
             {
                 let word = UIntKind::U32.into();
-                let (low, high) = (read(word), read(word));
+                let ((_, low), (_, high)) = (read(word), read(word));
                 long_parameters.push((id, Words { low, high }));
                 continue;
             }
-            let value = read(slot.element_type().elem_type());
+            let (ordinal, value) = read(slot.element_type().elem_type());
+            // Words take ordinals of U32 that the layout does not count.
+            assert!(
+                ordinal == slot.ordinal_within_type() || !long_parameters.is_empty(),
+                "fresh builder scalar ordinal"
+            );
             match slot.source() {
                 ScalarSource::RowCount => raw_count = Some(value),
                 ScalarSource::Parameter(id) => parameters.push((id, value)),
