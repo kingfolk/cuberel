@@ -329,6 +329,10 @@ async fn same_rows_as_datafusion() {
             }
         }
     }
+    // Rows are counted without looking at any.
+    for counts in ["count(*)", "count(*), count(tax)", "count(i32)"] {
+        queries.extend((filters.iter()).map(|f| format!("SELECT {counts} FROM line WHERE {f}")));
+    }
     let mut fused = 0;
     for sql in queries {
         let plan = plan(&ours, &sql).await;

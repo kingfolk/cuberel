@@ -1,7 +1,7 @@
 //! One partition's part of a fused aggregate: blocks in, partial states out.
 use super::{
     groups::{Groups, Rows},
-    kernel::{self, BLOCK, Lane, Values, WIDTH, each, lane},
+    kernel::{self, BLOCK, Lane, Stored, Values, WIDTH, each, lane},
     program::{Node, Program, State, Test, integer},
 };
 use ::datafusion::{
@@ -61,6 +61,8 @@ enum Kept {
     Marked,
     /// The first this many of [`Worker::rows`].
     Listed(usize),
+    /// This many, wherever they are: all that a count needs to know.
+    Counted(usize),
 }
 
 /// What a test was seen to do on whole blocks.
@@ -257,6 +259,14 @@ impl Worker {
             self.native_rows += n;
             return Ok(());
         };
+        if let Kept::Counted(k) = kept {
+            self.native_rows += n;
+            self.totals.grow(2);
+            self.totals.reserve(1, k);
+            // The only word of number 1.
+            self.totals.words[0][1] += k as i64;
+            return Ok(());
+        }
         let Some(largest) = self.compute(program, views, start, n, kept) else {
             self.wide_rows += n;
             return self.wide(program, &batch.slice(start, n));
@@ -369,8 +379,14 @@ impl Worker {
             }
         }
         let kept = kernel::count(&self.keep[..n]);
+        let nulls = |(_, any): &(Lane, bool)| *any;
+        let only_rows = program.keys.is_empty()
+            && program.sums.is_empty()
+            && program.extremes.is_empty()
+            && !self.column_nulls.iter().flatten().any(nulls);
         Ok(match kept {
             0 => None,
+            kept if only_rows => Some(Kept::Counted(kept)),
             kept if kept == n => Some(Kept::All),
             // Gathering a value costs about as much as computing it for
             // another row.
@@ -584,7 +600,7 @@ impl Worker {
                 for (row, (&number, &v)) in numbers.iter().zip(v).enumerate() {
                     if array.is_valid(row) {
                         let total = &mut self.totals.wide[usize::from(number) * width + i];
-                        *total = total.wrapping_add(v.into());
+                        *total = total.wrapping_add(v.wide());
                     }
                 }
             });
@@ -594,7 +610,7 @@ impl Worker {
             each!(values(array.as_ref()).expect("an integer"), v => {
                 for (row, (&number, &v)) in numbers.iter().zip(v).enumerate() {
                     if array.is_valid(row) {
-                        self.totals.extreme(number.into(), i, v.into());
+                        self.totals.extreme(number.into(), i, v.wide());
                     }
                 }
             });
