@@ -611,6 +611,11 @@ impl Store {
         Ok(())
     }
 
+    /// The table behind `provider`, if it is a stored one, whatever its version.
+    pub(super) fn identity(provider: &Arc<dyn TableProvider>) -> Option<u64> {
+        Some(provider.downcast_ref::<Stored>()?.table.id)
+    }
+
     /// The stored table behind `provider`, for a statement that changes it.
     pub(super) fn target(
         self: &Arc<Self>,

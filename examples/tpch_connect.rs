@@ -1,6 +1,7 @@
 //! Run one original TPC-H query and its two variants via the public database API.
 //! Invoked by benchmarks/compare/placement.py --connect. Do not explain
 //! or profile before timing. An optional argument overrides sharing.
+//! PAUSE_MS is a pause after every query, which is not timed.
 #[path = "support/tpch.rs"]
 mod tpch;
 
@@ -11,7 +12,7 @@ use std::{env, error::Error, fs, path::Path, time::Instant};
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let [mode, number, ipc, rest @ ..] = args.as_slice() else {
-        return Err("usage: tpch_connect cpu|auto QUERY IPC_DIR [SHARED_BYTES]".into());
+        return Err("usage: tpch_connect cpu|auto|metal QUERY IPC_DIR [SHARED_BYTES]".into());
     };
     let shared = match rest {
         [] => None,
@@ -23,7 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         "cpu" => config.device(DeviceChoice::Cpu).connect()?,
         "auto" if shared.is_some() => config.connect()?,
         "auto" => cuberel::connect()?,
-        _ => return Err("expected cpu or auto".into()),
+        // The device from the first run.
+        "metal" => config.device(DeviceChoice::Metal).connect()?,
+        _ => return Err("expected cpu, auto or metal".into()),
     };
     if mode == "auto" && db.device().name != "metal" {
         return Err(format!("expected Metal, got {:?}", db.device()).into());
@@ -57,6 +60,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let batches = rows.collect::<Result<Vec<_>, _>>()?;
             let ms = start.elapsed().as_secs_f64() * 1e3;
             let m = db.memory();
+            // Time to look at the rows.
+            if let Some(pause) = env::var("PAUSE_MS").ok().and_then(|ms| ms.parse().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
             samples.push(json!({
                 "variant": v, "run": run, "ms": ms,
                 "rows": tpch::canonical_rows(&schema, &batches),

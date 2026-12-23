@@ -35,7 +35,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 |---|---|
 |`threads`|处理器个数|
 |`memory_limit`|内存的 60%；在容器里按容器的上限算。包括查询和全部缓存，见 [memory.md](memory.md)|
-|`device`|有可用的 Metal 设备就用，否则用 CPU|
+|`device`|有可用的 Metal 设备就用，但新查询先在 CPU 上跑；没有就用 CPU|
 |`timeout`|不限|
 |`spill_directory`|系统临时目录|
 |`read_only`|否；只对磁盘上的数据库有意义|
@@ -45,6 +45,15 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 连接打开后不能再改内存上限，`SET datafusion.runtime.memory_limit` 会报错。
 
 **设备的选择看得到。** `Connection::device()` 给出选了什么和原因，例如 `metal`、`this machine has a Metal device`，或者 `cpu`、`no usable Metal device: ...`。要求必须有 Metal 时用 `DeviceChoice::Metal`，没有就连接失败，不会悄悄换成 CPU。没有设备时，执行的是 DataFusion 加上 Cuberel 的 CPU 改写，默认构建因此不含 CubeCL 的 CPU 运行时，也不需要 LLVM。
+
+**自动选择时，新查询先在 CPU 上跑。** 在设备上第一次运行一条查询要多花几百毫秒到几秒：编译内核、读一遍各列求值域、编码并上传。所以默认设置下：
+
+1. 没见过的查询在 CPU 上运行。只有常数不同的算同一条。
+2. 连接空闲 50 ms 后，在后台用设备把它再跑一遍，丢掉结果。来了新语句就立刻让路，已经编译和上传的留着，下次空闲时继续。
+3. 准备好以后，同样的查询才用设备。一直没有空闲的查询，在 CPU 上累计跑满 2 秒后直接用设备。
+4. 在设备上连续两次明显慢于 CPU 的查询，以后都留在 CPU 上。
+
+后台的工作计入内存上限，查询要用内存时停止，关闭连接或调用 `interrupt()` 时也停止。`EXPLAIN` 显示的是设备准备好之后的计划。要从第一次起就用设备，设 `DeviceChoice::Metal`（`--device metal`、`device="metal"`）。测量数据见[首次运行](experiments/first-run-2026-12-23.md)。
 
 ## 错误
 

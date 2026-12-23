@@ -21,6 +21,7 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 
 - DataFusion 算子和 Cuberel 的 CPU 算子申请的内存。能落盘的算子平分剩余部分，规则与 DataFusion 的 `FairSpillPool` 相同；另外限制外部排序归并时的占用，它会尽量多占，把其他排序饿死。
 - 设备请求的主机和设备内存。它们不会被拒绝，但自身有上限：设备最多占总上限的 1/8，主机最多 1/4，且不超过 `SharedLimits`。
+- 为设备做的后台准备，见[设备的选择](database.md)。查询和它一起占用超过一半上限，或者有查询需要独占时，它立即停止。
 - 所有缓存。查询要内存时先淘汰缓存，从重建最便宜的开始：设备输入缓存、join 缓存、解码后的 Parquet 列。列最多占一半，正在被计划使用的不淘汰。
 
 ## 内存不够时
