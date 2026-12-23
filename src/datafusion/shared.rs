@@ -26,7 +26,7 @@
 //! and the others read on.
 use super::{
     CubeAggregateExec, CubeGroupAggregateExec, clustered::ClusteredAggregateExec, estimate,
-    join::CubeHashJoinExec, radix::RadixAggregateExec, result_cache,
+    join::CubeHashJoinExec, narrow::NarrowSource, radix::RadixAggregateExec, result_cache,
 };
 use ::datafusion::{
     common::{
@@ -167,6 +167,9 @@ fn cover(
         x.downcast_ref::<DataSourceExec>(),
         y.downcast_ref::<DataSourceExec>(),
     ) {
+        if let Some(xn) = NarrowSource::of(x) {
+            return xn.columns_of(NarrowSource::of(y)?);
+        }
         let xm = xs.data_source().downcast_ref::<MemorySourceConfig>()?;
         let ym = ys.data_source().downcast_ref::<MemorySourceConfig>()?;
         if !xm.sort_information().is_empty()

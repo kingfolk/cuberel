@@ -3,14 +3,14 @@
 use super::kernel::BLOCK;
 use ::datafusion::common::{Result, exec_err};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, GenericStringArray, LargeStringArray,
-    OffsetSizeTrait, StringArray, StringViewArray,
+    Array, ArrayRef, BooleanArray, Decimal128Array, DictionaryArray, GenericStringArray,
+    LargeStringArray, OffsetSizeTrait, StringArray, StringViewArray,
     cast::AsArray,
-    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
+    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type},
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::DataType;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// Most groups held at once, and most codes of one key column. A block has at
 /// most [`BLOCK`] rows, so it always fits an empty table.
@@ -79,6 +79,8 @@ struct Coder {
     long: HashMap<Box<str>, u16>,
     null: u16,
     values: Vec<Value>,
+    /// The strings of a column stored as codes, and the code here of each.
+    stored: Option<(ArrayRef, [u16; 256])>,
 }
 
 #[inline(always)]
@@ -108,6 +110,7 @@ impl Coder {
             long: HashMap::new(),
             null: NONE,
             values: vec![],
+            stored: None,
         }
     }
 
@@ -247,6 +250,52 @@ impl Coder {
         })
     }
 
+    /// Codes of strings that are stored as codes of other strings.
+    fn recode(
+        &mut self,
+        array: &DictionaryArray<UInt8Type>,
+        rows: Rows,
+        out: &mut [u16; BLOCK],
+    ) -> Option<()> {
+        let texts = array.values().as_string_view();
+        let mut stored = match self.stored.take() {
+            Some(stored) if Arc::ptr_eq(&stored.0, array.values()) => stored.1,
+            _ => [NONE; 256],
+        };
+        let codes = array.keys().values();
+        // Those of the rows seen before, in one go.
+        let mut new = array.keys().null_count() > 0;
+        if !new {
+            let mut code = |out: &mut u16, stored_as: u8| {
+                *out = stored[usize::from(stored_as)];
+                new |= *out == NONE;
+            };
+            match rows {
+                Rows::All(n) => {
+                    (out.iter_mut().zip(&codes[..n])).for_each(|(out, &c)| code(out, c));
+                }
+                Rows::Some(rows) => {
+                    (out.iter_mut().zip(rows)).for_each(|(out, &r)| code(out, codes[r as usize]));
+                }
+            }
+        }
+        let mut done = Some(());
+        if new {
+            let codes_of = std::cell::RefCell::new(stored);
+            done = self.each(rows, valid(array.keys()), out, |coder, i| {
+                let at = usize::from(codes[i]);
+                let mut codes_of = codes_of.borrow_mut();
+                if codes_of[at] == NONE {
+                    codes_of[at] = coder.text(texts.value(at))?;
+                }
+                Some(codes_of[at])
+            });
+            stored = codes_of.into_inner();
+        }
+        self.stored = Some((array.values().clone(), stored));
+        done
+    }
+
     /// Codes of `rows` of `array`, a block; false when there are too many.
     fn encode(&mut self, array: &dyn Array, rows: Rows, out: &mut [u16; BLOCK]) -> Result<bool> {
         let nulls = valid(array);
@@ -283,6 +332,9 @@ impl Coder {
                     }
                 })
             }
+            DataType::Dictionary(..) if array.as_dictionary_opt::<UInt8Type>().is_some() => {
+                self.recode(array.as_dictionary(), rows, out)
+            }
             other => return exec_err!("unexpected fused aggregate key {other}"),
         };
         Ok(done.is_some())
@@ -308,6 +360,102 @@ pub(super) struct Groups {
     map: HashMap<u64, u16>,
     /// The codes of each group.
     groups: Vec<Vec<u16>>,
+    /// For keys that are all stored as codes, a way around all of the above.
+    stored: Stored,
+}
+
+/// The groups of the stored codes of one or two columns.
+#[derive(Default)]
+struct Stored {
+    /// What the codes stand for.
+    values: Vec<ArrayRef>,
+    /// The codes the last column may have.
+    last: usize,
+    /// The group of each pair, its length a power of two.
+    groups: Vec<u16>,
+}
+
+impl Stored {
+    /// Find the groups of the pairs of `columns`; the ones known are kept as
+    /// long as the codes stand for the same.
+    fn of<'a>(&mut self, columns: &'a [ArrayRef]) -> Option<[&'a [u8]; 2]> {
+        let [first, rest @ ..] = columns else {
+            return None;
+        };
+        let second = match rest {
+            [] => None,
+            [second] => Some(second),
+            _ => return None,
+        };
+        let codes = |column: &'a ArrayRef| {
+            let codes = column.as_dictionary_opt::<UInt8Type>()?;
+            (codes.null_count() == 0).then_some(codes)
+        };
+        let first = codes(first)?;
+        let second = match second {
+            Some(second) => Some(codes(second)?),
+            None => None,
+        };
+        let values = [Some(first), second].into_iter().flatten();
+        let same = self.values.len() == columns.len()
+            && (values.clone().zip(&self.values)).all(|(new, old)| Arc::ptr_eq(new.values(), old));
+        if !same {
+            let last = second.map_or(1, |second| second.values().len().max(1));
+            let pairs = first.values().len() * last;
+            if pairs > MAX_GROUPS {
+                return None;
+            }
+            self.last = last;
+            self.groups.clear();
+            self.groups.resize(pairs.next_power_of_two(), NONE);
+            self.values = values.map(|v| v.values().clone()).collect();
+        }
+        let words = |codes: &'a DictionaryArray<UInt8Type>| &codes.keys().values()[..];
+        Some([words(first), second.map_or(&[], words)])
+    }
+
+    /// Give the pairs of `rows` their groups; false when one has none yet.
+    fn find(&self, [first, second]: [&[u8]; 2], rows: Rows, out: &mut [u16; BLOCK]) -> bool {
+        let mask = self.groups.len() - 1;
+        let mut new = false;
+        let mut group = |out: &mut u16, pair: usize| {
+            *out = self.groups[pair & mask];
+            new |= *out == NONE;
+        };
+        match rows {
+            Rows::All(n) if second.is_empty() => {
+                (out.iter_mut().zip(&first[..n])).for_each(|(out, &a)| group(out, a.into()));
+            }
+            Rows::All(n) => {
+                for ((out, &a), &b) in out.iter_mut().zip(&first[..n]).zip(&second[..n]) {
+                    group(out, usize::from(a) * self.last + usize::from(b));
+                }
+            }
+            Rows::Some(_) => {
+                let pairs = self.pairs([first, second], rows);
+                (out.iter_mut().zip(pairs)).for_each(|(out, pair)| group(out, pair));
+            }
+        }
+        !new
+    }
+
+    fn pairs(&self, [first, second]: [&[u8]; 2], rows: Rows) -> impl Iterator<Item = usize> {
+        (0..rows.len()).map(move |j| {
+            let row = match rows {
+                Rows::All(_) => j,
+                Rows::Some(rows) => rows[j] as usize,
+            };
+            let second = second.get(row).copied().unwrap_or(0);
+            usize::from(first[row]) * self.last + usize::from(second)
+        })
+    }
+
+    fn learn(&mut self, codes: [&[u8]; 2], rows: Rows, groups: &[u16; BLOCK]) {
+        let pairs: Vec<usize> = self.pairs(codes, rows).collect();
+        for (pair, &group) in pairs.into_iter().zip(groups) {
+            self.groups[pair] = group;
+        }
+    }
 }
 
 /// Key columns whose codes, of 12 bits each, fit a word.
@@ -323,6 +471,7 @@ impl Groups {
             direct: vec![NONE; 1 << (2 * keys)],
             map: HashMap::new(),
             groups: vec![],
+            stored: Stored::default(),
         }
     }
 
@@ -338,6 +487,25 @@ impl Groups {
     /// The group of each of `rows` of a block's key `columns`; false when
     /// there are too many, which [`Self::reset`] helps.
     pub(super) fn assign(
+        &mut self,
+        columns: &[ArrayRef],
+        rows: Rows,
+        out: &mut [u16; BLOCK],
+    ) -> Result<bool> {
+        let Some(codes) = self.stored.of(columns) else {
+            return self.look_up(columns, rows, out);
+        };
+        if self.stored.find(codes, rows, out) {
+            return Ok(true);
+        }
+        let done = self.look_up(columns, rows, out)?;
+        if done {
+            self.stored.learn(codes, rows, out);
+        }
+        Ok(done)
+    }
+
+    fn look_up(
         &mut self,
         columns: &[ArrayRef],
         rows: Rows,
@@ -461,13 +629,13 @@ impl Groups {
             _ => None,
         });
         Ok(match data_type {
-            DataType::Utf8 => std::sync::Arc::new(texts.collect::<StringArray>()),
-            DataType::LargeUtf8 => std::sync::Arc::new(texts.collect::<LargeStringArray>()),
-            DataType::Utf8View => std::sync::Arc::new(texts.collect::<StringViewArray>()),
+            DataType::Utf8 => Arc::new(texts.collect::<StringArray>()),
+            DataType::LargeUtf8 => Arc::new(texts.collect::<LargeStringArray>()),
+            DataType::Utf8View => Arc::new(texts.collect::<StringViewArray>()),
             DataType::Boolean => {
-                std::sync::Arc::new(words.map(|w| w.map(|w| w != 0)).collect::<BooleanArray>())
+                Arc::new(words.map(|w| w.map(|w| w != 0)).collect::<BooleanArray>())
             }
-            DataType::Decimal128(..) => std::sync::Arc::new(
+            DataType::Decimal128(..) => Arc::new(
                 words
                     .collect::<Decimal128Array>()
                     .with_data_type(data_type.clone()),
@@ -554,6 +722,49 @@ mod tests {
             for column in &columns {
                 check(vec![column.clone()], rows);
             }
+        }
+        // Strings stored as codes: with NULLs, and without them in one go.
+        let codes = |from: usize, to: usize, values: usize| -> ArrayRef {
+            let texts =
+                (from..to).map(|i| (values == 7 || i % 7 != 0).then(|| (i % values).to_string()));
+            super::super::super::narrow::narrow(
+                &(Arc::new(texts.collect::<StringViewArray>()) as ArrayRef),
+            )
+        };
+        let of = |a: &[ArrayRef]| {
+            let types = a.iter().map(|a| a.data_type().clone());
+            types.collect::<Vec<_>>()
+        };
+        for rows in [Rows::All(n), Rows::Some(&some), Rows::Some(&[])] {
+            let mut groups = Groups::new(2);
+            let mut numbers = HashMap::new();
+            // Other codes for the same strings: the groups must stay.
+            for (from, a, b) in [(0, 7, 7), (3, 7, 7), (5, 7, 5), (0, 7, 7)] {
+                let columns = [codes(from, from + n, a), codes(from + 1, from + 1 + n, b)];
+                assert!(
+                    of(&columns)
+                        .iter()
+                        .all(|t| matches!(t, DataType::Dictionary(..)))
+                );
+                let mut out = [0; BLOCK];
+                for _ in 0..2 {
+                    assert!(groups.assign(&columns, rows, &mut out).unwrap());
+                    for (j, &group) in out[..rows.len()].iter().enumerate() {
+                        let i = match rows {
+                            Rows::All(_) => j,
+                            Rows::Some(rows) => rows[j] as usize,
+                        };
+                        let second = i + from + 1;
+                        let second = (b == 7 || second % 7 != 0).then_some(second % b);
+                        let key = ((i + from) % a, second);
+                        assert_eq!(*numbers.entry(key).or_insert(group), group);
+                    }
+                }
+            }
+            let mut different: Vec<_> = numbers.values().collect();
+            different.sort();
+            different.dedup();
+            assert_eq!(different.len(), numbers.len());
         }
         // 0 is a key, unlike an empty slot.
         assert_eq!(

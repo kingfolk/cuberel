@@ -1,9 +1,11 @@
 //! One partition's part of a fused aggregate: blocks in, partial states out.
 use super::{
+    Chunk,
     groups::{Groups, Rows},
     kernel::{self, BLOCK, Lane, Stored, Values, WIDTH, each, lane},
     program::{Node, Program, State, Test, integer},
 };
+use crate::datafusion::narrow::widen;
 use ::datafusion::{
     arrow::compute::{cast, filter_record_batch, prep_null_mask_filter, take},
     common::{Result, exec_err},
@@ -13,10 +15,11 @@ use arrow_array::{
     Array, ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, RecordBatch,
     RecordBatchOptions, UInt32Array, UInt64Array,
     cast::AsArray,
-    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
+    new_null_array,
+    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type},
 };
 use arrow_buffer::NullBuffer;
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Schema};
 use std::{cmp::Ordering, sync::Arc};
 
 /// The largest sum of magnitudes the words of a group may take.
@@ -70,6 +73,26 @@ enum Kept {
 struct Seen {
     rows: usize,
     passed: usize,
+}
+
+/// Which values of a column's codes pass a test.
+struct Decided {
+    values: ArrayRef,
+    pass: [u8; 256],
+    null: u8,
+}
+
+impl Decided {
+    /// Whether the rows from `start` of `codes` pass, by their number.
+    fn passes<'a>(&'a self, codes: &'a ArrayRef, start: usize) -> impl Fn(usize) -> u8 + 'a {
+        let codes = codes.as_dictionary::<UInt8Type>().keys();
+        let nulls = codes.nulls().filter(|n| n.null_count() > 0);
+        let codes = &codes.values()[start..];
+        move |row| match nulls {
+            Some(nulls) if nulls.is_null(start + row) => self.null,
+            _ => self.pass[usize::from(codes[row])],
+        }
+    }
 }
 
 /// The states of every group, by its number. Number 0 takes the rows that
@@ -180,6 +203,8 @@ pub(super) struct Worker {
     /// Tests, the ones that drop the most rows for their cost first.
     order: Vec<usize>,
     seen: Vec<Seen>,
+    /// One per test.
+    decided: Vec<Option<Decided>>,
     blocks: usize,
     groups: Groups,
     numbers: Box<[u16; BLOCK]>,
@@ -220,6 +245,7 @@ impl Worker {
             rows: Box::new([0; BLOCK]),
             order: (0..program.tests.len()).collect(),
             seen: vec![Seen::default(); program.tests.len()],
+            decided: program.tests.iter().map(|_| None).collect(),
             blocks: 0,
             groups: Groups::new(program.keys.len()),
             numbers: Box::new([1; BLOCK]),
@@ -232,15 +258,62 @@ impl Worker {
     }
 
     /// Aggregate the `len` rows of `batch` from `start`.
-    pub(super) fn push(&mut self, batch: &RecordBatch, start: usize, len: usize) -> Result<()> {
+    pub(super) fn push(&mut self, batch: &Chunk, start: usize, len: usize) -> Result<()> {
         let program = self.program.clone();
-        let mut views: Vec<Option<View>> = (0..batch.num_columns()).map(|_| None).collect();
+        let mut views: Vec<Option<View>> = batch.columns.iter().map(|_| None).collect();
         for &c in &program.columns {
-            views[c] = Some(View::new(batch.column(c)));
+            views[c] = Some(View::new(batch.columns[c].as_ref()));
         }
+        self.decide(&program, batch)?;
         let end = start + len;
         for at in (start..end).step_by(BLOCK) {
             self.block(&program, batch, &views, at, BLOCK.min(end - at))?;
+        }
+        Ok(())
+    }
+
+    /// Decide the tests of a column stored as codes for each of its values.
+    fn decide(&mut self, program: &Program, batch: &Chunk) -> Result<()> {
+        for (test, decided) in program.tests.iter().zip(&mut self.decided) {
+            let Test::Other {
+                expr,
+                columns,
+                schema,
+            } = test
+            else {
+                continue;
+            };
+            let codes = match columns[..] {
+                [c] => batch.columns[c].as_dictionary_opt::<UInt8Type>(),
+                _ => None,
+            };
+            let Some(codes) = codes else {
+                *decided = None;
+                continue;
+            };
+            let values = codes.values();
+            if let Some(decided) = decided
+                && Arc::ptr_eq(&decided.values, values)
+            {
+                continue;
+            }
+            let field = schema.field(0).clone().with_nullable(true);
+            let schema = Arc::new(Schema::new(vec![field]));
+            let null = new_null_array(values.data_type(), 1);
+            let block = [values.clone(), null].map(|v| {
+                let block = RecordBatch::try_new(schema.clone(), vec![v])?;
+                passed(expr, &block)
+            });
+            let [of_values, of_null] = block;
+            let mut pass = [0; 256];
+            for (pass, passed) in pass.iter_mut().zip(of_values?.values()) {
+                *pass = u8::from(passed);
+            }
+            *decided = Some(Decided {
+                values: values.clone(),
+                pass,
+                null: u8::from(of_null?.value(0)),
+            });
         }
         Ok(())
     }
@@ -249,7 +322,7 @@ impl Worker {
     fn block(
         &mut self,
         program: &Program,
-        batch: &RecordBatch,
+        batch: &Chunk,
         views: &[Option<View>],
         start: usize,
         n: usize,
@@ -269,7 +342,7 @@ impl Worker {
         }
         let Some(largest) = self.compute(program, views, start, n, kept) else {
             self.wide_rows += n;
-            return self.wide(program, &batch.slice(start, n));
+            return self.wide(program, &batch.batch(&program.input_schema, start, n)?);
         };
         self.native_rows += n;
         let rows = match kept {
@@ -278,7 +351,7 @@ impl Worker {
         };
         if !program.keys.is_empty() {
             let keys: Vec<ArrayRef> = (program.keys.iter())
-                .map(|&c| batch.column(c).slice(start, n))
+                .map(|&c| batch.columns[c].slice(start, n))
                 .collect();
             let listed;
             let of = match kept {
@@ -327,7 +400,7 @@ impl Worker {
     fn filter(
         &mut self,
         program: &Program,
-        batch: &RecordBatch,
+        batch: &Chunk,
         views: &[Option<View>],
         start: usize,
         n: usize,
@@ -343,7 +416,7 @@ impl Worker {
             let mut keep = [1; BLOCK];
             for (i, test) in tests.iter().enumerate() {
                 keep[..n].fill(1);
-                mark(test, batch, views, start, &mut keep[..n])?;
+                mark(test, &self.decided[i], batch, views, start, &mut keep[..n])?;
                 self.seen[i].rows += n;
                 self.seen[i].passed += kernel::count(&keep[..n]);
                 for (all, keep) in self.keep.iter_mut().zip(&keep).take(n) {
@@ -353,7 +426,11 @@ impl Worker {
             let rank = |i: &usize| {
                 let seen = self.seen[*i];
                 let dropped = 1.0 - seen.passed as f64 / seen.rows as f64;
-                cost(&tests[*i], views) / dropped.max(1e-6)
+                let cost = match self.decided[*i] {
+                    Some(_) => 1.0,
+                    None => cost(&tests[*i], views),
+                };
+                cost / dropped.max(1e-6)
             };
             self.order
                 .sort_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(Ordering::Equal));
@@ -362,13 +439,21 @@ impl Worker {
             for &i in &self.order {
                 let test = &tests[i];
                 if let Some(k) = &mut listed {
-                    *k = list(test, batch, views, start, n, &mut self.rows, *k)?;
+                    let decided = &self.decided[i];
+                    *k = list(test, decided, batch, views, start, n, &mut self.rows, *k)?;
                     if *k == 0 {
                         return Ok(None);
                     }
                     continue;
                 }
-                mark(test, batch, views, start, &mut self.keep[..n])?;
+                mark(
+                    test,
+                    &self.decided[i],
+                    batch,
+                    views,
+                    start,
+                    &mut self.keep[..n],
+                )?;
                 // Reading a few rows costs less than testing them all.
                 if tests.len() > 1 && kernel::count(&self.keep[..n]) * 4 <= n {
                     listed = Some(kernel::positions(&self.keep[..n], &mut self.rows));
@@ -753,7 +838,8 @@ fn integers<'a>(
 /// Clears `keep` where a row of the block from `start` fails `test`.
 fn mark(
     test: &Test,
-    batch: &RecordBatch,
+    decided: &Option<Decided>,
+    batch: &Chunk,
     views: &[Option<View>],
     start: usize,
     keep: &mut [u8],
@@ -796,7 +882,11 @@ fn mark(
                 (Values::I128(x), Values::I128(y)) => {
                     kernel::keep_compared(&x[rows.clone()], *op, &y[rows], keep);
                 }
-                _ => return exec_err!("compared columns differ in type"),
+                (x, y) => {
+                    for (i, k) in keep.iter_mut().enumerate() {
+                        *k &= u8::from(op.of(x.at(start + i), y.at(start + i)));
+                    }
+                }
             }
             clear(nulls, keep);
             clear(others, keep);
@@ -806,10 +896,18 @@ fn mark(
             columns,
             schema,
         } => {
-            let columns = columns.iter().map(|&c| batch.column(c).slice(start, n));
+            if let Some(decided) = decided {
+                let pass = decided.passes(&batch.columns[columns[0]], start);
+                for (row, k) in keep.iter_mut().enumerate() {
+                    *k &= pass(row);
+                }
+                return Ok(());
+            }
+            let columns = (columns.iter().zip(schema.fields()))
+                .map(|(&c, f)| widen(&batch.columns[c].slice(start, n), f.data_type()))
+                .collect::<Result<_>>()?;
             let options = RecordBatchOptions::new().with_row_count(Some(n));
-            let block =
-                RecordBatch::try_new_with_options(schema.clone(), columns.collect(), &options)?;
+            let block = RecordBatch::try_new_with_options(schema.clone(), columns, &options)?;
             let passed = passed(expr, &block)?;
             for (k, passed) in keep.iter_mut().zip(passed.values().iter()) {
                 *k &= u8::from(passed);
@@ -821,9 +919,11 @@ fn mark(
 
 /// Keeps those of `rows[..k]`, of the block from `start`, that pass `test`;
 /// returns how many.
+#[allow(clippy::too_many_arguments)]
 fn list(
     test: &Test,
-    batch: &RecordBatch,
+    decided: &Option<Decided>,
+    batch: &Chunk,
     views: &[Option<View>],
     start: usize,
     n: usize,
@@ -868,7 +968,7 @@ fn list(
                 (Values::I128(x), Values::I128(y)) => {
                     kernel::rows_compared(&x[from..to], *op, &y[from..to], rows, k)
                 }
-                _ => return exec_err!("compared columns differ in type"),
+                (x, y) => kernel::retain(rows, k, |r| op.of(x.at(start + r), y.at(start + r))),
             };
             let k = valid(nulls, rows, k);
             valid(others, rows, k)
@@ -878,9 +978,16 @@ fn list(
             columns,
             schema,
         } => {
+            if let Some(decided) = decided {
+                let pass = decided.passes(&batch.columns[columns[0]], start);
+                return Ok(kernel::retain(rows, k, |r| pass(r) != 0));
+            }
             let taken = UInt32Array::from(rows[..k].to_vec());
-            let columns = (columns.iter())
-                .map(|&c| Ok(take(&batch.column(c).slice(start, n), &taken, None)?))
+            let columns = (columns.iter().zip(schema.fields()))
+                .map(|(&c, f)| {
+                    let kept = take(&batch.columns[c].slice(start, n), &taken, None)?;
+                    widen(&kept, f.data_type())
+                })
                 .collect::<Result<_>>()?;
             let options = RecordBatchOptions::new().with_row_count(Some(k));
             let block = RecordBatch::try_new_with_options(schema.clone(), columns, &options)?;

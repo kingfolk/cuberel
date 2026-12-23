@@ -1066,6 +1066,13 @@ enum Target {
     },
 }
 
+/// Whether `table` is one of a database on disk whose scans are those of its
+/// files: renamed columns have other names there.
+pub(crate) fn reads_parquet(table: &dyn TableProvider) -> bool {
+    let stored = table.downcast_ref::<Stored>();
+    stored.is_some_and(|stored| !stored.table.layout.renamed())
+}
+
 /// A table at one version.
 struct Stored {
     store: Arc<Store>,

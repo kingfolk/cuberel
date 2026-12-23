@@ -70,6 +70,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
+pub(crate) use store::reads_parquet;
 use store::{Step, Store};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
 use warm::Warm;

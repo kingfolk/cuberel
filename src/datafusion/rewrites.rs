@@ -61,6 +61,12 @@ impl Rewrites {
         engine: Option<&Arc<exec::Engine>>,
         capture: &mut Capture,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        // Scans of narrow columns were made for this operator, and the others
+        // know nothing about them.
+        if self.fused_aggregates > 0 {
+            let _span = planning_span("fused_scans");
+            plan = super::fused::rewrite(plan, self.fused_aggregates, true)?;
+        }
         if self.semi_pushdown {
             let _span = planning_span("semi_pushdown");
             plan = super::semi_pushdown::rewrite(plan)?;
@@ -93,7 +99,7 @@ impl Rewrites {
         // they replace the partial aggregate the others look for.
         if self.fused_aggregates > 0 {
             let _span = planning_span("fused_aggregates");
-            plan = super::fused::rewrite(plan, self.fused_aggregates)?;
+            plan = super::fused::rewrite(plan, self.fused_aggregates, false)?;
         }
         if self.radix_aggregates > 0 {
             let _span = planning_span("radix_aggregates");

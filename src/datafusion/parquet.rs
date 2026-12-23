@@ -23,8 +23,17 @@
 //! Columns of one file are decoded independently, possibly by different
 //! queries. Each is decoded one row group at a time in batches of
 //! [`DECODE_ROWS`], so equal positions always hold the same rows.
+//!
+//! # Narrow columns
+//!
+//! The columns of a scan that only feeds an aggregate with few groups are
+//! kept in fewer bytes ([`super::narrow`]), as [`FusedScans`] finds before the
+//! table is scanned. Other scans of the same column need its SQL type and get
+//! an entry of their own, which is made from the narrow one without reading
+//! the file again, and the other way around.
 use super::{
     QueryPool,
+    narrow::{self, Chunk, NarrowSource},
     pool::{Charge, Evict, Rank},
     resources::wrap_data,
 };
@@ -45,12 +54,14 @@ use ::datafusion::{
         listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
         listing_table_factory::ListingTableFactory,
         memory::MemorySourceConfig,
-        provider_as_source, source_as_provider,
+        provider_as_source,
+        source::DataSourceExec,
+        source_as_provider,
     },
-    execution::memory_pool::MemoryPool,
+    execution::{memory_pool::MemoryPool, session_state::SessionStateBuilder},
     logical_expr::{
-        CreateExternalTable, Expr, LogicalPlan, TableProviderFilterPushDown, TableType,
-        dml::InsertOp,
+        Aggregate, CreateExternalTable, Expr, ExprSchemable, LogicalPlan, Operator,
+        TableProviderFilterPushDown, TableType, dml::InsertOp,
     },
     object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, path::Path},
     optimizer::{OptimizerConfig, OptimizerRule},
@@ -62,7 +73,12 @@ use ::datafusion::{
         },
         basic::Type,
         errors::ParquetError,
-        file::metadata::{ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData},
+        file::{
+            metadata::{
+                ColumnChunkMetaData, ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData,
+            },
+            statistics::Statistics,
+        },
     },
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
@@ -82,6 +98,10 @@ use std::{
 /// Rows of one decoded batch: large enough that a big table is thousands of
 /// arrays rather than hundreds of thousands. Scans split them again.
 const DECODE_ROWS: usize = 64 * 1024;
+/// Values an integer key may take for its groups to be few.
+const FEW_KEYS: i128 = 4096;
+/// Arrays of a cached column that one task converts to its other form.
+const CONVERTED_ARRAYS: usize = 16;
 
 /// One version of one file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +131,22 @@ struct Key {
     column: String,
     /// The table's type: two tables may read one file with different schemas.
     data_type: DataType,
+    /// Whether the arrays may have narrower types.
+    narrow: bool,
+}
+
+/// The aggregate a scan is read for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Summary {
+    /// The columns it groups by.
+    keys: Vec<String>,
+    /// Rows from which it is fused.
+    min_rows: u64,
+}
+
+tokio::task_local! {
+    /// Of the scan being planned, however many providers wrap the table.
+    static SUMMARY: Summary;
 }
 
 /// One column of one file: its arrays, in row order.
@@ -235,6 +271,12 @@ impl ColumnCache {
             None => state.stats.misses += 1,
         }
         found
+    }
+
+    /// Column `key` without counting a hit or a miss.
+    fn peek(&self, key: &Key) -> Option<Arc<Column>> {
+        let state = self.state.lock().unwrap();
+        state.entries.get(key).map(|entry| entry.column.clone())
     }
 
     /// Keep `column`, unless another query did first: then that one is used,
@@ -381,6 +423,13 @@ pub struct ParquetTable {
     footers: Mutex<HashMap<Version, ArrowReaderMetadata>>,
 }
 
+/// Where a column that is not cached comes from.
+enum Missing {
+    File,
+    /// The same column in its other form.
+    Cached(Arc<Column>),
+}
+
 impl fmt::Debug for ParquetTable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ParquetTable")
@@ -516,6 +565,7 @@ impl ParquetTable {
         state: &dyn Session,
         projection: Option<&Vec<usize>>,
         limit: Option<usize>,
+        summary: Option<Summary>,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         let schema = self.files.schema();
         let projected: SchemaRef = match projection {
@@ -541,11 +591,16 @@ impl ParquetTable {
         let partitions = state.config().target_partitions().max(1);
         let listed = self.list(store.as_ref(), state).await?;
         let files = self.footers(&store, &name, &listed, partitions * 4).await?;
+        let summary = summary.filter(|s| partitions > 1 && s.fits(&files, &projected));
+        let narrows = |column: usize| {
+            summary.is_some() && narrow::supported(projected.field(column).data_type())
+        };
 
         let key = |file: &File, column: usize| Key {
             file: file.version.clone(),
             column: projected.field(column).name().clone(),
             data_type: projected.field(column).data_type().clone(),
+            narrow: narrows(column),
         };
         let width = projected.fields().len();
         let lookup = |cache: &ColumnCache| -> Vec<Vec<Option<Arc<Column>>>> {
@@ -562,7 +617,10 @@ impl ParquetTable {
             let estimate = |wanted: &dyn Fn(usize, usize) -> bool| -> u64 {
                 let all = (0..files.len()).flat_map(|f| (0..width).map(move |c| (f, c)));
                 all.filter(|&(f, c)| wanted(f, c))
-                    .map(|(f, c)| decoded_bytes(&files[f], projected.field(c)))
+                    .map(|(f, c)| match narrows(c) {
+                        true => narrow_bytes(&files[f], projected.field(c)),
+                        false => decoded_bytes(&files[f], projected.field(c)),
+                    })
                     .sum()
             };
             if limit.is_some() || estimate(&|_, _| true) > self.cache.limit() {
@@ -571,9 +629,17 @@ impl ParquetTable {
             let _decoding = self.cache.decoding.lock().await;
             columns = lookup(&self.cache);
             if !complete(&columns) {
-                let missing: Vec<(usize, usize)> = (0..files.len())
+                let missing: Vec<(usize, usize, Missing)> = (0..files.len())
                     .flat_map(|f| (0..width).map(move |c| (f, c)))
                     .filter(|&(f, c)| columns[f][c].is_none())
+                    .map(|(f, c)| {
+                        let key = key(&files[f], c);
+                        let other = self.cache.peek(&Key {
+                            narrow: !key.narrow,
+                            ..key
+                        });
+                        (f, c, other.map_or(Missing::File, Missing::Cached))
+                    })
                     .collect();
                 let Some(mut charge) = self
                     .cache
@@ -581,16 +647,17 @@ impl ParquetTable {
                 else {
                     return Ok(None);
                 };
+                let narrows: Vec<bool> = (0..width).map(narrows).collect();
                 let decoded = self
-                    .decode(&store, &files, &projected, &missing, partitions)
+                    .decode(&store, &files, &projected, &missing, &narrows, partitions)
                     .await?;
-                for ((f, c), column) in missing.into_iter().zip(decoded) {
+                for ((f, c, _), column) in missing.into_iter().zip(decoded) {
                     let column = self.cache.charged(column, &mut charge)?;
                     columns[f][c] = Some(self.cache.insert(key(&files[f], c), Arc::new(column)));
                 }
             }
         }
-        let mut batches = Vec::new();
+        let mut chunks = Vec::new();
         for (file, columns) in files.iter().zip(columns) {
             let columns: Vec<Arc<Column>> = columns.into_iter().flatten().collect();
             let count = columns[0].arrays.len();
@@ -598,39 +665,100 @@ impl ParquetTable {
                 return exec_err!("columns of {} do not align", file.version.path);
             }
             for i in 0..count {
-                let arrays: Vec<ArrayRef> = columns.iter().map(|c| c.arrays[i].clone()).collect();
-                batches.push(RecordBatch::try_new_with_options(
-                    projected.clone(),
-                    arrays,
-                    &RecordBatchOptions::new(),
-                )?);
+                let columns: Vec<ArrayRef> = columns.iter().map(|c| c.arrays[i].clone()).collect();
+                let rows = columns[0].len();
+                chunks.push(Chunk { rows, columns });
             }
         }
-        let plan = MemorySourceConfig::try_new_exec(&split(batches, partitions), projected, None)?;
+        if let Some(summary) = &summary {
+            let wide = |c: usize, chunk: &Chunk| {
+                !narrow::is_narrow(&chunk.columns[c], projected.field(c).data_type())
+            };
+            // Strings that take no codes make many groups.
+            let many = |c: usize| {
+                let field = projected.field(c);
+                *field.data_type() == DataType::Utf8View
+                    && summary.keys.contains(field.name())
+                    && chunks.iter().any(|chunk| wide(c, chunk))
+            };
+            if (0..width).any(many) {
+                return Box::pin(self.cached(state, projection, limit, None)).await;
+            }
+            if (0..width).any(|c| chunks.iter().any(|chunk| !wide(c, chunk))) {
+                let source = NarrowSource::new(split(chunks, partitions), projected);
+                return Ok(Some(DataSourceExec::from_data_source(source)));
+            }
+        }
+        let batches = split(chunks, partitions)
+            .into_iter()
+            .map(|part| {
+                part.into_iter()
+                    .map(|chunk| {
+                        let options = RecordBatchOptions::new();
+                        RecordBatch::try_new_with_options(
+                            projected.clone(),
+                            chunk.columns,
+                            &options,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let plan = MemorySourceConfig::try_new_exec(&batches, projected, None)?;
         Ok(Some(plan))
     }
 
-    /// Decode `missing` (file, column) pairs, row groups in parallel.
+    /// Decode `missing` (file, column) pairs, row groups in parallel, or make
+    /// them from their other form. `narrows` tells for every column which one
+    /// is wanted.
     async fn decode(
         &self,
         store: &Arc<dyn ObjectStore>,
         files: &[File],
         schema: &SchemaRef,
-        missing: &[(usize, usize)],
+        missing: &[(usize, usize, Missing)],
+        narrows: &[bool],
         concurrency: usize,
     ) -> Result<Vec<Column>> {
-        let groups: Vec<(usize, usize)> = missing
-            .iter()
-            .enumerate()
-            .flat_map(|(m, (f, _))| {
-                (0..files[*f].metadata.metadata().num_row_groups()).map(move |g| (m, g))
-            })
-            .collect();
-        let mut tasks = Vec::with_capacity(groups.len());
-        for &(m, group) in &groups {
-            let (f, column) = missing[m];
+        /// One task's part of a column.
+        enum Part {
+            Group(usize),
+            Arrays(Vec<ArrayRef>),
+        }
+        let mut work = Vec::new();
+        for (m, (f, _, from)) in missing.iter().enumerate() {
+            match from {
+                Missing::File => {
+                    let groups = files[*f].metadata.metadata().num_row_groups();
+                    work.extend((0..groups).map(|group| (m, Part::Group(group))));
+                }
+                Missing::Cached(column) => {
+                    let parts = column.arrays.chunks(CONVERTED_ARRAYS);
+                    work.extend(parts.map(|part| (m, Part::Arrays(part.to_vec()))));
+                }
+            }
+        }
+        let mut tasks = Vec::with_capacity(work.len());
+        let mut owners = Vec::with_capacity(work.len());
+        for (m, part) in work {
+            owners.push(m);
+            let (f, column, _) = missing[m];
+            let narrows = narrows[column];
             let (store, file, schema) = (store.clone(), files[f].clone(), schema.clone());
-            let task = async move { decode_group(store, file, &schema, column, group).await };
+            let task = async move {
+                let arrays = match part {
+                    Part::Group(group) => {
+                        return decode_group(store, file, &schema, column, group, narrows).await;
+                    }
+                    Part::Arrays(arrays) => arrays,
+                };
+                let data_type = schema.field(column).data_type();
+                let convert = |array: &ArrayRef| match narrows {
+                    true => Ok(narrow::narrow(array)),
+                    false => narrow::widen(array, data_type),
+                };
+                arrays.iter().map(convert).collect()
+            };
             // A task of its own: decoding is CPU work, and `buffered` alone
             // would run all of it on the planning thread.
             tasks.push(async move {
@@ -644,12 +772,16 @@ impl ParquetTable {
             .try_collect()
             .await?;
         let mut columns: Vec<Vec<ArrayRef>> = vec![Vec::new(); missing.len()];
-        for ((m, _), part) in groups.into_iter().zip(parts) {
+        for (m, part) in owners.into_iter().zip(parts) {
             columns[m].extend(part);
         }
         // The reads above are separate requests: none may have seen another
         // version of its file.
-        let read: HashSet<usize> = missing.iter().map(|(f, _)| *f).collect();
+        let read: HashSet<usize> = missing
+            .iter()
+            .filter(|(_, _, from)| matches!(from, Missing::File))
+            .map(|(f, _, _)| *f)
+            .collect();
         for file in read.into_iter().map(|f| &files[f].version) {
             let now = store.head(&file.path).await?;
             if Version::of(&file.store, &now) != *file {
@@ -769,14 +901,24 @@ async fn decode_group(
     schema: &Schema,
     column: usize,
     group: usize,
+    narrows: bool,
 ) -> Result<Vec<ArrayRef>> {
     let field = schema.field(column);
+    let stored = |array: ArrayRef| match narrows {
+        true => narrow::narrow(&array),
+        false => array,
+    };
     let metadata = &file.metadata;
     let Ok(root) = metadata.schema().index_of(field.name()) else {
         let rows = metadata.metadata().row_group(group).num_rows() as usize;
         return Ok((0..rows)
             .step_by(DECODE_ROWS)
-            .map(|start| new_null_array(field.data_type(), DECODE_ROWS.min(rows - start)))
+            .map(|start| {
+                stored(new_null_array(
+                    field.data_type(),
+                    DECODE_ROWS.min(rows - start),
+                ))
+            })
             .collect());
     };
     let reader = Reader {
@@ -791,25 +933,112 @@ async fn decode_group(
         .with_projection(mask)
         .with_row_groups(vec![group])
         .with_batch_size(DECODE_ROWS.min(rows).max(1))
-        .build()?
-        .try_collect::<Vec<_>>()
-        .await?;
+        .build()?;
+    // Each array is stored before the next one is decoded, so that the memory
+    // of the wide ones is used again.
     batches
-        .iter()
         .map(|batch| {
+            let batch = batch?;
             let array = batch.column(0);
             if array.data_type() == field.data_type() {
-                Ok(array.clone())
-            } else {
-                // Not a NULL where the table's type cannot hold the value.
-                let options = CastOptions {
-                    safe: false,
-                    ..Default::default()
-                };
-                Ok(cast_with_options(array, field.data_type(), &options)?)
+                return Ok(stored(array.clone()));
             }
+            // Not a NULL where the table's type cannot hold the value.
+            let options = CastOptions {
+                safe: false,
+                ..Default::default()
+            };
+            let array = cast_with_options(array, field.data_type(), &options)?;
+            Ok(stored(array))
         })
-        .collect()
+        .try_collect()
+        .await
+}
+
+/// The chunks of column `name`, one per row group.
+fn chunks_of<'a>(
+    file: &'a File,
+    name: &'a str,
+) -> impl Iterator<Item = Option<&'a ColumnChunkMetaData>> {
+    let groups = file.metadata.metadata().row_groups().iter();
+    groups.map(move |group| {
+        let mut columns = group.columns().iter();
+        columns.find(|c| c.column_path().parts() == [name])
+    })
+}
+
+/// The range of the integers, dates or unscaled decimals a file has in column
+/// `name`, if its footer says so.
+fn range(file: &File, name: &str) -> Option<(i128, i128)> {
+    let word = |bytes: Option<&[u8]>| {
+        let bytes = bytes.filter(|b| (1..=16).contains(&b.len()))?;
+        let mut word = [if bytes[0] & 0x80 == 0 { 0 } else { 0xFF }; 16];
+        word[16 - bytes.len()..].copy_from_slice(bytes);
+        Some(i128::from_be_bytes(word))
+    };
+    let mut range: Option<(i128, i128)> = None;
+    for chunk in chunks_of(file, name) {
+        let statistics = chunk?.statistics()?;
+        if statistics.null_count_opt() == Some(chunk?.num_values() as u64) {
+            continue;
+        }
+        let (lo, hi) = match statistics {
+            Statistics::Int32(s) => ((*s.min_opt()?).into(), (*s.max_opt()?).into()),
+            Statistics::Int64(s) => ((*s.min_opt()?).into(), (*s.max_opt()?).into()),
+            Statistics::FixedLenByteArray(s) => {
+                (word(s.min_bytes_opt())?, word(s.max_bytes_opt())?)
+            }
+            _ => return None,
+        };
+        range = Some(range.map_or((lo, hi), |(l, h)| (l.min(lo), h.max(hi))));
+    }
+    range
+}
+
+/// Whether a file has few distinct values in column `name`: their codes then
+/// take a byte or less.
+fn few_values(file: &File, name: &str) -> bool {
+    chunks_of(file, name).all(|chunk| {
+        chunk.is_some_and(|c| {
+            c.dictionary_page_offset().is_some()
+                && c.uncompressed_size() <= c.num_values().max(4096)
+        })
+    })
+}
+
+/// Estimated bytes of one column in its narrow form.
+fn narrow_bytes(file: &File, field: &Field) -> u64 {
+    let rows = file.metadata.metadata().file_metadata().num_rows().max(0) as u64;
+    let wide = decoded_bytes(file, field);
+    if *field.data_type() == DataType::Utf8View {
+        return if few_values(file, field.name()) {
+            rows
+        } else {
+            wide
+        };
+    }
+    let width = range(file, field.name()).map(|(lo, hi)| rows * narrow::width(lo, hi) as u64);
+    width.map_or(wide, |narrow| narrow.min(wide))
+}
+
+impl Summary {
+    /// Whether the rows of `files` are many, and their groups may be few.
+    fn fits(&self, files: &[File], schema: &Schema) -> bool {
+        let rows = |f: &File| f.metadata.metadata().file_metadata().num_rows().max(0) as u64;
+        let few = |field: &Field, file: &File| match field.data_type() {
+            DataType::Utf8View => few_values(file, field.name()),
+            DataType::Int32 | DataType::Int64 | DataType::Date32 | DataType::Decimal128(..) => {
+                few_values(file, field.name())
+                    || range(file, field.name()).is_some_and(|(lo, hi)| hi - lo < FEW_KEYS)
+            }
+            other => matches!(other, DataType::Boolean | DataType::Int8 | DataType::Int16),
+        };
+        files.iter().map(rows).sum::<u64>() >= self.min_rows
+            && self.keys.iter().all(|key| {
+                let field = schema.field_with_name(key);
+                field.is_ok_and(|field| files.iter().all(|file| few(field, file)))
+            })
+    }
 }
 
 /// Estimated bytes of one decoded column. Views take 16 bytes a row and keep
@@ -851,16 +1080,16 @@ fn buffer_bytes(arrays: &[ArrayRef]) -> u64 {
     bytes
 }
 
-/// `batches` in `partitions` runs of about equal rows, in order.
-fn split(batches: Vec<RecordBatch>, partitions: usize) -> Vec<Vec<RecordBatch>> {
-    let total: usize = batches.iter().map(RecordBatch::num_rows).sum();
+/// `chunks` in `partitions` runs of about equal rows, in order.
+fn split(chunks: Vec<Chunk>, partitions: usize) -> Vec<Vec<Chunk>> {
+    let total: usize = chunks.iter().map(|c| c.rows).sum();
     let mut parts = vec![Vec::new(); partitions];
     let mut before = 0;
-    for batch in batches {
-        let rows = batch.num_rows();
-        // By the middle row, so that one large batch does not leave a gap.
+    for chunk in chunks {
+        let rows = chunk.rows;
+        // By the middle row, so that one large chunk does not leave a gap.
         let at = (before + rows / 2) * partitions / total.max(1);
-        parts[at.min(partitions - 1)].push(batch);
+        parts[at.min(partitions - 1)].push(chunk);
         before += rows;
     }
     parts
@@ -895,7 +1124,8 @@ impl TableProvider for ParquetTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        if let Some(plan) = self.cached(state, projection, limit).await? {
+        let summary = SUMMARY.try_with(Clone::clone).ok();
+        if let Some(plan) = self.cached(state, projection, limit, summary).await? {
             return Ok(plan);
         }
         self.cache.direct();
@@ -1024,6 +1254,238 @@ impl OptimizerRule for SourceFunctions {
             scan.source = provider_as_source(Arc::new(direct));
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
         })
+    }
+}
+
+/// Marks the scans whose rows only go to an aggregate that
+/// [`super::fused`] is likely to take, for their columns to be kept narrow.
+/// A wrong guess costs little: any operator can read them.
+#[derive(Debug)]
+struct FusedScans {
+    /// Rows from which aggregates are fused.
+    min_rows: u64,
+}
+
+/// Add [`FusedScans`] after the rules of `builder`; none to a session whose
+/// caller wants none.
+pub(super) fn mark_fused_scans(
+    mut builder: SessionStateBuilder,
+    min_rows: u64,
+) -> SessionStateBuilder {
+    let mut rules = builder.optimizer().take().unwrap_or_default().rules;
+    if !rules.is_empty() {
+        rules.push(Arc::new(FusedScans { min_rows }));
+    }
+    builder.with_optimizer_rules(rules)
+}
+
+impl OptimizerRule for FusedScans {
+    fn name(&self) -> &str {
+        "cuberel_fused_scans"
+    }
+
+    fn rewrite(
+        &self,
+        plan: LogicalPlan,
+        _: &dyn OptimizerConfig,
+    ) -> Result<Transformed<LogicalPlan>> {
+        fn mark(plan: LogicalPlan, summary: &Summary) -> Result<Transformed<LogicalPlan>> {
+            let LogicalPlan::TableScan(mut scan) = plan else {
+                return plan.map_children(|input| mark(input, summary));
+            };
+            let table = source_as_provider(&scan.source)?;
+            let summary = summary.clone();
+            scan.source = provider_as_source(Arc::new(Summarized { table, summary }));
+            Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+        }
+        plan.transform_down_with_subqueries(|node| {
+            let keys = match &node {
+                LogicalPlan::Aggregate(aggregate) => scanned_keys(aggregate)?,
+                _ => None,
+            };
+            let Some(keys) = keys else {
+                return Ok(Transformed::no(node));
+            };
+            let summary = Summary {
+                keys,
+                min_rows: self.min_rows,
+            };
+            node.map_children(|input| mark(input, &summary))
+        })
+    }
+}
+
+/// The table columns `aggregate` groups by, when below it are only filters
+/// and projections of a Parquet table, and all of it is of the kind that is
+/// fused.
+fn scanned_keys(aggregate: &Aggregate) -> Result<Option<Vec<String>>> {
+    let only =
+        |expr: &Expr, known: fn(&Expr) -> bool| !expr.exists(|e| Ok(!known(e))).unwrap_or(true);
+    // Whether no row can make it fail: tests are computed in any order.
+    let test = |expr: &Expr| {
+        only(expr, |e| match e {
+            Expr::BinaryExpr(b) => matches!(
+                b.op,
+                Operator::And
+                    | Operator::Or
+                    | Operator::Eq
+                    | Operator::NotEq
+                    | Operator::Lt
+                    | Operator::LtEq
+                    | Operator::Gt
+                    | Operator::GtEq
+            ),
+            e => matches!(
+                e,
+                Expr::Column(_)
+                    | Expr::Literal(..)
+                    | Expr::Like(_)
+                    | Expr::Not(_)
+                    | Expr::IsNull(_)
+                    | Expr::IsNotNull(_)
+                    | Expr::Between(_)
+                    | Expr::InList(_)
+            ),
+        })
+    };
+    let value = |expr: &Expr| {
+        only(expr, |e| match e {
+            Expr::BinaryExpr(b) => {
+                matches!(b.op, Operator::Plus | Operator::Minus | Operator::Multiply)
+            }
+            e => matches!(
+                e,
+                Expr::Alias(_) | Expr::Column(_) | Expr::Literal(..) | Expr::Cast(_)
+            ),
+        })
+    };
+    let name = |expr: &Expr| match expr {
+        Expr::Column(c) => Some(c.name.clone()),
+        _ => None,
+    };
+    let Some(mut keys) = (aggregate.group_expr.iter().map(name)).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let schema = aggregate.input.schema();
+    for expr in &aggregate.aggr_expr {
+        let Expr::AggregateFunction(f) = expr.clone().unalias() else {
+            return Ok(None);
+        };
+        let given = &f.params;
+        let [arg] = &given.args[..] else {
+            return Ok(None);
+        };
+        if given.distinct || given.filter.is_some() || !given.order_by.is_empty() {
+            return Ok(None);
+        }
+        let function = f.func.name();
+        let known = match function {
+            "count" => matches!(arg, Expr::Column(_) | Expr::Literal(..)),
+            "sum" | "avg" | "min" | "max" => {
+                let arg = match arg {
+                    // How a mean of integers is planned.
+                    Expr::Cast(cast)
+                        if function == "avg" && arg.get_type(schema)? == DataType::Float64 =>
+                    {
+                        cast.expr.as_ref()
+                    }
+                    arg => arg,
+                };
+                let integer = match arg.get_type(schema)? {
+                    DataType::Int8 | DataType::Int16 | DataType::Int32 => true,
+                    DataType::Int64 | DataType::Date32 => function != "avg",
+                    // The sum of a mean of more digits takes 256 bits.
+                    DataType::Decimal128(digits, _) => function != "avg" || digits <= 25,
+                    _ => false,
+                };
+                integer && value(arg)
+            }
+            _ => false,
+        };
+        if !known {
+            return Ok(None);
+        }
+    }
+    let mut input = &aggregate.input;
+    loop {
+        input = match input.as_ref() {
+            LogicalPlan::Filter(filter) if test(&filter.predicate) => &filter.input,
+            LogicalPlan::SubqueryAlias(alias) => &alias.input,
+            LogicalPlan::Projection(projection) if projection.expr.iter().all(value) => {
+                let source = |key: &String| {
+                    let at = projection.schema.index_of_column_by_name(None, key)?;
+                    name(&projection.expr[at].clone().unalias())
+                };
+                let Some(sources) = keys.iter().map(source).collect() else {
+                    return Ok(None);
+                };
+                keys = sources;
+                &projection.input
+            }
+            LogicalPlan::TableScan(scan) if scan.fetch.is_none() => {
+                let table = source_as_provider(&scan.source).ok();
+                let parquet = table.is_some_and(|table| reads_parquet(table.as_ref()));
+                return Ok(parquet.then_some(keys));
+            }
+            _ => return Ok(None),
+        };
+    }
+}
+
+/// Whether `table` scans with a [`ParquetTable`].
+fn reads_parquet(table: &dyn TableProvider) -> bool {
+    #[cfg(feature = "database")]
+    if crate::db::reads_parquet(table) {
+        return true;
+    }
+    table.is::<ParquetTable>()
+}
+
+/// A table scanned for an aggregate.
+#[derive(Debug)]
+struct Summarized {
+    table: Arc<dyn TableProvider>,
+    summary: Summary,
+}
+
+#[async_trait::async_trait]
+impl TableProvider for Summarized {
+    fn schema(&self) -> SchemaRef {
+        self.table.schema()
+    }
+
+    fn constraints(&self) -> Option<&Constraints> {
+        self.table.constraints()
+    }
+
+    fn table_type(&self) -> TableType {
+        self.table.table_type()
+    }
+
+    fn get_table_definition(&self) -> Option<&str> {
+        self.table.get_table_definition()
+    }
+
+    fn get_column_default(&self, column: &str) -> Option<&Expr> {
+        self.table.get_column_default(column)
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let scan = self.table.scan(state, projection, filters, limit);
+        SUMMARY.scope(self.summary.clone(), scan).await
+    }
+
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
+        self.table.supports_filters_pushdown(filters)
     }
 }
 
