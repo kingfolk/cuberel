@@ -62,6 +62,7 @@
 - [ClickBench：多列键和字符串键的基数聚合（2026-12-20）](experiments/clickbench-radix-2026-12-20.md)
 - [SSB：数据常驻的热运行（2026-12-21）](experiments/ssb-2026-12-21.md)
 - [全量基准：提升来自 CPU 还是 GPU（2026-12-21）](experiments/full-bench-2026-12-21.md)
+- [缩短首次运行：先用 CPU，空闲时准备设备（2026-12-23）](experiments/first-run-2026-12-23.md)
 - [产品放置、首次规划与 SSB 融合实验（2026-12-21）](experiments/product-device-placement-2026-12-21.md)
 - [CPU 融合聚合：Q1、Q6（2026-12-22）](experiments/cpu-fused-aggregate-2026-12-22.md)
 - [CPU 窄列存储（2026-12-23）](experiments/cpu-narrow-columns-2026-12-23.md)

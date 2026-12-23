@@ -71,6 +71,8 @@ struct Inner {
     turn: tokio::sync::Mutex<()>,
     running: Mutex<Running>,
     left: Notify,
+    /// Wakes whoever works in the background, to stop.
+    stop: Notify,
 }
 
 /// DataFusion's name for the merge of a spilled sort, which cannot spill but
@@ -110,6 +112,8 @@ struct Running {
 struct Query {
     /// Admitted alone.
     alone: bool,
+    /// Keeps nobody waiting but those who have to be alone.
+    background: bool,
     /// When its consumer last got a batch and has not come back since.
     idle: Option<Instant>,
 }
@@ -164,6 +168,7 @@ impl QueryPool {
                 turn: tokio::sync::Mutex::new(()),
                 running: Mutex::default(),
                 left: Notify::new(),
+                stop: Notify::new(),
             }),
         }
     }
@@ -270,6 +275,9 @@ impl QueryPool {
     /// Wait until this query may run: with fewer than the maximum, or `alone`.
     pub(crate) async fn admit(&self, alone: bool) -> Admitted {
         let _turn = self.inner.turn.lock().await;
+        if alone {
+            self.stop_background();
+        }
         loop {
             let left = self.inner.left.notified();
             {
@@ -281,13 +289,19 @@ impl QueryPool {
                 let free = match alone {
                     true => active().count() == 0,
                     false => {
-                        active().count() < self.inner.max_queries && active().all(|q| !q.alone)
+                        let others = active().filter(|q| !q.background);
+                        others.count() < self.inner.max_queries && active().all(|q| !q.alone)
                     }
                 };
                 if free {
                     let id = running.next;
                     running.next += 1;
-                    running.queries.insert(id, Query { alone, idle: None });
+                    let query = Query {
+                        alone,
+                        background: false,
+                        idle: None,
+                    };
+                    running.queries.insert(id, query);
                     return Admitted {
                         pool: self.clone(),
                         id,
@@ -300,6 +314,30 @@ impl QueryPool {
                 () = tokio::time::sleep(IDLE / 4) => {}
             }
         }
+    }
+
+    /// A place for work that nobody waits for. It has to stop when
+    /// [`Background::stopped`] says so: when reservations take more than half
+    /// of the limit, or a query has to run alone.
+    #[cfg(feature = "database")]
+    pub(crate) fn background(&self) -> Background {
+        let mut running = self.inner.running.lock().unwrap();
+        let id = running.next;
+        running.next += 1;
+        let query = Query {
+            alone: false,
+            background: true,
+            idle: None,
+        };
+        running.queries.insert(id, query);
+        Background(Admitted {
+            pool: self.clone(),
+            id,
+        })
+    }
+
+    pub(crate) fn stop_background(&self) {
+        self.inner.stop.notify_waiters();
     }
 
     pub(crate) fn retried(&self) {
@@ -362,6 +400,11 @@ impl QueryPool {
             state.unspillable += additional;
         }
         state.update();
+        let tight = state.used() - state.cached > self.inner.limit / 2;
+        drop(state);
+        if tight {
+            self.stop_background();
+        }
         Ok(())
     }
 }
@@ -503,6 +546,18 @@ impl Admitted {
         if let Some(query) = running.queries.get_mut(&self.id) {
             query.idle = idle.then(Instant::now);
         }
+    }
+}
+
+/// The place of [`QueryPool::background`].
+#[cfg(feature = "database")]
+pub(crate) struct Background(Admitted);
+
+#[cfg(feature = "database")]
+impl Background {
+    /// Wait until it has to stop.
+    pub(crate) async fn stopped(&self) {
+        self.0.pool.inner.stop.notified().await;
     }
 }
 

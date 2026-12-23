@@ -99,6 +99,8 @@ jobs:
           cd python && maturin develop --locked --profile ci
       - name: Test
         run: .venv/bin/python -m pytest python/tests
+      - name: Licenses of what a wheel contains
+        run: cargo fetch --locked && python scripts/third_party_licenses.py
 
   # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
   # needs. Run scripts/test_metal.sh on a Mac before merging device changes.

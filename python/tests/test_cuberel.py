@@ -161,6 +161,17 @@ def test_polars(db):
     assert got.to_dict(as_series=False) == {"s": ["x", "y"], "n": [4, 2]}
 
 
+def test_changes(tmp_path):
+    for db in (cuberel.connect(), cuberel.connect(tmp_path / "my.db")):
+        db.sql("CREATE TABLE t (a INT, b INT DEFAULT 5)")
+        db.sql("INSERT INTO t (a) VALUES (1), (2), (3)")
+        db.sql("UPDATE t SET b = a * 10 WHERE a IN (SELECT 2)")
+        db.sql("DELETE FROM t WHERE a = $1", [3])
+        assert db.sql("SELECT * FROM t ORDER BY a").fetchall() == [(1, 5), (2, 20)]
+        with pytest.raises(cuberel.UserError, match="out of range for Int64"):
+            db.sql("SELECT sum(a + 9223372036854775800) FROM t").fetchall()
+
+
 def test_errors(db):
     with pytest.raises(cuberel.UserError, match="missing"):
         db.sql("SELECT * FROM missing")

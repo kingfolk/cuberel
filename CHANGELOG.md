@@ -30,8 +30,10 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
   columns, renames tables and changes defaults.
 - The `cuberel` command: a prompt, scripts, and output as tables, CSV or JSON.
 - A Python package for pandas, Polars and pyarrow.
-- Metal on a Mac where it is faster, and rewrites of joins and aggregates on the
-  CPU everywhere.
+- Metal on a Mac where it is faster. The first run of a query is on the CPU
+  while the device gets ready in the background.
+- Rewrites of joins and aggregates on the CPU everywhere. Subqueries that a
+  query repeats are computed once, within `Config::shared_subplan_limit`.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
   DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
   `DECIMAL(38, 0)` for larger totals.
@@ -40,6 +42,8 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 
 ### From earlier revisions
 
+- `DeviceChoice::Auto` no longer uses the device for the first run of a query.
+  `DeviceChoice::Metal` does.
 - `UPDATE` and `DELETE` of tables in memory no longer leave out conditions.
   `DELETE ... WHERE false`, `LIMIT` and conditions with subqueries changed too
   many rows, `EXPLAIN` changed them as well, and a statement that failed could

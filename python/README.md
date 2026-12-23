@@ -21,7 +21,8 @@ rows.df()  # or .pl(), .arrow(), .fetchall()
   effect when `sql` returns.
 - **Limits:** `connect(memory_limit="4GB")`. Queries and caches stay under `memory_limit` together, 60% of the
   memory by default. Queries that need more use the disk.
-- **Device:** on a Mac with a usable GPU some queries run there.
+- **Device:** on a Mac with a usable GPU some queries run there, though not
+  their first run: the GPU gets ready while the connection is idle.
   `db.device` says what was chosen and why; `device="cpu"` turns it off.
 - **Errors:** `UserError` for the statement or the data, `ResourceError` for
   memory, disk or time, `InternalError` for a bug. Ctrl-C stops a query.

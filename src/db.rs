@@ -30,6 +30,7 @@ mod machine;
 mod memory;
 mod statements;
 mod store;
+mod warm;
 
 pub use ::datafusion::common::{ParamValues, ScalarValue};
 pub use error::{Error, ErrorKind, Result};
@@ -44,7 +45,7 @@ use ::datafusion::{
     arrow::util::pretty::pretty_format_batches_with_schema,
     common::{DFSchema, DataFusionError, TableReference, stats::Precision},
     dataframe::DataFrame,
-    datasource::MemTable,
+    datasource::{MemTable, source_as_provider},
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
     logical_expr::{DdlStatement, EmptyRelation, LogicalPlan, Statement},
     physical_plan::{
@@ -72,6 +73,7 @@ use std::{
 pub(crate) use store::reads_parquet;
 use store::{Step, Store};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
+use warm::Warm;
 
 /// Batches of one result waiting to be read.
 const AHEAD: usize = 4;
@@ -92,11 +94,14 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
 /// Where a connection runs the operators that can use a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DeviceChoice {
-    /// Metal where this machine has it, otherwise the CPU.
+    /// Metal where this machine has it, otherwise the CPU. The first run of a
+    /// query is on the CPU, while a later one may use Metal: the device gets
+    /// ready for it in the background, with low priority.
     #[default]
     Auto,
     Cpu,
-    /// Fail to connect without a Metal device.
+    /// Metal from the first run, which may take seconds longer. Fails to
+    /// connect without a Metal device.
     Metal,
 }
 
@@ -209,6 +214,7 @@ impl Config {
             .shared_subplan_limit
             .unwrap_or_else(|| (64 << 20).min(limit / 16));
         let options = options.with_shared_subplans(shared.min(limit));
+        let warms = self.device == DeviceChoice::Auto && device.name != "cpu";
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(threads)
             .thread_name("cuberel")
@@ -229,6 +235,7 @@ impl Config {
         let store = path
             .map(|path| Store::open(path, self.read_only, columns.clone(), changing.clone()))
             .transpose()?;
+        let warm = warms.then(|| Warm::new(options.clone(), pool.clone()));
         let context = context(threads, env, options, &columns, store.as_ref())?;
         Ok(Connection {
             inner: Arc::new(Inner {
@@ -236,6 +243,7 @@ impl Config {
                 context,
                 store,
                 changing,
+                warm,
                 pool,
                 device,
                 threads,
@@ -288,6 +296,8 @@ struct Inner {
     store: Option<Arc<Store>>,
     /// Held by a statement that changes rows, until it is done.
     changing: Arc<tokio::sync::Mutex<()>>,
+    /// None if every query runs as it is planned.
+    warm: Option<Arc<Warm>>,
     pool: QueryPool,
     device: Device,
     threads: usize,
@@ -299,15 +309,23 @@ impl Drop for Inner {
         let Some(runtime) = self.runtime.take() else {
             return;
         };
+        let background = self.warm.as_ref().and_then(|warm| warm.close());
         if self.store.is_none() {
             // A connection may be dropped inside another runtime, which must
             // not wait for this one.
+            background
+                .into_iter()
+                .for_each(Runtime::shutdown_background);
             return runtime.shutdown_background();
         }
         // Whoever closes a database expects that it can be opened again, so
         // its last statements have to end first. They have been stopped. A
         // thread of its own may wait, also if this one belongs to a runtime.
-        let wait = move || runtime.shutdown_timeout(Duration::from_secs(10));
+        let wait = move || {
+            for runtime in background.into_iter().chain([runtime]) {
+                runtime.shutdown_timeout(Duration::from_secs(10));
+            }
+        };
         if let Ok(thread) = std::thread::Builder::new().spawn(wait) {
             let _ = thread.join();
         }
@@ -365,6 +383,8 @@ impl Connection {
             context: self.inner.context.clone(),
             store: self.inner.store.clone(),
             changing: self.inner.changing.clone(),
+            warm: self.inner.warm.clone(),
+            interrupted: self.inner.interrupt.subscribe(),
             sql: sql.to_owned(),
             values,
             settings: self.settings(),
@@ -534,6 +554,8 @@ struct Task {
     context: SessionContext,
     store: Option<Arc<Store>>,
     changing: Arc<tokio::sync::Mutex<()>>,
+    warm: Option<Arc<Warm>>,
+    interrupted: watch::Receiver<()>,
     sql: String,
     values: Option<ParamValues>,
     settings: String,
@@ -581,6 +603,7 @@ async fn answer(
     shown: &mut Option<Arc<dyn ExecutionPlan>>,
 ) -> ::datafusion::error::Result<()> {
     let context = &task.context;
+    let _busy = task.warm.as_ref().map(Warm::busy);
     // All tables of the statement are looked up in one version.
     let pinned = match &task.store {
         Some(store) => Some(store.pinned().await),
@@ -653,6 +676,14 @@ async fn answer(
         let _pinned = store.pinned().await;
         frame = DataFrame::new(state, store.refreshed(plan)?);
     }
+    // Run on the CPU what the device is not ready for.
+    let mut run = None;
+    if let Some(warm) = &task.warm
+        && let Some(key) = warm::key(&task.sql, frame.logical_plan(), identity)
+    {
+        let (chosen, told) = warm.choose(key, frame);
+        (frame, run) = (chosen, Some(told));
+    }
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(
         frame.logical_plan(),
@@ -689,7 +720,25 @@ async fn answer(
             return Ok(());
         }
     }
+    drop(stream);
+    if let Some(run) = run {
+        run.succeeded(task.interrupted.clone());
+    }
     Ok(())
+}
+
+/// What tells the table that `node` scans from others, whatever its rows are.
+fn identity(node: &LogicalPlan) -> Option<u64> {
+    let LogicalPlan::TableScan(scan) = node else {
+        return None;
+    };
+    let provider = source_as_provider(&scan.source).ok()?;
+    // Files are looked up anew each time. Their names are in the statement.
+    let memory = || match provider.is::<MemTable>() {
+        true => Arc::as_ptr(&provider).cast::<()>() as u64,
+        false => 0,
+    };
+    Some(Store::identity(&provider).unwrap_or_else(memory))
 }
 
 /// That a query had no NULL in a column is no promise about later rows.

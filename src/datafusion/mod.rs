@@ -927,6 +927,40 @@ pub fn register(
         .with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
 }
 
+/// `state`, whose session was registered with `options`, without their device:
+/// the same rewrites and operators on the CPU.
+#[cfg(feature = "database")]
+pub(crate) fn on_host(
+    state: ::datafusion::execution::SessionState,
+    options: &AdapterOptions,
+) -> ::datafusion::execution::SessionState {
+    let options = AdapterOptions {
+        engine: None,
+        ..options.clone()
+    };
+    let host: Arc<dyn PhysicalOptimizerRule + Send + Sync> = Arc::new(CubeRule { options });
+    let rules = state.physical_optimizers().iter();
+    let rules = rules
+        .map(|rule| match rule.name() == host.name() {
+            true => host.clone(),
+            false => rule.clone(),
+        })
+        .collect();
+    SessionStateBuilder::new_from_existing(state)
+        .with_physical_optimizer_rules(rules)
+        .build()
+}
+
+/// Whether any operator of `plan` runs on a device.
+#[cfg(feature = "database")]
+pub(crate) fn uses_device(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<CubeExec>()
+        || plan.is::<CubeAggregateExec>()
+        || plan.is::<CubeGroupAggregateExec>()
+        || plan.is::<CubeHashJoinExec>()
+        || plan.children().into_iter().any(uses_device)
+}
+
 /// Whether the session's memory pool has no limit. DataFusion fails a query
 /// whose directly addressed build does not fit the pool, where the smaller
 /// hash table might have.
