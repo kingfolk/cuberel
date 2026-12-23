@@ -39,19 +39,18 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 
 |计算|位置|
 |---|---|
-|`WHERE` 和投影，32 位整数、日期的比较和加减|GPU|
-|全局汇总：32 位整数和日期的 `count`、`sum`、`min`、`max`、`avg`|GPU|
-|`GROUP BY` 32 位整数、日期和字符串列，汇总同上|GPU|
+|`WHERE` 和投影，整数、日期、小数的比较和加减乘|GPU|
+|全局汇总：整数、日期、小数的 `count`、`sum`、`min`、`max`、`avg`|GPU|
+|`GROUP BY` 整数、日期和字符串列，汇总同上|GPU|
 |等值连接：内、外、半、反连接，键是 32 位或 64 位整数、日期|GPU 上建表和匹配，CPU 按匹配结果取列|
-|用到 I64、U8、U16 的表达式|CPU：WGSL 没有这些类型。SQL 的整数字面量是 I64，所以 `amount - 5` 也在 CPU，`amount - CAST(5 AS INT)` 在 GPU；`amount > 5` 不受影响|
 |读很多列的 `GROUP BY` 或表达式，键很多的连接|CPU：WebGPU 的一个内核只能绑定 8 到 10 个缓冲区。可空列占两个，分组表和它的键也要占几个|
-|I32 乘法|CPU：没有 I64 时，CubeCL 算出的高位不对，会误报溢出|
 |浮点数的比较和运算|CPU：各平台都如此，见 [SQL 语义](design/sql-semantics.md)|
 
 不经过 SQL，用 `Executor` 和 `Pipeline` 可以在 WebGPU 上对 F32 做过滤、投影和全局汇总，读结果用 `DevicePipeline::materialize_async`。页面上的“不经过 SQL 的对比”就是这样算的。
 
 ## 与原生版的差别
 
+- WGSL 只有 32 位整数。I64 在内核里是两个 32 位字，加、减、乘、比较都用字来算（[wide.rs](../src/wide.rs)），8 位和 16 位的列从它们所在的字里取出来。原生设备有这些类型，不走这条路；要在原生设备上测它，设环境变量 `CUBEREL_TEST_INPUT_WORDS=1`，需要 `cpu` 功能。
 - 等待设备的代码只有一份异步实现（[completion.rs](../src/completion.rs)）。原生版在工作线程里用 `block_on` 等它，浏览器里直接 `await`。同步的 `materialize`、`complete`、`probe` 等在浏览器里会 panic，它们各有一个异步版本。
 - 规划时就检查设备的上限（[global.rs](../src/datafusion/global.rs)、[group.rs](../src/datafusion/group.rs)、[join.rs](../src/datafusion/join.rs)），放不下的算子留在 CPU，不会到执行时才失败。
 - WebGPU 拒绝一个内核时只发一个事件，不返回错误，后面的结果就是错的。页面收到这种事件时让正在执行的查询失败。
