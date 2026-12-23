@@ -1,0 +1,65 @@
+name: Mac
+
+# Opens databases on a Mac whose GPU is refused, so that they fall back to the
+# CPU. GitHub often has no Mac for hours, so pull requests do not wait for one:
+# this runs once a day, and a day without a Mac is not a failure.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  pull_request:
+    paths: [.github/workflows/mac.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
+  # needs. scripts/test_metal.sh tests device code, on a real Mac.
+  fallback:
+    runs-on: macos-15
+    timeout-minutes: 60
+    # The next job decides, since it can tell a failure from a missing Mac.
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.start.outputs.started }}
+      passed: ${{ steps.end.outputs.passed }}
+    steps:
+      - id: start
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Open a database
+        # A block, since YAML reads a colon at the end of a plain line as a key.
+        run: |
+          cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::
+      - id: end
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+  verdict:
+    needs: fallback
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          STARTED: ${{ needs.fallback.outputs.started }}
+          PASSED: ${{ needs.fallback.outputs.passed }}
+        run: |
+          if [ "$PASSED" = true ]; then
+            echo "The tests passed."
+          elif [ "$STARTED" = true ]; then
+            echo "::error::The tests failed on the Mac."
+            exit 1
+          else
+            echo "::warning::GitHub had no Mac: nothing was tested."
+          fi

@@ -10,8 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  # One run for each pull request and one for main, always the newest. Several
-  # merges in a row would otherwise queue for macOS runners until GitHub gives up.
+  # One run for each pull request and one for main, always the newest.
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
@@ -102,22 +101,21 @@ jobs:
       - name: Licenses of what a wheel contains
         run: cargo fetch --locked && python scripts/third_party_licenses.py
 
-  # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
-  # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
+  # Compiles the code for Metal, on Linux: GitHub often has no Mac for hours.
+  # mac.yml tests on one every day. No CI has a GPU that CubeCL can use, so run
+  # scripts/test_metal.sh on a Mac before merging device changes.
   metal:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # A check links nothing, so the C code of dependencies is not compiled.
+      CC_aarch64_apple_darwin: "true"
+      AR_aarch64_apple_darwin: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build for Metal
-        run: cargo check --locked --features metal --all-targets
-      # Their GPU is refused, so this also tests the fallback to the CPU.
-      - name: Open a database
-        # A block, since YAML reads a colon at the end of a plain line as a key.
-        run: |
-          cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::
+      - name: Add the target
+        run: rustup target add aarch64-apple-darwin
+      - name: Check for Metal
+        run: cargo check --locked --features metal --all-targets --target aarch64-apple-darwin
