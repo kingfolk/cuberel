@@ -668,7 +668,8 @@ impl Worker {
                             .map(|v| v.map(|v| v as f64))
                             .collect::<Float64Array>(),
                     ),
-                    // Wraps like DataFusion's sum.
+                    // Wraps like DataFusion's sum: the checked one's partial
+                    // sums are decimals.
                     _ => cast(
                         &values.map(|v| v.map(|v| v as i64)).collect::<Int64Array>(),
                         &match data_type {

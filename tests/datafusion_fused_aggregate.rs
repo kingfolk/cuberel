@@ -219,8 +219,13 @@ fn context(options: Option<AdapterOptions>, partitions: usize) -> SessionContext
     ctx
 }
 
+/// Integers wrap, as in the DataFusion these tests compare with.
 fn fused() -> AdapterOptions {
-    AdapterOptions::planning_only().with_fused_aggregates(1)
+    checked(1).with_checked_integers(false)
+}
+
+fn checked(fused: u64) -> AdapterOptions {
+    AdapterOptions::planning_only().with_fused_aggregates(fused)
 }
 
 async fn plan(ctx: &SessionContext, sql: &str) -> Arc<dyn ExecutionPlan> {
@@ -262,7 +267,11 @@ async fn rows(ctx: &SessionContext, plan: Arc<dyn ExecutionPlan>) -> String {
     for batch in &batches {
         assert_eq!(batch.schema().fields(), schema.fields());
     }
-    let table = pretty_format_batches(&batches).unwrap().to_string();
+    sorted(&batches)
+}
+
+fn sorted(batches: &[RecordBatch]) -> String {
+    let table = pretty_format_batches(batches).unwrap().to_string();
     let mut lines: Vec<&str> = table.lines().collect();
     lines.sort_unstable();
     lines.join("\n")
@@ -417,6 +426,55 @@ async fn wide_values_are_computed_by_datafusion() {
     }
 }
 
+/// Integer arithmetic and sums fail where they overflow, on the rows that pass
+/// the filters only, and exactly as without the operator.
+#[tokio::test]
+async fn overflow_fails_as_without_it() {
+    let (ours, plain) = (
+        context(Some(checked(1)), PARTITIONS),
+        context(Some(checked(0)), PARTITIONS),
+    );
+    let (mut failed, mut passed) = (0, 0);
+    for what in [
+        "sum(i64)",
+        "sum(i64 * 3 - i32), avg(i8), max(i64 - 1)",
+        "sum(i8), sum(i16 + i32), min(i8 * i8 - i8)",
+        "sum(i32 * i32)",
+        "sum(huge)",
+        // The two parts alone do not fit.
+        "sum(huge - 9000000000000000000), count(*)",
+        "sum(huge + many)",
+        "min(huge + 100)",
+        "sum(CAST(huge AS DECIMAL(19, 0)))",
+        "sum(price * (1 - discount))",
+        "sum(none)",
+    ] {
+        for filter in ["true", "many < 200", "many > 200 AND i8 = 4", "i8 > 200"] {
+            for group in ["", " GROUP BY flag, status"] {
+                let sql = format!("SELECT {what} FROM line WHERE {filter}{group}");
+                let (plan, other) = (plan(&ours, &sql).await, plan(&plain, &sql).await);
+                let text = shown(&plan);
+                assert_eq!(operators(&plan, "FusedAggregateExec").len(), 1, "{text}");
+                let ours = collect(plan, ours.task_ctx()).await;
+                match (ours, collect(other, plain.task_ctx()).await) {
+                    (Ok(ours), Ok(expected)) => {
+                        assert_eq!(sorted(&ours), sorted(&expected), "{sql}\n{text}");
+                        passed += 1;
+                    }
+                    (Err(error), Err(_)) => {
+                        let error = error.to_string().to_lowercase();
+                        let expected = ["overflow", "out of range"];
+                        assert!(expected.iter().any(|e| error.contains(e)), "{sql}: {error}");
+                        failed += 1;
+                    }
+                    (ours, expected) => panic!("{sql}\n{ours:?}\n{expected:?}"),
+                }
+            }
+        }
+    }
+    assert!(failed >= 10 && passed >= 40, "{failed} {passed}");
+}
+
 /// A sample can miss the groups: they are output early, more than once.
 #[tokio::test]
 async fn more_groups_than_the_sample_showed() {
@@ -472,10 +530,7 @@ async fn unsupported_aggregates_keep_their_plan() {
         assert_eq!(rows(&ours, plan).await, expected, "{sql}");
     }
     // Off by default, and for inputs known to be smaller.
-    for options in [
-        AdapterOptions::planning_only(),
-        AdapterOptions::planning_only().with_fused_aggregates(ROWS as u64 + 1),
-    ] {
+    for options in [AdapterOptions::planning_only(), checked(ROWS as u64 + 1)] {
         let plan = plan(
             &context(Some(options), PARTITIONS),
             "SELECT sum(price) FROM line",
@@ -490,6 +545,7 @@ async fn unsupported_aggregates_keep_their_plan() {
 async fn joins_shared_subplans_and_one_partition() {
     let options = AdapterOptions::throughput_cpu()
         .with_fused_aggregates(1)
+        .with_checked_integers(false)
         .with_shared_subplans(64 << 20);
     let plain = context(None, PARTITIONS);
     for sql in [

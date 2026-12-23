@@ -616,7 +616,8 @@ pub(super) fn safe(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
             | Operator::GtEq
             | Operator::IsDistinctFrom
             | Operator::IsNotDistinctFrom => true,
-            // DataFusion wraps on overflow: they never fail.
+            // These wrap on overflow and never fail; the checked ones are
+            // functions (`checked.rs`).
             Operator::Plus | Operator::Minus | Operator::Multiply => left
                 .data_type(schema)
                 .is_ok_and(|t| t.is_integer() || t.is_floating()),

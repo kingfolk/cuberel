@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # One run for each pull request and one for main, always the newest. Several
+  # merges in a row would otherwise queue for macOS runners until GitHub gives up.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,16 +52,30 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
         run: cargo test --locked --profile ci --features cpu,cli --lib --bins --tests --no-fail-fast
+      - name: Documentation examples
+        run: cargo test --locked --profile ci --features cpu,cli --doc
+
+  # DataFusion's own SQL tests.
+  slt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The dependencies that the test job built, which has the same features.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
       - name: DataFusion's SQL tests
         run: scripts/run_datafusion_slt.sh
         env:
-          # As above: other features would build every dependency again.
           FEATURES: cpu,cli
-      - name: Documentation examples
-        run: cargo test --locked --profile ci --features cpu,cli --doc
 
   python:
     runs-on: ubuntu-24.04

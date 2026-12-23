@@ -62,9 +62,9 @@ parquet = ["datafusion", "datafusion/parquet"]
 # This revision is main-rel: upstream 2c41120 plus kingfolk/cubecl#2-#4
 # (non-blocking commit, range-aware host writes, concurrent dispatch), #6
 # (Client::queue_compile), #7 (Metal host copies in place), #8 (Metal
-# idle-stream fence) and feat/metal-deferred-profile (profile windows that do
-# not wait for the device); it is not an upstream release.
-cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "60096bcc6fbf2808047b4c449d15b8749d0234e6", default-features = false, features = ["std"] }
+# idle-stream fence), #9 (profile windows that do not wait for the device) and
+# #10 (CPU units that sleep at a cube barrier); it is not an upstream release.
+cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["std"] }
 
 # Pin the public adapter types and bitmap semantics to one Arrow release.
 arrow-array = { version = "=59.2.0", default-features = false, optional = true }
@@ -72,11 +72,11 @@ arrow-buffer = { version = "=59.2.0", default-features = false, optional = true 
 arrow-schema = { version = "=59.2.0", default-features = false, optional = true }
 # Same pinned CubeCL revision; only enables shared (refcounted) upload Bytes so
 # immutable Arrow value buffers can be uploaded without an extra host copy.
-cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "60096bcc6fbf2808047b4c449d15b8749d0234e6", default-features = false, features = ["shared-bytes"], optional = true }
+cubecl-common = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["shared-bytes"], optional = true }
 bytes = { version = "1.12", default-features = false, optional = true }
 # Same pinned CubeCL revision; names the device stream (`StreamId`) each
 # concurrent SQL device request runs on. `cubecl` does not re-export it.
-cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "60096bcc6fbf2808047b4c449d15b8749d0234e6", default-features = false, features = ["std"], optional = true }
+cubecl-environment = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["std"], optional = true }
 # EXTRACT and SUBSTRING (TPC-H Q7-Q9, Q22) are planned only with these function sets.
 datafusion = { version = "=55.2.0", default-features = false, features = ["sql", "datetime_expressions", "regex_expressions", "string_expressions", "unicode_expressions"], optional = true }
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros", "time"], optional = true }
@@ -177,14 +177,24 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 
 # Tests: checks stay on, dependencies run optimized, and this crate compiles
-# quickly, incrementally outside CI.
+# quickly, incrementally outside CI. Its own code is optimized a little, since
+# tests run its CPU operators over millions of rows; LTO would take longer than
+# it saves.
 [profile.ci]
 inherits = "dev"
+opt-level = 1
+lto = "off"
 debug = 0
 strip = "debuginfo"
 
 [profile.ci.package."*"]
 opt-level = 2
+
+# To try a performance idea: a release build that recompiles in seconds. It
+# keeps the default LTO, without which some operators run three times slower.
+[profile.quick]
+inherits = "release"
+incremental = true
 
 [dev-dependencies]
 log = { version = "0.4", default-features = false }

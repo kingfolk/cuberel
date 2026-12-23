@@ -21,6 +21,7 @@ mod datafusion_acceptance;
 mod datafusion_batch_policy;
 mod datafusion_batch_sizes;
 mod datafusion_capabilities;
+mod datafusion_checked_integers;
 mod datafusion_clustered_aggregate;
 mod datafusion_cost_model;
 mod datafusion_diagnostics;

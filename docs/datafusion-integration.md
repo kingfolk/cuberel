@@ -38,6 +38,17 @@ filter/project device path. SQL parsing, catalog, binding and optimization remai
 DataFusion responsibilities. Planner execution never uploads or launches work.
 See [SQL semantics](design/sql-semantics.md) and [execution/lifetime limits](design/sql-execution.md).
 
+## Integer overflow
+
+Registration also makes integer `+`, `-`, `*`, unary `-` and `sum` fail when
+they overflow. DataFusion 55.2 wraps them, without an option to do otherwise.
+Plans show the operators as `checked_add`, `checked_sub`, `checked_mul` and
+`checked_neg`. `sum` adds in 128 bits and checks the total once, so the order of
+the rows and the partitioning do not matter; its partial state is a
+`Decimal128(38, 0)`. On SSB SF10, ClickBench and queries made of nothing but
+integer arithmetic (Apple M1, 2026-12-23) no query became measurably slower.
+`AdapterOptions::with_checked_integers(false)` keeps DataFusion's arithmetic.
+
 ## Checks
 
 ```sh

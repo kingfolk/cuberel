@@ -1,7 +1,10 @@
 //! What a fused aggregate computes: a partial aggregate and the filters and
 //! projections below it, as expressions over their input's columns.
 use super::{groups, kernel::Comparison};
-use crate::datafusion::filter_order::safe;
+use crate::datafusion::{
+    checked::{CheckedSum, arithmetic_of, is_sum},
+    filter_order::safe,
+};
 use ::datafusion::{
     common::{
         ScalarValue,
@@ -11,7 +14,6 @@ use ::datafusion::{
         average::Avg,
         count::Count,
         min_max::{Max, Min},
-        sum::Sum,
     },
     logical_expr::Operator,
     physical_expr::{
@@ -285,7 +287,9 @@ impl Compiler<'_> {
                 _ => 0,
             };
             return match (&from, &data_type) {
-                (Int8 | Int16 | Int32, Int64) => self.node(cast.expr()),
+                (Int8, Int16 | Int32 | Int64) | (Int16, Int32 | Int64) | (Int32, Int64) => {
+                    self.node(cast.expr())
+                }
                 (Int8 | Int16 | Int32 | Int64, Decimal128(p, s))
                     if *s >= 0 && digits + i32::from(*s) <= i32::from(*p) =>
                 {
@@ -301,7 +305,8 @@ impl Compiler<'_> {
                 _ => None,
             };
         }
-        let binary = expr.downcast_ref::<BinaryExpr>()?;
+        let checked = arithmetic_of(expr);
+        let binary = checked.as_ref().or_else(|| expr.downcast_ref())?;
         let left = binary.left().data_type(self.schema).ok()?;
         let right = binary.right().data_type(self.schema).ok()?;
         // By how many digits each side is rescaled first.
@@ -329,7 +334,8 @@ impl Compiler<'_> {
             Operator::Multiply => self.push(Node::Mul(a, b)),
             _ => None,
         }?;
-        // DataFusion wraps where the type ends.
+        // Where the type ends, the expression fails or wraps. Past 64 bits a
+        // lane has no value either.
         let limit = match data_type {
             Int8 => i8::MAX as u64,
             Int16 => i16::MAX as u64,
@@ -497,8 +503,10 @@ impl Program {
                     }
                 };
                 states.push(State::Count(valid));
-            } else if udf.is::<Sum>() && integer(&from) {
+            } else if is_sum(udf) && integer(&from) {
                 let exact = match (&from, types[..].first()?) {
+                    // Whether the total fits is known at the end.
+                    (DataType::Int64, DataType::Decimal128(38, 0)) => udf.is::<CheckedSum>(),
                     (DataType::Int64, DataType::Int64) => true,
                     (DataType::Decimal128(_, s), DataType::Decimal128(_, t)) => s == t,
                     _ => false,

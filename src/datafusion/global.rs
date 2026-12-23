@@ -4,6 +4,7 @@ use super::{
     capability::{
         check_expression_limits, device_type, translate_dictionary_column, translate_with,
     },
+    checked::{CheckedSum, is_sum, out_of_range},
     cost::Workload,
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
@@ -26,7 +27,6 @@ use ::datafusion::{
         average::Avg,
         count::Count,
         min_max::{Max, Min},
-        sum::Sum,
     },
     logical_expr::Operator,
     physical_expr::{
@@ -245,7 +245,7 @@ impl<'a> Prune<'a> {
         let exprs = aggregate.aggr_expr();
         let sums = exprs
             .iter()
-            .filter(|a| a.fun().inner().is::<Sum>() || a.fun().inner().is::<Avg>())
+            .filter(|a| is_sum(a.fun().inner()) || a.fun().inner().is::<Avg>())
             .count();
         CostGate {
             model: self
@@ -470,8 +470,13 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
 pub(crate) enum OutputColumn {
     /// One state, exported as its natural Arrow type.
     Direct(usize, Kind),
-    /// Exact SUM, as `data_type` (Decimal128, or Int64 wrapping like DataFusion).
-    Sum(Total, ArrowType),
+    /// Exact SUM, as `data_type`: Decimal128, or Int64, which either fails for
+    /// a sum out of its range or wraps like DataFusion.
+    Sum {
+        total: Total,
+        data_type: ArrowType,
+        checked: bool,
+    },
     /// AVG from the exact sum and count, as DataFusion computes it.
     Avg(Total, Average),
     /// An I32 MIN/MAX state `v` of the value `v + offset`, as `data_type`.
@@ -606,7 +611,8 @@ fn integers(values: Vec<Option<i128>>, data_type: &ArrowType) -> Result<ArrayRef
                 .map(|v| v.map(narrow).transpose())
                 .collect::<Result<Vec<_>>>()?,
         )),
-        // DataFusion's Int64 SUM wraps; the exact sum mod 2^64 is it.
+        // DataFusion's Int64 SUM wraps; the exact sum mod 2^64 is it. A
+        // checked one is known to fit.
         ArrowType::Int64 => Arc::new(Int64Array::from(
             values
                 .into_iter()
@@ -649,9 +655,21 @@ impl OutputColumn {
                     }
                 })
             }
-            Self::Sum(total, data_type) => {
+            Self::Sum {
+                total,
+                data_type,
+                checked,
+            } => {
                 let sums = (0..rows)
-                    .map(|r| Ok(total.value(r, &get)?.map(|(s, _)| s)))
+                    .map(|r| {
+                        let sum = total.value(r, &get)?.map(|(s, _)| s);
+                        match sum {
+                            Some(s) if *checked && i64::try_from(s).is_err() => {
+                                Err(out_of_range(s, data_type))
+                            }
+                            sum => Ok(sum),
+                        }
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 integers(sums, data_type)
             }
@@ -1224,8 +1242,10 @@ fn expression_operations(expr: &Arc<dyn PhysicalExpr>) -> usize {
     let mut count = 0;
     let _ = expr.apply(|e| {
         let binary = e.downcast_ref::<BinaryExpr>();
-        count +=
-            usize::from(binary.is_some_and(|b| !matches!(b.op(), Operator::And | Operator::Or)));
+        count += usize::from(
+            super::checked::arithmetic_of(e).is_some()
+                || binary.is_some_and(|b| !matches!(b.op(), Operator::And | Operator::Or)),
+        );
         Ok(TreeNodeRecursion::Continue)
     });
     count
@@ -1776,7 +1796,7 @@ impl GlobalPlan {
                 Kind::Min
             } else if udf.is::<Max>() {
                 Kind::Max
-            } else if udf.is::<Sum>() || avg {
+            } else if is_sum(udf) || avg {
                 // N <= 2^32-1 and |I32| <= 2^31 prove every prefix/tree
                 // sum fits I64, including worst-case all-negative input.
                 // Wide sums reuse this proof for each of their I32 halves.
@@ -1835,10 +1855,11 @@ impl GlobalPlan {
                 let arg = argument(&args[0])?;
                 let (program, range) = translate(&arg, name.clone(), None)?;
                 roots.push(arg);
-                outputs.push(OutputColumn::Sum(
-                    exact_total(&mut add, &mut offsets, &name, &program, range)?,
-                    wide,
-                ));
+                outputs.push(OutputColumn::Sum {
+                    total: exact_total(&mut add, &mut offsets, &name, &program, range)?,
+                    data_type: wide,
+                    checked: udf.is::<CheckedSum>(),
+                });
                 continue;
             }
             if avg {
