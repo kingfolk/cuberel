@@ -39,6 +39,8 @@ mod narrow;
 mod observation;
 #[cfg(feature = "parquet")]
 mod parquet;
+#[cfg(feature = "database")]
+pub(crate) use parquet::unmarked;
 #[cfg(feature = "parquet")]
 pub use parquet::{ColumnCache, ColumnCacheStats, ParquetTable, enable_parquet, register_parquet};
 mod pool;
@@ -55,6 +57,8 @@ mod result_cache;
 mod rewrites;
 mod scan;
 mod snapshot;
+#[cfg(feature = "parquet")]
+mod text;
 mod yields;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 mod magic_set;

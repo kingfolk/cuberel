@@ -4,7 +4,9 @@
 use cuberel::datafusion::{ColumnCache, enable_parquet, register_parquet};
 use datafusion::{
     arrow::{
-        array::{ArrayRef, Date32Array, Int32Array, Int64Array, RecordBatch, StringArray},
+        array::{
+            ArrayRef, BinaryArray, Date32Array, Int32Array, Int64Array, RecordBatch, StringArray,
+        },
         util::pretty::pretty_format_batches,
     },
     parquet::{arrow::ArrowWriter, file::properties::WriterProperties},
@@ -316,4 +318,57 @@ async fn sql_reads_files_through_the_cache() {
             .await
             .is_err()
     );
+}
+
+/// Bytes that a file does not call text, read as text.
+#[tokio::test]
+async fn bytes_read_as_text_are_checked() {
+    let directory = Directory::new("not-text");
+    let path = directory.file("t.parquet");
+    let rows = 1_000;
+    let text = |bad: bool| {
+        let id = Arc::new(Int64Array::from_iter_values(0..rows)) as ArrayRef;
+        let s: BinaryArray = (0..rows)
+            .map(|i| match i {
+                777 if bad => Some(b"a text that is not \xff\xfe UTF-8".to_vec()),
+                i if i % 11 == 0 => None,
+                i => Some(format!("ещё одно значение {i}").into_bytes()),
+            })
+            .collect();
+        RecordBatch::try_from_iter([("id", id), ("s", Arc::new(s) as ArrayRef)]).unwrap()
+    };
+    let sql = [
+        "SELECT MAX(s), COUNT(s), COUNT(DISTINCT s) FROM t",
+        "SELECT id, s FROM t WHERE s LIKE '%77%' ORDER BY id",
+        "SELECT id, s FROM t WHERE id > 990 ORDER BY id",
+        "SELECT s FROM t LIMIT 1000",
+    ];
+    for capacity in [1 << 30, 0] {
+        let cache = ColumnCache::new(capacity);
+        let ctx = enable_parquet(context(), &cache);
+        let set = "SET datafusion.execution.parquet.binary_as_string = true";
+        ctx.sql(set).await.unwrap().collect().await.unwrap();
+        let create = format!(
+            "CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '{}'",
+            path.display()
+        );
+        write(&path, &text(false), 300);
+        ctx.sql(&create).await.unwrap().collect().await.unwrap();
+        for (sql, lines) in sql.into_iter().zip([5, 21, 13, 1004]) {
+            assert_eq!(query(&ctx, sql).await.lines().count(), lines, "{sql}");
+        }
+        if capacity == 0 {
+            // The other column still tells which row groups to read.
+            let frame = ctx.sql(sql[2]).await.unwrap();
+            let shown = frame.explain(true, true).unwrap().collect().await.unwrap();
+            let shown = pretty_format_batches(&shown).unwrap().to_string();
+            assert!(shown.contains("pruning_predicate=id_null_count"), "{shown}");
+        }
+        write(&path, &text(true), 300);
+        for sql in [sql[0], sql[1], sql[3]] {
+            let result = ctx.sql(sql).await.unwrap().collect().await;
+            let error = result.expect_err(sql).to_string();
+            assert!(error.contains("UTF-8"), "{sql}: {error}");
+        }
+    }
 }

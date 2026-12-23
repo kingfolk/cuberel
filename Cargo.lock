@@ -1696,6 +1696,7 @@ dependencies = [
  "log",
  "rustyline",
  "serde_json",
+ "simdutf8",
  "tokio",
  "tpchgen",
  "tpchgen-arrow",
