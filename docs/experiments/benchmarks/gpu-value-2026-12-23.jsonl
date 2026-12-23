@@ -1,0 +1,524 @@
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q2.1", "order": [0, 2, 3], "times": [52.184, 22.465, 22.435, 22.447, 22.902, 22.466]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q2.2", "order": [0, 2, 3], "times": [21.299, 20.778, 21.414, 20.894, 20.681, 20.821]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q2.3", "order": [0, 2, 3], "times": [20.965, 20.673, 20.346, 20.339, 20.494, 20.692]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q3.1", "order": [0, 1, 2], "times": [21.621, 21.242, 21.434, 21.64, 21.662, 21.944]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q3.2", "order": [0, 1, 2], "times": [16.985, 16.45, 15.95, 16.145, 16.417, 16.303]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q3.3", "order": [0, 1, 2], "times": [14.483, 13.841, 13.88, 14.334, 14.031, 13.972]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q3.4", "order": [0, 1, 2], "times": [4.993, 4.388, 4.369, 4.358, 4.361, 4.397]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q4.1", "order": [0, 1, 2, 3], "times": [27.533, 27.244, 27.197, 27.065, 27.834, 28.122]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q4.2", "order": [0, 1, 2, 3], "times": [13.122, 12.609, 12.602, 12.704, 12.676, 12.643]}
+{"part": "fusion", "engine": "metal", "round": 0, "query": "q4.3", "order": [0, 1, 2, 3], "times": [11.736, 11.041, 11.073, 11.117, 11.115, 11.342]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q2.1", "order": [2, 3, 0], "times": [18.275, 18.647, 18.939, 18.837, 19.011, 18.296]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q2.2", "order": [3, 2, 0], "times": [16.873, 16.571, 16.418, 16.238, 16.305, 16.24]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q2.3", "order": [3, 0, 2], "times": [14.283, 15.144, 15.1, 15.843, 14.032, 13.945]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q3.1", "order": [2, 1, 0], "times": [21.902, 21.887, 21.946, 22.814, 22.214, 21.942]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q3.2", "order": [2, 1, 0], "times": [13.855, 13.828, 14.118, 14.894, 13.985, 13.876]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q3.3", "order": [2, 1, 0], "times": [11.179, 11.145, 11.143, 11.229, 11.2, 11.236]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q3.4", "order": [0, 2, 1], "times": [9.225, 9.177, 9.482, 9.463, 9.265, 9.354]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q4.1", "order": [2, 1, 3, 0], "times": [29.478, 29.472, 29.997, 29.576, 29.329, 29.28]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q4.2", "order": [0, 2, 1, 3], "times": [22.012, 24.518, 23.892, 21.812, 21.925, 21.378]}
+{"part": "fusion", "engine": "cpu", "round": 0, "query": "q4.3", "order": [2, 3, 0, 1], "times": [14.947, 14.666, 14.657, 14.635, 14.62, 14.632]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q2.1", "order": [2, 3, 0], "times": [13.196, 13.364, 13.198, 13.151, 13.152, 13.24]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q2.2", "order": [2, 3, 0], "times": [11.864, 11.819, 11.74, 11.777, 11.851, 11.803]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q2.3", "order": [2, 3, 0], "times": [11.789, 11.669, 11.718, 11.682, 11.688, 11.704]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q3.1", "order": [2, 1, 0], "times": [13.719, 13.702, 13.758, 13.867, 13.59, 13.725]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q3.2", "order": [1, 2, 0], "times": [10.762, 10.739, 10.671, 10.258, 10.072, 10.013]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q3.3", "order": [1, 2, 0], "times": [8.682, 8.631, 8.717, 8.789, 8.789, 8.775]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q3.4", "order": [0, 2, 1], "times": [4.255, 4.208, 4.178, 4.185, 4.198, 4.19]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q4.1", "order": [1, 2, 3, 0], "times": [17.397, 17.299, 17.333, 17.393, 17.49, 17.585]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q4.2", "order": [0, 1, 2, 3], "times": [11.517, 11.927, 11.811, 11.769, 11.77, 11.795]}
+{"part": "fusion", "engine": "metal-best", "round": 0, "query": "q4.3", "order": [0, 2, 3, 1], "times": [9.518, 9.546, 9.421, 8.415, 8.723, 8.25]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q2.1", "order": [2, 3, 0], "times": [19.34, 18.429, 18.906, 18.911, 18.607, 18.729]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q2.2", "order": [3, 2, 0], "times": [16.585, 16.624, 16.469, 16.427, 16.348, 16.443]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q2.3", "order": [3, 2, 0], "times": [14.461, 13.781, 13.836, 14.506, 15.949, 15.823]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q3.1", "order": [2, 1, 0], "times": [22.124, 22.908, 22.028, 22.026, 22.581, 22.526]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q3.2", "order": [2, 1, 0], "times": [13.822, 14.107, 14.184, 14.142, 13.776, 13.946]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q3.3", "order": [2, 1, 0], "times": [11.242, 11.24, 11.087, 11.198, 11.156, 11.156]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q3.4", "order": [0, 2, 1], "times": [9.38, 9.102, 9.109, 9.156, 9.525, 9.129]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q4.1", "order": [2, 1, 3, 0], "times": [30.357, 30.302, 30.167, 30.039, 30.424, 30.292]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q4.2", "order": [0, 2, 1, 3], "times": [21.091, 21.754, 21.297, 22.297, 24.409, 26.919]}
+{"part": "fusion", "engine": "cpu", "round": 1, "query": "q4.3", "order": [2, 3, 0, 1], "times": [14.645, 15.172, 15.186, 15.03, 14.969, 15.175]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q2.1", "order": [2, 3, 0], "times": [13.803, 14.358, 13.362, 13.327, 13.31, 13.375]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q2.2", "order": [2, 3, 0], "times": [11.866, 11.872, 11.825, 11.8, 11.804, 11.828]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q2.3", "order": [2, 3, 0], "times": [11.672, 11.685, 11.664, 11.746, 11.699, 11.69]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q3.1", "order": [2, 1, 0], "times": [13.842, 13.769, 13.82, 13.811, 13.728, 13.897]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q3.2", "order": [2, 1, 0], "times": [10.453, 10.517, 10.486, 10.514, 10.487, 10.506]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q3.3", "order": [1, 2, 0], "times": [8.626, 8.633, 8.703, 8.634, 8.677, 8.726]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q3.4", "order": [0, 2, 1], "times": [4.321, 4.379, 4.24, 4.209, 4.224, 4.2]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q4.1", "order": [1, 2, 3, 0], "times": [17.374, 17.817, 17.401, 17.381, 17.386, 17.527]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q4.2", "order": [0, 1, 2, 3], "times": [11.395, 11.413, 11.466, 11.485, 11.495, 11.536]}
+{"part": "fusion", "engine": "metal-best", "round": 1, "query": "q4.3", "order": [0, 2, 3, 1], "times": [9.125, 9.168, 9.488, 9.177, 9.042, 8.725]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q2.1", "order": [0, 2, 3], "times": [52.626, 22.527, 22.503, 22.46, 22.718, 22.52]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q2.2", "order": [0, 2, 3], "times": [21.232, 20.813, 20.893, 21.187, 20.753, 20.854]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q2.3", "order": [0, 2, 3], "times": [21.523, 20.767, 20.713, 20.483, 20.488, 20.48]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q3.1", "order": [0, 1, 2], "times": [21.23, 20.446, 20.679, 20.393, 20.582, 21.131]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q3.2", "order": [0, 1, 2], "times": [17.178, 16.899, 16.254, 16.128, 15.925, 15.889]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q3.3", "order": [0, 1, 2], "times": [14.36, 13.884, 13.958, 13.927, 15.614, 14.539]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q3.4", "order": [0, 1, 2], "times": [4.988, 4.493, 4.507, 4.585, 4.566, 4.637]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q4.1", "order": [0, 1, 2, 3], "times": [28.875, 28.712, 28.533, 28.349, 27.818, 27.312]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q4.2", "order": [0, 1, 2, 3], "times": [13.432, 12.604, 12.583, 12.565, 13.36, 12.929]}
+{"part": "fusion", "engine": "metal", "round": 1, "query": "q4.3", "order": [0, 1, 2, 3], "times": [11.958, 11.21, 11.445, 11.232, 11.25, 11.255]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q2.1", "order": [2, 3, 0], "times": [13.133, 13.065, 13.063, 13.1, 13.053, 13.148]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q2.2", "order": [2, 3, 0], "times": [11.81, 11.789, 11.828, 11.835, 11.932, 11.927]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q2.3", "order": [2, 3, 0], "times": [11.66, 11.641, 11.667, 11.703, 11.639, 11.702]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q3.1", "order": [2, 1, 0], "times": [14.136, 14.057, 13.801, 13.902, 13.828, 14.208]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q3.2", "order": [1, 2, 0], "times": [10.314, 10.271, 10.398, 10.508, 10.591, 10.325]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q3.3", "order": [1, 2, 0], "times": [8.625, 8.573, 8.572, 8.533, 8.531, 8.61]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q3.4", "order": [0, 2, 1], "times": [4.129, 4.148, 4.17, 4.256, 4.161, 4.098]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q4.1", "order": [1, 2, 3, 0], "times": [17.133, 17.134, 17.454, 17.198, 17.178, 17.226]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q4.2", "order": [0, 1, 2, 3], "times": [11.62, 11.4, 11.435, 11.446, 11.48, 11.417]}
+{"part": "fusion", "engine": "metal-best", "round": 2, "query": "q4.3", "order": [0, 2, 3, 1], "times": [8.597, 8.736, 9.029, 9.051, 9.012, 9.003]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q2.1", "order": [0, 2, 3], "times": [51.096, 22.399, 22.348, 22.291, 22.425, 22.652]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q2.2", "order": [0, 2, 3], "times": [21.388, 20.699, 20.74, 20.851, 21.206, 20.898]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q2.3", "order": [0, 2, 3], "times": [21.135, 20.406, 20.328, 20.212, 20.633, 20.189]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q3.1", "order": [0, 1, 2], "times": [21.406, 20.673, 20.657, 20.684, 20.748, 21.11]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q3.2", "order": [0, 1, 2], "times": [17.443, 17.001, 16.705, 16.273, 16.499, 16.118]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q3.3", "order": [0, 1, 2], "times": [14.722, 14.256, 14.235, 14.245, 14.207, 14.307]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q3.4", "order": [0, 1, 2], "times": [4.967, 4.375, 4.332, 4.341, 4.313, 4.35]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q4.1", "order": [0, 1, 2, 3], "times": [27.585, 27.152, 27.196, 27.543, 27.243, 27.245]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q4.2", "order": [0, 1, 2, 3], "times": [13.692, 12.708, 12.892, 12.716, 12.703, 12.731]}
+{"part": "fusion", "engine": "metal", "round": 2, "query": "q4.3", "order": [0, 1, 2, 3], "times": [12.298, 11.507, 11.74, 12.066, 12.107, 11.739]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q2.1", "order": [2, 3, 0], "times": [18.53, 18.129, 18.157, 18.097, 18.128, 18.034]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q2.2", "order": [2, 3, 0], "times": [19.345, 17.062, 16.492, 16.262, 16.566, 17.213]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q2.3", "order": [3, 2, 0], "times": [14.231, 13.633, 15.634, 13.723, 13.651, 15.735]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q3.1", "order": [2, 1, 0], "times": [21.791, 21.753, 21.774, 22.371, 21.964, 22.633]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q3.2", "order": [2, 1, 0], "times": [13.836, 14.675, 13.904, 14.037, 13.991, 13.862]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q3.3", "order": [2, 1, 0], "times": [11.062, 11.084, 11.296, 11.409, 11.087, 11.383]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q3.4", "order": [0, 2, 1], "times": [9.538, 9.3, 9.146, 9.396, 9.277, 10.987]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q4.1", "order": [2, 1, 3, 0], "times": [29.536, 30.033, 29.995, 29.471, 29.43, 30.345]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q4.2", "order": [0, 2, 1, 3], "times": [21.508, 21.37, 21.03, 20.931, 21.182, 21.72]}
+{"part": "fusion", "engine": "cpu", "round": 2, "query": "q4.3", "order": [2, 3, 0, 1], "times": [14.589, 15.001, 14.873, 14.65, 15.052, 14.672]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q2.1", "order": null, "times": [53.781, 22.885, 22.387, 22.353, 22.376, 22.423]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q2.2", "order": null, "times": [21.081, 20.877, 20.768, 20.716, 20.712, 21.015]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q2.3", "order": null, "times": [20.717, 20.235, 20.314, 20.236, 20.803, 21.41]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q3.1", "order": null, "times": [22.07, 20.612, 20.375, 20.408, 20.867, 20.442]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q3.2", "order": null, "times": [16.483, 15.992, 16.084, 16.148, 16.618, 16.462]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q3.3", "order": null, "times": [14.585, 14.1, 14.111, 14.22, 14.253, 14.241]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q3.4", "order": null, "times": [5.08, 4.337, 4.549, 4.582, 4.401, 4.344]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q4.1", "order": null, "times": [27.572, 27.068, 27.278, 27.376, 27.049, 27.1]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q4.2", "order": null, "times": [13.516, 12.593, 12.627, 12.715, 12.856, 12.65]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 0, "query": "q4.3", "order": null, "times": [12.473, 11.571, 11.502, 11.657, 11.858, 12.072]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q2.1", "order": null, "times": [26.139, 19.362, 18.799, 18.52, 18.885, 18.562]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q2.2", "order": null, "times": [16.524, 16.438, 16.447, 16.907, 17.771, 16.525]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q2.3", "order": null, "times": [13.729, 13.549, 13.587, 13.655, 13.587, 13.552]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q3.1", "order": null, "times": [24.031, 22.914, 22.924, 22.123, 22.014, 21.934]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q3.2", "order": null, "times": [15.453, 15.471, 15.742, 15.804, 15.388, 15.23]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q3.3", "order": null, "times": [11.551, 11.36, 11.353, 11.355, 11.471, 11.364]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q3.4", "order": null, "times": [11.617, 11.528, 11.798, 11.613, 14.06, 12.303]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q4.1", "order": null, "times": [36.734, 31.482, 31.928, 31.446, 31.325, 31.887]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q4.2", "order": null, "times": [23.831, 24.213, 23.964, 23.695, 23.756, 23.676]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 0, "query": "q4.3", "order": null, "times": [17.989, 18.201, 18.413, 18.211, 17.992, 17.871]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q2.1", "order": null, "times": [62.226, 30.146, 30.16, 30.153, 30.179, 30.257]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q2.2", "order": null, "times": [28.049, 27.575, 27.672, 27.654, 27.547, 27.636]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q2.3", "order": null, "times": [27.401, 26.792, 26.832, 26.812, 26.751, 26.738]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q3.1", "order": null, "times": [14.16, 13.606, 13.753, 13.617, 13.768, 13.649]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q3.2", "order": null, "times": [10.653, 10.035, 10.057, 10.023, 10.107, 10.17]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q3.3", "order": null, "times": [9.191, 8.598, 8.606, 8.639, 8.588, 8.605]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q3.4", "order": null, "times": [9.111, 8.606, 8.573, 8.581, 8.654, 8.55]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q4.1", "order": null, "times": [18.507, 17.285, 17.25, 17.285, 17.357, 17.27]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q4.2", "order": null, "times": [14.268, 13.97, 13.887, 13.783, 13.777, 13.871]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 0, "query": "q4.3", "order": null, "times": [30.449, 29.811, 30.246, 29.777, 29.89, 30.113]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q2.1", "order": null, "times": [25.624, 18.73, 18.754, 18.996, 19.247, 18.839]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q2.2", "order": null, "times": [16.61, 16.44, 16.438, 16.536, 16.541, 16.927]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q2.3", "order": null, "times": [13.59, 13.512, 13.511, 13.532, 13.786, 13.559]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q3.1", "order": null, "times": [23.756, 22.317, 22.802, 22.088, 21.847, 21.754]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q3.2", "order": null, "times": [15.718, 15.321, 15.306, 15.738, 15.67, 15.253]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q3.3", "order": null, "times": [11.566, 11.369, 11.406, 11.38, 11.288, 12.01]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q3.4", "order": null, "times": [11.379, 11.316, 11.489, 11.867, 12.282, 15.101]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q4.1", "order": null, "times": [35.711, 30.813, 31.251, 30.73, 30.593, 31.276]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q4.2", "order": null, "times": [23.818, 24.867, 25.241, 25.764, 27.568, 26.599]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 1, "query": "q4.3", "order": null, "times": [18.795, 20.11, 18.572, 18.124, 18.117, 18.522]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q2.1", "order": null, "times": [61.099, 30.17, 30.115, 30.13, 30.161, 30.273]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q2.2", "order": null, "times": [28.15, 27.58, 27.527, 27.648, 27.663, 27.603]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q2.3", "order": null, "times": [27.371, 26.853, 26.906, 26.874, 26.816, 26.868]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q3.1", "order": null, "times": [14.988, 14.28, 13.658, 13.702, 13.584, 13.517]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q3.2", "order": null, "times": [10.582, 9.962, 10.037, 10.029, 10.078, 10.08]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q3.3", "order": null, "times": [9.112, 8.554, 8.573, 8.623, 8.608, 8.629]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q3.4", "order": null, "times": [9.177, 8.6, 8.588, 8.605, 8.558, 8.633]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q4.1", "order": null, "times": [17.972, 17.292, 17.277, 17.352, 17.694, 17.288]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q4.2", "order": null, "times": [14.146, 13.443, 13.459, 13.426, 13.561, 13.46]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 1, "query": "q4.3", "order": null, "times": [30.463, 29.742, 29.716, 29.898, 30.399, 30.495]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q2.1", "order": null, "times": [55.354, 22.386, 22.789, 22.35, 22.822, 22.412]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q2.2", "order": null, "times": [20.98, 20.883, 20.625, 20.59, 20.772, 20.802]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q2.3", "order": null, "times": [21.022, 20.467, 20.337, 20.227, 20.308, 20.26]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q3.1", "order": null, "times": [21.785, 20.696, 20.948, 21.009, 20.783, 20.804]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q3.2", "order": null, "times": [17.622, 16.64, 16.953, 16.224, 15.914, 16.035]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q3.3", "order": null, "times": [14.622, 14.331, 14.101, 13.96, 14.163, 14.057]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q3.4", "order": null, "times": [4.872, 4.36, 4.354, 4.321, 4.378, 4.413]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q4.1", "order": null, "times": [28.196, 27.245, 27.318, 27.371, 27.671, 27.112]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q4.2", "order": null, "times": [13.66, 12.747, 12.733, 12.719, 12.756, 12.959]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 1, "query": "q4.3", "order": null, "times": [12.413, 11.359, 11.459, 11.599, 11.696, 12.006]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q2.1", "order": null, "times": [62.045, 30.112, 30.088, 30.157, 30.152, 30.204]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q2.2", "order": null, "times": [28.075, 27.482, 27.628, 27.741, 27.711, 27.631]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q2.3", "order": null, "times": [27.4, 26.816, 26.888, 26.906, 26.793, 26.842]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q3.1", "order": null, "times": [14.731, 14.114, 13.535, 13.917, 13.556, 13.504]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q3.2", "order": null, "times": [10.532, 9.978, 10.046, 10.015, 10.039, 10.057]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q3.3", "order": null, "times": [9.081, 8.628, 8.63, 8.613, 8.635, 8.579]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q3.4", "order": null, "times": [9.167, 8.536, 8.607, 8.615, 8.596, 8.586]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q4.1", "order": null, "times": [17.84, 17.101, 17.059, 17.174, 17.193, 17.509]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q4.2", "order": null, "times": [14.254, 13.392, 13.427, 13.478, 13.452, 13.634]}
+{"part": "fusion by pass rate", "engine": "metal-by-pass-rate", "round": 2, "query": "q4.3", "order": null, "times": [30.29, 29.688, 29.645, 29.802, 30.461, 30.764]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q2.1", "order": null, "times": [55.671, 22.894, 22.435, 22.439, 22.561, 22.474]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q2.2", "order": null, "times": [21.509, 20.845, 20.702, 20.786, 20.823, 20.893]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q2.3", "order": null, "times": [22.096, 20.794, 20.343, 20.223, 20.299, 20.647]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q3.1", "order": null, "times": [21.036, 20.546, 20.819, 20.734, 20.761, 20.898]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q3.2", "order": null, "times": [16.733, 16.651, 16.586, 16.854, 15.854, 15.92]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q3.3", "order": null, "times": [14.719, 13.978, 14.027, 14.235, 14.103, 14.59]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q3.4", "order": null, "times": [4.884, 4.36, 4.415, 4.356, 4.334, 4.349]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q4.1", "order": null, "times": [27.633, 27.011, 27.232, 27.217, 27.385, 27.08]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q4.2", "order": null, "times": [13.798, 12.674, 12.765, 12.756, 12.798, 12.919]}
+{"part": "fusion by pass rate", "engine": "metal", "round": 2, "query": "q4.3", "order": null, "times": [12.473, 11.49, 11.489, 11.713, 11.984, 12.01]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q2.1", "order": null, "times": [25.722, 18.851, 18.847, 19.157, 19.068, 18.74]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q2.2", "order": null, "times": [16.333, 16.266, 16.171, 16.188, 16.269, 16.827]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q2.3", "order": null, "times": [13.753, 13.656, 13.733, 13.654, 13.83, 13.649]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q3.1", "order": null, "times": [23.518, 22.225, 22.066, 22.037, 21.928, 21.714]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q3.2", "order": null, "times": [15.339, 15.33, 15.353, 15.591, 15.801, 15.816]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q3.3", "order": null, "times": [11.434, 11.553, 11.424, 11.359, 11.438, 11.402]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q3.4", "order": null, "times": [11.497, 11.352, 11.56, 11.636, 11.969, 14.573]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q4.1", "order": null, "times": [36.366, 31.875, 31.341, 31.681, 30.641, 30.689]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q4.2", "order": null, "times": [23.86, 23.839, 24.369, 24.236, 23.818, 23.721]}
+{"part": "fusion by pass rate", "engine": "cpu", "round": 2, "query": "q4.3", "order": null, "times": [18.115, 17.99, 18.64, 18.096, 18.425, 18.046]}
+{"part": "tpch", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [597.433, 69.18, 69.574, 71.218, 69.768, 76.079, 71.194]}
+{"part": "tpch", "side": "metal", "query": 1, "round": 0, "nodes": [], "times": [536.018, 71.002, 69.839, 73.082, 70.676, 71.104, 79.138]}
+{"part": "tpch", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [91.105, 18.203, 18.245, 18.155, 17.803, 18.166, 18.101]}
+{"part": "tpch", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [79.668, 17.722, 18.327, 17.729, 18.955, 17.889, 17.624]}
+{"part": "tpch", "side": "host", "query": 3, "round": 0, "nodes": [], "times": [482.622, 79.051, 84.174, 81.285, 76.023, 77.622, 80.134]}
+{"part": "tpch", "side": "metal", "query": 3, "round": 0, "nodes": [], "times": [486.373, 80.236, 76.642, 73.339, 77.471, 81.388, 80.577]}
+{"part": "tpch", "side": "metal", "query": 4, "round": 0, "nodes": [], "times": [242.984, 67.531, 65.055, 68.79, 61.936, 67.447, 66.739]}
+{"part": "tpch", "side": "host", "query": 4, "round": 0, "nodes": [], "times": [241.938, 68.202, 67.524, 68.384, 68.232, 71.653, 64.032]}
+{"part": "tpch", "side": "host", "query": 5, "round": 0, "nodes": [], "times": [596.33, 54.147, 56.02, 53.72, 49.135, 51.243, 49.426]}
+{"part": "tpch", "side": "metal", "query": 5, "round": 0, "nodes": [], "times": [577.746, 53.808, 49.935, 51.516, 55.956, 54.459, 52.797]}
+{"part": "tpch", "side": "metal", "query": 6, "round": 0, "nodes": [], "times": [308.766, 12.507, 12.642, 12.426, 12.467, 12.593, 12.977]}
+{"part": "tpch", "side": "host", "query": 6, "round": 0, "nodes": [], "times": [311.569, 12.702, 12.421, 12.511, 12.387, 12.797, 12.491]}
+{"part": "tpch", "side": "host", "query": 7, "round": 0, "nodes": [], "times": [610.451, 71.575, 67.602, 69.009, 70.534, 71.075, 73.586]}
+{"part": "tpch", "side": "metal", "query": 7, "round": 0, "nodes": [], "times": [603.998, 74.438, 70.911, 66.849, 71.138, 79.533, 69.786]}
+{"part": "tpch", "side": "metal", "query": 8, "round": 0, "nodes": [], "times": [779.88, 110.255, 101.786, 97.371, 96.029, 97.187, 93.684]}
+{"part": "tpch", "side": "host", "query": 8, "round": 0, "nodes": [], "times": [773.128, 103.973, 101.24, 96.781, 90.38, 89.308, 95.027]}
+{"part": "tpch", "side": "host", "query": 9, "round": 0, "nodes": [], "times": [1094.118, 307.589, 295.335, 294.67, 295.488, 294.743, 298.175]}
+{"part": "tpch", "side": "metal", "query": 9, "round": 0, "nodes": [], "times": [1194.936, 302.675, 318.54, 315.204, 300.481, 284.083, 292.806]}
+{"part": "tpch", "side": "metal", "query": 10, "round": 0, "nodes": [], "times": [584.011, 103.102, 99.0, 101.347, 111.71, 105.144, 96.411]}
+{"part": "tpch", "side": "host", "query": 10, "round": 0, "nodes": [], "times": [583.929, 99.506, 99.657, 103.907, 102.933, 106.942, 99.359]}
+{"part": "tpch", "side": "host", "query": 11, "round": 0, "nodes": [], "times": [78.779, 22.528, 21.362, 21.834, 22.37, 21.761, 21.204]}
+{"part": "tpch", "side": "metal", "query": 11, "round": 0, "nodes": [], "times": [73.193, 21.203, 21.944, 21.159, 21.851, 21.536, 21.53]}
+{"part": "tpch", "side": "metal", "query": 12, "round": 0, "nodes": [], "times": [295.957, 57.452, 55.831, 57.696, 54.76, 55.727, 56.516]}
+{"part": "tpch", "side": "host", "query": 12, "round": 0, "nodes": [], "times": [293.909, 54.491, 54.527, 56.152, 56.322, 54.229, 54.639]}
+{"part": "tpch", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [625.478, 363.972, 289.624, 348.084, 364.975, 366.344, 360.768]}
+{"part": "tpch", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [833.064, 274.624, 266.072, 275.324, 269.093, 281.799, 250.126]}
+{"part": "tpch", "side": "metal", "query": 14, "round": 0, "nodes": [], "times": [433.076, 40.781, 38.697, 41.678, 39.643, 38.772, 42.922]}
+{"part": "tpch", "side": "host", "query": 14, "round": 0, "nodes": [], "times": [434.85, 41.818, 39.261, 39.079, 39.602, 38.127, 38.292]}
+{"part": "tpch", "side": "host", "query": 15, "round": 0, "nodes": [], "times": [514.899, 105.888, 108.826, 108.342, 109.165, 115.118, 111.068]}
+{"part": "tpch", "side": "metal", "query": 15, "round": 0, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [955.471, 43.408, 44.804, 45.034, 44.094, 43.908, 44.175]}
+{"part": "tpch", "side": "metal", "query": 16, "round": 0, "nodes": [], "times": [174.43, 122.43, 124.076, 122.7, 121.138, 122.414, 120.211]}
+{"part": "tpch", "side": "host", "query": 16, "round": 0, "nodes": [], "times": [168.384, 124.493, 122.09, 121.664, 121.455, 121.888, 122.568]}
+{"part": "tpch", "side": "host", "query": 17, "round": 0, "nodes": [], "times": [420.246, 44.182, 44.739, 45.179, 43.12, 43.526, 47.672]}
+{"part": "tpch", "side": "metal", "query": 17, "round": 0, "nodes": [], "times": [441.343, 51.0, 45.075, 43.604, 44.698, 44.14, 43.521]}
+{"part": "tpch", "side": "metal", "query": 18, "round": 0, "nodes": [], "times": [483.052, 198.305, 208.411, 215.041, 197.632, 209.979, 201.476]}
+{"part": "tpch", "side": "host", "query": 18, "round": 0, "nodes": [], "times": [457.416, 211.331, 198.401, 212.05, 201.281, 216.345, 199.934]}
+{"part": "tpch", "side": "host", "query": 19, "round": 0, "nodes": [], "times": [563.771, 532.696, 507.818, 525.437, 522.261, 520.828, 510.94]}
+{"part": "tpch", "side": "metal", "query": 19, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [780.154, 573.821, 559.481, 561.263, 550.98, 557.251, 567.276]}
+{"part": "tpch", "side": "metal", "query": 20, "round": 0, "nodes": [], "times": [462.554, 41.62, 43.236, 41.432, 46.769, 39.728, 45.582]}
+{"part": "tpch", "side": "host", "query": 20, "round": 0, "nodes": [], "times": [467.139, 44.854, 45.836, 44.894, 45.518, 38.216, 44.863]}
+{"part": "tpch", "side": "host", "query": 21, "round": 0, "nodes": [], "times": [588.02, 268.46, 261.743, 268.015, 266.939, 271.161, 278.847]}
+{"part": "tpch", "side": "metal", "query": 21, "round": 0, "nodes": [], "times": [592.153, 256.979, 266.166, 270.889, 264.331, 272.259, 265.757]}
+{"part": "tpch", "side": "metal", "query": 22, "round": 0, "nodes": [], "times": [90.329, 34.147, 33.364, 33.953, 34.044, 34.624, 33.813]}
+{"part": "tpch", "side": "host", "query": 22, "round": 0, "nodes": [], "times": [89.356, 33.106, 37.651, 33.421, 32.811, 33.43, 33.691]}
+{"part": "tpch-re", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [620.413, 347.301, 379.069, 394.814, 385.11, 370.949, 361.406]}
+{"part": "tpch-re", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [798.304, 289.817, 267.173, 267.503, 251.971, 258.842, 253.159]}
+{"part": "tpch-re", "side": "host", "query": 15, "round": 0, "nodes": [], "times": [508.212, 106.101, 108.505, 110.051, 108.864, 111.188, 112.175]}
+{"part": "tpch-re", "side": "metal", "query": 15, "round": 0, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [937.491, 43.858, 43.68, 44.302, 43.684, 44.343, 43.858]}
+{"part": "tpch-re", "side": "host", "query": 19, "round": 0, "nodes": [], "times": [529.272, 520.229, 503.211, 516.196, 519.426, 506.771, 533.438]}
+{"part": "tpch-re", "side": "metal", "query": 19, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [787.576, 583.987, 554.326, 578.51, 570.421, 570.393, 579.313]}
+{"part": "tpch-re", "side": "metal", "query": 13, "round": 1, "nodes": ["CubeHashJoinExec"], "times": [741.38, 274.851, 272.041, 248.816, 266.762, 282.07, 246.472]}
+{"part": "tpch-re", "side": "host", "query": 13, "round": 1, "nodes": [], "times": [602.494, 345.406, 366.056, 282.998, 278.36, 287.077, 294.489]}
+{"part": "tpch-re", "side": "metal", "query": 15, "round": 1, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [929.993, 44.739, 43.698, 44.048, 43.693, 44.157, 43.873]}
+{"part": "tpch-re", "side": "host", "query": 15, "round": 1, "nodes": [], "times": [506.01, 110.593, 112.816, 110.447, 110.864, 117.718, 111.412]}
+{"part": "tpch-re", "side": "metal", "query": 19, "round": 1, "nodes": ["CubeHashJoinExec"], "times": [780.025, 567.94, 574.666, 571.316, 569.982, 557.705, 574.682]}
+{"part": "tpch-re", "side": "host", "query": 19, "round": 1, "nodes": [], "times": [514.006, 511.226, 511.552, 511.057, 512.313, 512.074, 525.966]}
+{"part": "tpch-re", "side": "host", "query": 13, "round": 2, "nodes": [], "times": [602.679, 345.745, 352.602, 355.819, 350.182, 283.97, 352.654]}
+{"part": "tpch-re", "side": "metal", "query": 13, "round": 2, "nodes": ["CubeHashJoinExec"], "times": [731.757, 275.388, 263.727, 267.983, 267.485, 270.81, 265.405]}
+{"part": "tpch-re", "side": "host", "query": 15, "round": 2, "nodes": [], "times": [503.881, 108.618, 110.651, 110.174, 107.015, 115.886, 113.839]}
+{"part": "tpch-re", "side": "metal", "query": 15, "round": 2, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [928.992, 45.032, 44.334, 44.185, 43.834, 44.297, 43.705]}
+{"part": "tpch-re", "side": "host", "query": 19, "round": 2, "nodes": [], "times": [522.564, 520.486, 521.876, 517.292, 513.912, 517.042, 521.786]}
+{"part": "tpch-re", "side": "metal", "query": 19, "round": 2, "nodes": ["CubeHashJoinExec"], "times": [778.843, 572.068, 560.981, 565.391, 557.488, 561.76, 574.448]}
+{"part": "ssb", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [273.596, 25.052, 24.783, 25.404, 25.833, 27.498, 24.755]}
+{"part": "ssb", "side": "metal", "query": 1, "round": 0, "nodes": [], "times": [174.932, 27.378, 25.737, 29.06, 28.597, 28.25, 26.598]}
+{"part": "ssb", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [172.905, 25.502, 25.679, 25.41, 26.734, 26.977, 25.391]}
+{"part": "ssb", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [175.574, 29.784, 28.784, 27.888, 29.499, 25.518, 30.019]}
+{"part": "ssb", "side": "host", "query": 3, "round": 0, "nodes": [], "times": [170.151, 26.361, 24.743, 26.607, 26.015, 29.538, 27.544]}
+{"part": "ssb", "side": "metal", "query": 3, "round": 0, "nodes": [], "times": [171.011, 25.27, 22.928, 26.395, 26.009, 26.131, 22.407]}
+{"part": "ssb", "side": "metal", "query": 4, "round": 0, "nodes": [], "times": [499.699, 41.739, 35.727, 41.993, 37.953, 36.223, 36.731]}
+{"part": "ssb", "side": "host", "query": 4, "round": 0, "nodes": [], "times": [380.274, 39.932, 38.319, 42.746, 40.425, 41.144, 41.664]}
+{"part": "ssb", "side": "host", "query": 5, "round": 0, "nodes": [], "times": [362.579, 26.468, 26.248, 26.591, 26.745, 26.781, 25.952]}
+{"part": "ssb", "side": "metal", "query": 5, "round": 0, "nodes": [], "times": [378.428, 28.279, 26.465, 26.57, 26.893, 26.845, 26.396]}
+{"part": "ssb", "side": "metal", "query": 6, "round": 0, "nodes": [], "times": [363.464, 22.795, 26.559, 23.098, 22.597, 22.835, 22.792]}
+{"part": "ssb", "side": "host", "query": 6, "round": 0, "nodes": [], "times": [358.016, 22.697, 22.534, 22.56, 22.637, 22.381, 23.031]}
+{"part": "ssb", "side": "host", "query": 7, "round": 0, "nodes": [], "times": [389.69, 81.938, 82.966, 83.015, 79.858, 82.712, 81.488]}
+{"part": "ssb", "side": "metal", "query": 7, "round": 0, "nodes": [], "times": [383.007, 85.307, 78.28, 81.2, 88.136, 79.196, 77.559]}
+{"part": "ssb", "side": "metal", "query": 8, "round": 0, "nodes": [], "times": [326.1, 33.298, 30.821, 30.416, 33.807, 32.653, 32.756]}
+{"part": "ssb", "side": "host", "query": 8, "round": 0, "nodes": [], "times": [320.962, 33.504, 33.199, 32.746, 32.793, 33.323, 32.735]}
+{"part": "ssb", "side": "host", "query": 9, "round": 0, "nodes": [], "times": [316.001, 23.856, 23.927, 23.922, 23.826, 23.827, 23.765]}
+{"part": "ssb", "side": "metal", "query": 9, "round": 0, "nodes": [], "times": [313.771, 24.165, 24.255, 24.091, 23.935, 24.135, 23.979]}
+{"part": "ssb", "side": "metal", "query": 10, "round": 0, "nodes": [], "times": [336.91, 42.093, 44.508, 43.626, 45.404, 44.545, 40.967]}
+{"part": "ssb", "side": "host", "query": 10, "round": 0, "nodes": [], "times": [335.258, 44.819, 41.887, 44.005, 41.964, 38.985, 41.727]}
+{"part": "ssb", "side": "host", "query": 11, "round": 0, "nodes": [], "times": [647.138, 80.083, 77.483, 81.002, 83.243, 70.988, 77.907]}
+{"part": "ssb", "side": "metal", "query": 11, "round": 0, "nodes": [], "times": [605.45, 76.197, 79.855, 77.698, 78.385, 86.59, 77.009]}
+{"part": "ssb", "side": "metal", "query": 12, "round": 0, "nodes": [], "times": [586.131, 58.959, 59.207, 57.391, 56.552, 61.309, 57.654]}
+{"part": "ssb", "side": "host", "query": 12, "round": 0, "nodes": [], "times": [584.107, 61.159, 55.987, 64.867, 57.448, 55.552, 58.49]}
+{"part": "ssb", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [572.795, 49.034, 47.191, 50.04, 49.944, 50.833, 43.685]}
+{"part": "ssb", "side": "metal", "query": 13, "round": 0, "nodes": [], "times": [574.311, 50.901, 45.479, 45.159, 46.606, 48.346, 45.078]}
+{"part": "ssb-re", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [169.786, 24.971, 26.133, 26.031, 24.738, 25.742, 26.752]}
+{"part": "ssb-re", "side": "metal", "query": 1, "round": 0, "nodes": [], "times": [169.938, 25.41, 28.497, 27.484, 27.408, 28.682, 26.723]}
+{"part": "ssb-re", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [177.865, 31.93, 29.724, 27.722, 30.013, 29.875, 30.49]}
+{"part": "ssb-re", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [170.045, 29.136, 25.979, 27.348, 26.484, 27.867, 26.889]}
+{"part": "ssb-re", "side": "metal", "query": 4, "round": 0, "nodes": [], "times": [380.997, 40.98, 35.464, 35.083, 39.484, 36.159, 36.237]}
+{"part": "ssb-re", "side": "host", "query": 4, "round": 0, "nodes": [], "times": [376.41, 41.251, 41.317, 39.401, 41.455, 38.973, 42.043]}
+{"part": "ssb-re", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [573.74, 46.349, 43.435, 44.942, 44.792, 49.384, 44.002]}
+{"part": "ssb-re", "side": "metal", "query": 13, "round": 0, "nodes": [], "times": [572.583, 45.151, 50.881, 48.279, 47.932, 42.664, 50.698]}
+{"part": "ssb-re", "side": "metal", "query": 1, "round": 1, "nodes": [], "times": [168.378, 25.101, 26.58, 27.281, 26.181, 26.085, 25.762]}
+{"part": "ssb-re", "side": "host", "query": 1, "round": 1, "nodes": [], "times": [170.478, 26.764, 24.497, 25.439, 28.276, 24.93, 26.732]}
+{"part": "ssb-re", "side": "host", "query": 2, "round": 1, "nodes": [], "times": [169.746, 27.83, 27.463, 27.569, 22.874, 27.143, 25.41]}
+{"part": "ssb-re", "side": "metal", "query": 2, "round": 1, "nodes": [], "times": [169.063, 28.659, 26.218, 25.42, 26.783, 26.516, 25.313]}
+{"part": "ssb-re", "side": "host", "query": 4, "round": 1, "nodes": [], "times": [376.619, 41.112, 36.138, 40.579, 43.096, 41.473, 39.99]}
+{"part": "ssb-re", "side": "metal", "query": 4, "round": 1, "nodes": [], "times": [379.497, 41.488, 38.224, 40.478, 40.912, 41.167, 38.47]}
+{"part": "ssb-re", "side": "metal", "query": 13, "round": 1, "nodes": [], "times": [578.207, 44.338, 50.888, 41.953, 49.047, 50.516, 45.272]}
+{"part": "ssb-re", "side": "host", "query": 13, "round": 1, "nodes": [], "times": [580.111, 49.72, 49.748, 44.504, 49.427, 50.131, 45.15]}
+{"part": "ssb-re", "side": "host", "query": 1, "round": 2, "nodes": [], "times": [169.885, 26.573, 26.857, 26.967, 28.395, 24.782, 26.91]}
+{"part": "ssb-re", "side": "metal", "query": 1, "round": 2, "nodes": [], "times": [169.416, 29.25, 26.599, 27.019, 26.035, 28.679, 25.07]}
+{"part": "ssb-re", "side": "metal", "query": 2, "round": 2, "nodes": [], "times": [174.111, 28.953, 29.846, 27.589, 29.247, 27.72, 27.161]}
+{"part": "ssb-re", "side": "host", "query": 2, "round": 2, "nodes": [], "times": [169.713, 25.549, 25.874, 25.216, 24.993, 27.344, 31.574]}
+{"part": "ssb-re", "side": "metal", "query": 4, "round": 2, "nodes": [], "times": [379.434, 36.32, 40.837, 38.372, 38.293, 42.05, 42.939]}
+{"part": "ssb-re", "side": "host", "query": 4, "round": 2, "nodes": [], "times": [377.756, 42.223, 36.156, 35.721, 41.888, 40.542, 37.654]}
+{"part": "ssb-re", "side": "host", "query": 13, "round": 2, "nodes": [], "times": [575.412, 48.479, 46.317, 44.784, 45.869, 46.632, 44.761]}
+{"part": "ssb-re", "side": "metal", "query": 13, "round": 2, "nodes": [], "times": [570.717, 46.853, 50.129, 50.885, 49.06, 46.583, 43.7]}
+{"part": "hits", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [1.033, 0.523, 0.504, 0.566, 0.599, 0.532, 0.499]}
+{"part": "hits", "side": "metal", "query": 1, "round": 0, "nodes": [], "times": [1.354, 0.806, 0.77, 0.72, 0.663, 0.635, 0.665]}
+{"part": "hits", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [6.634, 1.781, 1.847, 1.725, 1.708, 1.686, 1.655]}
+{"part": "hits", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [5.545, 1.595, 1.492, 1.634, 1.54, 1.489, 1.582]}
+{"part": "hits", "side": "host", "query": 3, "round": 0, "nodes": [], "times": [19.322, 2.759, 2.694, 2.632, 2.585, 2.599, 2.623]}
+{"part": "hits", "side": "metal", "query": 3, "round": 0, "nodes": [], "times": [10.89, 2.93, 2.962, 2.798, 2.834, 2.751, 2.773]}
+{"part": "hits", "side": "metal", "query": 4, "round": 0, "nodes": [], "times": [16.239, 3.188, 3.189, 3.021, 3.102, 2.95, 2.896]}
+{"part": "hits", "side": "host", "query": 4, "round": 0, "nodes": [], "times": [15.412, 3.014, 3.061, 3.123, 3.117, 2.931, 3.0]}
+{"part": "hits", "side": "host", "query": 5, "round": 0, "nodes": [], "times": [47.389, 30.132, 32.146, 35.425, 32.63, 29.481, 28.821]}
+{"part": "hits", "side": "metal", "query": 5, "round": 0, "nodes": [], "times": [46.84, 30.174, 33.41, 32.615, 36.705, 36.414, 32.418]}
+{"part": "hits", "side": "metal", "query": 6, "round": 0, "nodes": [], "times": [57.116, 37.316, 37.302, 33.005, 34.639, 33.139, 33.03]}
+{"part": "hits", "side": "host", "query": 6, "round": 0, "nodes": [], "times": [50.883, 38.239, 33.608, 38.776, 38.732, 33.324, 40.405]}
+{"part": "hits", "side": "host", "query": 7, "round": 0, "nodes": [], "times": [11.713, 2.492, 2.237, 2.192, 2.16, 2.368, 2.277]}
+{"part": "hits", "side": "metal", "query": 7, "round": 0, "nodes": [], "times": [7.252, 2.638, 2.54, 2.464, 2.3, 2.447, 2.195]}
+{"part": "hits", "side": "metal", "query": 8, "round": 0, "nodes": [], "times": [7.344, 2.789, 2.764, 2.731, 2.683, 2.598, 2.611]}
+{"part": "hits", "side": "host", "query": 8, "round": 0, "nodes": [], "times": [6.8, 2.615, 2.854, 2.904, 2.708, 2.555, 2.468]}
+{"part": "hits", "side": "host", "query": 9, "round": 0, "nodes": [], "times": [90.073, 62.752, 59.332, 59.419, 60.213, 59.545, 59.952]}
+{"part": "hits", "side": "metal", "query": 9, "round": 0, "nodes": [], "times": [78.251, 63.201, 65.478, 65.298, 65.847, 62.625, 57.749]}
+{"part": "hits", "side": "metal", "query": 10, "round": 0, "nodes": [], "times": [232.956, 221.18, 227.479, 211.135, 240.691, 217.593, 217.059]}
+{"part": "hits", "side": "host", "query": 10, "round": 0, "nodes": [], "times": [235.408, 215.94, 214.549, 212.092, 222.914, 219.22, 212.503]}
+{"part": "hits", "side": "host", "query": 11, "round": 0, "nodes": [], "times": [38.072, 14.324, 16.879, 14.153, 14.3, 14.287, 14.3]}
+{"part": "hits", "side": "metal", "query": 11, "round": 0, "nodes": [], "times": [36.323, 14.659, 14.527, 14.363, 14.264, 14.306, 14.233]}
+{"part": "hits", "side": "metal", "query": 12, "round": 0, "nodes": [], "times": [44.477, 15.786, 15.78, 15.487, 15.883, 15.427, 15.301]}
+{"part": "hits", "side": "host", "query": 12, "round": 0, "nodes": [], "times": [39.81, 15.265, 15.36, 16.601, 15.246, 15.55, 15.281]}
+{"part": "hits", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [45.145, 28.914, 28.456, 29.074, 30.013, 28.243, 28.932]}
+{"part": "hits", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeGroupAggregateExec"], "times": [404.281, 21.626, 21.771, 21.281, 21.459, 21.356, 20.93]}
+{"part": "hits", "side": "metal", "query": 14, "round": 0, "nodes": [], "times": [87.436, 60.668, 61.634, 60.845, 61.441, 60.957, 61.663]}
+{"part": "hits", "side": "host", "query": 14, "round": 0, "nodes": [], "times": [86.547, 60.568, 66.075, 59.038, 63.049, 59.674, 62.101]}
+{"part": "hits", "side": "host", "query": 15, "round": 0, "nodes": [], "times": [53.304, 32.612, 31.954, 32.902, 32.839, 31.904, 34.222]}
+{"part": "hits", "side": "metal", "query": 15, "round": 0, "nodes": [], "times": [56.709, 32.009, 33.0, 31.312, 30.893, 31.683, 33.345]}
+{"part": "hits", "side": "metal", "query": 16, "round": 0, "nodes": [], "times": [63.319, 46.219, 48.515, 42.313, 42.431, 42.998, 39.901]}
+{"part": "hits", "side": "host", "query": 16, "round": 0, "nodes": [], "times": [55.107, 48.359, 42.886, 47.766, 46.254, 43.728, 40.844]}
+{"part": "hits", "side": "host", "query": 17, "round": 0, "nodes": [], "times": [127.154, 99.165, 109.642, 101.17, 97.277, 96.514, 99.829]}
+{"part": "hits", "side": "metal", "query": 17, "round": 0, "nodes": [], "times": [130.057, 106.473, 98.649, 105.14, 98.365, 101.325, 102.915]}
+{"part": "hits", "side": "metal", "query": 18, "round": 0, "nodes": [], "times": [82.388, 59.346, 60.421, 59.812, 53.777, 56.704, 55.12]}
+{"part": "hits", "side": "host", "query": 18, "round": 0, "nodes": [], "times": [82.601, 56.467, 56.149, 54.062, 55.953, 56.714, 54.372]}
+{"part": "hits", "side": "host", "query": 19, "round": 0, "nodes": [], "times": [204.719, 147.278, 146.047, 147.403, 144.959, 155.376, 176.844]}
+{"part": "hits", "side": "metal", "query": 19, "round": 0, "nodes": [], "times": [195.234, 156.28, 146.912, 154.436, 145.548, 151.024, 169.051]}
+{"part": "hits", "side": "metal", "query": 20, "round": 0, "nodes": [], "times": [15.514, 2.437, 2.373, 2.386, 2.288, 2.253, 2.321]}
+{"part": "hits", "side": "host", "query": 20, "round": 0, "nodes": [], "times": [14.931, 2.366, 2.325, 2.317, 2.223, 2.191, 2.301]}
+{"part": "hits", "side": "host", "query": 21, "round": 0, "nodes": [], "times": [92.651, 15.328, 15.568, 14.892, 14.818, 14.754, 15.203]}
+{"part": "hits", "side": "metal", "query": 21, "round": 0, "nodes": [], "times": [89.268, 14.786, 14.764, 14.777, 14.96, 14.806, 14.865]}
+{"part": "hits", "side": "metal", "query": 22, "round": 0, "nodes": [], "times": [99.307, 16.162, 16.183, 16.244, 16.598, 16.577, 16.125]}
+{"part": "hits", "side": "host", "query": 22, "round": 0, "nodes": [], "times": [97.764, 17.586, 16.06, 16.139, 16.396, 16.103, 16.168]}
+{"part": "hits", "side": "host", "query": 23, "round": 0, "nodes": [], "times": [167.03, 21.859, 20.821, 20.03, 19.878, 19.842, 20.454]}
+{"part": "hits", "side": "metal", "query": 23, "round": 0, "nodes": [], "times": [162.943, 20.31, 20.345, 20.229, 22.526, 20.084, 20.519]}
+{"part": "hits", "side": "metal", "query": 24, "round": 0, "nodes": [], "times": [440.308, 17.78, 18.165, 17.958, 18.898, 17.992, 17.821]}
+{"part": "hits", "side": "host", "query": 24, "round": 0, "nodes": [], "times": [330.954, 17.855, 17.872, 18.203, 18.237, 18.491, 18.272]}
+{"part": "hits", "side": "host", "query": 25, "round": 0, "nodes": [], "times": [40.091, 8.905, 9.943, 8.979, 8.941, 8.96, 9.158]}
+{"part": "hits", "side": "metal", "query": 25, "round": 0, "nodes": [], "times": [40.991, 8.961, 8.999, 8.957, 9.065, 8.896, 8.931]}
+{"part": "hits", "side": "metal", "query": 26, "round": 0, "nodes": [], "times": [24.471, 7.873, 8.336, 7.703, 7.878, 7.829, 7.628]}
+{"part": "hits", "side": "host", "query": 26, "round": 0, "nodes": [], "times": [22.165, 7.858, 8.118, 8.968, 8.635, 7.826, 7.773]}
+{"part": "hits", "side": "host", "query": 27, "round": 0, "nodes": [], "times": [42.098, 9.472, 9.229, 9.321, 9.179, 9.173, 9.161]}
+{"part": "hits", "side": "metal", "query": 27, "round": 0, "nodes": [], "times": [40.899, 9.182, 10.215, 9.812, 9.252, 9.337, 9.405]}
+{"part": "hits", "side": "metal", "query": 28, "round": 0, "nodes": [], "times": [101.548, 18.362, 18.227, 18.144, 18.065, 18.372, 18.953]}
+{"part": "hits", "side": "host", "query": 28, "round": 0, "nodes": [], "times": [94.528, 19.434, 17.616, 17.601, 18.742, 17.699, 17.822]}
+{"part": "hits", "side": "host", "query": 29, "round": 0, "nodes": [], "times": [506.457, 458.513, 475.904, 476.237, 530.043, 443.256, 471.223]}
+{"part": "hits", "side": "metal", "query": 29, "round": 0, "nodes": [], "times": [508.488, 465.03, 454.482, 465.711, 468.013, 443.285, 523.9]}
+{"part": "hits", "side": "metal", "query": 30, "round": 0, "nodes": [], "times": [25.803, 18.942, 18.764, 18.208, 18.462, 18.263, 18.224]}
+{"part": "hits", "side": "host", "query": 30, "round": 0, "nodes": [], "times": [22.966, 18.042, 17.996, 17.975, 18.438, 18.068, 17.85]}
+{"part": "hits", "side": "host", "query": 31, "round": 0, "nodes": [], "times": [51.314, 18.752, 18.853, 18.717, 18.753, 20.432, 18.677]}
+{"part": "hits", "side": "metal", "query": 31, "round": 0, "nodes": [], "times": [51.01, 18.898, 18.901, 20.229, 19.365, 19.305, 19.564]}
+{"part": "hits", "side": "metal", "query": 32, "round": 0, "nodes": [], "times": [71.365, 23.02, 23.143, 23.922, 23.768, 23.382, 23.513]}
+{"part": "hits", "side": "host", "query": 32, "round": 0, "nodes": [], "times": [66.126, 23.807, 24.204, 23.187, 22.586, 23.504, 23.993]}
+{"part": "hits", "side": "host", "query": 33, "round": 0, "nodes": [], "times": [149.603, 128.932, 123.75, 126.736, 123.51, 125.688, 131.428]}
+{"part": "hits", "side": "metal", "query": 33, "round": 0, "nodes": [], "times": [158.761, 128.569, 127.143, 120.586, 130.657, 124.81, 137.61]}
+{"part": "hits", "side": "metal", "query": 34, "round": 0, "nodes": [], "times": [314.63, 243.863, 247.303, 296.517, 244.828, 252.424, 245.858]}
+{"part": "hits", "side": "host", "query": 34, "round": 0, "nodes": [], "times": [319.393, 245.992, 256.803, 259.841, 242.718, 242.083, 241.728]}
+{"part": "hits", "side": "host", "query": 35, "round": 0, "nodes": [], "times": [324.372, 249.282, 251.375, 259.538, 255.735, 246.133, 254.695]}
+{"part": "hits", "side": "metal", "query": 35, "round": 0, "nodes": [], "times": [356.449, 267.233, 254.129, 258.626, 253.904, 248.437, 255.065]}
+{"part": "hits", "side": "metal", "query": 36, "round": 0, "nodes": [], "times": [56.81, 501.966, 50.556, 651.027, 49.369, 58.681, 54.293]}
+{"part": "hits", "side": "host", "query": 36, "round": 0, "nodes": [], "times": [54.948, 45.788, 846.469, 48.942, 51.064, 55.007, 48.769]}
+{"part": "hits", "side": "host", "query": 37, "round": 0, "nodes": [], "times": [91.964, 7.503, 7.517, 7.857, 7.321, 7.283, 7.472]}
+{"part": "hits", "side": "metal", "query": 37, "round": 0, "nodes": [], "times": [93.671, 7.458, 7.525, 7.607, 7.681, 8.528, 7.362]}
+{"part": "hits", "side": "metal", "query": 38, "round": 0, "nodes": [], "times": [69.89, 7.305, 7.309, 8.549, 7.353, 7.104, 7.258]}
+{"part": "hits", "side": "host", "query": 38, "round": 0, "nodes": [], "times": [68.506, 7.204, 6.991, 7.205, 7.22, 7.461, 7.049]}
+{"part": "hits", "side": "host", "query": 39, "round": 0, "nodes": [], "times": [92.385, 7.873, 7.045, 7.166, 6.947, 6.93, 6.745]}
+{"part": "hits", "side": "metal", "query": 39, "round": 0, "nodes": [], "times": [96.079, 7.334, 6.936, 7.433, 7.257, 7.22, 7.043]}
+{"part": "hits", "side": "metal", "query": 40, "round": 0, "nodes": [], "times": [159.509, 12.139, 11.494, 11.598, 11.315, 11.373, 11.741]}
+{"part": "hits", "side": "host", "query": 40, "round": 0, "nodes": [], "times": [161.968, 11.559, 11.246, 12.029, 11.835, 11.844, 11.686]}
+{"part": "hits", "side": "host", "query": 41, "round": 0, "nodes": [], "times": [45.876, 6.145, 6.152, 6.178, 6.311, 6.099, 6.017]}
+{"part": "hits", "side": "metal", "query": 41, "round": 0, "nodes": [], "times": [48.063, 6.225, 6.096, 6.367, 6.163, 6.308, 6.24]}
+{"part": "hits", "side": "metal", "query": 42, "round": 0, "nodes": [], "times": [40.46, 5.529, 5.254, 5.265, 5.169, 5.312, 5.204]}
+{"part": "hits", "side": "host", "query": 42, "round": 0, "nodes": [], "times": [39.756, 5.211, 5.139, 5.18, 5.606, 5.727, 5.253]}
+{"part": "hits", "side": "host", "query": 43, "round": 0, "nodes": [], "times": [39.836, 6.247, 6.236, 6.144, 6.8, 6.069, 6.137]}
+{"part": "hits", "side": "metal", "query": 43, "round": 0, "nodes": [], "times": [40.262, 6.3, 6.001, 5.984, 5.959, 6.451, 6.246]}
+{"part": "hits-re", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [1.054, 0.546, 0.516, 0.503, 0.502, 0.491, 0.497]}
+{"part": "hits-re", "side": "metal", "query": 1, "round": 0, "nodes": [], "times": [1.309, 0.703, 0.67, 0.693, 0.64, 0.66, 0.631]}
+{"part": "hits-re", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [6.452, 1.815, 1.853, 1.818, 1.735, 1.666, 1.689]}
+{"part": "hits-re", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [5.658, 1.616, 1.553, 1.594, 1.54, 1.504, 1.539]}
+{"part": "hits-re", "side": "host", "query": 3, "round": 0, "nodes": [], "times": [11.163, 2.725, 2.793, 2.74, 2.691, 2.717, 2.806]}
+{"part": "hits-re", "side": "metal", "query": 3, "round": 0, "nodes": [], "times": [10.64, 2.773, 2.805, 2.713, 2.794, 2.743, 2.692]}
+{"part": "hits-re", "side": "metal", "query": 6, "round": 0, "nodes": [], "times": [50.794, 33.833, 35.842, 36.719, 38.243, 36.106, 37.928]}
+{"part": "hits-re", "side": "host", "query": 6, "round": 0, "nodes": [], "times": [48.609, 33.061, 33.365, 33.92, 36.428, 34.934, 41.842]}
+{"part": "hits-re", "side": "host", "query": 7, "round": 0, "nodes": [], "times": [6.5, 2.268, 2.274, 2.127, 2.311, 2.245, 2.335]}
+{"part": "hits-re", "side": "metal", "query": 7, "round": 0, "nodes": [], "times": [7.408, 2.692, 2.395, 2.59, 2.462, 2.296, 2.27]}
+{"part": "hits-re", "side": "host", "query": 9, "round": 0, "nodes": [], "times": [81.457, 60.075, 57.404, 59.762, 58.858, 59.597, 57.696]}
+{"part": "hits-re", "side": "metal", "query": 9, "round": 0, "nodes": [], "times": [80.184, 59.743, 62.813, 63.422, 64.772, 61.416, 62.997]}
+{"part": "hits-re", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [44.405, 28.96, 28.741, 30.606, 29.62, 29.021, 29.176]}
+{"part": "hits-re", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeGroupAggregateExec"], "times": [393.954, 22.409, 22.396, 20.55, 21.225, 20.656, 21.348]}
+{"part": "hits-re", "side": "metal", "query": 36, "round": 0, "nodes": [], "times": [60.31, 51.046, 47.605, 47.121, 46.374, 209.146, 47.003]}
+{"part": "hits-re", "side": "host", "query": 36, "round": 0, "nodes": [], "times": [56.427, 90.96, 49.465, 52.569, 50.951, 47.85, 96.187]}
+{"part": "hits-re", "side": "metal", "query": 1, "round": 1, "nodes": [], "times": [1.379, 0.871, 0.797, 0.784, 0.778, 0.77, 0.716]}
+{"part": "hits-re", "side": "host", "query": 1, "round": 1, "nodes": [], "times": [1.052, 0.533, 0.512, 0.501, 0.527, 0.571, 0.518]}
+{"part": "hits-re", "side": "host", "query": 2, "round": 1, "nodes": [], "times": [5.781, 1.589, 1.649, 1.516, 1.555, 1.452, 1.551]}
+{"part": "hits-re", "side": "metal", "query": 2, "round": 1, "nodes": [], "times": [6.492, 1.815, 1.825, 1.65, 1.684, 1.683, 1.672]}
+{"part": "hits-re", "side": "metal", "query": 3, "round": 1, "nodes": [], "times": [11.33, 3.853, 2.951, 2.885, 2.7, 2.692, 2.677]}
+{"part": "hits-re", "side": "host", "query": 3, "round": 1, "nodes": [], "times": [10.079, 2.783, 2.672, 2.647, 2.705, 2.743, 2.649]}
+{"part": "hits-re", "side": "host", "query": 6, "round": 1, "nodes": [], "times": [47.593, 33.366, 36.4, 34.039, 33.682, 36.59, 33.413]}
+{"part": "hits-re", "side": "metal", "query": 6, "round": 1, "nodes": [], "times": [52.114, 38.27, 38.705, 35.234, 36.087, 41.408, 33.238]}
+{"part": "hits-re", "side": "metal", "query": 7, "round": 1, "nodes": [], "times": [7.001, 2.6, 2.409, 2.327, 2.265, 2.241, 2.238]}
+{"part": "hits-re", "side": "host", "query": 7, "round": 1, "nodes": [], "times": [6.523, 2.338, 2.386, 2.346, 2.226, 2.216, 2.277]}
+{"part": "hits-re", "side": "metal", "query": 9, "round": 1, "nodes": [], "times": [82.92, 59.682, 65.133, 61.622, 60.301, 60.162, 61.723]}
+{"part": "hits-re", "side": "host", "query": 9, "round": 1, "nodes": [], "times": [76.452, 59.013, 62.256, 57.971, 65.001, 66.892, 67.93]}
+{"part": "hits-re", "side": "metal", "query": 13, "round": 1, "nodes": ["CubeGroupAggregateExec"], "times": [390.104, 22.596, 21.654, 21.403, 20.984, 21.414, 21.25]}
+{"part": "hits-re", "side": "host", "query": 13, "round": 1, "nodes": [], "times": [44.621, 31.185, 29.692, 28.603, 29.949, 29.421, 29.092]}
+{"part": "hits-re", "side": "host", "query": 36, "round": 1, "nodes": [], "times": [57.57, 46.389, 779.603, 47.999, 49.283, 60.711, 56.286]}
+{"part": "hits-re", "side": "metal", "query": 36, "round": 1, "nodes": [], "times": [57.486, 50.018, 51.071, 44.907, 49.938, 47.492, 49.008]}
+{"part": "hits-re", "side": "host", "query": 1, "round": 2, "nodes": [], "times": [1.046, 0.539, 0.538, 0.562, 0.521, 0.511, 0.509]}
+{"part": "hits-re", "side": "metal", "query": 1, "round": 2, "nodes": [], "times": [1.248, 0.705, 0.673, 0.646, 0.642, 0.636, 0.633]}
+{"part": "hits-re", "side": "metal", "query": 2, "round": 2, "nodes": [], "times": [6.552, 1.791, 1.74, 1.713, 1.662, 1.655, 1.674]}
+{"part": "hits-re", "side": "host", "query": 2, "round": 2, "nodes": [], "times": [5.82, 1.63, 1.593, 1.584, 1.576, 1.502, 1.504]}
+{"part": "hits-re", "side": "host", "query": 3, "round": 2, "nodes": [], "times": [11.659, 2.73, 2.754, 2.772, 2.753, 2.662, 2.711]}
+{"part": "hits-re", "side": "metal", "query": 3, "round": 2, "nodes": [], "times": [11.034, 2.927, 2.957, 2.706, 2.76, 2.728, 2.774]}
+{"part": "hits-re", "side": "metal", "query": 6, "round": 2, "nodes": [], "times": [53.206, 33.086, 38.051, 39.858, 37.105, 33.68, 38.779]}
+{"part": "hits-re", "side": "host", "query": 6, "round": 2, "nodes": [], "times": [47.405, 35.979, 37.919, 34.341, 33.343, 35.408, 33.186]}
+{"part": "hits-re", "side": "host", "query": 7, "round": 2, "nodes": [], "times": [6.287, 2.417, 2.256, 2.332, 2.248, 2.267, 2.341]}
+{"part": "hits-re", "side": "metal", "query": 7, "round": 2, "nodes": [], "times": [7.271, 2.678, 2.45, 2.506, 2.426, 2.492, 2.253]}
+{"part": "hits-re", "side": "host", "query": 9, "round": 2, "nodes": [], "times": [79.568, 62.985, 63.423, 73.367, 57.077, 64.504, 60.463]}
+{"part": "hits-re", "side": "metal", "query": 9, "round": 2, "nodes": [], "times": [85.759, 62.678, 59.169, 58.112, 62.342, 64.74, 66.002]}
+{"part": "hits-re", "side": "host", "query": 13, "round": 2, "nodes": [], "times": [43.358, 29.196, 30.084, 29.165, 28.29, 30.666, 29.004]}
+{"part": "hits-re", "side": "metal", "query": 13, "round": 2, "nodes": ["CubeGroupAggregateExec"], "times": [397.143, 22.043, 21.774, 20.517, 20.404, 21.913, 21.004]}
+{"part": "hits-re", "side": "metal", "query": 36, "round": 2, "nodes": [], "times": [93.702, 48.674, 51.905, 50.994, 48.236, 51.986, 51.828]}
+{"part": "hits-re", "side": "host", "query": 36, "round": 2, "nodes": [], "times": [56.197, 46.732, 44.78, 50.092, 45.023, 46.303, 78.931]}
+{"part": "mem", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [1110.318, 238.493, 177.707, 186.149, 172.303, 177.979]}
+{"part": "mem", "side": "metal", "query": 1, "round": 0, "nodes": ["CubeGroupAggregateExec"], "times": [1699.097, 79.153, 72.583, 69.725, 72.374, 70.529]}
+{"part": "mem", "side": "metal", "query": 2, "round": 0, "nodes": [], "times": [21.073, 19.522, 19.827, 19.407, 19.134, 18.972]}
+{"part": "mem", "side": "host", "query": 2, "round": 0, "nodes": [], "times": [21.169, 18.529, 18.993, 18.385, 18.527, 19.061]}
+{"part": "mem", "side": "host", "query": 3, "round": 0, "nodes": [], "times": [88.564, 81.664, 81.146, 83.459, 76.64, 83.695]}
+{"part": "mem", "side": "metal", "query": 3, "round": 0, "nodes": [], "times": [104.908, 79.86, 81.386, 79.868, 79.144, 80.264]}
+{"part": "mem", "side": "metal", "query": 4, "round": 0, "nodes": [], "times": [67.38, 64.952, 66.836, 66.498, 65.336, 68.286]}
+{"part": "mem", "side": "host", "query": 4, "round": 0, "nodes": [], "times": [68.64, 64.193, 65.229, 63.815, 67.475, 66.684]}
+{"part": "mem", "side": "host", "query": 5, "round": 0, "nodes": [], "times": [76.384, 53.573, 54.443, 52.739, 55.924, 52.789]}
+{"part": "mem", "side": "metal", "query": 5, "round": 0, "nodes": [], "times": [74.771, 55.847, 60.333, 57.609, 57.262, 55.55]}
+{"part": "mem", "side": "metal", "query": 6, "round": 0, "nodes": [], "times": [45.233, 43.994, 43.184, 43.816, 42.949, 43.034]}
+{"part": "mem", "side": "host", "query": 6, "round": 0, "nodes": [], "times": [43.735, 43.421, 42.125, 45.584, 43.301, 41.756]}
+{"part": "mem", "side": "host", "query": 7, "round": 0, "nodes": [], "times": [86.997, 78.711, 78.266, 78.158, 81.309, 79.234]}
+{"part": "mem", "side": "metal", "query": 7, "round": 0, "nodes": [], "times": [90.651, 79.064, 78.668, 77.701, 80.634, 82.621]}
+{"part": "mem", "side": "metal", "query": 8, "round": 0, "nodes": [], "times": [79.486, 68.47, 68.013, 68.725, 65.259, 72.316]}
+{"part": "mem", "side": "host", "query": 8, "round": 0, "nodes": [], "times": [77.496, 62.186, 61.106, 61.196, 61.826, 63.256]}
+{"part": "mem", "side": "host", "query": 9, "round": 0, "nodes": [], "times": [367.394, 313.801, 313.335, 308.124, 313.333, 324.536]}
+{"part": "mem", "side": "metal", "query": 9, "round": 0, "nodes": [], "times": [369.268, 323.423, 313.008, 316.758, 315.35, 314.826]}
+{"part": "mem", "side": "metal", "query": 10, "round": 0, "nodes": [], "times": [106.611, 96.383, 94.401, 99.473, 98.825, 100.324]}
+{"part": "mem", "side": "host", "query": 10, "round": 0, "nodes": [], "times": [109.702, 101.585, 97.812, 91.355, 94.888, 97.082]}
+{"part": "mem", "side": "host", "query": 11, "round": 0, "nodes": [], "times": [23.415, 23.228, 22.948, 22.552, 24.758, 22.793]}
+{"part": "mem", "side": "metal", "query": 11, "round": 0, "nodes": [], "times": [24.232, 24.526, 23.132, 23.163, 22.431, 23.368]}
+{"part": "mem", "side": "metal", "query": 12, "round": 0, "nodes": [], "times": [84.221, 75.907, 74.668, 74.317, 74.377, 73.623]}
+{"part": "mem", "side": "host", "query": 12, "round": 0, "nodes": [], "times": [83.143, 76.086, 74.399, 74.159, 73.079, 75.1]}
+{"part": "mem", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [313.58, 324.866, 280.188, 308.672, 315.097, 318.506]}
+{"part": "mem", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [495.321, 272.278, 269.098, 260.004, 253.692, 253.152]}
+{"part": "mem", "side": "metal", "query": 14, "round": 0, "nodes": [], "times": [51.789, 44.581, 44.941, 43.82, 43.67, 43.757]}
+{"part": "mem", "side": "host", "query": 14, "round": 0, "nodes": [], "times": [48.948, 44.442, 42.841, 43.488, 44.556, 43.02]}
+{"part": "mem", "side": "host", "query": 15, "round": 0, "nodes": [], "times": [128.474, 114.84, 121.317, 114.144, 115.265, 124.272]}
+{"part": "mem", "side": "metal", "query": 15, "round": 0, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [622.426, 64.845, 64.072, 63.999, 63.884, 64.084]}
+{"part": "mem", "side": "metal", "query": 16, "round": 0, "nodes": [], "times": [125.501, 124.115, 122.829, 123.86, 124.052, 121.738]}
+{"part": "mem", "side": "host", "query": 16, "round": 0, "nodes": [], "times": [124.048, 119.423, 120.336, 121.124, 120.188, 120.23]}
+{"part": "mem", "side": "host", "query": 17, "round": 0, "nodes": [], "times": [50.24, 45.656, 45.257, 46.266, 45.463, 45.869]}
+{"part": "mem", "side": "metal", "query": 17, "round": 0, "nodes": [], "times": [48.778, 45.772, 48.324, 45.958, 47.089, 45.535]}
+{"part": "mem", "side": "metal", "query": 18, "round": 0, "nodes": [], "times": [252.323, 203.485, 199.378, 203.51, 205.945, 191.957]}
+{"part": "mem", "side": "host", "query": 18, "round": 0, "nodes": [], "times": [207.544, 198.874, 197.685, 214.319, 193.266, 203.077]}
+{"part": "mem", "side": "host", "query": 19, "round": 0, "nodes": [], "times": [56.879, 42.992, 46.625, 45.529, 44.482, 44.298]}
+{"part": "mem", "side": "metal", "query": 19, "round": 0, "nodes": [], "times": [59.152, 47.833, 43.679, 47.407, 43.951, 49.293]}
+{"part": "mem", "side": "metal", "query": 20, "round": 0, "nodes": [], "times": [48.519, 47.459, 43.924, 45.081, 45.518, 45.525]}
+{"part": "mem", "side": "host", "query": 20, "round": 0, "nodes": [], "times": [50.238, 44.71, 47.003, 45.135, 44.87, 45.946]}
+{"part": "mem", "side": "host", "query": 21, "round": 0, "nodes": [], "times": [243.188, 236.304, 246.388, 249.888, 239.375, 239.804]}
+{"part": "mem", "side": "metal", "query": 21, "round": 0, "nodes": [], "times": [286.724, 267.346, 278.153, 268.147, 265.678, 271.132]}
+{"part": "mem", "side": "metal", "query": 22, "round": 0, "nodes": [], "times": [32.977, 32.688, 31.897, 32.789, 33.921, 31.84]}
+{"part": "mem", "side": "host", "query": 22, "round": 0, "nodes": [], "times": [32.333, 31.61, 32.511, 30.647, 31.227, 31.189]}
+{"part": "mem-re", "side": "host", "query": 1, "round": 0, "nodes": [], "times": [244.857, 204.338, 226.612, 204.553, 182.476, 174.874]}
+{"part": "mem-re", "side": "metal", "query": 1, "round": 0, "nodes": ["CubeGroupAggregateExec"], "times": [1541.169, 80.604, 71.458, 71.299, 74.929, 72.244]}
+{"part": "mem-re", "side": "metal", "query": 8, "round": 0, "nodes": [], "times": [83.206, 69.417, 67.285, 64.77, 73.073, 68.483]}
+{"part": "mem-re", "side": "host", "query": 8, "round": 0, "nodes": [], "times": [76.112, 62.633, 62.504, 62.167, 61.5, 62.264]}
+{"part": "mem-re", "side": "host", "query": 13, "round": 0, "nodes": [], "times": [313.169, 312.316, 332.457, 316.225, 299.903, 321.051]}
+{"part": "mem-re", "side": "metal", "query": 13, "round": 0, "nodes": ["CubeHashJoinExec"], "times": [504.863, 259.83, 273.877, 270.35, 257.276, 255.24]}
+{"part": "mem-re", "side": "host", "query": 15, "round": 0, "nodes": [], "times": [128.432, 120.58, 123.371, 125.185, 120.278, 130.152]}
+{"part": "mem-re", "side": "metal", "query": 15, "round": 0, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [623.234, 64.475, 64.342, 64.093, 62.938, 63.899]}
+{"part": "mem-re", "side": "host", "query": 21, "round": 0, "nodes": [], "times": [277.981, 265.318, 271.969, 260.751, 265.628, 271.253]}
+{"part": "mem-re", "side": "metal", "query": 21, "round": 0, "nodes": [], "times": [279.256, 265.037, 265.448, 267.316, 280.076, 280.303]}
+{"part": "mem-re", "side": "metal", "query": 1, "round": 1, "nodes": ["CubeGroupAggregateExec"], "times": [1955.609, 77.849, 71.659, 78.822, 77.237, 72.598]}
+{"part": "mem-re", "side": "host", "query": 1, "round": 1, "nodes": [], "times": [185.599, 212.69, 205.283, 178.889, 175.87, 173.344]}
+{"part": "mem-re", "side": "host", "query": 8, "round": 1, "nodes": [], "times": [77.846, 63.719, 60.43, 66.778, 60.254, 62.096]}
+{"part": "mem-re", "side": "metal", "query": 8, "round": 1, "nodes": [], "times": [79.041, 67.0, 65.891, 67.681, 68.698, 68.976]}
+{"part": "mem-re", "side": "metal", "query": 13, "round": 1, "nodes": ["CubeHashJoinExec"], "times": [510.651, 272.542, 278.932, 272.699, 271.717, 284.343]}
+{"part": "mem-re", "side": "host", "query": 13, "round": 1, "nodes": [], "times": [330.394, 328.383, 321.791, 277.582, 319.458, 281.422]}
+{"part": "mem-re", "side": "metal", "query": 15, "round": 1, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [617.125, 65.265, 64.97, 63.85, 63.654, 63.283]}
+{"part": "mem-re", "side": "host", "query": 15, "round": 1, "nodes": [], "times": [125.871, 120.422, 117.596, 115.699, 114.803, 124.115]}
+{"part": "mem-re", "side": "metal", "query": 21, "round": 1, "nodes": [], "times": [278.96, 262.111, 266.248, 271.993, 276.828, 270.815]}
+{"part": "mem-re", "side": "host", "query": 21, "round": 1, "nodes": [], "times": [261.5, 246.732, 248.043, 241.373, 245.459, 244.255]}
+{"part": "mem-re", "side": "host", "query": 1, "round": 2, "nodes": [], "times": [192.369, 173.125, 174.414, 179.365, 176.877, 171.594]}
+{"part": "mem-re", "side": "metal", "query": 1, "round": 2, "nodes": ["CubeGroupAggregateExec"], "times": [1918.038, 77.76, 72.043, 75.001, 72.284, 72.32]}
+{"part": "mem-re", "side": "metal", "query": 8, "round": 2, "nodes": [], "times": [80.72, 68.464, 67.146, 66.018, 68.266, 69.852]}
+{"part": "mem-re", "side": "host", "query": 8, "round": 2, "nodes": [], "times": [81.329, 63.058, 62.885, 63.321, 62.877, 65.569]}
+{"part": "mem-re", "side": "host", "query": 13, "round": 2, "nodes": [], "times": [341.61, 323.548, 329.963, 308.051, 276.177, 286.849]}
+{"part": "mem-re", "side": "metal", "query": 13, "round": 2, "nodes": ["CubeHashJoinExec"], "times": [488.036, 270.795, 274.0, 276.598, 272.264, 277.123]}
+{"part": "mem-re", "side": "host", "query": 15, "round": 2, "nodes": [], "times": [123.582, 116.268, 119.87, 120.048, 120.163, 123.779]}
+{"part": "mem-re", "side": "metal", "query": 15, "round": 2, "nodes": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "times": [599.788, 64.674, 64.238, 64.368, 63.542, 64.349]}
+{"part": "mem-re", "side": "host", "query": 21, "round": 2, "nodes": [], "times": [260.675, 241.807, 246.223, 246.115, 245.246, 244.252]}
+{"part": "mem-re", "side": "metal", "query": 21, "round": 2, "nodes": [], "times": [274.312, 265.212, 278.842, 262.852, 263.86, 275.934]}
+{"part": "dimensions", "query": 1, "times": [52.398, 2.464, 2.47, 2.731, 2.8, 3.102, 4.046, 3.138, 3.114, 3.339, 3.82, 3.979, 3.46], "plan": [46.627, 1.091, 1.03, 1.126, 1.107, 1.141, 1.268, 1.38, 1.402, 1.177, 1.247, 2.031, 1.182]}
+{"part": "dimensions", "query": 2, "times": [3.272, 1.89, 1.688, 1.79, 1.908, 1.795, 1.483, 1.449, 1.296, 1.251, 1.114, 1.238, 1.192], "plan": [2.771, 1.093, 1.011, 0.971, 1.164, 1.103, 0.974, 0.956, 0.874, 0.755, 0.716, 0.686, 0.778]}
+{"part": "dimensions", "query": 3, "times": [9.073, 2.943, 3.073, 2.866, 2.964, 2.874, 3.034, 2.87, 2.87, 2.979, 2.853, 2.866, 2.884], "plan": [7.156, 1.096, 1.042, 1.057, 1.097, 1.069, 1.075, 1.066, 1.075, 1.12, 1.066, 1.063, 1.052]}
+{"part": "dimensions", "query": 4, "times": [1.409, 0.618, 0.604, 0.615, 0.578, 0.624, 0.576, 0.587, 0.56, 0.591, 0.574, 0.579, 0.575], "plan": [1.298, 0.513, 0.484, 0.501, 0.47, 0.52, 0.472, 0.483, 0.461, 0.483, 0.473, 0.469, 0.474]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q2.1", "times": [1.514, 1.55, 1.533, 1.538]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q2.1", "times": [2.458, 2.241, 2.391, 2.148]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q2.2", "times": [1.352, 1.37, 1.347, 1.389]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q2.2", "times": [1.209, 1.837, 1.562, 1.968]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q2.3", "times": [1.244, 1.164, 1.195, 1.181]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q2.3", "times": [1.727, 1.318, 1.999, 1.445]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q3.1", "times": [1.907, 1.942, 1.941, 1.918]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q3.1", "times": [1.436, 2.207, 1.613, 2.324]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q3.2", "times": [1.227, 1.209, 1.233, 1.257]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q3.2", "times": [1.851, 1.456, 1.691, 1.198]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q3.3", "times": [1.02, 0.997, 1.049, 1.008]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q3.3", "times": [0.863, 1.497, 1.108, 1.38]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q3.4", "times": [0.986, 0.995, 1.05, 0.993]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q3.4", "times": [1.292, 0.872, 1.372, 0.921]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q4.1", "times": [2.335, 2.341, 2.31, 2.273]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q4.1", "times": [1.39, 1.888, 1.425, 1.929]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q4.2", "times": [1.869, 1.856, 1.881, 1.886]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q4.2", "times": [2.123, 1.347, 2.28, 1.819]}
+{"part": "fusion SF1", "engine": "cpu", "round": 0, "query": "q4.3", "times": [1.317, 1.308, 1.333, 1.359]}
+{"part": "fusion SF1", "engine": "metal-best", "round": 0, "query": "q4.3", "times": [1.474, 1.762, 1.504, 2.014]}
