@@ -17,14 +17,14 @@
 <p id="status">正在加载…</p>
 <p>
   <label>表 <code>sales</code> 的行数
-    <select id="rows"><option>100000<option selected>1000000<option>4000000</select></label>
+    <select id="rows"><option>100000<option selected>1000000<option>4000000<option>16000000</select></label>
   <label>示例 <select id="examples"></select></label>
 </p>
 <textarea id="sql" rows="6" spellcheck="false" aria-label="SQL"></textarea>
 <div>
   <button id="run" disabled>运行并核对</button>
   <button id="time" disabled>运行 7 次，取中位数</button>
-  <button id="revenue" disabled>F32 过滤加投影（不经过 SQL）</button>
+  <button id="measure" disabled>不经过 SQL 的对比</button>
 </div>
 <div id="summary" role="status"></div>
 <div id="result" class="scroll"></div>
@@ -74,6 +74,13 @@ async function everywhere(sql) {
   return { cpu, gpu, resident };
 }
 const PLACES = { cpu: "CPU", gpu: "GPU（每次上传）", resident: "GPU（数据已在显存）" };
+const WORKLOADS = {
+  Sum: "I32 过滤后求和",
+  Revenue: "F32 三次运算后求和",
+  Polynomial32: "F32 32 次运算后求和",
+  Polynomial120: "F32 120 次运算后求和",
+  Rows: "F32 过滤加投影，读回所有行",
+};
 const megabytes = (x) => `${(x / 1e6).toFixed(1)} MB`;
 
 const actions = {
@@ -99,15 +106,12 @@ const actions = {
     $("summary").replaceChildren(table(["位置", "中位数", "最快", "第一次"],
       Object.entries(times).map(([place, t]) => [PLACES[place], ms(median(t)), ms(Math.min(...t)), ms(t[0])])));
   },
-  async revenue() {
-    const runs = [];
-    for (let i = 0; i < 7; i++) runs.push(await database.revenue(Number($("rows").value)));
-    const equal = runs.every((r) => r.equal);
-    const column = (name) => ms(median(runs.map((r) => r[name])));
+  async measure() {
+    const all = await database.measure(Number($("rows").value), 15);
     $("summary").replaceChildren(
-      `${runs[0].rows} 行，${equal ? "结果相同" : "结果不同"}；7 次的中位数`,
-      table(["CPU 循环", "上传", "GPU 计算并读回"],
-        [[column("cpu_milliseconds"), column("upload_milliseconds"), column("gpu_milliseconds")]]));
+      `${all.every((m) => m.equal) ? "结果相同" : "结果不同"}；15 次的中位数，数据已在显存`,
+      table(["计算", "CPU", "GPU", "GPU 第一次", "CPU / GPU", "上传全部列"], all.map((m) =>
+        [WORKLOADS[m.workload], ms(m.cpu), ms(m.gpu), ms(m.gpu_first), (m.cpu / m.gpu).toFixed(2), ms(m.upload)])));
   },
 };
 
@@ -120,7 +124,7 @@ async function guarded(work) {
     $("summary").textContent = `出错：${error.message ?? error}`;
   }
   $("rows").disabled = false;
-  for (const button of buttons) button.disabled = !database || (button.id === "revenue" && database.gpu_error !== undefined);
+  for (const button of buttons) button.disabled = !database || (button.id === "measure" && database.gpu_error !== undefined);
 }
 
 for (const name of Object.keys(EXAMPLES)) $("examples").append(new Option(name));
