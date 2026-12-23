@@ -35,11 +35,12 @@ use ::datafusion::{
     common::{Result, resources_datafusion_err},
     execution::memory_pool::{MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation},
 };
+use cubecl::benchmark::Instant;
 use std::{
     collections::HashMap,
     fmt,
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::Notify;
 

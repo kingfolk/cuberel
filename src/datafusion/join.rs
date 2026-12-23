@@ -658,7 +658,7 @@ impl CubeHashJoinExec {
         partition: usize,
         observation: Option<Arc<super::observation::Observation>>,
     ) -> Result<Arc<Build>> {
-        let timed = |name: &'static str, start: std::time::Instant| {
+        let timed = |name: &'static str, start: cubecl::benchmark::Instant| {
             if let Some(o) = &observation {
                 o.add(name, start.elapsed().as_nanos() as u64);
             }
@@ -696,13 +696,13 @@ impl CubeHashJoinExec {
             }
         }
         let left = join.left().clone();
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
         timed("join_build_collect_ns", start);
         let filter = DeviceFilter::try_new(join).map(Arc::new);
         let marks = device_marks(join, filter.is_some());
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let (batch, segments, exprs, filter_build) = if marks {
             let (batch, exprs, filter_build) = key_columns(
                 &left.schema(),
@@ -723,7 +723,7 @@ impl CubeHashJoinExec {
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
         // A partitioned build is probed by its own partition's stream only.
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let probe_streams = if Self::partitioned(join) {
             1
         } else {
@@ -1209,7 +1209,7 @@ impl ProbeState {
             self.selected = Some(selected);
             return result;
         }
-        let input_start = std::time::Instant::now();
+        let input_start = cubecl::benchmark::Instant::now();
         let mut pending = Vec::new();
         let mut rows = 0;
         while !self.done && rows < REQUEST_ROWS {
@@ -1247,7 +1247,7 @@ impl ProbeState {
             "join_probe_input_ns",
             input_start.elapsed().as_nanos() as u64,
         );
-        let device_start = std::time::Instant::now();
+        let device_start = cubecl::benchmark::Instant::now();
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
@@ -1329,7 +1329,7 @@ impl ProbeState {
             "join_probe_device_ns",
             device_start.elapsed().as_nanos() as u64,
         );
-        let output_start = std::time::Instant::now();
+        let output_start = cubecl::benchmark::Instant::now();
         let matches = match join.filter() {
             Some(filter) => filter_pairs(filter, &build.batch, &probe, matches)?,
             None => matches,

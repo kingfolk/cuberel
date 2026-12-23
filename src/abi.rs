@@ -40,7 +40,7 @@ pub enum PhysicalType {
 }
 
 impl PhysicalType {
-    fn for_numeric(ty: DataType) -> Self {
+    pub(crate) fn for_numeric(ty: DataType) -> Self {
         match ty {
             DataType::F32 => Self::F32,
             DataType::I32 => Self::I32,

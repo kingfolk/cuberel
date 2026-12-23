@@ -3140,7 +3140,7 @@ impl ExecutionPlan for CubeAggregateExec {
                             )
                         });
                         let merge_start = (engine.profiling_mode != super::ProfilingMode::Off)
-                            .then(std::time::Instant::now);
+                            .then(cubecl::benchmark::Instant::now);
                         let merged = merge(&plan.kinds, &mut states, values);
                         if let Some(start) = merge_start {
                             stream_observation.add(
@@ -3161,7 +3161,7 @@ impl ExecutionPlan for CubeAggregateExec {
                     )
                 });
                 let output_start = (engine.profiling_mode != super::ProfilingMode::Off)
-                    .then(std::time::Instant::now);
+                    .then(cubecl::benchmark::Instant::now);
                 let output = plan
                     .output(states)
                     .and_then(|batch| stream_lease.output(batch));

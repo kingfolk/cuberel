@@ -1,5 +1,5 @@
 //! Single-batch global COUNT/MIN/MAX/SUM with explicit device completion.
-use crate::completion::{ExitContext, synchronize};
+use crate::completion::{ExitContext, Overflows, synchronized};
 use crate::{
     DataType, DeviceBatch, DeviceProjection, DeviceSelection, ExecutionError, Executor,
     KernelProgram, Parameters,
@@ -7,7 +7,7 @@ use crate::{
     reduction_kernel::{ReductionKernel, ReductionKind},
     resident::ExecutionCounters,
 };
-use cubecl::{prelude::Client, server::Handle};
+use cubecl::{future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::Ordering},
@@ -121,8 +121,11 @@ impl DeviceAggregates {
     /// Returns participating row count; values remain on device. Checked I32
     /// arguments and selected dependencies may require error/count readback.
     pub fn complete(&self) -> Result<u32, ExecutionError> {
-        synchronize(&self.client, &self.handles())?;
-        self.complete_in(&mut ExitContext::default())
+        block_on(self.completed())
+    }
+    async fn completed(&self) -> Result<u32, ExecutionError> {
+        synchronized(&self.client, &self.handles()).await?;
+        self.complete_in(&mut ExitContext::default()).await
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         let mut handles = self.retained.as_ref().clone();
@@ -131,15 +134,15 @@ impl DeviceAggregates {
         }
         handles
     }
-    pub(crate) fn complete_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
+    pub(crate) async fn complete_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
         for predicate in self.predicate_checks.iter() {
-            predicate.check_errors(&self.client, &self.counters)?;
+            predicate.check_errors(&self.client, &self.counters).await?;
         }
         let rows = match &self.selection {
-            Some(s) => exit.count(s)?,
+            Some(s) => exit.count(s).await?,
             None => {
                 if let Some(count) = &self.row_count_state {
-                    let count = self.read_word(count)?;
+                    let count = self.read_word(count).await?;
                     if count > self.rows {
                         return Err(ExecutionError::InvalidAggregateCount {
                             count,
@@ -152,98 +155,94 @@ impl DeviceAggregates {
                 }
             }
         };
-        let mut first_error = None;
+        let mut overflows = Overflows::default();
         for dependency in self.dependencies.iter() {
-            let checked = match dependency {
-                Dependency::Dense(input) => input.check_errors(&self.client, &self.counters),
-                Dependency::Selected(input) => input.complete_in(exit).map(|_| ()),
-            };
-            match checked {
-                Err(ExecutionError::IntegerOverflow { row }) => {
-                    first_error = Some(first_error.map_or(row, |old: usize| old.min(row)))
-                }
-                Err(error) => return Err(error),
-                Ok(()) => {}
-            }
+            overflows.check(match dependency {
+                Dependency::Dense(input) => input.check_errors(&self.client, &self.counters).await,
+                Dependency::Selected(input) => input.complete_in(exit).await.map(|_| ()),
+            })?;
         }
-        if let Some(row) = first_error {
-            return Err(ExecutionError::IntegerOverflow { row });
-        }
+        overflows.finish()?;
         Ok(rows)
     }
     /// Return one named scalar per aggregate, in request order, only after all
     /// completion/error checks succeed. Repeated calls repeat checks/readback.
     pub fn materialize(&self) -> Result<Vec<AggregateResult>, ExecutionError> {
-        self.read_results(self.complete()?)
+        block_on(async { self.read_results(self.completed().await?).await })
     }
-    pub(crate) fn read_results(&self, rows: u32) -> Result<Vec<AggregateResult>, ExecutionError> {
+    pub(crate) async fn read_results(
+        &self,
+        rows: u32,
+    ) -> Result<Vec<AggregateResult>, ExecutionError> {
         match self.readback_mode {
-            AggregateReadbackMode::Scalar => self.read_results_scalar(rows),
-            AggregateReadbackMode::Batched => self.read_results_batched(rows),
+            AggregateReadbackMode::Scalar => self.read_results_scalar(rows).await,
+            AggregateReadbackMode::Batched => self.read_results_batched(rows).await,
         }
     }
-    fn read_results_scalar(&self, rows: u32) -> Result<Vec<AggregateResult>, ExecutionError> {
-        self.entries
-            .iter()
-            .map(|entry| {
-                let value = match entry.kind {
-                    None => AggregateValue::Count(u64::from(rows)),
-                    Some(kind) => {
-                        let (bits, high, count) = match &entry.state {
-                            Some(state) => {
-                                let count = self.read_word(&state.count)?;
-                                if count > rows {
-                                    return Err(ExecutionError::InvalidAggregateCount {
-                                        count,
-                                        rows,
-                                    });
-                                }
-                                let bits = if count != 0 && kind != ReductionKind::Count {
-                                    self.read_word(&state.low)?
-                                } else {
-                                    0
-                                };
-                                let high = if count != 0 && kind.needs_high() {
-                                    self.read_word(state.high.as_ref().expect("wide state"))?
-                                } else {
-                                    0
-                                };
-                                (bits, high, count)
+    async fn read_results_scalar(&self, rows: u32) -> Result<Vec<AggregateResult>, ExecutionError> {
+        let mut results = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.iter() {
+            let value = match entry.kind {
+                None => AggregateValue::Count(u64::from(rows)),
+                Some(kind) => {
+                    let (bits, high, count) = match &entry.state {
+                        Some(state) => {
+                            let count = self.read_word(&state.count).await?;
+                            if count > rows {
+                                return Err(ExecutionError::InvalidAggregateCount { count, rows });
                             }
-                            None => (0, 0, 0),
-                        };
-                        match kind {
-                            ReductionKind::Count => AggregateValue::Count(u64::from(count)),
-                            ReductionKind::MinI32 | ReductionKind::MaxI32 => {
-                                AggregateValue::I32((count != 0).then_some(bits as i32))
-                            }
-                            ReductionKind::SumI64 => AggregateValue::I64(
-                                (count != 0)
-                                    .then_some(((u64::from(high) << 32) | u64::from(bits)) as i64),
-                            ),
-                            ReductionKind::MinF32
-                            | ReductionKind::MaxF32
-                            | ReductionKind::SumF32 => {
-                                AggregateValue::F32((count != 0).then_some(f32::from_bits(bits)))
-                            }
+                            let bits = if count != 0 && kind != ReductionKind::Count {
+                                self.read_word(&state.low).await?
+                            } else {
+                                0
+                            };
+                            let high = if count != 0 && kind.needs_high() {
+                                self.read_word(state.high.as_ref().expect("wide state"))
+                                    .await?
+                            } else {
+                                0
+                            };
+                            (bits, high, count)
+                        }
+                        None => (0, 0, 0),
+                    };
+                    match kind {
+                        ReductionKind::Count => AggregateValue::Count(u64::from(count)),
+                        ReductionKind::MinI32 | ReductionKind::MaxI32 => {
+                            AggregateValue::I32((count != 0).then_some(bits as i32))
+                        }
+                        ReductionKind::SumI64 => AggregateValue::I64(
+                            (count != 0)
+                                .then_some(((u64::from(high) << 32) | u64::from(bits)) as i64),
+                        ),
+                        ReductionKind::MinF32 | ReductionKind::MaxF32 | ReductionKind::SumF32 => {
+                            AggregateValue::F32((count != 0).then_some(f32::from_bits(bits)))
                         }
                     }
-                };
-                Ok(AggregateResult {
-                    name: entry.name.clone(),
-                    value,
-                })
-            })
-            .collect()
+                }
+            };
+            results.push(AggregateResult {
+                name: entry.name.clone(),
+                value,
+            });
+        }
+        Ok(results)
     }
-    fn read_results_batched(&self, rows: u32) -> Result<Vec<AggregateResult>, ExecutionError> {
+    async fn read_results_batched(
+        &self,
+        rows: u32,
+    ) -> Result<Vec<AggregateResult>, ExecutionError> {
         let handles = self
             .entries
             .iter()
             .filter(|e| e.kind.is_some())
             .filter_map(|e| e.state.as_ref().map(|s| s.count.clone()))
             .collect();
-        let mut words = self.counters.read_words(&self.client, handles)?.into_iter();
+        let mut words = self
+            .counters
+            .read_words_async(&self.client, handles)
+            .await?
+            .into_iter();
         let mut counts = Vec::with_capacity(self.entries.len());
         for entry in self.entries.iter() {
             let count = if entry.kind.is_some() && entry.state.is_some() {
@@ -269,7 +268,11 @@ impl DeviceAggregates {
                 }
             }
         }
-        let mut values = self.counters.read_words(&self.client, handles)?.into_iter();
+        let mut values = self
+            .counters
+            .read_words_async(&self.client, handles)
+            .await?
+            .into_iter();
         Ok(self
             .entries
             .iter()
@@ -407,8 +410,11 @@ impl DeviceAggregates {
             })
             .collect()
     }
-    fn read_word(&self, handle: &Handle) -> Result<u32, ExecutionError> {
-        let bytes = self.counters.read(&self.client, handle.clone(), 4)?;
+    async fn read_word(&self, handle: &Handle) -> Result<u32, ExecutionError> {
+        let bytes = self
+            .counters
+            .read_async(&self.client, handle.clone(), 4)
+            .await?;
         let _profile = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
         Ok(u32::from_ne_bytes(bytes.as_chunks::<4>().0[0]))
     }

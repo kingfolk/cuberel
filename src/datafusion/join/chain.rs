@@ -522,7 +522,7 @@ async fn stage(
     cancel: Arc<AtomicBool>,
 ) -> Result<Arc<Rel>> {
     let join: &HashJoinExec = source.downcast_ref().expect("hash join source");
-    let start = std::time::Instant::now();
+    let start = cubecl::benchmark::Instant::now();
     let (left, right) = futures::try_join!(
         evaluate(
             join.left().clone(),
@@ -545,7 +545,7 @@ async fn stage(
         _ => None,
     };
     let marks = matches!(join_type, JoinType::LeftSemi | JoinType::LeftAnti);
-    let start = std::time::Instant::now();
+    let start = cubecl::benchmark::Instant::now();
     let build_exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
     let build_named = filter.as_ref().map_or(&[][..], |f| &f.build[..]);
     // A marking join reads its build rows through their marks alone, so it
@@ -563,7 +563,7 @@ async fn stage(
         .then(|| right.origin(&read_columns(&probe_exprs, &probe_named)))
         .flatten();
     observation.add("join_build_prepare_ns", start.elapsed().as_nanos() as u64);
-    let start = std::time::Instant::now();
+    let start = cubecl::benchmark::Instant::now();
     let (table, visited, filter, _lease) = device_table(
         &engine,
         join,
@@ -575,7 +575,7 @@ async fn stage(
     )
     .await?;
     observation.add("join_build_table_ns", start.elapsed().as_nanos() as u64);
-    let start = std::time::Instant::now();
+    let start = cubecl::benchmark::Instant::now();
     // A probe whose key columns come from a smaller relation probes that
     // relation's rows for their first match instead, when a first match is
     // all this join reads: semi and anti joins, and inner joins on unique
@@ -590,7 +590,7 @@ async fn stage(
         observation.add("join_chain_origins", 1);
     }
     observation.add("join_build_prepare_ns", start.elapsed().as_nanos() as u64);
-    let start = std::time::Instant::now();
+    let start = cubecl::benchmark::Instant::now();
     let table = Arc::new((table, visited, filter));
     let filter_probe = Arc::new(filter_probe);
     let probe_rows = probe_batch.num_rows();
@@ -814,7 +814,7 @@ pub(super) fn execute(
                 cancellation.0.clone(),
             )
             .await?;
-            let start = std::time::Instant::now();
+            let start = cubecl::benchmark::Instant::now();
             let rows = rel.rows();
             let mut out = Vec::new();
             for begin in (0..rows).step_by(batch_size) {

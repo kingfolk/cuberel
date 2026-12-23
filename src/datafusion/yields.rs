@@ -25,13 +25,14 @@ use ::datafusion::{
 };
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use cubecl::benchmark::Instant;
 use futures::{Stream, StreamExt};
 use std::{
     fmt,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// How long a join may keep its thread.

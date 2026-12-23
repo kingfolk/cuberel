@@ -246,6 +246,7 @@ See [identity, observation and failure guarantees](kernel-identity.md).
 |---|---|---|
 | `cpu` | CubeCL CPU / LLVM | Supported native toolchain, C/C++ linker and CubeCL's LLVM bundle |
 | `metal` | Native Metal | macOS, a Metal-capable device and Xcode Command Line Tools |
+| `webgpu` | CubeCL wgpu | A browser with WebGPU; see [the browser prototype](../web.md). Not tested as a native backend |
 | none | No runtime linked | Compile-time library check only; no execution backend |
 
 `metal` forwards to CubeCL's `metal-native`, not its wgpu-based `metal` alias.

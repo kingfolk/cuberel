@@ -9,6 +9,7 @@ use ::datafusion::{
 };
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use cubecl::benchmark::Instant;
 use cubecl::profile::ProfileDuration;
 use futures::Stream;
 use std::{
@@ -16,7 +17,6 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
-    time::Instant,
 };
 
 pub(crate) type ObservationCache = Mutex<BTreeMap<usize, Arc<Observation>>>;

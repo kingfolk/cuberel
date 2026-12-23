@@ -19,7 +19,7 @@ use crate::{
     },
     resident::ExecutionCounters,
 };
-use cubecl::{prelude::Client, server::Handle};
+use cubecl::{future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
@@ -1080,9 +1080,15 @@ impl DeviceGroupTable {
         let mut exit = ExitContext::default();
         for batch in &self.pending {
             check_all(batch.iter().map(|dependency| match dependency {
-                Dependency::Dense(input) => input.check_errors(&self.client, &self.counters),
-                Dependency::Selected(projection) => projection.complete_in(&mut exit).map(|_| ()),
-                Dependency::Filters(selection) => selection.count_in(&mut exit).map(|_| ()),
+                Dependency::Dense(input) => {
+                    block_on(input.check_errors(&self.client, &self.counters))
+                }
+                Dependency::Selected(projection) => {
+                    block_on(projection.complete_in(&mut exit)).map(|_| ())
+                }
+                Dependency::Filters(selection) => {
+                    block_on(selection.count_in(&mut exit)).map(|_| ())
+                }
                 Dependency::Fused(..) => {
                     let words = to_words(fused.next().expect("fused error words"));
                     match words.iter().find(|&&row| row != EMPTY) {

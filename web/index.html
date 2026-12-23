@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cuberel 浏览器原型</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  textarea { width: 100%; box-sizing: border-box; font: 13px/1.5 ui-monospace, monospace; }
+  button, select, input { font: inherit; margin: .5rem .5rem .5rem 0; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: .2rem .8rem .2rem 0; border-bottom: 1px solid #8884; }
+  .scroll { overflow: auto; max-height: 20rem; margin: 1rem 0; }
+  pre { overflow-x: auto; font-size: 12px; }
+</style>
+<h1>cuberel 浏览器原型</h1>
+<p id="status">正在加载…</p>
+<p>
+  <label>表 <code>sales</code> 的行数
+    <select id="rows"><option>100000<option selected>1000000<option>4000000</select></label>
+  <label>示例 <select id="examples"></select></label>
+</p>
+<textarea id="sql" rows="6" spellcheck="false" aria-label="SQL"></textarea>
+<div>
+  <button id="run" disabled>运行并核对</button>
+  <button id="time" disabled>运行 7 次，取中位数</button>
+  <button id="revenue" disabled>F32 过滤加投影（不经过 SQL）</button>
+</div>
+<div id="summary" role="status"></div>
+<div id="result" class="scroll"></div>
+<details><summary>物理计划</summary><pre id="plans"></pre></details>
+<script type="module">
+import init, { Database, Place } from "./cuberel_web.js";
+
+const EXAMPLES = {
+  "过滤并取列": "SELECT id, day, amount - fee AS net, city\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 9000",
+  "过滤后汇总（汇总在 CPU）": "SELECT city, count(*) AS n, sum(net) AS total\nFROM (SELECT city, amount - fee AS net FROM sales\n      WHERE day >= 90 AND day < 180 AND amount > 5000)\nGROUP BY city\nORDER BY city",
+  "多个条件": "SELECT count(*) AS n, sum(a) AS a, sum(b) AS b\nFROM (SELECT amount - fee - day AS a, amount + fee + day AS b FROM sales\n      WHERE (day < 100 OR day > 200) AND amount - fee > 100\n        AND amount + fee < 9900 AND fee <> 50)",
+  "设备不支持，留在 CPU（I32 乘法）": "SELECT id, amount * fee AS product\nFROM sales\nWHERE day = 7",
+};
+const $ = (id) => document.getElementById(id);
+const ms = (x) => `${x.toFixed(1)} ms`;
+const median = (xs) => xs.toSorted((a, b) => a - b)[xs.length >> 1];
+let database;
+
+function table(head, rows) {
+  const element = document.createElement("table");
+  for (const [tag, row] of [["th", head], ...rows.map((r) => ["td", r])]) {
+    const tr = element.insertRow();
+    for (const cell of row) tr.append(Object.assign(document.createElement(tag), { textContent: cell }));
+  }
+  return element;
+}
+
+async function open() {
+  database?.free();
+  database = undefined;
+  const rows = Number($("rows").value);
+  $("status").textContent = `正在生成 ${rows} 行…`;
+  database = await Database.open(rows);
+  const info = (await navigator.gpu?.requestAdapter())?.info;
+  $("status").textContent = database.gpu_error === undefined
+    ? `WebGPU：${info?.vendor} ${info?.architecture}`
+    : `没有 WebGPU，只用 CPU：${database.gpu_error}`;
+}
+
+/** The query in every place. Throws when a result differs from the CPU's. */
+async function everywhere(sql) {
+  const cpu = await database.sql(sql, Place.Cpu);
+  if (database.gpu_error !== undefined) return { cpu };
+  const gpu = await database.sql(sql, Place.Gpu);
+  const resident = await database.sql(sql, Place.GpuResident);
+  if (!gpu.equals(cpu) || !resident.equals(cpu)) throw new Error("CPU 和 GPU 的结果不同");
+  return { cpu, gpu, resident };
+}
+const PLACES = { cpu: "CPU", gpu: "GPU（每次上传）", resident: "GPU（数据已在显存）" };
+const megabytes = (x) => `${(x / 1e6).toFixed(1)} MB`;
+
+const actions = {
+  async run() {
+    const answers = await everywhere($("sql").value);
+    const { columns, cells, rows } = answers.cpu;
+    const width = columns.length;
+    $("summary").replaceChildren(
+      `${rows} 行${answers.gpu ? "，各处结果相同" : ""}`,
+      table(["位置", "耗时", "GPU 内核", "上传", "读回"], Object.entries(answers).map(([place, a]) =>
+        [PLACES[place], ms(a.milliseconds), a.kernel_launches, megabytes(a.uploaded_bytes), megabytes(a.read_bytes)])));
+    $("result").replaceChildren(table(columns,
+      Array.from({ length: cells.length / width }, (_, i) => cells.slice(i * width, (i + 1) * width))));
+    $("plans").textContent = Object.entries(answers).map(([place, a]) => `${PLACES[place]}\n${a.plan}`).join("\n");
+  },
+  async time() {
+    const times = {};
+    for (let i = 0; i < 7; i++) {
+      for (const [place, answer] of Object.entries(await everywhere($("sql").value))) {
+        (times[place] ??= []).push(answer.milliseconds);
+      }
+    }
+    $("summary").replaceChildren(table(["位置", "中位数", "最快", "第一次"],
+      Object.entries(times).map(([place, t]) => [PLACES[place], ms(median(t)), ms(Math.min(...t)), ms(t[0])])));
+  },
+  async revenue() {
+    const runs = [];
+    for (let i = 0; i < 7; i++) runs.push(await database.revenue(Number($("rows").value)));
+    const equal = runs.every((r) => r.equal);
+    const column = (name) => ms(median(runs.map((r) => r[name])));
+    $("summary").replaceChildren(
+      `${runs[0].rows} 行，${equal ? "结果相同" : "结果不同"}；7 次的中位数`,
+      table(["CPU 循环", "上传", "GPU 计算并读回"],
+        [[column("cpu_milliseconds"), column("upload_milliseconds"), column("gpu_milliseconds")]]));
+  },
+};
+
+async function guarded(work) {
+  const buttons = Object.keys(actions).map($);
+  for (const button of [...buttons, $("rows")]) button.disabled = true;
+  try {
+    await work();
+  } catch (error) {
+    $("summary").textContent = `出错：${error.message ?? error}`;
+  }
+  $("rows").disabled = false;
+  for (const button of buttons) button.disabled = !database || (button.id === "revenue" && database.gpu_error !== undefined);
+}
+
+for (const name of Object.keys(EXAMPLES)) $("examples").append(new Option(name));
+$("examples").onchange = () => { $("sql").value = EXAMPLES[$("examples").value]; };
+$("examples").onchange();
+$("rows").onchange = () => guarded(open);
+for (const [id, action] of Object.entries(actions)) $(id).onclick = () => guarded(action);
+await guarded(async () => { await init(); await open(); });
+</script>
+</html>

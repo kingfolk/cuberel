@@ -23,7 +23,7 @@ use crate::{
 };
 
 impl PhysicalType {
-    fn elem_type(self) -> ElemType {
+    pub(crate) fn elem_type(self) -> ElemType {
         match self {
             Self::F32 => FloatKind::F32.into(),
             Self::U32 => UIntKind::U32.into(),
