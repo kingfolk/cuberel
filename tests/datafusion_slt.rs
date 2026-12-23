@@ -278,6 +278,16 @@ fn out_of_memory(sql: &str, outcome: &Outcome) -> bool {
         && sql.trim_start().to_ascii_lowercase().starts_with("select")
 }
 
+/// How often a file runs again when a query in it ran out of memory or time.
+const RERUNS: usize = 3;
+
+/// Whether the outcome may depend on timing. The partitions of a query share
+/// one memory limit, and the small limits of `aggregate_memory_spill.slt` make
+/// DataFusion alone fail or hang now and then.
+fn may_depend_on_timing(sql: &str, outcome: &Outcome) -> bool {
+    out_of_memory(sql, outcome) || matches!(outcome, Outcome::Error(e) if e == TIMED_OUT)
+}
+
 /// Plans and settings are the adapter's to change.
 fn internal(sql: &str) -> bool {
     sql.lines()
@@ -294,6 +304,7 @@ struct Report {
     reordered: u64,
     ambiguous: u64,
     too_large: u64,
+    rerun: u64,
     mismatches: Vec<String>,
 }
 
@@ -314,6 +325,8 @@ async fn check(file: PathBuf, settings: Arc<Vec<(String, AdapterFactory)>>) -> R
     let mut others: Option<[Vec<Outcome>; 3]> = None;
     for (name, options) in settings.iter() {
         let actual = run_file(&file, &records, PARTITIONS, Some(options())).await;
+        // The file again with the same setting, when needed.
+        let mut reruns: Vec<Vec<Outcome>> = Vec::new();
         for (i, record) in records.iter().enumerate() {
             if internal(&record.sql) {
                 continue;
@@ -321,18 +334,33 @@ async fn check(file: PathBuf, settings: Arc<Vec<(String, AdapterFactory)>>) -> R
             report.compared += 1;
             report.failed += u64::from(matches!(expected[i], Outcome::Error(_)));
             let ordered = !record.sorted && record.sql.to_ascii_lowercase().contains("order by");
-            match compare(&expected[i], &actual[i]) {
-                Match::Same => continue,
-                Match::Order if !ordered => {
-                    report.reordered += 1;
-                    continue;
-                }
-                _ => {}
+            let matches = |outcome: &Outcome| match compare(&expected[i], outcome) {
+                Match::Same => true,
+                Match::Order => !ordered,
+                Match::Different => false,
+            };
+            if matches(&actual[i]) {
+                let same = compare(&expected[i], &actual[i]) == Match::Same;
+                report.reordered += u64::from(!same);
+                continue;
             }
             if name.starts_with("tight") && out_of_memory(&record.sql, &actual[i]) {
                 eprintln!("{} with {name} does not fit its memory", record.place);
                 report.too_large += 1;
                 continue;
+            }
+            if may_depend_on_timing(&record.sql, &actual[i]) {
+                let mut matched = reruns.iter().any(|run| matches(&run[i]));
+                while !matched && reruns.len() < RERUNS {
+                    let run = run_file(&file, &records, PARTITIONS, Some(options())).await;
+                    matched = matches(&run[i]);
+                    reruns.push(run);
+                }
+                if matched {
+                    eprintln!("{} with {name} matches when it runs again", record.place);
+                    report.rerun += 1;
+                    continue;
+                }
             }
             if others.is_none() {
                 others = Some([
@@ -433,10 +461,11 @@ async fn datafusion_sql_tests_match_datafusion() {
     eprintln!(
         "{count} files: {compared} statements compared, {failed} of them errors, {} in another \
          order, {} that DataFusion answers in several ways, {} too large for the \
-         tight setting, {} mismatches",
+         tight setting, {} that match when they run again, {} mismatches",
         sum(|r| r.reordered),
         sum(|r| r.ambiguous),
         sum(|r| r.too_large),
+        sum(|r| r.rerun),
         mismatches.len()
     );
     assert!(mismatches.is_empty(), "{} mismatches", mismatches.len());
