@@ -24,8 +24,10 @@
 //! # std::fs::remove_dir_all(directory).unwrap();
 //! # Ok::<(), cuberel::db::Error>(())
 //! ```
+mod change;
 mod error;
 mod machine;
+mod memory;
 mod statements;
 mod store;
 
@@ -53,10 +55,12 @@ use ::datafusion::{
 };
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
+use change::{changes, has_changes};
 use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::{mpsc, oneshot},
 };
+use memory::Memory;
 use statements::{alters, defaults, refuse_ignored};
 use std::{
     fmt,
@@ -65,7 +69,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use store::{Step, Store, has_changes};
+use store::{Step, Store};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
 
 /// Batches of one result waiting to be read.
@@ -220,8 +224,9 @@ impl Config {
         }
         // Queries take memory back from the cache, so it may grow far.
         let columns = ColumnCache::new(limit / 4 * 3);
+        let changing = Arc::new(tokio::sync::Mutex::new(()));
         let store = path
-            .map(|path| Store::open(path, self.read_only, columns.clone()))
+            .map(|path| Store::open(path, self.read_only, columns.clone(), changing.clone()))
             .transpose()?;
         let context = context(threads, env, options, &columns, store.as_ref())?;
         Ok(Connection {
@@ -229,6 +234,7 @@ impl Config {
                 runtime: Some(runtime),
                 context,
                 store,
+                changing,
                 pool,
                 device,
                 threads,
@@ -252,6 +258,7 @@ fn context(
     config.options_mut().execution.time_zone = Some("UTC".into());
     let builder = SessionStateBuilder::new_with_default_features()
         .with_config(config)
+        .with_query_planner(Arc::new(change::Planner))
         .with_runtime_env(env.build_arc()?);
     let state = register(builder, options).build();
     let context = SessionContext::new_with_state(state);
@@ -278,6 +285,8 @@ struct Inner {
     context: SessionContext,
     /// None for an in-memory database.
     store: Option<Arc<Store>>,
+    /// Held by a statement that changes rows, until it is done.
+    changing: Arc<tokio::sync::Mutex<()>>,
     pool: QueryPool,
     device: Device,
     threads: usize,
@@ -354,6 +363,7 @@ impl Connection {
         let task = Task {
             context: self.inner.context.clone(),
             store: self.inner.store.clone(),
+            changing: self.inner.changing.clone(),
             sql: sql.to_owned(),
             values,
             settings: self.settings(),
@@ -522,6 +532,7 @@ struct Head {
 struct Task {
     context: SessionContext,
     store: Option<Arc<Store>>,
+    changing: Arc<tokio::sync::Mutex<()>>,
     sql: String,
     values: Option<ParamValues>,
     settings: String,
@@ -599,6 +610,10 @@ async fn answer(
                 logical = logical.with_param_values(values.clone())?;
             }
             refuse(&logical)?;
+            let logical = changes(logical, |name, provider| {
+                let stored = task.store.as_ref().and_then(|store| store.target(provider));
+                stored.or_else(|| Some(Arc::new(Memory::new(name, provider)?)))
+            })?;
             drop(pinned);
             match &task.store {
                 None => logical,
@@ -627,17 +642,15 @@ async fn answer(
         accept_nulls(context, name).await?;
     }
     // Until the changes are committed.
-    let mut _changing = None;
-    if let Some(store) = &task.store {
-        let changes = has_changes(frame.logical_plan())?;
-        if changes {
-            _changing = Some(store.change().await);
-        }
-        if changes || prepared {
-            let (state, plan) = frame.into_parts();
-            let _pinned = store.pinned().await;
-            frame = DataFrame::new(state, store.refreshed(plan)?);
-        }
+    let changes = has_changes(frame.logical_plan())?;
+    let _changing = match changes {
+        true => Some(task.changing.lock().await),
+        false => None,
+    };
+    if let Some(store) = task.store.as_ref().filter(|_| changes || prepared) {
+        let (state, plan) = frame.into_parts();
+        let _pinned = store.pinned().await;
+        frame = DataFrame::new(state, store.refreshed(plan)?);
     }
     // Their effect must not depend on anyone reading the count they return.
     let now = matches!(

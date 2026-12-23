@@ -1,5 +1,6 @@
 //! Reads the rows of files in their order, with their place in the table.
 use super::{DataFile, Layout, Table, blocking};
+use crate::db::change::with_place;
 use ::datafusion::{
     catalog::{Session, TableProvider},
     common::{internal_err, tree_node::TreeNodeRecursion},
@@ -16,13 +17,8 @@ use ::datafusion::{
     },
 };
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions, UInt64Array, new_null_array};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use arrow_schema::SchemaRef;
 use std::{fmt, fs, io, sync::Arc};
-
-/// The number of the file that a row is in.
-pub(super) const FILE: &str = "cuberel file";
-/// The place of a row in its file.
-pub(super) const ROW: &str = "cuberel row";
 
 /// Columns `columns` of `file`, in batches: all of it, or the given row groups.
 pub(super) fn batches(
@@ -94,9 +90,7 @@ pub(super) struct Rows {
 
 impl Rows {
     pub(super) fn new(name: String, table: Arc<Table>) -> Self {
-        let mut fields = table.layout.schema.fields().to_vec();
-        fields.extend([FILE, ROW].map(|name| Arc::new(Field::new(name, DataType::UInt64, false))));
-        let schema = Arc::new(Schema::new(fields));
+        let schema = with_place(&table.layout.schema);
         Self {
             name,
             table,
