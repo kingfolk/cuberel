@@ -925,6 +925,7 @@ impl Fragment {
         observation: &super::observation::Observation,
         late: Option<(SchemaRef, u32)>,
         cached: Option<(super::InputCache, super::input_cache::Pinned)>,
+        keep: Option<super::device_rows::DeviceSink>,
     ) -> Result<RecordBatch> {
         let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
@@ -1011,12 +1012,20 @@ impl Fragment {
             "cuberel::DevicePipeline::materialize_arrow"
         );
         let complete_timer = observation.complete_export.timer();
-        let (materialized, indices) = result
-            .materialize_arrow_selected()
-            .await
-            .map_err(super::exec::execution)?;
-        let materialized = materialized.projections;
-        let result = if self.passthrough.iter().all(Option::is_none) {
+        let (materialized, indices) = if let Some(keep) = &keep {
+            let rows = (result.finish_on_device().await).map_err(super::exec::execution)?;
+            if rows.row_count != 0 {
+                keep.lock().map_err(super::exec::execution)?.push(rows);
+            }
+            (None, None)
+        } else {
+            let (materialized, indices) =
+                (result.materialize_arrow_selected().await).map_err(super::exec::execution)?;
+            (materialized.projections, indices)
+        };
+        let result = if keep.is_some() {
+            RecordBatch::new_empty(self.output_schema.clone())
+        } else if self.passthrough.iter().all(Option::is_none) {
             let materialized =
                 materialized.ok_or_else(|| super::exec::execution("missing projection"))?;
             let result =

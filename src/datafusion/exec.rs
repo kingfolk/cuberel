@@ -13,7 +13,7 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use futures::{FutureExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use std::{
     cell::Cell,
     fmt,
@@ -632,11 +632,34 @@ impl ExecutionPlan for CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        self.execute_stream(partition, context, None)
+        self.execute_stream(partition, context, None, None)
     }
 }
 
 impl CubeExec {
+    /// Run every partition and leave the rows in device memory, which the
+    /// caller then holds: [`SharedLimits`](super::SharedLimits) no longer count
+    /// it. `None` when the operator reads some output from its input on the
+    /// host, as it does for types other than Int32, Float32 and Boolean.
+    pub async fn collect_on_device(
+        &self,
+        context: Arc<TaskContext>,
+    ) -> Result<Option<Vec<super::DeviceRows>>> {
+        if self.fragment.passthrough.iter().any(Option::is_some) {
+            return Ok(None);
+        }
+        let sink = super::device_rows::DeviceSink::default();
+        for partition in 0..self.properties.output_partitioning().partition_count() {
+            let sink = Some(sink.clone());
+            let mut stream = self.execute_stream(partition, context.clone(), None, sink)?;
+            while let Some(batch) = stream.next().await {
+                batch?;
+            }
+        }
+        let mut rows = sink.lock().map_err(execution)?;
+        Ok(Some(std::mem::take(&mut *rows)))
+    }
+
     /// Only the join's private input may request selection IDs in place
     /// of decimals. The ExecutionPlan stream always has its public schema.
     pub(crate) fn execute_stream(
@@ -644,6 +667,7 @@ impl CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
         late: Option<(arrow_schema::SchemaRef, u32)>,
+        keep: Option<super::device_rows::DeviceSink>,
     ) -> Result<SendableRecordBatchStream> {
         let reuse = context
             .session_config()
@@ -671,6 +695,7 @@ impl CubeExec {
             lease: None,
             held: None,
             late: late.clone(),
+            keep,
             sparse: None,
             cache_inputs: self.input.fetch().is_none()
                 && self
@@ -721,6 +746,7 @@ impl CubeExec {
                 let cancelled = state.cancellation.0.clone();
                 let worker_observation = state.observation.clone();
                 let late = state.late.clone();
+                let keep = state.keep.clone();
                 let cached = state.engine.input_cache.clone().zip(pin);
                 if let Some((_, base)) = &mut state.late {
                     // The snapshot check bounded the entire partition by u32::MAX.
@@ -743,6 +769,7 @@ impl CubeExec {
                                     &worker_observation,
                                     late,
                                     cached,
+                                    keep,
                                 )
                                 .await
                         },
@@ -806,6 +833,7 @@ struct StreamState {
     /// An input batch read ahead that did not fit the previous request.
     held: Option<arrow_array::RecordBatch>,
     late: Option<(arrow_schema::SchemaRef, u32)>,
+    keep: Option<super::device_rows::DeviceSink>,
     // Once a request exceeds 1/32 selectivity, keep the ordinary size for
     // the remainder of the partition. No source batch is split.
     sparse: Option<bool>,

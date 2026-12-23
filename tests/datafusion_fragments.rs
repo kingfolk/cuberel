@@ -1,6 +1,7 @@
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use cubecl::prelude::Client;
 use cuberel::{
     Executor,
     datafusion::{AdapterOptions, CubeExec, inspect_fragment, register},
@@ -723,7 +724,51 @@ async fn sparse_snapshot(executor: &Executor) {
     }
 }
 
-async fn exercise(executor: Executor) {
+/// What a fragment leaves on the device is what its stream returns.
+async fn on_device(client: &Client, executor: &Executor) {
+    let words = |handle: &cubecl::server::Handle| -> Vec<i32> {
+        let bytes = client.read_one(handle.clone()).unwrap();
+        let words = bytes.chunks_exact(4);
+        words
+            .map(|w| i32::from_ne_bytes(w.try_into().unwrap()))
+            .collect()
+    };
+    let context = SessionContext::new().task_ctx();
+    let base = source((0..999).map(|i| (i % 7 != 0).then_some(i)).collect(), true).await;
+    let sum = bin(col("x", 0), Operator::Plus, col("y", 1));
+    let all = project(base.clone(), vec![(col("y", 1), "y"), (sum.clone(), "sum")]);
+    let none = filter(base.clone(), bin(col("x", 0), Operator::Gt, lit(5000)));
+    let some = filter(base.clone(), bin(col("x", 0), Operator::Gt, lit(900)));
+    let outputs = vec![(col("y", 1), "y"), (sum, "sum")];
+    for plan in [all, project(none, outputs.clone()), project(some, outputs)] {
+        let expected = rows(&collect(plan.clone(), context.clone()).await.unwrap());
+        let plan = rewrite(plan, executor);
+        let exec = plan.downcast_ref::<CubeExec>().unwrap();
+        let kept = exec.collect_on_device(context.clone()).await.unwrap();
+        let mut actual = Vec::new();
+        for batch in kept.expect("only device projections") {
+            let columns: Vec<_> = (batch.columns.iter())
+                .map(|c| (words(&c.values), c.validity.as_ref().map(words)))
+                .collect();
+            for row in 0..batch.row_count as usize {
+                let cell = |(values, valid): &(Vec<i32>, Option<Vec<i32>>)| match valid {
+                    Some(valid) if valid[row] == 0 => String::new(),
+                    _ => values[row].to_string(),
+                };
+                actual.push(columns.iter().map(cell).collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+    // The host takes strings from the input.
+    let strings = filter(base, bin(col("x", 0), Operator::Gt, lit(900)));
+    let plan = rewrite(strings, executor);
+    let exec = plan.downcast_ref::<CubeExec>().unwrap();
+    assert!(exec.collect_on_device(context).await.unwrap().is_none());
+}
+
+async fn exercise(client: Client, executor: Executor) {
+    on_device(&client, &executor).await;
     sparse_snapshot(&executor).await;
     string_predicates(&executor).await;
     passthrough(&executor).await;
@@ -799,17 +844,16 @@ async fn barriers_and_empty(executor: &Executor) {
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread")]
 async fn cpu_contiguous_fragments() {
-    exercise(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+    let client = cubecl::Device::cpu().unwrap().client();
+    exercise(client.clone(), Executor::new(client).unwrap()).await;
 }
 #[cfg(feature = "metal")]
 #[tokio::test(flavor = "multi_thread")]
 async fn metal_contiguous_fragments() {
+    let client = cubecl::Device::metal(Default::default()).unwrap().client();
     exercise(
-        Executor::with_cube_size(
-            cubecl::Device::metal(Default::default()).unwrap().client(),
-            64,
-        )
-        .unwrap(),
+        client.clone(),
+        Executor::with_cube_size(client, 64).unwrap(),
     )
     .await;
 }

@@ -6,18 +6,26 @@ use cubecl::{
     Device,
     benchmark::Instant,
     device::WgpuDevice,
-    wgpu::{AutoGraphicsApi, RuntimeOptions, try_init_setup_async},
+    wgpu::{
+        AutoGraphicsApi, RuntimeOptions, WgpuSetup, try_init_setup_async,
+        wgpu::web_sys::OffscreenCanvas,
+    },
 };
 use cuberel::{
     Executor,
     datafusion::{
-        AdapterOptions, ColumnCache, InputCache, ParquetTable, Placement::Device as OnGpu, register,
+        AdapterOptions, ColumnCache, CubeExec, InputCache, ParquetTable,
+        Placement::Device as OnGpu, register,
     },
 };
 use datafusion::{
     arrow::{
-        array::{ArrayRef, Float32Array, Int32Array, RecordBatch, StringArray},
-        compute::{SortColumn, concat_batches, lexsort_to_indices, take_arrays},
+        array::{ArrayRef, AsArray, Float32Array, Int32Array, RecordBatch, StringArray},
+        compute::{SortColumn, cast, concat_batches, lexsort_to_indices, take_arrays},
+        datatypes::{
+            DataType::{self, Date32},
+            FieldRef, Float32Type,
+        },
         error::ArrowError,
         util::display::array_value_to_string,
     },
@@ -28,6 +36,7 @@ use datafusion::{
     physical_plan::{collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
+use draw::{Plot, Points};
 use files::Blob;
 use futures::future::{AbortHandle, Abortable};
 use std::{
@@ -37,6 +46,7 @@ use std::{
 use wasm_bindgen::{JsCast, prelude::*};
 use workloads::{Columns, DeviceWorkload, Workload, median};
 
+mod draw;
 mod files;
 mod pace;
 mod workloads;
@@ -159,8 +169,24 @@ pub struct Measurement {
     pub equal: bool,
 }
 
+/// What [`Database::draw`] has drawn.
+#[wasm_bindgen(getter_with_clone)]
+pub struct Drawing {
+    pub columns: Vec<String>,
+    /// The smallest and the largest value of x, then of y.
+    pub bounds: Vec<f32>,
+    pub rows: f64,
+    /// Until the page can show the picture.
+    pub milliseconds: f64,
+    /// Whether the rows stayed in GPU memory.
+    pub direct: bool,
+    /// From the GPU, by the query for the bounds as well.
+    pub read_bytes: f64,
+}
+
 struct Gpu {
     executor: Executor,
+    setup: WgpuSetup,
     uploading: SessionContext,
     resident: SessionContext,
 }
@@ -175,6 +201,7 @@ pub struct Database {
     columns: ColumnCache,
     /// The running query.
     running: RefCell<Option<AbortHandle>>,
+    plot: RefCell<Option<Plot>>,
 }
 
 #[wasm_bindgen]
@@ -185,7 +212,7 @@ impl Database {
         // The sessions differ only in where the operators run.
         let cpu = session(AdapterOptions::planning_only(), 8192)?;
         let gpu = match device().await {
-            Ok(executor) => {
+            Ok((executor, setup)) => {
                 let options = AdapterOptions::with_executor(executor.clone())
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu);
@@ -194,6 +221,7 @@ impl Database {
                     uploading: session(options.clone(), BATCH_ROWS)?,
                     resident: session(options.with_input_cache(cache), BATCH_ROWS)?,
                     executor,
+                    setup,
                 })
             }
             Err(error) => Err(error),
@@ -203,6 +231,7 @@ impl Database {
             gpu,
             columns: ColumnCache::new(COLUMN_BYTES).with_array_rows(BATCH_ROWS),
             running: RefCell::default(),
+            plot: RefCell::default(),
         })
     }
 
@@ -268,12 +297,88 @@ impl Database {
 
     /// One query at a time.
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
+        self.cancellable(self.query(sql, place)).await
+    }
+
+    /// The canvas for [`Self::draw`], instead of an earlier one.
+    pub fn set_canvas(&self, canvas: OffscreenCanvas) -> Result<(), JsError> {
+        let gpu = self.gpu.as_ref().map_err(failure)?;
+        self.plot.replace(Some(Plot::new(&gpu.setup, canvas)?));
+        Ok(())
+    }
+
+    /// Draw a point for each row of a query with two numeric columns, x and y.
+    pub async fn draw(&self, sql: String) -> Result<Drawing, JsError> {
+        self.cancellable(self.drawing(sql)).await
+    }
+
+    async fn cancellable<T>(
+        &self,
+        work: impl Future<Output = Result<T, JsError>>,
+    ) -> Result<T, JsError> {
         let (handle, registration) = AbortHandle::new_pair();
         self.running.replace(Some(handle));
-        let query = pace::paced(guarded(self.query(sql, place)));
-        let result = Abortable::new(query, registration).await;
+        let result = Abortable::new(pace::paced(guarded(work)), registration).await;
         self.running.replace(None);
         result.unwrap_or_else(|_| Err(JsError::new("the query was cancelled")))
+    }
+
+    async fn drawing(&self, sql: String) -> Result<Drawing, JsError> {
+        let gpu = self.gpu.as_ref().map_err(failure)?;
+        let before = gpu.executor.stats();
+        let start = Instant::now();
+        let session = &gpu.resident;
+        let sql = sql.trim().trim_end_matches(';');
+        let plan = session.sql(sql).await.map_err(failure)?;
+        let plan = plan.create_physical_plan().await.map_err(failure)?;
+        let schema = plan.schema();
+        let numeric = |f: &FieldRef| f.data_type().is_numeric() || f.data_type() == &Date32;
+        if schema.fields().len() != 2 || !schema.fields().iter().all(numeric) {
+            return Err(JsError::new("a drawing needs two numeric columns, x and y"));
+        }
+        let kept = match plan.downcast_ref::<CubeExec>() {
+            Some(exec) => exec.collect_on_device(session.task_ctx()).await,
+            None => Ok(None),
+        };
+        let kept = kept.map_err(failure)?;
+        let direct = kept.is_some();
+        let points = match kept {
+            Some(batches) => {
+                let client = Device::Wgpu(WgpuDevice::default()).client();
+                let points = batches.iter().map(|b| Points::of_rows(&client, b));
+                points.collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let batches = collect(plan.clone(), session.task_ctx()).await;
+                let batches = batches.map_err(failure)?;
+                let batch = concat_batches(&schema, &batches).map_err(failure)?;
+                let axis = |i| floats(batch.column(i)).map_err(failure);
+                let (x, y) = (axis(0)?, axis(1)?);
+                vec![Points::of_floats(&gpu.setup.device, &x, &y)]
+            }
+        };
+        let bounds = format!("SELECT min(x), max(x), min(y), max(y) FROM ({sql}) AS t(x, y)");
+        let bounds = session.sql(&bounds).await.map_err(failure)?;
+        let bounds = bounds.collect().await.map_err(failure)?;
+        let bounds = concat_batches(&bounds[0].schema(), &bounds).map_err(failure)?;
+        let bounds = bounds.columns().iter().map(|c| Ok(floats(c)?[0]));
+        let bounds: Vec<f32> = bounds.collect::<Result<_, ArrowError>>().map_err(failure)?;
+        let plot = self.plot.borrow();
+        let plot = plot.as_ref().ok_or_else(|| JsError::new("no canvas"))?;
+        let points: Vec<_> = points.into_iter().filter(|p| p.rows != 0).collect();
+        let [x0, x1, y0, y1] = bounds[..] else {
+            return Err(JsError::new("no bounds"));
+        };
+        plot.draw(&points, [x0, x1], [y0, y1])?;
+        let after = gpu.executor.stats();
+        Ok(Drawing {
+            columns: schema.fields().iter().map(|f| f.name().clone()).collect(),
+            bounds,
+            rows: points.iter().map(|p| f64::from(p.rows)).sum(),
+            milliseconds: start.elapsed().as_secs_f64() * 1e3,
+            direct,
+            read_bytes: (after.readback_bytes - before.readback_bytes) as f64,
+        })
     }
 
     async fn query(&self, sql: String, place: Place) -> Result<Answer, JsError> {
@@ -364,20 +469,32 @@ impl Database {
 
 thread_local! {
     /// CubeCL sets up a device once; later databases use the same one.
-    static EXECUTOR: OnceCell<Executor> = const { OnceCell::new() };
+    static DEVICE: OnceCell<(Executor, WgpuSetup)> = const { OnceCell::new() };
 }
 
 /// The GPU of the browser, or why there is none.
-async fn device() -> Result<Executor, String> {
-    if let Some(executor) = EXECUTOR.with(|e| e.get().cloned()) {
-        return Ok(executor);
+async fn device() -> Result<(Executor, WgpuSetup), String> {
+    if let Some(known) = DEVICE.with(|d| d.get().cloned()) {
+        return Ok(known);
     }
     let device = WgpuDevice::default();
-    try_init_setup_async::<AutoGraphicsApi>(&device, RuntimeOptions::default())
+    let setup = try_init_setup_async::<AutoGraphicsApi>(&device, RuntimeOptions::default())
         .await
         .map_err(|e| e.to_string())?;
     let executor = Executor::new(Device::Wgpu(device).client()).map_err(|e| e.to_string())?;
-    Ok(EXECUTOR.with(|e| e.get_or_init(|| executor).clone()))
+    Ok(DEVICE.with(|d| d.get_or_init(|| (executor, setup)).clone()))
+}
+
+/// The numbers of a column, NaN for NULL.
+fn floats(column: &ArrayRef) -> Result<Vec<f32>, ArrowError> {
+    // Only integers can be cast from a date.
+    let days = match column.data_type() {
+        Date32 => cast(column, &DataType::Int32)?,
+        _ => column.clone(),
+    };
+    let values = cast(&days, &DataType::Float32)?;
+    let values = values.as_primitive::<Float32Type>().iter();
+    Ok(values.map(|v| v.unwrap_or(f32::NAN)).collect())
 }
 
 fn session(options: AdapterOptions, batch_rows: usize) -> Result<SessionContext, JsError> {
