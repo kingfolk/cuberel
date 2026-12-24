@@ -15,6 +15,7 @@ pub use collected::SharedViewsExec;
 mod completion_mode;
 mod cost;
 pub use cost::{CostEstimate, CostModel, GroupPoint, Linear, ScanSides, Sides};
+mod device_rows;
 mod diagnostics;
 mod direct_join;
 pub use direct_join::DirectBuildExec;
@@ -72,6 +73,7 @@ pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
 pub use capture::{CapturedPartition, SubmittedStageGraph};
 pub use completion_mode::{AggregateCompletionMode, MAX_WINDOW_REQUESTS};
+pub use device_rows::{DeviceColumn, DeviceRows};
 pub use diagnostics::{
     Placement, PlacementDecision, PlacementMode, PlacementReport, placement_report,
 };

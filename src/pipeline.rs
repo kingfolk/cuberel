@@ -265,6 +265,32 @@ impl DevicePipeline {
         };
         Ok((self.read(rows, aggregate_rows).await?, indices))
     }
+    /// Wait for the device and check for errors, but leave the projections there.
+    #[cfg(feature = "datafusion")]
+    pub(crate) async fn finish_on_device(
+        &self,
+    ) -> Result<crate::datafusion::DeviceRows, ExecutionError> {
+        let (row_count, _) = self.finish().await?;
+        let column = |data_type, output: &crate::executor::SubmittedExpression| {
+            Some(crate::datafusion::DeviceColumn {
+                data_type,
+                values: output.values.clone()?,
+                validity: output.validity.clone(),
+            })
+        };
+        let columns = match (&self.selected, &self.dense) {
+            _ if row_count == 0 => Some(Vec::new()),
+            (Some(p), _) => (p.outputs.iter())
+                .map(|o| column(o.field.data_type(), &o.submitted))
+                .collect(),
+            (None, Some(p)) => p.submitted().map(|(ty, o)| column(ty, o)).collect(),
+            (None, None) => None,
+        };
+        Ok(crate::datafusion::DeviceRows {
+            row_count,
+            columns: columns.expect("a buffer for each projection of some rows"),
+        })
+    }
     pub fn complete(&self) -> Result<u32, ExecutionError> {
         block_on(self.finish()).map(|(rows, _)| rows)
     }

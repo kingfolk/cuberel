@@ -12,6 +12,7 @@
   th, td { text-align: left; padding: .2rem .8rem .2rem 0; border-bottom: 1px solid #8884; }
   .scroll { overflow: auto; max-height: 20rem; margin: 1rem 0; }
   pre { overflow-x: auto; font-size: 12px; }
+  canvas { width: 100%; aspect-ratio: 5 / 2; }
 </style>
 <h1>cuberel 浏览器原型</h1>
 <p id="status">正在加载…</p>
@@ -29,10 +30,12 @@
 <div>
   <button id="run" disabled>运行并核对</button>
   <button id="time" disabled>运行 7 次，取中位数</button>
+  <button id="draw" disabled>画图：第一列是 x，第二列是 y</button>
   <button id="measure" disabled>不经过 SQL 的对比</button>
   <button id="cancel" disabled>取消</button> <span id="clock"></span>
 </div>
 <div id="summary" role="status"></div>
+<canvas id="plot" width="1600" height="640" hidden></canvas>
 <div id="result" class="scroll"></div>
 <details><summary>物理计划</summary><pre id="plans"></pre></details>
 <script type="module">
@@ -42,6 +45,7 @@ const EXAMPLES = {
   "很多分组": "SELECT product, count(*) AS n, sum(amount) AS amount, max(fee) AS fee\nFROM sales\nGROUP BY product\nORDER BY amount DESC, product\nLIMIT 20",
   "连接后汇总": "SELECT category, count(*) AS n, sum(amount) AS amount, sum(cost) AS cost\nFROM sales JOIN products ON product = product_id\nWHERE day < 90 AND cost > 1000\nGROUP BY category\nORDER BY category",
   "多个条件": "SELECT count(*) AS n, sum(amount - fee - day) AS a, sum(amount + fee + day) AS b\nFROM sales\nWHERE (day < 100 OR day > 200) AND amount - fee > 100\n  AND amount + fee < 9900 AND fee <> 50",
+  "画图": "SELECT amount, product\nFROM sales\nWHERE product < amount * 2",
   "64 位整数": "SELECT city, sum(CAST(amount AS BIGINT) * (id - 7)) AS total\nFROM sales\nWHERE amount * fee > 100000\nGROUP BY city\nORDER BY city",
   "浮点数，留在 CPU": "SELECT city, count(*) AS n, max(price) AS price\nFROM sales\nWHERE price > 200.0\nGROUP BY city\nORDER BY city",
 };
@@ -65,7 +69,7 @@ worker.onerror = (event) => {
 };
 const call = (...message) => new Promise((resolve, reject) => {
   calls.set(++calledId, { resolve, reject });
-  worker.postMessage([calledId, ...message]);
+  worker.postMessage([calledId, ...message], message.filter((x) => x instanceof OffscreenCanvas));
 });
 
 function table(head, rows) {
@@ -80,6 +84,7 @@ function table(head, rows) {
 async function open() {
   const error = await call("open");
   gpu = error === undefined;
+  if (gpu) await call("setCanvas", $("plot").transferControlToOffscreen());
   await addSales();
   ready = true;
   const info = (await navigator.gpu?.requestAdapter())?.info;
@@ -139,6 +144,14 @@ const actions = {
     $("summary").replaceChildren(table(["位置", "中位数", "最快", "第一次"],
       Object.entries(times).map(([place, t]) => [PLACES[place], ms(median(t)), ms(Math.min(...t)), ms(t[0])])));
   },
+  async draw() {
+    const { columns, bounds, rows, milliseconds, direct, read_bytes } = await call("draw", $("sql").value);
+    $("plot").hidden = false;
+    $("result").replaceChildren();
+    $("summary").textContent = `${rows} 个点，${ms(milliseconds)}，${direct ? "结果没有离开显存" : "结果经过了 CPU"}，`
+      + `读回 ${megabytes(read_bytes)}`
+      + (rows ? `。横轴 ${columns[0]}：${bounds[0]} 到 ${bounds[1]}，纵轴 ${columns[1]}：${bounds[2]} 到 ${bounds[3]}` : "");
+  },
   async measure() {
     const all = await call("measure", Number($("rows").value), 15);
     $("summary").replaceChildren(
@@ -163,7 +176,7 @@ async function guarded(work) {
   clearInterval(clock);
   $("clock").textContent = "";
   $("cancel").disabled = true;
-  for (const control of CONTROLS) control.disabled = !ready || (control.id === "measure" && !gpu);
+  for (const control of CONTROLS) control.disabled = !ready || (["measure", "draw"].includes(control.id) && !gpu);
 }
 
 for (const name of Object.keys(EXAMPLES)) $("examples").append(new Option(name));

@@ -39,6 +39,15 @@ const methods = {
     return (await database.measure(rows, runs)).map(({ workload, cpu, gpu, gpu_first, upload, equal }) =>
       ({ workload, cpu, gpu, gpu_first, upload, equal }));
   },
+  /** An OffscreenCanvas, on which `draw` shows its points. */
+  setCanvas: (canvas) => database.set_canvas(canvas),
+  /** A point for each row of a query with two numeric columns. */
+  async draw(sql) {
+    const drawing = await database.draw(sql);
+    const { columns, bounds, rows, milliseconds, direct, read_bytes } = drawing;
+    drawing.free();
+    return { columns, bounds: [...bounds], rows, milliseconds, direct, read_bytes };
+  },
   /** Makes the running query fail. */
   cancel: () => database.cancel(),
 };

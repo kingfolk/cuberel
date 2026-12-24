@@ -549,6 +549,10 @@ impl DeviceResult {
             })
             .collect()
     }
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn submitted(&self) -> impl Iterator<Item = (DataType, &SubmittedExpression)> {
+        self.outputs.iter().map(|(ty, _, output)| (*ty, output))
+    }
     pub fn output_type(&self, index: usize) -> Option<DataType> {
         self.outputs.get(index).map(|o| o.0)
     }
