@@ -9,9 +9,10 @@ use cubecl::{
     wgpu::{AutoGraphicsApi, RuntimeOptions, try_init_setup_async},
 };
 use cuberel::{
-    Executor,
+    AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
     datafusion::{
-        AdapterOptions, ColumnCache, InputCache, ParquetTable, Placement::Device as OnGpu, register,
+        AdapterOptions, AggregateCompletionMode, ColumnCache, InputCache, MAX_WINDOW_REQUESTS,
+        ParquetTable, Placement::Device as OnGpu, register,
     },
 };
 use datafusion::{
@@ -186,7 +187,15 @@ impl Database {
         let cpu = session(AdapterOptions::planning_only(), 8192)?;
         let gpu = match device().await {
             Ok(executor) => {
-                let options = AdapterOptions::with_executor(executor.clone())
+                // Each wait for the GPU takes a few milliseconds here.
+                let few_waits = executor
+                    .clone()
+                    .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow)
+                    .with_input_validity_mode(InputValidityMode::Compact)
+                    .with_aggregate_readback_mode(AggregateReadbackMode::Batched);
+                let options = AdapterOptions::with_executor(few_waits)
+                    .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
+                    .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu);
                 let cache = InputCache::new(RESIDENT_BYTES);
