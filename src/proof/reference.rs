@@ -142,6 +142,13 @@ impl Evaluation<'_> {
                 let value = self.terms.op(extend, &[a.value]);
                 self.strict(&[a], value)
             }
+            // The bits count as an unsigned integer.
+            &ExprNode::Quotient(a, by) => {
+                let a = self.node(a);
+                let by = self.terms.word(self.terms.width(a.value), by.into());
+                let value = self.terms.op(Op::UDiv, &[a.value, by]);
+                self.strict(&[a], value)
+            }
             &ExprNode::HighWord(a) => {
                 let a = self.node(a);
                 let value = self.terms.op(Op::High(32), &[a.value]);
