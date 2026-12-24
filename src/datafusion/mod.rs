@@ -37,6 +37,7 @@ pub use key_bitmap::{KeyBitmapJoinExec, KeyFilterExec};
 mod key_filter;
 mod lineage;
 mod narrow;
+mod nested;
 mod observation;
 #[cfg(feature = "parquet")]
 mod parquet;

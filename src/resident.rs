@@ -332,6 +332,22 @@ impl DeviceBatch {
     pub(crate) fn logical_bytes(&self) -> Result<u64, crate::BudgetError> {
         Ok(self.source.input_bytes)
     }
+    /// A batch of [`Self::with_planes`] alone.
+    pub(crate) fn of_planes(
+        client: Client,
+        rows: u32,
+        planes: Vec<(String, DataType, bool, Handle, Handle)>,
+    ) -> Result<Self, ExecutionError> {
+        let source = Arc::new(crate::backing::BatchSource::new(0, None));
+        let columns = BTreeMap::new();
+        let empty = Self {
+            client,
+            rows,
+            source,
+            columns,
+        };
+        empty.with_planes(planes)
+    }
     /// This batch plus device planes produced for it (same row count):
     /// `(name, type, nullable, values, dense validity)`. The planes become
     /// dense-validity columns; a name already present is an error.

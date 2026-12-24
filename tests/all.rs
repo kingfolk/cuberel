@@ -47,6 +47,7 @@ mod datafusion_lifecycle;
 mod datafusion_magic_sets;
 mod datafusion_memory;
 mod datafusion_narrow_columns;
+mod datafusion_nested_groups;
 mod datafusion_parquet;
 mod datafusion_parquet_queries;
 mod datafusion_plan_safety;

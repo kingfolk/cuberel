@@ -335,14 +335,13 @@ async fn placement(executor: Executor) {
         assert!(find::<CubeGroupAggregateExec>(&plan).is_none(), "{sql}");
         assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
     }
-    // COUNT(DISTINCT) groups twice: the inner two-key aggregate stays on CPU,
-    // and the outer one, bounded by the inner one's input rows (D0), runs on
-    // the device.
+    // COUNT(DISTINCT) groups twice, both on the device: see
+    // `datafusion_nested_groups.rs`.
     let sql = "SELECT k, count(DISTINCT x) FROM t GROUP BY k ORDER BY k";
     let (_, expected) = run(&context(data.clone(), 1, None), sql).await;
     let (plan, actual) = run(&context(data.clone(), 1, Some(executor.clone())), sql).await;
     assert!(find::<CubeGroupAggregateExec>(&plan).is_some(), "{sql}");
-    assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
+    assert!(find::<AggregateExec>(&plan).is_none(), "{sql}");
     assert_eq!(actual, expected, "{sql}");
     // Opt-in: the default adapter keeps GROUP BY on CPU.
     let ctx = SessionContext::new_with_state(

@@ -242,13 +242,13 @@ async fn typed_keys(executor: Executor) {
             .sum::<usize>();
         assert!(text.contains(&format!("keys={words},")), "{sql}\n{text}");
     }
-    // Proven small domains share one word (digit 0 is NULL); a narrow Int64
-    // or wide key keeps its own words.
+    // Proven small domains share one word (digit 0 is NULL), those of a narrow
+    // Int64 too; a wide key keeps its own words.
     for (keys, packed) in [
         ("d, s", 2),
         ("s, d, q", 3),
         ("q, x", 2),
-        ("n, s", 0),
+        ("n, s", 2),
         ("v, s", 0),
     ] {
         let sql = format!("SELECT {keys}, {agg} FROM w GROUP BY {keys} ORDER BY {keys}");
@@ -332,14 +332,14 @@ async fn cardinality(executor: Executor) {
     // Groups bounds from the key domains (values plus NULL), not the 3000
     // input rows: d has 29 days, s 9 strings, n 41 values (narrow Int64).
     // A one-word key's table is sized for its bound, and so is a packed
-    // one (d and s share one word); a multi-word key's for the rows (its
-    // probe may split a group, which materialization merges).
+    // one (d and s share one word, n and s as well); a multi-word key's for
+    // the rows (its probe may split a group, which materialization merges).
     for (keys, bound, max_groups) in [
         ("d", 30, 30),
         ("s", 10, 10),
         ("n", 42, 42),
         ("d, s", 300, 300),
-        ("n, s", 420, 3000),
+        ("n, s", 420, 420),
         // A wide key has no useful domain: the input rows bound it.
         ("v, d", 3000, 3000),
     ] {

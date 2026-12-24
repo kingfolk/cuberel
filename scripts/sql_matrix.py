@@ -104,9 +104,9 @@ The renderer reads the contract and lockfile and never changes expectations.
   have separate type restrictions.
 - [Aggregate FILTER](sql-global-aggregates.md) applies per aggregate. A group
   with no matches survives with a zero count or a NULL sum. MEDIAN remains on
-  CPU. COUNT DISTINCT keeps inner deduplication on CPU and runs the outer
-  count on the device. A NULL-equal join stays on CPU. A sort remains a native
-  DataFusion operator.
+  CPU. COUNT DISTINCT groups twice on the device, and the outer count reads the
+  groups of the inner one [there](sql-group-by.md#对分组再聚合). A NULL-equal
+  join stays on CPU. A sort remains a native DataFusion operator.
 
 <details>
 <summary>SQL for all cases</summary>

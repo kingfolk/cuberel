@@ -11,6 +11,7 @@ use super::{
     fragment::reject,
     global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
+    nested::NestedPlan,
 };
 use crate::{
     AggregateValue, DeviceBatch, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -218,6 +219,9 @@ enum Source {
         snapshot: Arc<Snapshot>,
         start: usize,
     },
+    /// The slots of the aggregate below, see [`NestedPlan`]. They cannot be
+    /// split: the table has room for all of their groups.
+    Slots(DeviceBatch, Arc<NestedPlan>),
 }
 
 /// The first `len` rows of `parts`, slicing (not copying) the batch that
@@ -502,6 +506,7 @@ pub struct CubeGroupAggregateExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     lookup: Option<Arc<LookupPlan>>,
+    nested: Option<Arc<NestedPlan>>,
     borrowed: super::exec::Borrowed,
     /// The placement estimate, when a cost model placed it.
     pub(crate) cost: Option<super::cost::CostEstimate>,
@@ -565,6 +570,12 @@ impl CubeGroupAggregateExec {
         let lookup = lookup_plan(&plan)
             .filter(|lookup| lookup.binds_on(&plan, &engine.executor))
             .map(Arc::new);
+        let nested = NestedPlan::new(&plan)
+            .filter(|nested| {
+                plan.claim_bound() <= u64::from(max_groups)
+                    && accumulates_on(&plan, &nested.predicates, &engine.executor)
+            })
+            .map(Arc::new);
         Ok(Self {
             plan: Arc::new(plan),
             id: "root".into(),
@@ -576,6 +587,7 @@ impl CubeGroupAggregateExec {
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
             lookup,
+            nested,
             borrowed: Default::default(),
             cost: None,
         })
@@ -723,7 +735,7 @@ impl CubeGroupAggregateExec {
                 (None, Source::Resident { batch: device, .. }) if whole => {
                     let defer = fits && !input_overflow;
                     Self::accumulate_resident(
-                        plan,
+                        (plan, &plan.filter_programs),
                         table,
                         executor,
                         device,
@@ -733,6 +745,19 @@ impl CubeGroupAggregateExec {
                     )
                     .await?
                 }
+                (None, Source::Slots(device, nested)) if whole => {
+                    Self::accumulate_resident(
+                        (plan, &nested.predicates),
+                        table,
+                        executor,
+                        device,
+                        total,
+                        fits,
+                        observation,
+                    )
+                    .await?
+                }
+                (None, Source::Slots(..)) => return Err(execution("split groups")),
                 (
                     None,
                     Source::Resident {
@@ -814,7 +839,7 @@ impl CubeGroupAggregateExec {
         let submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
         let fused = table.stats().fused_batches;
-        Self::submit(plan, table, &resident, observation)?;
+        Self::submit((plan, &plan.filter_programs), table, &resident, observation)?;
         drop(submit);
         if let Some(window) = device_window {
             window.finish();
@@ -861,7 +886,7 @@ impl CubeGroupAggregateExec {
     /// row order. At most [`MAX_DEFERRED`] batches wait.
     #[allow(clippy::too_many_arguments)]
     async fn accumulate_resident(
-        plan: &GlobalPlan,
+        plan: (&GlobalPlan, &[crate::KernelProgram]),
         table: &mut DeviceGroupTable,
         executor: &Executor,
         resident: &DeviceBatch,
@@ -885,9 +910,9 @@ impl CubeGroupAggregateExec {
         Ok(())
     }
 
-    /// Apply the filters and accumulate one uploaded piece.
+    /// Apply the predicates and accumulate one uploaded piece.
     fn submit(
-        plan: &GlobalPlan,
+        (plan, predicates): (&GlobalPlan, &[crate::KernelProgram]),
         table: &mut DeviceGroupTable,
         resident: &DeviceBatch,
         observation: &super::observation::Observation,
@@ -896,7 +921,7 @@ impl CubeGroupAggregateExec {
         // Fused (default): filters, key and arguments run in the hash kernel;
         // otherwise as a selection chain and expression kernels.
         table
-            .accumulate_filtered(resident, &plan.filter_programs, &plan.parameters)
+            .accumulate_filtered(resident, predicates, &plan.parameters)
             .map_err(execution)?;
         observation.add("group_fused_batches", table.stats().fused_batches - fused);
         Ok(())
@@ -1117,6 +1142,9 @@ impl DisplayAs for CubeGroupAggregateExec {
                 "off"
             },
         )?;
+        if self.nested.is_some() {
+            f.write_str(", input=groups_on_device")?;
+        }
         match &self.cost {
             Some(cost) => write!(f, ", {cost}"),
             None => Ok(()),
@@ -1189,6 +1217,27 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         if partition != 0 {
             return Err(execution("grouped aggregate requires partition 0"));
         }
+        let filling = self.start(context)?;
+        let observation = filling.observation.clone();
+        let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+        let stream = futures::stream::once(async move {
+            let filled = filling.fill(cancellation.0.clone()).await?;
+            filled.batches().await
+        });
+        let stream = futures::TryStreamExt::map_ok(stream, |batches| {
+            futures::stream::iter(batches.into_iter().map(Ok))
+        })
+        .try_flatten();
+        Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(
+            self.schema(),
+            stream,
+        ))))
+    }
+}
+
+impl CubeGroupAggregateExec {
+    /// Opens the input, which some operators start to work on right away.
+    fn start(&self, context: Arc<TaskContext>) -> Result<Filling> {
         self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let batch_size = context.session_config().batch_size().max(1);
         // Slices keep every request within the table's cap, and leave
@@ -1204,17 +1253,17 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         };
         let mut writer = None;
         let mut replay = false;
-        // A fused lookup reads the join's probe side after its build.
-        let input = match self.lookup {
-            None => {
+        // A fused lookup reads the join's probe side after its build, and an
+        // aggregate over groups opens the one below it.
+        let input = match (&self.lookup, &self.nested) {
+            (None, None) => {
                 let input = super::result_cache::grouped::open(&self.plan, slice, context.clone())?;
                 writer = input.writer;
                 replay = input.replay;
                 Some(input.stream)
             }
-            Some(_) => None,
+            _ => None,
         };
-        let task = context;
         let exec = Arc::new(Self {
             plan: self.plan.clone(),
             id: self.id.clone(),
@@ -1226,12 +1275,11 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             metrics: self.metrics.clone(),
             observations: Default::default(),
             lookup: self.lookup.clone(),
+            nested: self.nested.clone(),
             // `self` holds the registration for as long as it holds the plan.
             borrowed: Default::default(),
             cost: self.cost,
         });
-        let engine = self.engine.clone();
-        let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let observation = super::observation::Observation::cached(
             &self.observations,
             &self.metrics,
@@ -1240,340 +1288,517 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             self.engine.stage_graph_limit,
             &self.id,
         );
-        let stream_observation = observation.clone();
-        let fragment_id = self.id.clone();
-        let stream = futures::stream::once(async move {
-            let context = |e| {
-                ::datafusion::common::DataFusionError::Context(
-                    format!("Cuberel fragment={fragment_id} partition=0"),
-                    Box::new(e),
-                )
-            };
-            let mut lease = engine
-                .resources
-                .stream(exec.plan.kinds.len() + 1)
-                .map_err(context)?;
-            let result = async {
-                let (input, runtime) = match (input, &exec.lookup) {
-                    (Some(input), _) => (input, None),
-                    (None, Some(lookup)) => {
-                        let join: &super::join::CubeHashJoinExec =
-                            lookup.join.downcast_ref().expect("lookup join");
-                        let build = join
-                            .build_future(task.clone(), cancellation.0.clone())
-                            .await?;
-                        let unique = build.table.unique();
-                        if !unique && !lookup.build.is_empty() {
-                            // The plan proved the build keys unique on the
-                            // same snapshot; anything else is a bug.
-                            return Err(execution("fused lookup found duplicate build keys"));
-                        }
-                        let rows = build.batch.num_rows() as u64;
-                        let payload_bytes = lookup
-                            .build
-                            .iter()
-                            .map(|(_, _, ty, _)| {
-                                let width = if *ty == crate::DataType::I64 { 2 } else { 1 };
-                                rows * 4 * (width + 1)
-                            })
-                            .sum();
-                        lease.device(payload_bytes)?;
-                        let input = join.hash_join().right().execute(0, task.clone())?;
-                        let runtime = JoinRuntime {
-                            plan: lookup.clone(),
-                            build,
-                            payload: Mutex::new(None),
-                            payload_bytes,
-                        };
-                        (input, Some(Arc::new(runtime)))
-                    }
-                    (None, None) => unreachable!("input or lookup"),
-                };
-                let input_schema = input.schema();
-                let mut hold = super::resources::DeviceHold::new(&engine.resources);
-                hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
-                let state = Arc::new(StateLock::new(State {
-                    table: None,
-                    spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
-                    spills: 0,
-                    hold,
-                    uploaded: None,
-                    deferred: VecDeque::new(),
-                }));
-                let misses = exec.plan.dictionary_misses();
-                let mut seen = 0_u64;
-                // At most one request is in flight: the next one is gathered
-                // while it runs, and submitted only after it completes, so
-                // requests (and checked errors) keep row order.
-                let mut inflight = InFlight(None);
-                // Opt-in input cache, for an input that streams a memory
-                // snapshot (not for fused lookups, whose probe rows are joined
-                // on the device): requests are then cut from the snapshot
-                // itself, as row ranges, and keyed by them. Entries are
-                // inserted only when the whole stream succeeds; any failure
-                // or cancellation invalidates every key the stream used.
-                let stream_key = engine
-                    .input_cache
-                    .as_ref()
-                    .filter(|_| runtime.is_none())
-                    .and_then(|_| StreamKey::new(&exec.plan));
-                let mut cache = stream_key
-                    .as_ref()
-                    .and(engine.input_cache.as_ref())
-                    .map(WindowCache::new);
-                // The key of the request in flight, when its upload is to be
-                // retained.
-                let mut inflight_pin: Option<Pinned> = None;
-                let settle = |pin: &mut Option<Pinned>, cache: &mut Option<WindowCache>| {
-                    let Some(pin) = pin.take() else { return };
-                    // Free: no request is in flight.
-                    let uploaded = state.try_lock().and_then(|mut s| s.uploaded.take());
-                    if let (Some(cache), Some(uploaded)) = (cache.as_mut(), uploaded) {
-                        cache.miss(pin, uploaded);
-                    }
-                };
-                let spawn = |part: RecordBatch, source: Source, len: usize| -> Result<_> {
-                    let scratch = super::resources::aggregate_workspace(
-                        len,
-                        exec.plan.columns.len(),
-                        exec.plan.kinds.len() + 1,
-                    )?;
-                    let worker = exec.clone();
-                    let worker_state = state.clone();
-                    let worker_observation = stream_observation.clone();
-                    let worker_runtime = runtime.clone();
-                    let request_engine = engine.clone();
-                    let canceled = cancellation.0.clone();
-                    let observed = Some(stream_observation.clone());
-                    Ok(Task::spawn(async move {
-                        request_engine
-                            .run_observed(
-                                part,
-                                scratch,
-                                canceled,
-                                observed,
-                                async move |executor, batch, lease| {
-                                    let run = Self::run(
-                                        &worker.plan,
-                                        (
-                                            worker.initial_groups,
-                                            worker.max_groups,
-                                            worker.engine.group_fusion,
-                                        ),
-                                        &worker_state,
-                                        executor,
-                                        batch,
-                                        &source,
-                                        lease,
-                                        &worker_observation,
-                                        worker_runtime.as_deref(),
-                                    );
-                                    run.await
-                                },
-                            )
-                            .await
-                    }))
-                };
-                if let (Some(stream), Some(snapshot)) = (&stream_key, &exec.plan.snapshot) {
-                    // The input is not polled: every request is a range of
-                    // the snapshot it would stream, read only on a miss.
-                    drop(input);
-                    let total = snapshot.rows;
-                    if total as u64 > exec.plan.inspection.input_upper_bound {
-                        return Err(execution("input violated proven aggregate row bound"));
-                    }
-                    let mut start = 0;
-                    while start < total {
-                        let len = slice.min(total - start);
-                        stream_observation.input(len);
-                        let pin = InputCache::range(&engine.executor, stream, start, len);
-                        let cache_use = cache.as_mut().expect("cache");
-                        let built = match cache_use.cache().get(&pin.key) {
-                            Some(device) => {
-                                stream_observation.add("input_cache_hits", 1);
-                                cache_use.hit(pin.key);
-                                RecordBatch::try_new_with_options(
-                                    Arc::new(ArrowSchema::empty()),
-                                    vec![],
-                                    &RecordBatchOptions::new().with_row_count(Some(len)),
-                                )
-                                .map_err(execution)
-                                .map(|rows| {
-                                    let source = Source::Resident {
-                                        batch: device,
-                                        snapshot: snapshot.clone(),
-                                        start,
-                                    };
-                                    (rows, source, None)
-                                })
-                            }
-                            None => {
-                                stream_observation.add("input_cache_misses", 1);
-                                exec.plan
-                                    .snapshot_request(snapshot, start, len)
-                                    .map(|batch| (batch, Source::Host { retain: true }, Some(pin)))
-                            }
-                        };
-                        let (part, source, pin) = match built {
-                            Ok(built) => built,
-                            Err(e) => {
-                                inflight.wait().await?;
-                                return Err(e);
-                            }
-                        };
-                        inflight.wait().await?;
-                        settle(&mut inflight_pin, &mut cache);
-                        inflight_pin = pin;
-                        inflight.0 = Some(spawn(part, source, len)?);
-                        start += len;
-                    }
+        Ok(Filling {
+            exec,
+            input,
+            replay,
+            writer,
+            slice,
+            batch_size,
+            context,
+            observation,
+        })
+    }
+
+    /// Accumulates the whole input, for an aggregate over its groups.
+    pub(crate) fn fill(
+        &self,
+        context: Arc<TaskContext>,
+        canceled: Arc<AtomicBool>,
+    ) -> futures::future::BoxFuture<'static, Result<Filled>> {
+        let filling = self.start(context);
+        // Boxed: the input can be an aggregate over groups itself.
+        Box::pin(async move { filling?.fill(canceled).await })
+    }
+}
+
+/// One execution, before any row is read.
+struct Filling {
+    exec: Arc<CubeGroupAggregateExec>,
+    /// `None` for a fused lookup, or an aggregate over groups.
+    input: Option<SendableRecordBatchStream>,
+    replay: bool,
+    writer: Option<super::result_cache::grouped::Writer>,
+    /// Rows of a request.
+    slice: usize,
+    batch_size: usize,
+    context: Arc<TaskContext>,
+    observation: Arc<super::observation::Observation>,
+}
+
+/// One execution that has read its input. The groups are in the table, except
+/// for those that spilled.
+pub(crate) struct Filled {
+    exec: Arc<CubeGroupAggregateExec>,
+    state: Arc<StateLock>,
+    lease: super::resources::StreamLease,
+    canceled: Arc<AtomicBool>,
+    observation: Arc<super::observation::Observation>,
+    batch_size: usize,
+    misses: u64,
+    /// What to keep once the last request succeeded.
+    cache: Mutex<Option<WindowCache>>,
+    writer: Option<super::result_cache::grouped::Writer>,
+}
+
+impl Filling {
+    async fn fill(self, canceled: Arc<AtomicBool>) -> Result<Filled> {
+        let engine = self.exec.engine.clone();
+        let fragment_id = self.exec.id.clone();
+        let context = |e| {
+            ::datafusion::common::DataFusionError::Context(
+                format!("Cuberel fragment={fragment_id} partition=0"),
+                Box::new(e),
+            )
+        };
+        let mut lease = engine
+            .resources
+            .stream(self.exec.plan.kinds.len() + 1)
+            .map_err(context)?;
+        match self.accumulate(&mut lease, canceled).await {
+            Ok(filled) => Ok(filled(lease)),
+            Err(e) => {
+                lease.finish(true);
+                Err(e)
+            }
+        }
+    }
+
+    async fn accumulate(
+        self,
+        lease: &mut super::resources::StreamLease,
+        canceled: Arc<AtomicBool>,
+    ) -> Result<impl FnOnce(super::resources::StreamLease) -> Filled + use<>> {
+        type Exec = CubeGroupAggregateExec;
+        let Self {
+            exec,
+            input,
+            replay,
+            mut writer,
+            slice,
+            batch_size,
+            context: task,
+            observation: stream_observation,
+        } = self;
+        let engine = exec.engine.clone();
+        let mut hold = super::resources::DeviceHold::new(&engine.resources);
+        hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
+        let mut initial_groups = exec.initial_groups;
+        let mut slots = None;
+        let (input, runtime) = match (input, &exec.lookup, &exec.nested) {
+            (Some(input), ..) => (input, None),
+            (None, None, Some(nested)) => {
+                let groups = nested.open(task.clone(), canceled.clone()).await?;
+                // Room for every group: the slots are one request.
+                let bound = exec.plan.claim_bound().max(1).next_power_of_two();
+                let bound = bound.clamp(1, u64::from(exec.max_groups)) as u32;
+                let bound = bound.max(initial_groups);
+                let bytes = table_bytes(&exec.plan, bound).map_err(execution)?;
+                if hold.reserve(bytes).is_ok()
+                    && let Some(device) = groups.on_device(u64::MAX).await?
+                {
+                    initial_groups = bound;
+                    slots = Some((device, nested.clone()));
+                    let empty = RecordBatch::new_empty(exec.plan.input.schema());
+                    let none = futures::stream::iter([Ok(empty)]);
+                    let schema = exec.plan.input.schema();
+                    (
+                        Box::pin(RecordBatchStreamAdapter::new(schema, none)) as _,
+                        None,
+                    )
                 } else {
-                    let mut input = input;
-                    let mut pending: Vec<RecordBatch> = Vec::new();
-                    let mut pending_rows = 0;
-                    loop {
-                        // Host-side gathering; an error here surfaces only
-                        // after the request in flight, whose rows came first.
-                        let gathered = async {
-                            let next = input.try_next().await?;
-                            if let Some(batch) = &next {
-                                stream_observation.input(batch.num_rows());
-                                seen = seen
-                                    .checked_add(batch.num_rows() as u64)
-                                    .ok_or_else(|| execution("input count overflow"))?;
-                                if seen > exec.plan.inspection.input_upper_bound {
-                                    return Err(execution(
-                                        "input violated proven aggregate row bound",
-                                    ));
-                                }
-                                if batch.num_rows() != 0 {
-                                    pending_rows += batch.num_rows();
-                                    // Project and dictionary-encode before
-                                    // any concatenation, which would hide
-                                    // the snapshot arrays the codes are
-                                    // cached for. A fused lookup reads raw
-                                    // probe rows instead.
-                                    // A compact hit already has dictionary codes
-                                    // and the device storage for every column.
-                                    pending.push(if replay || runtime.is_some() {
-                                        batch.clone()
-                                    } else {
-                                        exec.plan.input_batch(batch)?
-                                    });
-                                }
-                            }
-                            if pending_rows < slice && next.is_some() {
-                                return Ok((next.is_some(), None));
-                            }
-                            pending_rows = 0;
-                            Ok((next.is_some(), Some(std::mem::take(&mut pending))))
-                        }
-                        .await;
-                        let (more, parts) = match gathered {
-                            Ok(gathered) => gathered,
-                            Err(e) => {
-                                inflight.wait().await?;
-                                return Err(e);
-                            }
-                        };
-                        if inflight.0.as_ref().is_some_and(|task| task.is_finished()) {
-                            // Fail fast: stop gathering after a failed request.
-                            inflight.wait().await?;
-                        }
-                        let Some(parts) = parts else { continue };
-                        let mut total: usize = parts.iter().map(RecordBatch::num_rows).sum();
-                        let mut parts = VecDeque::from(parts);
-                        while total > 0 {
-                            let len = slice.min(total);
-                            if len < slice && more {
-                                // A partial request waits for more input
-                                // rather than becoming its own small request.
-                                pending.extend(parts.drain(..));
-                                pending_rows = len;
-                                break;
-                            }
-                            let request = take_rows(&mut parts, len);
-                            total -= len;
-                            // Gather the request (host-side; an error surfaces
-                            // only after the request in flight).
-                            let built = match &request[..] {
-                                [one] if writer.is_none() => Ok(one.clone()),
-                                _ if runtime.is_some() => {
-                                    ::datafusion::arrow::compute::concat_batches(
-                                        &input_schema,
-                                        &request,
-                                    )
-                                    .map_err(execution)
-                                }
-                                _ => exec.plan.concat_input(&request),
-                            };
-                            let part = match built {
-                                Ok(part) => part,
-                                Err(e) => {
-                                    inflight.wait().await?;
-                                    return Err(e);
-                                }
-                            };
-                            inflight.wait().await?;
-                            // A refusal consumes the entire partial collection.
-                            writer = writer.and_then(|w| w.append(&part));
-                            inflight.0 = Some(spawn(part, Source::Host { retain: false }, len)?);
-                        }
-                        if !more {
-                            break;
-                        }
-                    }
+                    (groups.read().await?, None)
                 }
+            }
+            (None, Some(lookup), _) => {
+                let join: &super::join::CubeHashJoinExec =
+                    lookup.join.downcast_ref().expect("lookup join");
+                let build = join.build_future(task.clone(), canceled.clone()).await?;
+                let unique = build.table.unique();
+                if !unique && !lookup.build.is_empty() {
+                    // The plan proved the build keys unique on the
+                    // same snapshot; anything else is a bug.
+                    return Err(execution("fused lookup found duplicate build keys"));
+                }
+                let rows = build.batch.num_rows() as u64;
+                let payload_bytes = lookup
+                    .build
+                    .iter()
+                    .map(|(_, _, ty, _)| {
+                        let width = if *ty == crate::DataType::I64 { 2 } else { 1 };
+                        rows * 4 * (width + 1)
+                    })
+                    .sum();
+                lease.device(payload_bytes)?;
+                let input = join.hash_join().right().execute(0, task.clone())?;
+                let runtime = JoinRuntime {
+                    plan: lookup.clone(),
+                    build,
+                    payload: Mutex::new(None),
+                    payload_bytes,
+                };
+                (input, Some(Arc::new(runtime)))
+            }
+            (None, None, None) => unreachable!("input, lookup or groups"),
+        };
+        let input_schema = input.schema();
+        let state = Arc::new(StateLock::new(State {
+            table: None,
+            spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
+            spills: 0,
+            hold,
+            uploaded: None,
+            deferred: VecDeque::new(),
+        }));
+        let misses = exec.plan.dictionary_misses();
+        let mut seen = 0_u64;
+        // At most one request is in flight: the next one is gathered
+        // while it runs, and submitted only after it completes, so
+        // requests (and checked errors) keep row order.
+        let mut inflight = InFlight(None);
+        // Opt-in input cache, for an input that streams a memory
+        // snapshot (not for fused lookups, whose probe rows are joined
+        // on the device): requests are then cut from the snapshot
+        // itself, as row ranges, and keyed by them. Entries are
+        // inserted only when the whole stream succeeds; any failure
+        // or cancellation invalidates every key the stream used.
+        let stream_key = engine
+            .input_cache
+            .as_ref()
+            .filter(|_| runtime.is_none())
+            .and_then(|_| StreamKey::new(&exec.plan));
+        let mut cache = stream_key
+            .as_ref()
+            .and(engine.input_cache.as_ref())
+            .map(WindowCache::new);
+        // The key of the request in flight, when its upload is to be
+        // retained.
+        let mut inflight_pin: Option<Pinned> = None;
+        let settle = |pin: &mut Option<Pinned>, cache: &mut Option<WindowCache>| {
+            let Some(pin) = pin.take() else { return };
+            // Free: no request is in flight.
+            let uploaded = state.try_lock().and_then(|mut s| s.uploaded.take());
+            if let (Some(cache), Some(uploaded)) = (cache.as_mut(), uploaded) {
+                cache.miss(pin, uploaded);
+            }
+        };
+        let spawn = |part: RecordBatch, source: Source, len: usize| -> Result<_> {
+            let scratch = super::resources::aggregate_workspace(
+                len,
+                exec.plan.columns.len(),
+                exec.plan.kinds.len() + 1,
+            )?;
+            let worker = exec.clone();
+            let worker_state = state.clone();
+            let worker_observation = stream_observation.clone();
+            let worker_runtime = runtime.clone();
+            let request_engine = engine.clone();
+            let canceled = canceled.clone();
+            let observed = Some(stream_observation.clone());
+            Ok(Task::spawn(async move {
+                request_engine
+                    .run_observed(
+                        part,
+                        scratch,
+                        canceled,
+                        observed,
+                        async move |executor, batch, lease| {
+                            let run = Exec::run(
+                                &worker.plan,
+                                (
+                                    initial_groups,
+                                    worker.max_groups,
+                                    worker.engine.group_fusion,
+                                ),
+                                &worker_state,
+                                executor,
+                                batch,
+                                &source,
+                                lease,
+                                &worker_observation,
+                                worker_runtime.as_deref(),
+                            );
+                            run.await
+                        },
+                    )
+                    .await
+            }))
+        };
+        if let Some(((device, hold), nested)) = slots {
+            let rows = device.row_count() as usize;
+            stream_observation.add("nested_groups", 1);
+            let empty = RecordBatch::try_new_with_options(
+                Arc::new(ArrowSchema::empty()),
+                vec![],
+                &RecordBatchOptions::new().with_row_count(Some(rows)),
+            )
+            .map_err(execution)?;
+            spawn(empty, Source::Slots(device, nested), rows)?
+                .outcome()
+                .await?;
+            drop(hold);
+        } else if let (Some(stream), Some(snapshot)) = (&stream_key, &exec.plan.snapshot) {
+            // The input is not polled: every request is a range of
+            // the snapshot it would stream, read only on a miss.
+            drop(input);
+            let total = snapshot.rows;
+            if total as u64 > exec.plan.inspection.input_upper_bound {
+                return Err(execution("input violated proven aggregate row bound"));
+            }
+            let mut start = 0;
+            while start < total {
+                let len = slice.min(total - start);
+                stream_observation.input(len);
+                let pin = InputCache::range(&engine.executor, stream, start, len);
+                let cache_use = cache.as_mut().expect("cache");
+                let built = match cache_use.cache().get(&pin.key) {
+                    Some(device) => {
+                        stream_observation.add("input_cache_hits", 1);
+                        cache_use.hit(pin.key);
+                        RecordBatch::try_new_with_options(
+                            Arc::new(ArrowSchema::empty()),
+                            vec![],
+                            &RecordBatchOptions::new().with_row_count(Some(len)),
+                        )
+                        .map_err(execution)
+                        .map(|rows| {
+                            let source = Source::Resident {
+                                batch: device,
+                                snapshot: snapshot.clone(),
+                                start,
+                            };
+                            (rows, source, None)
+                        })
+                    }
+                    None => {
+                        stream_observation.add("input_cache_misses", 1);
+                        exec.plan
+                            .snapshot_request(snapshot, start, len)
+                            .map(|batch| (batch, Source::Host { retain: true }, Some(pin)))
+                    }
+                };
+                let (part, source, pin) = match built {
+                    Ok(built) => built,
+                    Err(e) => {
+                        inflight.wait().await?;
+                        return Err(e);
+                    }
+                };
                 inflight.wait().await?;
                 settle(&mut inflight_pin, &mut cache);
-                let worker = exec.clone();
-                let worker_state = state.clone();
-                let empty = RecordBatch::new_empty(exec.plan.input_schema.clone());
-                let rows = engine
-                    .run_observed(
-                        empty,
-                        0,
-                        cancellation.0.clone(),
-                        Some(stream_observation.clone()),
-                        async move |_, _, _| Self::finish(&worker.plan, &worker_state).await,
-                    )
-                    .await?;
-                if let Some(cache) = cache.take() {
-                    cache.commit();
-                }
-                stream_observation.add("group_spills", rows.spills);
-                stream_observation.add(
-                    "dictionary_misses",
-                    exec.plan.dictionary_misses().saturating_sub(misses),
-                );
-                stream_observation.add("output_groups", rows.len() as u64);
-                let mut batches = Vec::new();
-                let mut start = 0;
-                while start < rows.len() {
-                    let end = (start + batch_size).min(rows.len());
-                    let batch = exec.output(&rows, start, end)?;
-                    // Charge each buffer once: the batches' string views
-                    // share data buffers, which `get_array_memory_size`
-                    // counts again in every batch.
-                    batches.push(lease.own(batch)?);
-                    start = end;
-                }
-                if let Some(writer) = writer.take() {
-                    writer.commit();
-                }
-                Ok(batches)
+                inflight_pin = pin;
+                inflight.0 = Some(spawn(part, source, len)?);
+                start += len;
             }
-            .await;
-            lease.finish(result.is_err());
-            result
-        });
-        let stream = futures::TryStreamExt::map_ok(stream, |batches| {
-            futures::stream::iter(batches.into_iter().map(Ok))
+        } else {
+            let mut input = input;
+            let mut pending: Vec<RecordBatch> = Vec::new();
+            let mut pending_rows = 0;
+            loop {
+                // Host-side gathering; an error here surfaces only
+                // after the request in flight, whose rows came first.
+                let gathered = async {
+                    let next = input.try_next().await?;
+                    if let Some(batch) = &next {
+                        stream_observation.input(batch.num_rows());
+                        seen = seen
+                            .checked_add(batch.num_rows() as u64)
+                            .ok_or_else(|| execution("input count overflow"))?;
+                        if seen > exec.plan.inspection.input_upper_bound {
+                            return Err(execution("input violated proven aggregate row bound"));
+                        }
+                        if batch.num_rows() != 0 {
+                            pending_rows += batch.num_rows();
+                            // Project and dictionary-encode before
+                            // any concatenation, which would hide
+                            // the snapshot arrays the codes are
+                            // cached for. A fused lookup reads raw
+                            // probe rows instead.
+                            // A compact hit already has dictionary codes
+                            // and the device storage for every column.
+                            pending.push(if replay || runtime.is_some() {
+                                batch.clone()
+                            } else {
+                                exec.plan.input_batch(batch)?
+                            });
+                        }
+                    }
+                    if pending_rows < slice && next.is_some() {
+                        return Ok((next.is_some(), None));
+                    }
+                    pending_rows = 0;
+                    Ok((next.is_some(), Some(std::mem::take(&mut pending))))
+                }
+                .await;
+                let (more, parts) = match gathered {
+                    Ok(gathered) => gathered,
+                    Err(e) => {
+                        inflight.wait().await?;
+                        return Err(e);
+                    }
+                };
+                if inflight.0.as_ref().is_some_and(|task| task.is_finished()) {
+                    // Fail fast: stop gathering after a failed request.
+                    inflight.wait().await?;
+                }
+                let Some(parts) = parts else { continue };
+                let mut total: usize = parts.iter().map(RecordBatch::num_rows).sum();
+                let mut parts = VecDeque::from(parts);
+                while total > 0 {
+                    let len = slice.min(total);
+                    if len < slice && more {
+                        // A partial request waits for more input
+                        // rather than becoming its own small request.
+                        pending.extend(parts.drain(..));
+                        pending_rows = len;
+                        break;
+                    }
+                    let request = take_rows(&mut parts, len);
+                    total -= len;
+                    // Gather the request (host-side; an error surfaces
+                    // only after the request in flight).
+                    let built = match &request[..] {
+                        [one] if writer.is_none() => Ok(one.clone()),
+                        _ if runtime.is_some() => {
+                            ::datafusion::arrow::compute::concat_batches(&input_schema, &request)
+                                .map_err(execution)
+                        }
+                        _ => exec.plan.concat_input(&request),
+                    };
+                    let part = match built {
+                        Ok(part) => part,
+                        Err(e) => {
+                            inflight.wait().await?;
+                            return Err(e);
+                        }
+                    };
+                    inflight.wait().await?;
+                    // A refusal consumes the entire partial collection.
+                    writer = writer.and_then(|w| w.append(&part));
+                    inflight.0 = Some(spawn(part, Source::Host { retain: false }, len)?);
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        inflight.wait().await?;
+        settle(&mut inflight_pin, &mut cache);
+        Ok(move |lease| Filled {
+            exec,
+            state,
+            lease,
+            canceled,
+            observation: stream_observation,
+            batch_size,
+            misses,
+            cache: Mutex::new(cache),
+            writer,
         })
-        .try_flatten();
-        Ok(observation.stream(Box::pin(RecordBatchStreamAdapter::new(
-            self.schema(),
-            stream,
-        ))))
+    }
+}
+
+impl Filled {
+    fn commit(&self) {
+        let cache = self.cache.lock().ok().and_then(|mut cache| cache.take());
+        if let Some(cache) = cache {
+            cache.commit();
+        }
+        let misses = self.exec.plan.dictionary_misses();
+        self.observation
+            .add("dictionary_misses", misses.saturating_sub(self.misses));
+    }
+
+    /// The slots of the table as a batch on the device, and its bytes. `None`
+    /// when groups have spilled, there are more slots than `limit`, or the
+    /// device has no room.
+    pub(crate) async fn slots(
+        &self,
+        present: &'static str,
+        columns: &[crate::group::SlotColumn],
+        limit: u64,
+    ) -> Result<Option<(DeviceBatch, super::resources::DeviceHold)>> {
+        let columns = columns.to_vec();
+        let state = self.state.clone();
+        let empty = RecordBatch::new_empty(self.exec.plan.input_schema.clone());
+        let slots = self
+            .exec
+            .engine
+            .run_observed(
+                empty,
+                0,
+                self.canceled.clone(),
+                Some(self.observation.clone()),
+                async move |_, _, _| {
+                    let mut state = state.lock().await;
+                    let state = &mut *state;
+                    let mut hold = state.hold.sibling();
+                    let Some(table) = state.table.as_mut().filter(|_| state.spills == 0) else {
+                        return Ok(None);
+                    };
+                    let rows = u64::from(table.stats().capacity) + 2;
+                    let words: u64 = columns.iter().map(|c| 2 + u64::from(c.wide)).sum();
+                    let bytes = rows * 4 * (words + 1);
+                    if rows > limit || hold.reserve(bytes).is_err() {
+                        return Ok(None);
+                    }
+                    let batch = table.slots(present, &columns).await.map_err(execution)?;
+                    Ok(Some((batch, hold)))
+                },
+            )
+            .await?;
+        if slots.is_some() {
+            self.commit();
+        }
+        Ok(slots)
+    }
+
+    /// The groups, as a stream that owns what is left of the execution.
+    pub(crate) async fn read(self) -> Result<SendableRecordBatchStream> {
+        let schema = self.exec.schema();
+        let batches = self.batches().await?;
+        let batches = futures::stream::iter(batches.into_iter().map(Ok));
+        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, batches)))
+    }
+
+    async fn batches(mut self) -> Result<Vec<RecordBatch>> {
+        let result = self.materialize().await;
+        self.lease.finish(result.is_err());
+        result
+    }
+
+    async fn materialize(&mut self) -> Result<Vec<RecordBatch>> {
+        let plan = self.exec.plan.clone();
+        let state = self.state.clone();
+        let empty = RecordBatch::new_empty(plan.input_schema.clone());
+        let rows = self
+            .exec
+            .engine
+            .run_observed(
+                empty,
+                0,
+                self.canceled.clone(),
+                Some(self.observation.clone()),
+                async move |_, _, _| CubeGroupAggregateExec::finish(&plan, &state).await,
+            )
+            .await?;
+        self.commit();
+        self.observation.add("group_spills", rows.spills);
+        self.observation.add("output_groups", rows.len() as u64);
+        let mut batches = Vec::new();
+        let mut start = 0;
+        while start < rows.len() {
+            let end = (start + self.batch_size).min(rows.len());
+            let batch = self.exec.output(&rows, start, end)?;
+            // Charge each buffer once: the batches' string views
+            // share data buffers, which `get_array_memory_size`
+            // counts again in every batch.
+            batches.push(self.lease.own(batch)?);
+            start = end;
+        }
+        if let Some(writer) = self.writer.take() {
+            writer.commit();
+        }
+        Ok(batches)
     }
 }
