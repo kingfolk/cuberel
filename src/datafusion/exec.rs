@@ -1139,8 +1139,9 @@ fn rewrite_at(
             budget,
             capture,
         )?;
+        let same = Arc::ptr_eq(&input, &original_input) && !exec.plan.needs_groups;
         let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
-        let exec = if Arc::ptr_eq(&input, &original_input) {
+        let exec = if same {
             exec
         } else {
             exec.replace_children(
@@ -1191,8 +1192,9 @@ fn rewrite_at(
             budget,
             capture,
         )?;
+        let same = Arc::ptr_eq(&input, &original_input) && !exec.plan.needs_groups;
         let exec = Arc::new(exec);
-        return if Arc::ptr_eq(&input, &original_input) {
+        return if same {
             Ok(exec)
         } else {
             exec.replace_children(

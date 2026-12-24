@@ -15,13 +15,15 @@ use crate::{
     group_kernel::{
         CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedSource, GroupAccumulateKernel,
         GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
-        GroupRehashKernel, GroupSource, KeyLayout, LocalPlan, SIGN, compact_row_words,
+        GroupRehashKernel, GroupSlotsKernel, GroupSource, KeyLayout, LocalPlan, SIGN, SlotPlane,
+        compact_row_words,
     },
     resident::ExecutionCounters,
 };
 use cubecl::{future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
     sync::atomic::Ordering,
 };
@@ -1162,6 +1164,66 @@ impl DeviceGroupTable {
         Ok(())
     }
 
+    /// A batch with a row for each slot of a range below `capacity + 2`, for
+    /// another aggregate over the groups: `columns` of the key, and the column
+    /// `present`, which is NULL where the slot holds no group. Only for a
+    /// completed table with a one-word key: a longer one can hold a group
+    /// twice.
+    pub(crate) fn slots(
+        &self,
+        slots: &Range<u32>,
+        present: &str,
+        columns: &[SlotColumn],
+    ) -> Result<DeviceBatch, ExecutionError> {
+        if self.layout.keys.wide() || !self.pending.is_empty() || slots.end > self.capacity + 2 {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "the groups are not exact on the device",
+            });
+        }
+        let executor = &self.executor;
+        let rows = slots.end - slots.start;
+        let plane = |words: usize| executor.allocate(rows as usize * 4 * words);
+        let kernel = |plane| GroupSlotsKernel {
+            plane,
+            stride: self.layout.stride,
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        };
+        let flag = plane(1);
+        kernel(SlotPlane::Present).launch(
+            self.capacity,
+            slots,
+            std::slice::from_ref(&self.states),
+            std::slice::from_ref(&flag),
+            [0; 4],
+        );
+        let flag = (present.into(), DataType::I32, true, flag.clone(), flag);
+        let mut planes = vec![flag];
+        for column in columns {
+            let wide = column.wide;
+            let (values, valid) = (plane(1 + usize::from(wide)), plane(1));
+            let (divisor, radix) = column.digit.unwrap_or((1, 1));
+            let packed = column.digit.is_some();
+            // The kernel reads a word that is not packed as if it were unsigned.
+            let base = column.base.wrapping_sub(if packed { 0 } else { 1 << 31 });
+            kernel(SlotPlane::Key { packed, wide }).launch(
+                self.capacity,
+                slots,
+                &[self.keys.clone(), self.states.clone()],
+                &[values.clone(), valid.clone()],
+                [divisor, radix, base as u32, (base >> 32) as u32],
+            );
+            let ty = if wide { DataType::I64 } else { DataType::I32 };
+            planes.push((column.name.clone(), ty, column.nullable, values, valid));
+        }
+        let launches = planes.len() as u64;
+        self.counters
+            .launches
+            .fetch_add(launches, Ordering::Relaxed);
+        DeviceBatch::of_planes(self.client.clone(), rows, planes)
+    }
+
     /// Complete, then compact the present groups on the device (one small
     /// kernel) and read back only those rows, then decode every group.
     pub fn materialize(&mut self) -> Result<GroupedResult, ExecutionError> {
@@ -1283,6 +1345,20 @@ impl DeviceGroupTable {
             columns,
         })
     }
+}
+
+/// A column of [`DeviceGroupTable::slots`].
+#[derive(Clone, Debug)]
+pub(crate) struct SlotColumn {
+    pub(crate) name: String,
+    /// The divisor and radix of its digit, when the key word packs several
+    /// columns. Digit 0 is NULL.
+    pub(crate) digit: Option<(u32, u32)>,
+    /// What to add to the word or the digit.
+    pub(crate) base: i64,
+    /// An I64 column, else I32.
+    pub(crate) wide: bool,
+    pub(crate) nullable: bool,
 }
 
 /// Folds rows of a repeated wide key into the first one (see the

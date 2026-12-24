@@ -194,6 +194,13 @@ pub(crate) fn column_range(
         let column = expr.downcast_ref::<Column>()?.index();
         return column_range(projection.input(), column, depth + 1);
     }
+    if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        // A key of a group is the value of one of its rows.
+        let group = aggregate.group_expr();
+        let (expr, _) = group.expr().get(column).filter(|_| group.is_single())?;
+        let column = expr.downcast_ref::<Column>()?.index();
+        return column_range(aggregate.input(), column, depth + 1);
+    }
     let join = hash_join(plan)?;
     let join: &HashJoinExec = join.downcast_ref().expect("hash join");
     match *join_origins(join).get(column)? {

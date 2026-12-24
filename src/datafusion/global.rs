@@ -437,7 +437,8 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
         ));
     }
     if agg.limit_options().is_some()
-        || agg.aggr_expr().is_empty()
+        // GROUP BY alone is DISTINCT.
+        || (agg.aggr_expr().is_empty() && !grouped)
         || agg.aggr_expr().len() > 32
         || agg.filter_expr().len() != agg.aggr_expr().len()
         || agg.aggr_expr().iter().any(|a| {
@@ -1192,6 +1193,9 @@ pub(crate) struct GlobalPlan {
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
     pub(crate) filter_programs: Vec<KernelProgram>,
+    /// Counts strings, which only pays (and is only allowed) where they are
+    /// codes already: in the groups of a device aggregate below.
+    pub(crate) needs_groups: bool,
     /// Named device aggregates; `kinds` is parallel to them.
     pub(crate) specs: Vec<(String, Aggregate)>,
     /// SQL aggregate columns in output order, built from device states.
@@ -1723,18 +1727,23 @@ impl GlobalPlan {
                         (program, KeyOutput::Date32, range)
                     } else if let Some(lo) = range.filter(|r| r.hi - r.lo < 1 << 32).map(|r| r.lo) {
                         // x in [lo, lo + 2^32): low_word_biased(x - lo)
-                        // = x - lo - 2^31 is exact and order-preserving.
+                        // = x - lo - 2^31 is exact and order-preserving. A
+                        // small span starts at 0 instead, to be packed.
+                        let span = range.map_or(i128::MAX, |r| r.hi - r.lo);
+                        let half: i128 = 1 << 31;
+                        let small = span < half - 1 && i64::try_from(lo - half).is_ok();
+                        let base = if small { lo } else { lo + half };
                         let parameter = format!("k{k}o");
-                        let lo64 = i64::try_from(lo)
+                        let lo64 = i64::try_from(base - half)
                             .map_err(|_| reject("range_unproven", "GROUP BY key offset"))?;
                         offsets.push((parameter.clone(), lo64));
                         (
                             offset_low(&program, &parameter)?,
                             KeyOutput::Narrow {
                                 data_type: ty.clone(),
-                                base: lo + (1 << 31),
+                                base,
                             },
-                            None,
+                            small.then_some(Interval { lo: 0, hi: span }),
                         )
                     } else {
                         let (high, low) = split(&program)?;
@@ -1781,6 +1790,7 @@ impl GlobalPlan {
         let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
         let mut specs = Vec::new();
         let mut kinds = Vec::new();
+        let mut needs_groups = false;
         let mut outputs = Vec::new();
         let mut add = |name: String, kind: Kind, aggregate: Aggregate| -> usize {
             kinds.push(kind);
@@ -2034,16 +2044,26 @@ impl GlobalPlan {
                 let arg_type = arg
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
+                // The strings of groups on the device are codes there. The
+                // aggregate below may not have been placed yet.
+                let string = arg.downcast_ref::<Column>().filter(|_| {
+                    let groups = cursor.is::<AggregateExec>()
+                        || cursor.is::<super::CubeGroupAggregateExec>();
+                    matches!(kind, Kind::Count) && is_string(&arg_type) && groups
+                });
+                let string = string.and_then(|c| Some((c.index(), resolve(c.index())?)));
+                needs_groups |= string.is_some();
                 // COUNT counts any device value; MIN/MAX/SUM states are I32.
-                if !(arg_type == ArrowType::Int32
-                    || matches!(kind, Kind::Count) && device_type(&arg_type).is_ok())
+                if string.is_none()
+                    && !(arg_type == ArrowType::Int32
+                        || matches!(kind, Kind::Count) && device_type(&arg_type).is_ok())
                 {
                     return Err(reject(
                         "unsupported_type",
                         "integer aggregate arguments require I32",
                     ));
                 }
-                let (program, _) = translate(&arg, name.clone(), None)?;
+                let (program, _) = translate(&arg, name.clone(), string)?;
                 // An I64 value plane is not exported; its high word has the
                 // same validity, so COUNT reads that instead.
                 let program = if program.output_type() == crate::DataType::I64 {
@@ -2060,6 +2080,10 @@ impl GlobalPlan {
                 }
             };
             outputs.push(OutputColumn::Direct(add(name, kind, spec), kind));
+        }
+        // A table counts the rows of each group anyway. No output reads it.
+        if original.aggr_expr().is_empty() {
+            add("rows".into(), Kind::Count, Aggregate::CountStar);
         }
         for (name, value) in offsets {
             parameters = parameters
@@ -2088,12 +2112,17 @@ impl GlobalPlan {
                     .filter(|&c| matches!(origins.get(c), Some(super::lineage::Origin::Left(_))))
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // So are the groups of an aggregate below (`nested`).
+                let nested = cursor.is::<super::CubeGroupAggregateExec>();
+                columns.iter().copied().filter(|_| nested).collect()
+            });
         // A global aggregate stores its inputs narrow too when it reads an
         // immutable snapshot: the input cache then keeps whole columns
         // (TPC-H Q6 at SF10 in 458 MiB instead of 1.6 GiB), so a changed
         // literal reuses them instead of uploading a prefiltered range.
-        let stored: BTreeMap<String, Stored> = if grouped || snapshot(&cursor).is_some() {
+        let nested = cursor.is::<super::CubeGroupAggregateExec>();
+        let stored: BTreeMap<String, Stored> = if grouped || nested || snapshot(&cursor).is_some() {
             columns
                 .iter()
                 .filter_map(|&i| {
@@ -2270,6 +2299,7 @@ impl GlobalPlan {
             packed_keys,
             dictionaries,
             filter_programs,
+            needs_groups,
             specs,
             outputs,
             roots,
@@ -2865,6 +2895,7 @@ pub struct CubeAggregateExec {
     engine: Arc<Engine>,
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
+    nested: Option<Arc<super::nested::NestedPlan>>,
     borrowed: super::exec::Borrowed,
     /// The cost model's estimates when it placed this aggregate.
     pub(crate) cost: Option<super::CostEstimate>,
@@ -2911,16 +2942,15 @@ impl CubeAggregateExec {
         engine: Arc<Engine>,
         prune: Prune<'_>,
     ) -> Placement<Self> {
+        let prune = Prune {
+            device: Some(&engine.executor),
+            ..prune
+        };
+        let plan = GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
+        let nested = super::nested::NestedPlan::global(&plan, &engine.executor);
         Ok(Self {
-            plan: Arc::new(GlobalPlan::compile_for(
-                root,
-                false,
-                Some(engine.dictionaries.as_ref()),
-                Prune {
-                    device: Some(&engine.executor),
-                    ..prune
-                },
-            )?),
+            plan: Arc::new(plan),
+            nested: nested.map(Arc::new),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
@@ -2953,6 +2983,9 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()
         )?;
+        if self.nested.is_some() {
+            f.write_str(", input=groups_on_device")?;
+        }
         if let Some(cost) = &self.cost {
             write!(f, ", {cost}")?;
         }
@@ -3007,6 +3040,9 @@ impl ExecutionPlan for CubeAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
+        if self.plan.needs_groups && !children[0].is::<super::CubeGroupAggregateExec>() {
+            return Ok(root);
+        }
         let mut rebuilt =
             Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
@@ -3026,6 +3062,7 @@ impl ExecutionPlan for CubeAggregateExec {
         }
         self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let plan = self.plan.clone();
+        let nested = self.nested.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let observation = super::observation::Observation::cached(
@@ -3093,6 +3130,29 @@ impl ExecutionPlan for CubeAggregateExec {
                     &mut states,
                 )
                 .await?;
+                let mut input = None;
+                let selected = selected
+                    || match super::nested::aggregate(
+                        (&plan, nested),
+                        &engine,
+                        context.clone(),
+                        cancellation.0.clone(),
+                        stream_observation.clone(),
+                        &mut states,
+                    )
+                    .await?
+                    {
+                        super::nested::Outcome::Done => true,
+                        super::nested::Outcome::Other => false,
+                        super::nested::Outcome::Input(groups) => {
+                            input = Some(groups);
+                            false
+                        }
+                    };
+                let open_input = || match input.take() {
+                    Some(input) => Ok(input),
+                    None => open_input(),
+                };
                 if !selected
                     && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device
