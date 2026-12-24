@@ -66,6 +66,8 @@ mod task;
 mod text;
 mod yields;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
+#[cfg(target_arch = "wasm32")]
+pub use yields::without_tasks;
 mod magic_set;
 mod scalar;
 mod semi_pushdown;
@@ -964,9 +966,27 @@ pub(crate) fn on_host(
         .build()
 }
 
+/// What tells queries apart, constants and spaces aside: a hash of the other
+/// tokens. None for text that has none.
+pub fn query_shape(sql: &str) -> Option<u64> {
+    use ::datafusion::sql::sqlparser::{
+        dialect::GenericDialect,
+        tokenizer::{Token, Tokenizer},
+    };
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    for token in Tokenizer::new(&GenericDialect {}, sql).tokenize().ok()? {
+        match token {
+            Token::Whitespace(_) => {}
+            Token::Number(..) | Token::SingleQuotedString(_) => 0_u8.hash(&mut hash),
+            token => token.hash(&mut hash),
+        }
+    }
+    Some(hash.finish())
+}
+
 /// Whether any operator of `plan` runs on a device.
-#[cfg(feature = "database")]
-pub(crate) fn uses_device(plan: &Arc<dyn ExecutionPlan>) -> bool {
+pub fn uses_device(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<CubeExec>()
         || plan.is::<CubeAggregateExec>()
         || plan.is::<CubeGroupAggregateExec>()

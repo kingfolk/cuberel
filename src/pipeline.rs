@@ -4,7 +4,7 @@ use crate::{
     DeviceResult, DeviceSelection, ExecutionError, Executor, Field, KernelProgram, Parameters,
     ResourceEstimate, SelectedColumn,
     aggregate::fused::FusedPlan,
-    completion::{ExitContext, check_all, synchronized},
+    completion::{ExitContext, check_all, synchronized_with},
 };
 use cubecl::{
     future::block_on,
@@ -204,14 +204,12 @@ impl DevicePipeline {
             return Ok(Vec::new());
         };
         let handles = results.iter().flat_map(Self::handles).collect::<Vec<_>>();
-        synchronized(&first.client, &handles).await?;
-        DeviceAggregates::read_window(
-            &results
-                .iter()
-                .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
-                .collect::<Vec<_>>(),
-        )
-        .await
+        let aggregates = results
+            .iter()
+            .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
+            .collect::<Vec<_>>();
+        let read = DeviceAggregates::read_window(&aggregates);
+        synchronized_with(&first.client, &handles, read).await
     }
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.
@@ -219,8 +217,11 @@ impl DevicePipeline {
         self.source.allocations(self.handles()).values().sum()
     }
     async fn finish(&self) -> Result<(u32, u32), ExecutionError> {
-        let handles = self.handles();
-        synchronized(&self.client, &handles).await?;
+        synchronized_with(&self.client, &self.handles(), self.check()).await
+    }
+    /// The number of selected rows and of those that the aggregates read, once
+    /// nothing has failed.
+    async fn check(&self) -> Result<(u32, u32), ExecutionError> {
         let mut exit = ExitContext::default();
         // Filter-stage errors take precedence over terminal expressions.
         let rows = if let Some(s) = &self.selection {

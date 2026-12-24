@@ -19,19 +19,22 @@ use ::datafusion::{
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
     },
     execution::{SendableRecordBatchStream, TaskContext},
+    logical_expr::LogicalPlan,
     physical_expr::PhysicalExpr,
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::{
         DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         RecordBatchStream,
+        analyze::AnalyzeExec,
         coalesce_partitions::CoalescePartitionsExec,
+        display::DisplayableExecutionPlan,
         execution_plan::CardinalityEffect,
         joins::{CrossJoinExec, NestedLoopJoinExec},
         statistics::{ChildStats, StatisticsArgs, StatisticsContext},
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::RecordBatch;
+use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::SchemaRef;
 use cubecl::benchmark::Instant;
 use futures::{Stream, StreamExt, TryStreamExt};
@@ -73,6 +76,20 @@ impl PhysicalOptimizerRule for YieldRule {
 
     fn schema_check(&self) -> bool {
         true
+    }
+}
+
+/// `plan` for a program without a runtime, as in a browser. `EXPLAIN ANALYZE`
+/// runs its query in tasks, and no optimizer rule gets to see more than that
+/// query.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn without_tasks(plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+    match plan.downcast_ref::<AnalyzeExec>() {
+        Some(analyze) => {
+            let verbose = analyze.verbose();
+            YieldExec::above(analyze.input().clone(), Work::Analyze { verbose })
+        }
+        None => plan,
     }
 }
 
@@ -156,6 +173,9 @@ enum Work {
     /// of the same large arrays, and a sort counts all of the arrays for each
     /// one. That sum does not fit a `usize` of 32 bits, and then the sort fails.
     Gather,
+    /// Read all, and return the plan with its metrics as `EXPLAIN ANALYZE` does,
+    /// which DataFusion runs in tasks, too.
+    Analyze { verbose: bool },
 }
 
 /// Rows of a batch that a sort gets, at least if there are more.
@@ -176,6 +196,11 @@ impl YieldExec {
                 .properties()
                 .clone(),
             Work::Yield | Work::Gather => input.properties().clone(),
+            Work::Analyze { verbose } => {
+                let schema = LogicalPlan::explain_schema();
+                let analyze = AnalyzeExec::builder(verbose, false, input.clone(), schema);
+                analyze.build().properties().clone()
+            }
         };
         Arc::new(Self {
             input,
@@ -234,10 +259,16 @@ impl ExecutionPlan for YieldExec {
         inputs: &[Arc<Statistics>],
         _: &StatisticsArgs,
     ) -> Result<Arc<Statistics>> {
-        Ok(inputs[0].clone())
+        Ok(match self.work {
+            Work::Analyze { .. } => Arc::new(Statistics::new_unknown(&self.schema())),
+            _ => inputs[0].clone(),
+        })
     }
     fn cardinality_effect(&self) -> CardinalityEffect {
-        CardinalityEffect::Equal
+        match self.work {
+            Work::Analyze { .. } => CardinalityEffect::Unknown,
+            _ => CardinalityEffect::Equal,
+        }
     }
     fn execute(
         &self,
@@ -251,17 +282,62 @@ impl ExecutionPlan for YieldExec {
                 input: self.input.execute(partition, context)?,
                 turn: None,
             })),
-            Work::InTurn => {
-                let input = self.input.clone();
-                let partitions = 0..input.output_partitioning().partition_count();
-                // Each starts when the one before it has ended.
-                let streams = futures::stream::iter(partitions)
-                    .map(move |partition| input.execute(partition, context.clone()));
-                stream(streams.try_flatten().boxed())
-            }
+            Work::InTurn => stream(in_turn(self.input.clone(), context).boxed()),
             Work::Gather => stream(gather(self.input.execute(partition, context)?).boxed()),
+            Work::Analyze { verbose } => {
+                let (input, schema) = (self.input.clone(), self.schema());
+                let analyzed = analyze(input, context, schema, verbose);
+                stream(futures::stream::once(analyzed).boxed())
+            }
         }
     }
+}
+
+/// See [`Work::InTurn`].
+fn in_turn(
+    input: Arc<dyn ExecutionPlan>,
+    context: Arc<TaskContext>,
+) -> impl Stream<Item = Result<RecordBatch>> {
+    let partitions = 0..input.output_partitioning().partition_count();
+    // Each starts when the one before it has ended.
+    let streams = futures::stream::iter(partitions)
+        .map(move |partition| input.execute(partition, context.clone()));
+    streams.try_flatten()
+}
+
+/// See [`Work::Analyze`].
+async fn analyze(
+    plan: Arc<dyn ExecutionPlan>,
+    context: Arc<TaskContext>,
+    schema: SchemaRef,
+    verbose: bool,
+) -> Result<RecordBatch> {
+    let start = Instant::now();
+    let mut batches = Box::pin(in_turn(plan.clone(), context));
+    let mut rows = 0;
+    while let Some(batch) = batches.try_next().await? {
+        rows += batch.num_rows();
+    }
+    drop(batches);
+    let took = start.elapsed();
+    let shown = |plan: DisplayableExecutionPlan| plan.indent(verbose).to_string();
+    let plan = plan.as_ref();
+    let mut lines = vec![(
+        "Plan with Metrics",
+        shown(DisplayableExecutionPlan::with_metrics(plan)),
+    )];
+    if verbose {
+        let full = shown(DisplayableExecutionPlan::with_full_metrics(plan));
+        lines.push(("Plan with Full Metrics", full));
+        lines.push(("Output Rows", rows.to_string()));
+        lines.push(("Duration", format!("{took:?}")));
+    }
+    let (types, plans): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(types)),
+        Arc::new(StringArray::from(plans)),
+    ];
+    Ok(RecordBatch::try_new(schema, columns)?)
 }
 
 /// See [`Work::Gather`].
@@ -323,6 +399,7 @@ mod tests {
             util::pretty::pretty_format_batches,
         },
         datasource::MemTable,
+        execution::SessionStateBuilder,
         physical_plan::{collect, displayable},
         prelude::{SessionConfig, SessionContext},
     };
@@ -407,6 +484,31 @@ mod tests {
             });
             let found: usize = found.unwrap().iter().map(RecordBatch::num_rows).sum();
             assert_eq!(found, rows, "{sql}");
+        }
+    }
+
+    #[test]
+    fn explain_analyze_needs_no_tasks() {
+        let state = SessionStateBuilder::new_from_existing(context(3).state());
+        let state = state.with_physical_optimizer_rule(Arc::new(OneThreadRule));
+        let ctx = SessionContext::new_with_state(state.build());
+        for (verbose, lines) in [("", 1), ("VERBOSE ", 4)] {
+            let sql = format!(
+                "EXPLAIN ANALYZE {verbose}SELECT id FROM t WHERE id >= 0 UNION ALL SELECT id FROM t"
+            );
+            let found = block_on(async {
+                let plan = ctx.sql(&sql).await?.create_physical_plan().await?;
+                let schema = plan.schema();
+                let plan = without_tasks(plan);
+                assert_eq!(plan.schema(), schema);
+                collect(plan, ctx.task_ctx()).await
+            });
+            let found = found.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].num_rows(), lines);
+            let text = pretty_format_batches(&found).unwrap().to_string();
+            assert!(text.contains("output_rows=300"), "{text}");
+            assert_eq!(text.contains("Duration"), lines == 4, "{text}");
         }
     }
 

@@ -606,8 +606,18 @@ impl CubeGroupAggregateExec {
                 .iter()
                 .map(|(name, spec)| (name.as_str(), spec.clone()))
                 .collect();
+            // A long first request would make the table grow at once.
+            let rows = plan.claim_bound().min(batch.num_rows() as u64);
+            let first = rows.next_power_of_two().min(u64::from(max_groups)) as u32;
+            let mut groups = initial_groups;
+            if first > initial_groups {
+                let bytes = table_bytes(plan, first).map_err(execution)?;
+                if state.hold.reserve(bytes).is_ok() {
+                    groups = first;
+                }
+            }
             let mut table = executor
-                .group_table_keys(&plan.keys, &aggregates, initial_groups)
+                .group_table_keys(&plan.keys, &aggregates, groups)
                 .map_err(execution)?;
             table.set_fusion(fusion);
             state.table = Some(table);
@@ -664,11 +674,23 @@ impl CubeGroupAggregateExec {
             if after(held, len) > u64::from(current) {
                 // The smallest power-of-two limit that fits: a dense table
                 // probes and caches better than one sized for the cap.
-                let target = after(held, len).next_power_of_two().min(cap) as u32;
-                let peak = table_bytes(plan, target)
-                    .and_then(|t| Ok(t + table_bytes(plan, current)?))
-                    .map_err(execution)?;
-                if state.hold.reserve(peak).is_ok() {
+                let least = after(held, len).next_power_of_two().min(cap) as u32;
+                // Nearly every row was a new group so far. If the next ones are,
+                // too, the table has to grow for each request, up to the bound.
+                let seen = state.table.as_ref().expect("table").stats().input_rows;
+                let most = bound.next_power_of_two().min(cap) as u32;
+                let new = seen > 0 && held >= seen - seen / 4 && most > least;
+                let mut target = None;
+                for groups in new.then_some(most).into_iter().chain([least]) {
+                    let peak = table_bytes(plan, groups)
+                        .and_then(|t| Ok(t + table_bytes(plan, current)?))
+                        .map_err(execution)?;
+                    if state.hold.reserve(peak).is_ok() {
+                        target = Some(groups);
+                        break;
+                    }
+                }
+                if let Some(target) = target {
                     let table = state.table.as_mut().expect("table");
                     table.grow_async(target).await.map_err(execution)?;
                     observation.add("group_grows", 1);

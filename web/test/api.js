@@ -27,9 +27,21 @@ export async function checkApi() {
   check(same(await db.query("SELECT * FROM t"), rows), "a table is not what was added");
 
   const sql = "SELECT name, count(*) AS n, sum(id) AS ids FROM t WHERE id > 100 GROUP BY name ORDER BY name";
-  const [cpu, either] = await Promise.all([db.query(sql, { gpu: false }), db.query(sql)]);
-  check(same(cpu, either), "the CPU and the GPU return other rows");
+  const [cpu, gpu] = await Promise.all([db.query(sql, { gpu: false }), db.query(sql, { gpu: db.gpuError === undefined })]);
+  check(same(cpu, gpu), "the CPU and the GPU return other rows");
 
+  // Without `gpu`, the first run is on the CPU, and the next ones wherever.
+  for (const wait of [0, 1, 400, 0]) {
+    await new Promise((done) => setTimeout(done, wait));
+    check(same(cpu, await db.query(sql)), "a later run returns other rows");
+  }
+  await db.addArrow("t", await db.query("SELECT id + 1 AS id, name FROM t"));
+  check(!same(cpu, await db.query(sql)), "the rows of the table before");
+  await db.addArrow("t", rows);
+  check(same(cpu, await db.query(sql)), "not the rows of the new table");
+
+  const plan = await db.query(`EXPLAIN ANALYZE ${sql}`);
+  check(new TextDecoder().decode(plan).includes("output_rows"), "EXPLAIN ANALYZE without metrics");
   await fails(db.query("SELECT * FROM missing"), "missing");
   await fails(db.query("CREATE TABLE u AS SELECT 1"), "not supported");
   await fails(db.addArrow("t", new Uint8Array([1, 2, 3])), "");
