@@ -430,24 +430,30 @@ impl Database {
     /// whether there may be more.
     pub async fn prepare(&self) -> bool {
         let next = self.choices.borrow().next();
-        let (Some((shape, sql, tries)), Ok(gpu)) = (next, &self.gpu) else {
+        let (Some((shape, sql)), Ok(gpu)) = (next, &self.gpu) else {
             return false;
         };
         let (handle, registration) = AbortHandle::new_pair();
         self.trying.replace(Some(handle));
+        let run = async |session: &SessionContext| {
+            let start = Instant::now();
+            let plan = planned(session.sql(&sql).await).await?;
+            let rows = collect(plan, session.task_ctx()).await;
+            rows.map(|_| start.elapsed()).map_err(failure)
+        };
         let work = guarded(async {
-            let mut took = None;
-            for _ in 0..tries {
-                let start = Instant::now();
-                let plan = planned(gpu.resident.sql(&sql).await).await?;
-                if !uses_device(&plan) {
-                    return Ok(None);
-                }
-                let rows = collect(plan, gpu.resident.task_ctx()).await;
-                rows.map_err(failure)?;
-                took = Some(start.elapsed());
+            if !uses_device(&planned(gpu.resident.sql(&sql).await).await?) {
+                return Ok(None);
             }
-            Ok(took)
+            let on_cpu = run(&self.cpu).await?;
+            if on_cpu < choice::LEAST {
+                return Ok(None);
+            }
+            let mut on_gpu = Duration::MAX;
+            for _ in 0..choice::TRIES {
+                on_gpu = run(&gpu.resident).await?;
+            }
+            Ok(Some([on_cpu, on_gpu]))
         });
         let tried = Abortable::new(pace::paced(work), registration).await;
         self.trying.replace(None);

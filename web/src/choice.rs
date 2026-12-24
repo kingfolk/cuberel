@@ -4,9 +4,10 @@
 //! the browser compiles kernels, and columns are encoded and uploaded. And a
 //! query that reads little, or returns many rows, is faster on the CPU even
 //! then. So a query that is new runs on the CPU. When nothing else is to be
-//! done, it runs on the GPU for nobody, which leaves everything there that the
-//! next run needs, and tells how long that will take. From then on the query
-//! runs where it was faster.
+//! done, it runs on both for nobody. This leaves everything on the GPU that the
+//! next run needs, and tells how long that will take, and how long on the CPU
+//! once the columns are read from their file. From then on the query runs where
+//! it was faster.
 //!
 //! Queries are the same if they differ only in constants.
 use std::{
@@ -15,9 +16,9 @@ use std::{
 };
 
 /// The GPU does nothing in less: a request takes longer to come back.
-const LEAST: Duration = Duration::from_millis(4);
+pub const LEAST: Duration = Duration::from_millis(4);
 /// Runs on the GPU to get it ready. The last one tells its time.
-const TRIES: u32 = 3;
+pub const TRIES: u32 = 3;
 /// So many slower runs in a row on the GPU are no accident.
 const SLOWER: u32 = 2;
 /// Queries that wait to be tried, and those to remember.
@@ -25,7 +26,7 @@ const WAITING: usize = 16;
 const KNOWN: usize = 4096;
 
 struct Known {
-    /// The best run on the CPU.
+    /// The best run on the CPU. The first one may have read a file.
     cpu: Duration,
     gpu: Gpu,
 }
@@ -81,20 +82,24 @@ impl Choices {
         }
     }
 
-    /// A query to try on the GPU, and how often. It waits until [`Self::tried`].
-    pub fn next(&self) -> Option<(u64, String, u32)> {
-        let (shape, sql) = self.waiting.front()?;
-        Some((*shape, sql.clone(), TRIES))
+    /// A query to try. It waits until [`Self::tried`].
+    pub fn next(&self) -> Option<(u64, String)> {
+        self.waiting.front().cloned()
     }
 
-    /// Its last run on the GPU took so long, or it failed.
-    pub fn tried(&mut self, shape: u64, took: Option<Duration>) {
+    /// Now that all is ready, it took so long on the CPU and on the GPU. `None`
+    /// if the GPU is out of question for it.
+    pub fn tried(&mut self, shape: u64, took: Option<[Duration; 2]>) {
         self.waiting.retain(|(other, _)| *other != shape);
-        if let Some(known) = self.known.get_mut(&shape) {
-            known.gpu = match took {
-                Some(took) if took < known.cpu => Gpu::Faster { slower: 0 },
-                _ => Gpu::Slower,
-            };
+        let Some(known) = self.known.get_mut(&shape) else {
+            return;
+        };
+        known.gpu = Gpu::Slower;
+        if let Some([cpu, gpu]) = took {
+            known.cpu = known.cpu.min(cpu);
+            if gpu < known.cpu {
+                known.gpu = Gpu::Faster { slower: 0 };
+            }
         }
     }
 
