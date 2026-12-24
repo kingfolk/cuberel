@@ -98,6 +98,12 @@ pub(crate) struct Workload {
     /// Whether the input's columns are stored in fewer bytes than their types
     /// take ([`super::narrow`]).
     pub(crate) narrow: bool,
+    /// The part of the rows that a GROUP BY's filters pass.
+    pub(crate) kept: f64,
+    /// GROUP BY keys that are strings longer than a view holds itself. The CPU
+    /// follows each to its bytes, the device reads codes. Before a key's
+    /// values are known, any string.
+    pub(crate) strings: usize,
     /// The alternative CPU filter plan when the throughput preset stages it.
     pub(crate) staged_filter: Option<StagedFilterWork>,
 }
@@ -136,10 +142,11 @@ pub(crate) struct StagedFilterWork {
 /// - `group`: points in increasing groups order. A GROUP BY's per-row cost
 ///   depends on its groups far from linearly (a few groups contend, and
 ///   large tables leave the caches), so each point is its own linear
-///   function of input rows and input rows times aggregates (device
-///   aggregates on the device, SQL ones on the CPU), and an estimate
-///   interpolates the two points around its groups in log2 groups (the
-///   outermost points apply beyond).
+///   function of input rows, the rows its filters pass times aggregates
+///   (device aggregates on the device, SQL ones on the CPU) and those rows
+///   (device) or those rows times its keys that are long strings (CPU), and an
+///   estimate interpolates the two points around its groups in log2 groups
+///   (the outermost points apply beyond).
 /// - `collect_left_join` and `partitioned_join` (inner joins),
 ///   `collect_left_outer_join` and `partitioned_outer_join` (left and right
 ///   ones), and `collect_left_semi_join` and `partitioned_semi_join` (semi and
@@ -348,8 +355,25 @@ impl CostModel {
     fn scan(sides: &ScanSides, rows: f64, work: &Workload) -> (f64, f64) {
         let per_row =
             |aggregates: usize, third: usize| [rows, rows * aggregates as f64, rows * third as f64];
-        let device = per_row(work.device_aggregates, work.columns);
-        let cpu = per_row(work.sql_aggregates, work.operations);
+        Self::both(
+            sides,
+            per_row(work.device_aggregates, work.columns),
+            per_row(work.sql_aggregates, work.operations),
+            work,
+        )
+    }
+
+    /// The same of a GROUP BY: what every row read costs, and what only those
+    /// that pass the filters do.
+    fn grouped(sides: &ScanSides, rows: f64, work: &Workload) -> (f64, f64) {
+        let kept = rows * work.kept;
+        let device = [rows, kept * work.device_aggregates as f64, kept];
+        let strings = kept * work.strings as f64;
+        let cpu = [rows, kept * work.sql_aggregates as f64, strings];
+        Self::both(sides, device, cpu, work)
+    }
+
+    fn both(sides: &ScanSides, device: [f64; 3], cpu: [f64; 3], work: &Workload) -> (f64, f64) {
         let (upload, resident) = (sides.device.ms(device), sides.resident.ms(device));
         (
             upload + work.resident * (resident - upload),
@@ -365,7 +389,7 @@ impl CostModel {
         work: &Workload,
     ) -> Option<CostEstimate> {
         let rows = estimate::rows(input)?;
-        let groups = rows.min(groups_bound as f64).max(1.0);
+        let groups = (rows * work.kept).min(groups_bound as f64).max(1.0);
         self.group_at(input, rows, groups, work)
     }
 
@@ -384,8 +408,8 @@ impl CostModel {
             Some(i) => (&self.group[i - 1], &self.group[i]),
         };
         let (a, b) = (
-            Self::scan(&low.sides, rows, work),
-            Self::scan(&high.sides, rows, work),
+            Self::grouped(&low.sides, rows, work),
+            Self::grouped(&high.sides, rows, work),
         );
         let span = (high.groups as f64).log2() - (low.groups as f64).log2();
         let t = if span > 0.0 {
@@ -449,7 +473,7 @@ impl CostModel {
         aggregates: RangeInclusive<usize>,
         work: Workload,
     ) -> Option<CostEstimate> {
-        let clamp = |g: f64| rows.min(g).max(1.0);
+        let clamp = |g: f64| (rows * work.kept).min(g).max(1.0);
         let (min, max) = (clamp(*groups.start()), clamp(*groups.end()));
         let points = self.group.iter().map(|p| p.groups as f64);
         let groups: Vec<f64> = points
@@ -620,6 +644,8 @@ mod tests {
             operations: 6,
             resident: 1.0,
             narrow: false,
+            kept: 1.0,
+            strings: 0,
             staged_filter: None,
         };
         let staged = Workload {
@@ -663,7 +689,7 @@ mod tests {
                 (1.5e6, 1e30),
             ] {
                 for aggregates in [0..=0, 1..=3, 4..=12] {
-                    for resident in [0.0, 0.4] {
+                    for (resident, kept) in [(0.0, 1.0), (0.4, 1.0), (0.0, 0.05), (0.4, 0.05)] {
                         let work = |device_aggregates, resident| Workload {
                             sql_aggregates: 2,
                             device_aggregates,
@@ -671,6 +697,8 @@ mod tests {
                             operations: 2,
                             resident,
                             narrow: false,
+                            kept,
+                            strings: 1,
                             staged_filter: None,
                         };
                         let early = model.group_on_cpu(
@@ -686,7 +714,7 @@ mod tests {
                                 // Geometric steps between the ends.
                                 let (low, high) = (f64::ln(least), f64::ln(most.min(1e9)));
                                 let bound = (low + (high - low) * f64::from(step) / 400.0).exp();
-                                let groups = rows.min(bound).max(1.0);
+                                let groups = (rows * kept).min(bound).max(1.0);
                                 let cost = model.group_at(
                                     &input,
                                     rows,
@@ -713,6 +741,8 @@ mod tests {
             operations: 2,
             resident: 0.0,
             narrow: false,
+            kept: 1.0,
+            strings: 0,
             staged_filter: None,
         };
         let global = model.global_on_cpu(&input, false, 1e6, 1..=3, work);

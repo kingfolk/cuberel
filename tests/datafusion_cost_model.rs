@@ -3,7 +3,7 @@
 //! by estimated cost, with the estimates in the plan and the placement report, and results unchanged
 //! either way.
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
-use arrow_array::{Int32Array, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
     Executor,
@@ -379,6 +379,70 @@ async fn residency(executor: Executor) {
     }
 }
 
+/// The CPU pays for the rows that a filter passes and the device the same for
+/// any: only a GROUP BY whose filter drops most rows stays on the CPU.
+async fn filters(executor: Executor) {
+    let mut model = flat(1.0, 0.0);
+    // Two milliseconds for two aggregates of all rows of `f`.
+    model.group[0].sides.cpu.per_million = [0.0, 1e6 / FACT_ROWS as f64, 0.0];
+    let below = |v| format!("SELECT k, sum(v), count(*) FROM f WHERE v < {v} GROUP BY k");
+    let queries = [(below(97), true), (below(80), true), (below(10), false)];
+    grouped(executor, model, register_tables, &queries).await;
+}
+
+/// The CPU pays for keys that are long strings, which the device reads as codes.
+async fn strings(executor: Executor) {
+    let mut model = flat(1.0, 0.0);
+    model.group[0].sides.cpu.per_million = [0.0, 0.0, 2e6 / FACT_ROWS as f64];
+    let texts = |ctx: &SessionContext, partitions: usize| {
+        let text = |name: &str| {
+            let values = (0..FACT_ROWS).map(|i| format!("{name}{}", i % 100));
+            Arc::new(StringViewArray::from_iter_values(values)) as ArrayRef
+        };
+        let columns = [("short", text("n")), ("long", text("the name of "))];
+        let batch = RecordBatch::try_from_iter(columns).unwrap();
+        let rows = batch.num_rows() / partitions;
+        let parts = (0..partitions).map(|p| vec![batch.slice(p * rows, rows)]);
+        let table = MemTable::try_new(batch.schema(), parts.collect()).unwrap();
+        ctx.register_table("t", Arc::new(table)).unwrap();
+    };
+    let by = |keys| format!("SELECT {keys}, count(*) FROM t GROUP BY {keys}");
+    let queries = [
+        (by("short"), false),
+        (by("long"), true),
+        (by("short, long"), true),
+    ];
+    grouped(executor, model, texts, &queries).await;
+}
+
+/// Each query's rows are DataFusion's, and its GROUP BY is on the device or not.
+async fn grouped(
+    executor: Executor,
+    model: CostModel,
+    tables: impl Fn(&SessionContext, usize),
+    queries: &[(String, bool)],
+) {
+    let cpu = SessionContext::new_with_config(config(4, false));
+    tables(&cpu, 4);
+    let options = options(&executor, model);
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config(4, false)),
+            options.clone(),
+        )
+        .build(),
+    );
+    tables(&ctx, 4);
+    for (sql, device) in queries {
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, got) = run(&ctx, sql).await;
+        assert_eq!(got, expected, "{sql}");
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        let placed = shown.contains("CubeGroupAggregateExec");
+        assert_eq!(placed, *device, "{sql}\n{shown}");
+    }
+}
+
 #[cfg(feature = "cpu")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cost_model_cpu() {
@@ -386,6 +450,8 @@ async fn cost_model_cpu() {
     semantics(executor.clone()).await;
     overlap(executor.clone()).await;
     residency(executor.clone()).await;
+    filters(executor.clone()).await;
+    strings(executor.clone()).await;
     #[cfg(feature = "parquet")]
     files(executor, "cpu").await;
 }
@@ -398,6 +464,8 @@ async fn cost_model_metal() {
     semantics(executor.clone()).await;
     overlap(executor.clone()).await;
     residency(executor.clone()).await;
+    filters(executor.clone()).await;
+    strings(executor.clone()).await;
     #[cfg(feature = "parquet")]
     files(executor, "metal").await;
 }

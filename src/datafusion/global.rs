@@ -186,7 +186,8 @@ pub(crate) struct Snapshot {
     pub(crate) batches: Vec<Chunk>,
     pub(crate) columns: Vec<usize>,
     pub(crate) rows: usize,
-    /// Whether some columns are, which the CPU reads faster too.
+    /// Whether columns are, all strings among them, which the CPU reads faster
+    /// too: with other strings it does not compute an aggregate in one pass.
     pub(crate) narrow: bool,
 }
 
@@ -268,6 +269,18 @@ impl<'a> Prune<'a> {
                 operations,
                 resident: f64::from(u8::from(snapshot && self.cached)),
                 narrow: read.is_some_and(|read| read.narrow),
+                kept: if grouped && self.cost.is_some() {
+                    kept(maps, input)
+                } else {
+                    1.0
+                },
+                strings: aggregate
+                    .schema()
+                    .fields()
+                    .iter()
+                    .take(aggregate.group_expr().expr().len())
+                    .filter(|key| super::dictionary::is_string(key.data_type()))
+                    .count(),
                 staged_filter: if snapshot && !grouped && self.cost.is_some() {
                     staged_filter_work(maps, operations, self.filter_order_rows)
                 } else {
@@ -340,11 +353,15 @@ pub(crate) fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Snapshot> {
                 return None;
             }
             let rows = batches.iter().map(|b| b.rows).sum();
+            let texts = |b: &Chunk| {
+                (columns.iter()).any(|&c| super::dictionary::is_string(b.columns[c].data_type()))
+            };
+            let narrow = NarrowSource::of(&plan).is_some() && !batches.iter().any(texts);
             return Some(Snapshot {
                 batches,
                 columns,
                 rows,
-                narrow: NarrowSource::of(&plan).is_some(),
+                narrow,
             });
         }
         if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
@@ -1246,6 +1263,19 @@ fn expression_operations(expr: &Arc<dyn PhysicalExpr>) -> usize {
     count
 }
 
+/// The part of `input`'s rows that the filters among `nodes`, the operators
+/// over it from the top down, are estimated to pass.
+fn kept(nodes: &[Arc<dyn ExecutionPlan>], input: &Arc<dyn ExecutionPlan>) -> f64 {
+    let filter = nodes.iter().find(|p| p.is::<FilterExec>());
+    match (
+        filter.and_then(super::estimate::rows),
+        super::estimate::rows(input),
+    ) {
+        (Some(passing), Some(rows)) if rows > 0.0 => (passing / rows).min(1.0),
+        _ => 1.0,
+    }
+}
+
 fn staged_filter_work(
     nodes: &[Arc<dyn ExecutionPlan>],
     operations: usize,
@@ -1285,6 +1315,16 @@ impl GlobalPlan {
             operations: self.operations,
             resident,
             narrow: self.snapshot.as_ref().is_some_and(|s| s.narrow),
+            kept: if self.keys.is_empty() {
+                1.0
+            } else {
+                kept(&self.nodes, &self.input)
+            },
+            strings: self
+                .key_outputs
+                .iter()
+                .filter(|key| matches!(key, KeyOutput::Dictionary(d) if d.long()))
+                .count(),
             staged_filter: None,
         }
     }

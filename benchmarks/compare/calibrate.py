@@ -2,22 +2,25 @@
 """Fit the placement cost model (docs/roadmap-2026-12.md, 阶段 3).
 
     calibrate.py run BINARY OUT.json [--partitions 8] [--samples 5] [--ops semi,global]
+                     [--groups 4,1024]
     calibrate.py fit OUT.json [--rust src/datafusion/cost_m1.rs]
 
 `run` executes `examples/calibrate_cost` (BINARY, built with
 `cargo build --release --locked --all-features --example calibrate_cost`)
 on Metal, keeps its samples and fits them. With `--ops` it runs only those
 operator classes and, when OUT.json exists, replaces only their samples in
-it. `fit` refits saved samples.
+it, and with `--groups` of `group` only those with these numbers of groups. `fit` refits saved samples.
 
 Each side is fitted as milliseconds = fixed + Σ coefficient × feature / 1e6,
 minimizing relative error (small cases decide the fixed costs as much as
 large ones decide the per-row ones): inner joins, outer ones, and semi and anti
 joins, once per mode over probe rows, build rows after the build side's filter and
-output rows; GROUP BY once per calibrated groups count over input rows and
-input rows times aggregates; global aggregates the same, and over a table
-snapshot also over input rows times columns read (device) or times
-comparisons and arithmetic operations (CPU); aggregates over joins with small
+output rows; GROUP BY once per calibrated groups count over input rows, the
+rows that pass its filter times aggregates, and those (device) or those times
+the keys that are long strings (CPU; the device reads their codes); global aggregates over
+input rows and input rows times aggregates, and over a table snapshot also over
+input rows times columns read (device) or times comparisons and arithmetic
+operations (CPU); aggregates over joins with small
 tables over the keys looked up, the rows left times aggregates and the rows
 times columns read (device) or the rows that a filter of the large table tests (CPU). The device sides use the
 device aggregates, the CPU side the SQL ones; aggregates over a snapshot have
@@ -39,6 +42,9 @@ from pathlib import Path
 # The device must win by this factor (see `CostModel::device_margin`): the
 # fits miss their own samples by about 15%.
 MARGIN = 1.25
+
+# GROUP BY: what every row read costs, and what only those that pass do.
+GROUP = ['rows', 'kept_x_aggregates', 'kept_strings']
 
 JOINS = {
     # class: (filter on samples, feature names)
@@ -86,6 +92,8 @@ def feature(s, name, side):
         return s['rows'] * s['operations' if side in CPU else 'columns']
     if name == 'rows_read':
         return s['rows'] * s['filtered' if side in CPU else 'columns']
+    if name == 'kept_strings':
+        return s['kept'] * (s['strings'] if side in CPU else 1)
     if name == 'kept_x_aggregates':
         return s['kept'] * s['aggregates' if side in CPU else 'device_aggregates']
     return s[name]
@@ -109,7 +117,8 @@ def solve(a, b):
 
 def fit(rows, ys):
     """Non-negative relative least squares over columns of `rows`."""
-    active = list(range(len(rows[0])))
+    # A feature that no sample has cannot be told, and would leave no solution.
+    active = [c for c in range(len(rows[0])) if any(x[c] for x in rows)]
     while True:
         a = [[0.0] * len(active) for _ in active]
         b = [0.0] * len(active)
@@ -147,7 +156,8 @@ def measured(samples, name):
 def fit_all(samples):
     """GROUP BY per-row cost depends on the groups far from linearly: one
     fit per calibrated groups count (the model interpolates in log2 groups)
-    over rows and rows x aggregates. Joins: one linear fit per mode."""
+    over rows, kept rows x aggregates and `kept_strings`. Joins: one linear fit
+    per mode."""
     model = {'group': []}
     groups = sorted({s['groups'] for s in samples if s['op'] == 'group'})
     for g in groups:
@@ -155,17 +165,15 @@ def fit_all(samples):
         point = dict(groups=g, samples=len(chosen))
         for name in SIDES:
             side_of, own = measured(chosen, name)
-            x = [[1.0] + [feature(s, f, side_of) / 1e6 for f in ('rows', 'rows_x_aggregates')]
-                 for s in own]
+            x = [[1.0] + [feature(s, f, side_of) / 1e6 for f in GROUP] for s in own]
             y = [s[f'{side_of}_ms'] for s in own]
             if len({s['rows'] for s in own}) == 1:
                 # One size only: no fixed part to separate.
-                x1 = [[xi[1], xi[2]] for xi in x]
-                coef = fit(x1, y)
-                point[name] = dict(fixed_ms=0.0, per_million=[round(c, 3) for c in coef] + [0.0],
+                coef = fit([xi[1:] for xi in x], y)
+                point[name] = dict(fixed_ms=0.0, per_million=[round(c, 3) for c in coef],
                                    mean_relative_error=None)
             else:
-                point[name] = side(x, y, 2)
+                point[name] = side(x, y, len(GROUP))
         model['group'].append(point)
     for name, (keep, features) in JOINS.items():
         chosen = [s for s in samples if keep(s)]
@@ -214,6 +222,7 @@ def main():
     r.add_argument('--partitions', type=int, default=8)
     r.add_argument('--samples', type=int, default=5)
     r.add_argument('--ops', default='group,join,outer,semi,global,snapshot,star')
+    r.add_argument('--groups', help='numbers of groups to run `group` with (default: all)')
     r.add_argument('--rust')
     f = sub.add_parser('fit')
     f.add_argument('out')
@@ -222,7 +231,9 @@ def main():
     if a.cmd == 'run':
         started = time.ctime()
         ops = a.ops.split(',')
-        text = subprocess.run([a.binary, 'metal', str(a.partitions), str(a.samples), a.ops],
+        groups = a.groups.split(',') if a.groups else None
+        text = subprocess.run([a.binary, 'metal', str(a.partitions), str(a.samples), a.ops]
+                              + ([a.groups] if groups else []),
                               check=True, stdout=subprocess.PIPE, text=True).stdout
         samples = [json.loads(line) for line in text.splitlines() if line.startswith('{')]
         run = dict(started=started, ops=ops, partitions=a.partitions, samples_per_case=a.samples)
@@ -230,7 +241,10 @@ def main():
             doc = json.loads(Path(a.out).read_text())
             if doc['partitions'] != a.partitions:
                 sys.exit(f"{a.out} was calibrated with {doc['partitions']} partitions")
-            doc['samples'] = [s for s in doc['samples'] if s['op'] not in ops] + samples
+            def kept(s):
+                other = groups and s['op'] == 'group' and str(s['groups']) not in groups
+                return s['op'] not in ops or other
+            doc['samples'] = [s for s in doc['samples'] if kept(s)] + samples
         else:
             doc = dict(machine=platform.machine(), partitions=a.partitions, samples=samples)
         doc.setdefault('runs', []).append(run)

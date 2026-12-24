@@ -445,6 +445,20 @@ impl Dictionary {
         self.values.len()
     }
 
+    /// Whether most of the values are longer than the 12 bytes that a string
+    /// view holds itself, as a sample of them tells.
+    pub(crate) fn long(&self) -> bool {
+        let Some(values) = Strings::new(&self.values) else {
+            return false;
+        };
+        let step = self.len().div_ceil(64).max(1);
+        let lengths = (0..self.len()).step_by(step).map(|i| values.value(i).len());
+        let (long, all) = lengths.fold((0, 0), |(long, all), length| {
+            (long + usize::from(length > 12), all + 1)
+        });
+        2 * long > all
+    }
+
     /// Arrays encoded by value because they were not (slices of) the
     /// snapshot arrays.
     pub(crate) fn misses(&self) -> u64 {
