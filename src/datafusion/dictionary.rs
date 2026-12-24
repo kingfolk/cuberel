@@ -33,7 +33,9 @@ use arrow_array::{
 use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -307,11 +309,15 @@ impl<'a> Front<'a> {
 impl Dictionary {
     /// Encode every array of one snapshot column, or refuse a non-string
     /// column or one with more than [`MAX_DICTIONARY_VALUES`] values.
-    fn build(data_type: &ArrowType, arrays: &[ArrayRef]) -> Result<Self, Unsupported> {
-        if !is_string(data_type) {
+    /// With `steps` as in [`spread`](super::scan::spread).
+    async fn build(
+        data_type: ArrowType,
+        arrays: Vec<ArrayRef>,
+        steps: bool,
+    ) -> Result<Self, Unsupported> {
+        if !is_string(&data_type) {
             return Err(reject("unsupported_type", "not a string column"));
         }
-        let data_type = data_type.clone();
         let all: Vec<Strings> = arrays
             .iter()
             .map(|a| {
@@ -326,18 +332,16 @@ impl Dictionary {
         let rows = arrays.iter().map(|a| a.len()).sum();
         let mut codes: Vec<Vec<i32>> = arrays.iter().map(|a| vec![0; a.len()]).collect();
         let interner = Interner::new();
-        super::scan::parallel(
-            rows,
-            codes.iter_mut().enumerate().flat_map(|(i, codes)| {
-                super::scan::pieces_mut(codes).map(move |(start, ids)| (i, start, ids))
-            }),
-            Front::new,
-            |front, (i, start, ids)| {
-                if !interner.full() {
-                    front.intern(&interner, all[i], arrays[i].nulls(), start, ids);
-                }
-            },
-        );
+        let mut pieces = Vec::new();
+        for (i, codes) in codes.iter_mut().enumerate() {
+            pieces.extend(super::scan::pieces_mut(codes).map(|(start, ids)| (i, start, ids)));
+        }
+        super::scan::spread(steps, rows, pieces, Front::new, |front, (i, start, ids)| {
+            if !interner.full() {
+                front.intern(&interner, all[i], arrays[i].nulls(), start, ids);
+            }
+        })
+        .await;
         if interner.full() {
             return Err(reject(
                 "dictionary_limit",
@@ -345,22 +349,26 @@ impl Dictionary {
             ));
         }
         let mut sorted = interner.values();
-        super::scan::sort(&mut sorted);
+        super::scan::sort(steps, &mut sorted).await;
         let mut code_of = vec![0i32; sorted.len()];
         for (code, (_, id)) in sorted.iter().enumerate() {
             code_of[*id as usize] = code as i32;
         }
-        super::scan::parallel(
+        let pieces = codes.iter_mut().flat_map(|c| super::scan::pieces_mut(c));
+        let pieces = pieces.map(|(_, ids)| ids).collect();
+        super::scan::spread(
+            steps,
             rows,
-            codes.iter_mut().flat_map(|c| super::scan::pieces_mut(c)),
+            pieces,
             || (),
-            |_, (_, ids)| {
+            |_, ids: &mut [i32]| {
                 for id in ids {
                     // NULL rows keep a canonical zero payload.
                     *id = usize::try_from(*id).map_or(0, |id| code_of[id]);
                 }
             },
-        );
+        )
+        .await;
         let text = sorted
             .iter()
             .map(|(v, _)| std::str::from_utf8(v).expect("validated string array"));
@@ -757,14 +765,21 @@ fn pass_through(
 /// Strings whose codes [`Dictionary::encode`] keeps in mind.
 const SEEN_VIEWS: usize = 1024;
 
-/// A cached dictionary, its key (value type and snapshot arrays) and last use.
-type CacheEntry = ((ArrowType, Vec<ArrayKey>), Arc<Dictionary>, u64);
+/// The value type and the arrays of a snapshot column.
+type Key = (ArrowType, Vec<ArrayKey>);
+/// A cached dictionary, its key and last use.
+type CacheEntry = (Key, Arc<Dictionary>, u64);
+type Building = Pin<Box<dyn Future<Output = Result<Dictionary, Unsupported>> + Send>>;
 
-/// Bounded per-engine cache of snapshot dictionaries.
+/// Bounded per-engine cache of snapshot dictionaries. Clones share it.
+#[derive(Clone, Default)]
+pub(crate) struct DictionaryCache(Arc<Cached>);
 #[derive(Default)]
-pub(crate) struct DictionaryCache {
+struct Cached {
     entries: Mutex<Vec<CacheEntry>>,
     tick: AtomicU64,
+    /// The last dictionary that [`plan_in_steps`] was dropped with.
+    unfinished: Mutex<Option<(Key, Building)>>,
 }
 impl std::fmt::Debug for DictionaryCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -785,7 +800,7 @@ impl DictionaryCache {
         arrays: &[ArrayRef],
     ) -> Result<Arc<Dictionary>, Unsupported> {
         let cached = {
-            let entries = self.entries.lock().expect("dictionary cache");
+            let entries = self.0.entries.lock().expect("dictionary cache");
             let key = arrays
                 .iter()
                 .map(|a| ArrayKey::new(a.as_ref()))
@@ -836,13 +851,24 @@ impl DictionaryCache {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| reject("unsupported_type", "not a string snapshot column"))?;
         let key = (data_type.clone(), key);
-        let tick = self.tick.fetch_add(1, Ordering::Relaxed);
-        let mut entries = self.entries.lock().expect("dictionary cache");
+        let tick = self.0.tick.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.0.entries.lock().expect("dictionary cache");
         if let Some(entry) = entries.iter_mut().find(|(k, ..)| *k == key) {
             entry.2 = tick;
             return Ok(entry.1.clone());
         }
-        let dictionary = Arc::new(Dictionary::build(data_type, arrays)?);
+        if Uncoded::found(self, &key, arrays) {
+            return Err(reject("dictionary_later", "encoded in steps"));
+        }
+        let mut building = self
+            .unfinished(&key)
+            .unwrap_or_else(|| Box::pin(Dictionary::build(key.0.clone(), arrays.to_vec(), false)));
+        let dictionary = Arc::new(super::scan::finish(building.as_mut())?);
+        Self::insert(&mut entries, (key, dictionary.clone(), tick));
+        Ok(dictionary)
+    }
+
+    fn insert(entries: &mut Vec<CacheEntry>, entry: CacheEntry) {
         if entries.len() >= CACHE_ENTRIES
             && let Some(oldest) = entries
                 .iter()
@@ -852,14 +878,129 @@ impl DictionaryCache {
         {
             entries.swap_remove(oldest);
         }
-        entries.push((key, dictionary.clone(), tick));
-        Ok(dictionary)
+        entries.push(entry);
     }
+
+    /// The dictionary for `key`, as far as it was built.
+    fn unfinished(&self, key: &Key) -> Option<Building> {
+        let mut unfinished = self.0.unfinished.lock().expect("dictionary cache");
+        let (_, building) = unfinished.take_if(|(other, _)| other == key)?;
+        Some(building)
+    }
+}
+
+thread_local! {
+    /// The columns that need a dictionary, while [`plan_in_steps`] plans.
+    static FOUND: RefCell<Option<Vec<Uncoded>>> = const { RefCell::new(None) };
+}
+
+/// A long snapshot column to encode in steps.
+struct Uncoded {
+    cache: DictionaryCache,
+    key: Key,
+    arrays: Vec<ArrayRef>,
+    /// Goes back to the cache if this is dropped before the end.
+    building: Option<Building>,
+}
+
+impl Uncoded {
+    /// Whether the column is to be encoded later, because it is long and
+    /// [`plan_in_steps`] plans.
+    fn found(cache: &DictionaryCache, key: &Key, arrays: &[ArrayRef]) -> bool {
+        let rows: usize = arrays.iter().map(|a| a.len()).sum();
+        FOUND.with_borrow_mut(|found| match found {
+            Some(found) if rows > super::scan::PIECE_ROWS => {
+                if found.iter().all(|other| other.key != *key) {
+                    found.push(Self {
+                        cache: cache.clone(),
+                        key: key.clone(),
+                        arrays: arrays.to_vec(),
+                        building: None,
+                    });
+                }
+                true
+            }
+            _ => false,
+        })
+    }
+
+    async fn encode(mut self) -> Result<(), Unsupported> {
+        let new = || {
+            let work = Dictionary::build(self.key.0.clone(), self.arrays.clone(), true);
+            Box::pin(work) as Building
+        };
+        let building = self.cache.unfinished(&self.key).unwrap_or_else(new);
+        let building = self.building.insert(building);
+        let built = std::future::poll_fn(|context| building.as_mut().poll(context)).await;
+        self.building = None;
+        let cached = &self.cache.0;
+        let tick = cached.tick.fetch_add(1, Ordering::Relaxed);
+        let entry = (self.key.clone(), Arc::new(built?), tick);
+        let mut entries = cached.entries.lock().expect("dictionary cache");
+        // Another query may have needed it in the meantime.
+        if entries.iter().all(|(key, ..)| *key != self.key) {
+            DictionaryCache::insert(&mut entries, entry);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Uncoded {
+    fn drop(&mut self) {
+        if let Some(building) = self.building.take() {
+            let mut unfinished = self.cache.0.unfinished.lock().expect("dictionary cache");
+            *unfinished = Some((self.key.clone(), building));
+        }
+    }
+}
+
+/// What `plan` makes, a physical plan, where the thread also has other things
+/// to do. Planning finds the string columns that need a dictionary, and
+/// encoding a long one takes a second for some million rows. This does it in
+/// steps of some milliseconds, and then calls `plan` again. If it is dropped
+/// on the way, the next call goes on from there.
+pub async fn plan_in_steps<T>(plan: impl AsyncFn() -> T) -> T {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            FOUND.set(None);
+        }
+    }
+    // One column may only be needed once another has a dictionary.
+    for _ in 0..CACHE_ENTRIES {
+        let mut found = Vec::new();
+        let made = {
+            let mut work = std::pin::pin!(plan());
+            // Only while `work` runs: other tasks plan on this thread, too.
+            std::future::poll_fn(|context| {
+                FOUND.set(Some(std::mem::take(&mut found)));
+                let _end = End;
+                let polled = work.as_mut().poll(context);
+                found = FOUND.take().unwrap_or_default();
+                polled
+            })
+            .await
+        };
+        if found.is_empty() {
+            return made;
+        }
+        for column in found {
+            if column.encode().await.is_err() {
+                return plan().await;
+            }
+        }
+    }
+    plan().await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn built(data_type: &ArrowType, arrays: &[ArrayRef]) -> Result<Dictionary, Unsupported> {
+        let work = Dictionary::build(data_type.clone(), arrays.to_vec(), false);
+        crate::datafusion::scan::finish(std::pin::pin!(work))
+    }
 
     #[tokio::test]
     async fn group_bound_can_skip_a_later_dictionary_only_during_placement() {
@@ -906,10 +1047,10 @@ mod tests {
             let result = GlobalPlan::compile_for(plan.clone(), true, Some(&cache), prune);
             if limit == 3 {
                 assert!(matches!(result, Err(e) if e.code == "placement_policy"));
-                assert!(cache.entries.lock().unwrap().is_empty());
+                assert!(cache.0.entries.lock().unwrap().is_empty());
             } else {
                 assert_eq!(result.unwrap().groups_upper_bound, 4);
-                assert_eq!(cache.entries.lock().unwrap().len(), 1);
+                assert_eq!(cache.0.entries.lock().unwrap().len(), 1);
             }
         }
     }
@@ -951,7 +1092,7 @@ mod tests {
         let cache = DictionaryCache::default();
         let result = GlobalPlan::compile_with(plan, true, Some(&cache));
         assert!(matches!(result, Err(e) if e.code == "unsupported_type"));
-        assert!(cache.entries.lock().unwrap().is_empty());
+        assert!(cache.0.entries.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1008,7 +1149,7 @@ mod tests {
                 Err(e) => assert!(refused && e.code == COST, "{sql}: {e}"),
                 Ok(_) => assert!(!refused, "{sql}"),
             }
-            assert_eq!(cache.entries.lock().unwrap().is_empty(), refused, "{sql}");
+            assert_eq!(cache.0.entries.lock().unwrap().is_empty(), refused, "{sql}");
             // Inspection and rebuilding still compile it.
             GlobalPlan::compile_with(plan, grouped, Some(&cache)).unwrap();
         }
@@ -1023,7 +1164,7 @@ mod tests {
         let cache = DictionaryCache::default();
         let refused = GlobalPlan::compile_with(plan, false, Some(&cache)).unwrap_err();
         assert_eq!(refused.code, "semantic_mismatch");
-        assert!(cache.entries.lock().unwrap().is_empty());
+        assert!(cache.0.entries.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1035,7 +1176,7 @@ mod tests {
             Some("b"),
         ]));
         let b: ArrayRef = Arc::new(StringArray::from(vec![Some("c"), Some("A")]));
-        let d = Dictionary::build(&ArrowType::Utf8, &[a.clone(), b.clone()]).unwrap();
+        let d = built(&ArrowType::Utf8, &[a.clone(), b.clone()]).unwrap();
         assert_eq!(d.len(), 4);
         let codes = d.encode(&a).unwrap();
         let codes = codes.as_any().downcast_ref::<Int32Array>().unwrap();
@@ -1073,7 +1214,7 @@ mod tests {
             Some("A"),
         ]));
         let arrays = [a.clone()];
-        let d = Dictionary::build(&ArrowType::LargeUtf8, &arrays).unwrap();
+        let d = built(&ArrowType::LargeUtf8, &arrays).unwrap();
         assert_eq!(d.len(), 3);
         let encoded = d.encode(&a).unwrap();
         assert_eq!(
@@ -1087,7 +1228,7 @@ mod tests {
         );
         for value in ["", "é", "ab"] {
             let late: ArrayRef = Arc::new(LargeStringArray::from(vec![value]));
-            let d = Dictionary::build(&ArrowType::LargeUtf8, &[a.clone(), late.clone()]).unwrap();
+            let d = built(&ArrowType::LargeUtf8, &[a.clone(), late.clone()]).unwrap();
             assert_eq!(d.len(), 4);
             let code = d.encode(&late).unwrap();
             let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
@@ -1117,7 +1258,7 @@ mod tests {
             )
         };
         let source = [array(0), array(1)];
-        let d = Dictionary::build(&ArrowType::Utf8View, &source).unwrap();
+        let d = built(&ArrowType::Utf8View, &source).unwrap();
         for (from, encoded) in source.iter().enumerate() {
             let copy = d.encode(&array(from)).unwrap();
             assert_eq!(copy.as_ref(), d.encode(encoded).unwrap().as_ref());
@@ -1139,7 +1280,13 @@ mod tests {
                 Arc::new((0..10).map(value).collect::<StringViewArray>()),
                 Arc::new((10..rows).map(value).collect::<StringViewArray>()),
             ];
-            let d = Dictionary::build(&ArrowType::Utf8View, &arrays).unwrap();
+            let d = built(&ArrowType::Utf8View, &arrays).unwrap();
+            let steps = Dictionary::build(ArrowType::Utf8View, arrays.clone(), true);
+            let steps = crate::datafusion::scan::finish(std::pin::pin!(steps)).unwrap();
+            assert_eq!(&steps.values, &d.values);
+            for array in &arrays {
+                assert_eq!(&steps.encode(array).unwrap(), &d.encode(array).unwrap());
+            }
             let sorted: BTreeSet<String> = (0..rows).filter_map(value).collect();
             assert!(d.values.as_string_view().iter().flatten().eq(sorted.iter()));
             let mut row = 0;
@@ -1157,9 +1304,52 @@ mod tests {
     }
 
     #[test]
+    fn long_columns_are_encoded_in_steps_that_go_on_later() {
+        let column = |factor: usize| -> ArrayRef {
+            let value = |row: usize| Some(format!("v{}", row * factor % 100_003));
+            Arc::new((0..400_000).map(value).collect::<StringArray>())
+        };
+        let (a, b) = (column(7), column(11));
+        let short: ArrayRef = Arc::new(StringArray::from(vec!["x"]));
+        let cache = DictionaryCache::default();
+        let get = |a: &ArrayRef| cache.get(&ArrowType::Utf8, std::slice::from_ref(a)).ok();
+        // `b` is only looked at once `a` has a dictionary.
+        let plan = async || {
+            assert!(get(&short).is_some());
+            get(&a).and_then(|_| get(&b))
+        };
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut steps = |most: usize| {
+            let mut work = std::pin::pin!(plan_in_steps(plan));
+            for step in 0..most {
+                if let std::task::Poll::Ready(made) = work.as_mut().poll(&mut context) {
+                    assert!(made.is_some());
+                    return step;
+                }
+            }
+            most
+        };
+        assert_eq!(steps(3), 3);
+        assert!(cache.0.unfinished.lock().unwrap().is_some());
+        assert_eq!(cache.0.entries.lock().unwrap().len(), 1);
+        let rest = steps(usize::MAX);
+        assert!(cache.0.unfinished.lock().unwrap().is_none());
+        assert_eq!(cache.0.entries.lock().unwrap().len(), 3);
+        assert_eq!(steps(usize::MAX), 0);
+        // As many steps as without a stop, but for those that were done.
+        cache.0.entries.lock().unwrap().clear();
+        assert_eq!(steps(usize::MAX), rest + 3);
+        // A query that cannot wait uses what is there.
+        cache.0.entries.lock().unwrap().clear();
+        assert_eq!(steps(3), 3);
+        assert!(get(&a).is_some());
+        assert!(cache.0.unfinished.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn index_finds_an_earlier_overlapping_slice_and_checks_identity() {
         let base: ArrayRef = Arc::new(StringArray::from(vec!["ab", "cd", "ef", "gh", "ij", "kl"]));
-        let d = Dictionary::build(
+        let d = built(
             &ArrowType::Utf8,
             &[
                 base.slice(2, 1),
@@ -1210,7 +1400,7 @@ mod tests {
     fn view_arrays() {
         let long = "a string longer than twelve bytes";
         let a: ArrayRef = Arc::new(StringViewArray::from(vec![Some(long), Some("x"), None]));
-        let d = Dictionary::build(&ArrowType::Utf8View, std::slice::from_ref(&a)).unwrap();
+        let d = built(&ArrowType::Utf8View, std::slice::from_ref(&a)).unwrap();
         let codes = d.encode(&a.slice(1, 2)).unwrap();
         let codes = codes.as_any().downcast_ref::<Int32Array>().unwrap();
         assert_eq!(codes.iter().collect::<Vec<_>>(), [Some(1), None]);

@@ -65,6 +65,7 @@ mod task;
 #[cfg(feature = "parquet")]
 mod text;
 mod yields;
+pub use dictionary::plan_in_steps;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
 #[cfg(target_arch = "wasm32")]
 pub use yields::without_tasks;

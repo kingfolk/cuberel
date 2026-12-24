@@ -4,13 +4,23 @@
 //! ([`super::range`]), string dictionaries ([`super::dictionary`]) and key
 //! uniqueness ([`super::lineage`]). Each is cached afterwards, but the first
 //! query on a table waits for them, so they use every core.
+//!
+//! A browser has one core, and handles nothing else while a query is planned.
+//! There, what can wait is done in steps: see
+//! [`plan_in_steps`](super::dictionary::plan_in_steps).
 use arrow_array::{Array, ArrayRef};
-use std::sync::Mutex;
+use std::{
+    pin::Pin,
+    sync::Mutex,
+    task::{Context, Poll, Waker},
+};
 
 /// Rows one worker takes at a time.
-const PIECE_ROWS: usize = 1 << 17;
+pub(crate) const PIECE_ROWS: usize = 1 << 17;
 /// Rows per thread below which another thread costs more than it saves.
 const THREAD_ROWS: usize = 1 << 17;
+/// Steps of each part of a sort, at most.
+const MOST_STEPS: usize = 256;
 
 /// `arrays` as slices of at most [`PIECE_ROWS`] rows, in order.
 pub(crate) fn pieces(arrays: &[ArrayRef]) -> impl Iterator<Item = ArrayRef> + Send + '_ {
@@ -65,15 +75,55 @@ pub(crate) fn parallel<T, S: Send>(
     })
 }
 
-/// Sort by the whole element; the elements are distinct.
-pub(crate) fn sort<T: Ord + Copy + Send + Sync>(values: &mut Vec<T>) {
+/// [`parallel`], or in `steps` one item after the other, with a pause after
+/// each.
+pub(crate) async fn spread<T: Send, S: Send>(
+    steps: bool,
+    rows: usize,
+    items: Vec<T>,
+    start: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, T) + Sync,
+) {
+    if !steps {
+        parallel(rows, items.into_iter(), start, work);
+        return;
+    }
+    let mut state = start();
+    for item in items {
+        work(&mut state, item);
+        let mut paused = false;
+        std::future::poll_fn(|context| {
+            if std::mem::replace(&mut paused, true) {
+                return Poll::Ready(());
+            }
+            context.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// What `work` results in, which pauses but waits for nothing.
+pub(crate) fn finish<T>(mut work: Pin<&mut (impl Future<Output = T> + ?Sized)>) -> T {
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(result) = work.as_mut().poll(&mut context) {
+            return result;
+        }
+    }
+}
+
+/// Sort by the whole element; the elements are distinct. With `steps` as in
+/// [`spread`].
+pub(crate) async fn sort<T: Ord + Copy + Send + Sync>(steps: bool, values: &mut Vec<T>) {
     let rows = values.len();
     // Comparisons of strings spread over a snapshot miss the caches: worth
     // a thread far sooner than a scan's rows.
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(rows >> 14)
-        .max(1);
+    let threads = match steps {
+        true => MOST_STEPS,
+        false => std::thread::available_parallelism().map_or(1, usize::from),
+    };
+    let threads = threads.min(rows >> 14).max(1);
     if threads == 1 {
         values.sort_unstable();
         return;
@@ -81,12 +131,14 @@ pub(crate) fn sort<T: Ord + Copy + Send + Sync>(values: &mut Vec<T>) {
     // Sort runs, cut them all at the same splitters, merge each cut.
     let work = threads * THREAD_ROWS;
     let run = rows.div_ceil(threads);
-    parallel(
+    spread(
+        steps,
         work,
-        values.chunks_mut(run),
+        values.chunks_mut(run).collect(),
         || (),
         |_, run| run.sort_unstable(),
-    );
+    )
+    .await;
     let runs: Vec<&[T]> = values.chunks(run).collect();
     let mut samples: Vec<T> = runs
         .iter()
@@ -97,9 +149,10 @@ pub(crate) fn sort<T: Ord + Copy + Send + Sync>(values: &mut Vec<T>) {
         .map(|i| samples[i * samples.len() / threads])
         .collect();
     let mut cuts: Vec<Vec<T>> = vec![Vec::new(); threads];
-    parallel(
+    spread(
+        steps,
         work,
-        cuts.iter_mut().enumerate(),
+        cuts.iter_mut().enumerate().collect(),
         || (),
         |_, (i, cut)| {
             for r in &runs {
@@ -116,7 +169,8 @@ pub(crate) fn sort<T: Ord + Copy + Send + Sync>(values: &mut Vec<T>) {
             // The stable sort merges the presorted runs.
             cut.sort();
         },
-    );
+    )
+    .await;
     *values = cuts.concat();
 }
 
@@ -124,7 +178,7 @@ pub(crate) fn sort<T: Ord + Copy + Send + Sync>(values: &mut Vec<T>) {
 mod tests {
     use super::*;
     use arrow_array::{Int32Array, cast::AsArray, types::Int32Type};
-    use std::sync::Arc;
+    use std::{pin::pin, sync::Arc};
 
     #[test]
     fn pieces_cover_every_row_once_in_order() {
@@ -156,10 +210,13 @@ mod tests {
                 .collect();
             let mut expected = values.clone();
             expected.sort_unstable();
-            sort(&mut values);
-            assert_eq!(values, expected);
-            sort(&mut values);
-            assert_eq!(values, expected);
+            let mut stepped = values.clone();
+            for _ in 0..2 {
+                finish(pin!(sort(false, &mut values)));
+                assert_eq!(values, expected);
+                finish(pin!(sort(true, &mut stepped)));
+                assert_eq!(stepped, expected);
+            }
         }
     }
 }
