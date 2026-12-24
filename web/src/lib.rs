@@ -73,6 +73,8 @@ const COLUMN_BYTES: u64 = 1 << 30;
 
 /// Rows of the table `products`.
 const PRODUCTS: u32 = 20_000;
+/// Runs of a query on the GPU to get it ready. The last one tells its time.
+const TRIES: u32 = 3;
 
 /// Where the operators run that a GPU can take.
 #[wasm_bindgen]
@@ -430,22 +432,32 @@ impl Database {
     /// whether there may be more.
     pub async fn prepare(&self) -> bool {
         let next = self.choices.borrow().next();
-        let (Some((shape, sql, tries)), Ok(gpu)) = (next, &self.gpu) else {
+        let (Some((shape, sql, again)), Ok(gpu)) = (next, &self.gpu) else {
             return false;
         };
         let (handle, registration) = AbortHandle::new_pair();
         self.trying.replace(Some(handle));
+        let run = async |session: &SessionContext| {
+            let start = Instant::now();
+            let plan = planned(session.sql(&sql).await).await?;
+            let rows = collect(plan, session.task_ctx()).await;
+            rows.map(|_| start.elapsed()).map_err(failure)
+        };
         let work = guarded(async {
-            let mut took = None;
-            for _ in 0..tries {
-                let start = Instant::now();
-                let plan = planned(gpu.resident.sql(&sql).await).await?;
-                if !uses_device(&plan) {
+            if !uses_device(&planned(gpu.resident.sql(&sql).await).await?) {
+                return Ok(None);
+            }
+            if again {
+                // Kept even if the next query stops the rest.
+                let took = run(&self.cpu).await?;
+                self.choices.borrow_mut().ran(shape, &sql, false, took);
+                if !self.choices.borrow().waits(shape) {
                     return Ok(None);
                 }
-                let rows = collect(plan, gpu.resident.task_ctx()).await;
-                rows.map_err(failure)?;
-                took = Some(start.elapsed());
+            }
+            let mut took = None;
+            for _ in 0..TRIES {
+                took = Some(run(&gpu.resident).await?);
             }
             Ok(took)
         });

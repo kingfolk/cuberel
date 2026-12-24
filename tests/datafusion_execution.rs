@@ -143,8 +143,12 @@ async fn exercise(executor: Executor) {
         flattened(&actual),
         flattened(&cpu.sql(sql).await.unwrap().collect().await.unwrap())
     );
-    // A checked addition that it cannot prove fails on the device.
-    let error = gpu.sql(sql).await.unwrap().collect().await.unwrap_err();
+    // A checked addition that it cannot prove fails on the device. With a second
+    // partition, that one would still run below, where nothing must be counted.
+    let failing = context(Some(executor.clone()));
+    register_table(&failing, vec![vec![batch.clone()]], batch.schema());
+    let error = failing.sql(sql).await.unwrap().collect().await;
+    let error = error.unwrap_err();
     assert!(error.to_string().contains("overflow"), "{error}");
     let text_schema = Arc::new(Schema::new(vec![
         Field::new("x", DataType::Int32, false),
