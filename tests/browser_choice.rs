@@ -1,7 +1,7 @@
 //! How the browser version chooses the CPU or the GPU for a query.
 #[path = "../web/src/choice.rs"]
 mod choice;
-use choice::Choices;
+use choice::{Choices, TRIES};
 use std::time::Duration;
 
 const SQL: &str = "SELECT 1";
@@ -56,6 +56,33 @@ fn an_interrupted_try_goes_on() {
     assert_eq!(choices.next(), Some((1, SQL.into(), false)));
     choices.tried(1, Some(ms(20)));
     assert!(choices.on_gpu(1));
+}
+
+/// Queries that leave no time to try one to the end go to the GPU once it has
+/// most likely what they need, and are what is measured.
+#[test]
+fn queries_without_a_pause_reach_the_gpu() {
+    for (took, stays) in [([9, 9], true), ([70, 9], true), ([70, 70], false)] {
+        let mut choices = Choices::default();
+        choices.ran(1, SQL, false, ms(60));
+        for _ in 0..TRIES {
+            assert!(!choices.on_gpu(1));
+            choices.ran(1, SQL, false, ms(50));
+            choices.starts(1);
+        }
+        for took in took {
+            assert!(choices.on_gpu(1));
+            choices.ran(1, SQL, true, ms(took));
+            assert!(!choices.waits(1));
+        }
+        assert_eq!(choices.on_gpu(1), stays, "after {took:?} ms");
+    }
+    // One that fails.
+    let mut choices = Choices::default();
+    choices.ran(1, SQL, false, ms(60));
+    (0..TRIES).for_each(|_| choices.starts(1));
+    choices.tried(1, None);
+    assert!(!choices.on_gpu(1) && !choices.waits(1));
 }
 
 #[test]

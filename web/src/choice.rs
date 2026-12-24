@@ -9,6 +9,10 @@
 //! once the columns are read from their file. From then on the query runs where
 //! it was faster.
 //!
+//! Queries that follow each other closely, as while a slider moves, leave no
+//! time for this: each stops it. But what it has made ready stays. So after
+//! some starts, the next query goes to the GPU and tells the time itself.
+//!
 //! Queries are the same if they differ only in constants.
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,6 +21,8 @@ use std::{
 
 /// The GPU does nothing in less: a request takes longer to come back.
 const LEAST: Duration = Duration::from_millis(4);
+/// Runs of a query on the GPU to get it ready. The last one tells its time.
+pub const TRIES: u32 = 3;
 /// So many slower runs in a row on the GPU are no accident.
 const SLOWER: u32 = 2;
 /// Queries that wait to be tried, and those to remember.
@@ -32,8 +38,8 @@ struct Known {
 }
 
 enum Gpu {
-    /// Not tried, or not to the end.
-    Unknown,
+    /// Not tried to the end, but so many runs were started.
+    Unknown { starts: u32 },
     /// Faster than the CPU, but for so many runs since the last faster one.
     Faster { slower: u32 },
     /// Slower than the CPU, or it fails.
@@ -50,8 +56,11 @@ pub struct Choices {
 impl Choices {
     /// Whether the query `shape` is to run on the GPU.
     pub fn on_gpu(&self, shape: u64) -> bool {
-        let known = self.known.get(&shape);
-        known.is_some_and(|known| matches!(known.gpu, Gpu::Faster { .. }))
+        self.known.get(&shape).is_some_and(|known| match known.gpu {
+            Gpu::Unknown { starts } => starts >= TRIES,
+            Gpu::Faster { .. } => true,
+            Gpu::Slower => false,
+        })
     }
 
     /// The query `sql` took so long, on the GPU or the CPU.
@@ -63,20 +72,26 @@ impl Choices {
         let known = self.known.entry(shape).or_insert(Known {
             cpu: Duration::MAX,
             twice: false,
-            gpu: Gpu::Unknown,
+            gpu: Gpu::Unknown { starts: 0 },
         });
         if on_gpu {
-            if let Gpu::Faster { slower } = &mut known.gpu {
-                *slower = if took > known.cpu { *slower + 1 } else { 0 };
-                if *slower >= SLOWER {
-                    known.gpu = Gpu::Slower;
-                }
-            }
+            let before = match known.gpu {
+                Gpu::Unknown { .. } => 0,
+                Gpu::Faster { slower } => slower,
+                Gpu::Slower => return,
+            };
+            let slower = if took > known.cpu { before + 1 } else { 0 };
+            known.gpu = match slower < SLOWER {
+                true => Gpu::Faster { slower },
+                false => Gpu::Slower,
+            };
+            self.waiting.retain(|(other, _)| *other != shape);
             return;
         }
         known.cpu = known.cpu.min(took);
         known.twice = twice;
-        let (new, short) = (matches!(known.gpu, Gpu::Unknown), known.cpu < LEAST);
+        let new = matches!(known.gpu, Gpu::Unknown { .. });
+        let short = known.cpu < LEAST;
         if !new {
             return;
         }
@@ -102,6 +117,17 @@ impl Choices {
     /// Whether the query is still to be tried.
     pub fn waits(&self, shape: u64) -> bool {
         self.waiting.iter().any(|(other, _)| *other == shape)
+    }
+
+    /// The query starts to run on the GPU for nobody.
+    pub fn starts(&mut self, shape: u64) {
+        if let Some(Known {
+            gpu: Gpu::Unknown { starts },
+            ..
+        }) = self.known.get_mut(&shape)
+        {
+            *starts += 1;
+        }
     }
 
     /// Now that all is ready there, it took so long on the GPU. `None` if it
