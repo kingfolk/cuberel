@@ -374,6 +374,7 @@ pub(crate) fn emit_scalar_at(
                     ScalarOp::Select(c, a, b) => {
                         Words::select(body, values[c.index()], long(a), long(b))
                     }
+                    ScalarOp::Quotient(a, by) => Words::quotient(body, long(a), by),
                     _ => unreachable!("prepared I64 operation"),
                 };
                 words = Some(result);
@@ -472,6 +473,16 @@ pub(crate) fn emit_scalar_at(
             ScalarOp::Wrapping(op, a, b) => {
                 let bits = (UIntKind::U32, IntKind::I32);
                 wrapping(body, values[a.index()], values[b.index()], op, bits)
+            }
+            ScalarOp::Quotient(a, by) => {
+                let (unsigned, signed) = match node.data_type() {
+                    DataType::I64 => (UIntKind::U64, IntKind::I64),
+                    _ => (UIntKind::U32, IntKind::I32),
+                };
+                let value = reinterpret(body, values[a.index()], unsigned);
+                let by = literal(body, ConstantValue::UInt(by.into()), unsigned.into());
+                let value = body.register_with_result(&UDivOp::new(body.ctx_mut(), value, by));
+                reinterpret(body, value, signed)
             }
             ScalarOp::Sub(a, b) => {
                 // fma(-1,b,a) is exactly one rounded subtraction (-1*b is exact).
@@ -719,11 +730,15 @@ pub(crate) fn emit_scalar_at(
             | ScalarOp::Cast(a, _)
             | ScalarOp::HighWord(a)
             | ScalarOp::LowWordBiased(a)
+            | ScalarOp::Quotient(a, _)
                 if node.is_nullable() =>
             {
                 validities[a.index()]
             }
-            _ => valid_true,
+            op => {
+                assert!(!node.is_nullable(), "no validity of {op:?}");
+                valid_true
+            }
         };
         // Every payload load is initialized. Canonicalize invalid F32 to +0
         // and invalid Bool to false before consumers use them.

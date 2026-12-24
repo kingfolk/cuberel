@@ -155,6 +155,11 @@ const QUERIES: &[(&str, usize, usize)] = &[
     ),
     (
         "SELECT u % 8, count(*) FROM (SELECT DISTINCT u FROM t) GROUP BY 1",
+        2,
+        1,
+    ),
+    (
+        "SELECT abs(u) % 8, count(*) FROM (SELECT DISTINCT u FROM t) GROUP BY 1",
         1,
         0,
     ),

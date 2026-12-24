@@ -57,6 +57,11 @@ pub(super) fn has_products(terms: &Terms, goal: Term) -> bool {
     })
 }
 
+/// Whether it divides.
+pub(super) fn has_quotients(terms: &Terms, goal: Term) -> bool {
+    (terms.needed(&[goal]).iter()).any(|&t| matches!(terms.node(t), Node::Op(Op::UDiv, _)))
+}
+
 /// Variables that make `goal` false, from a few thousand guesses.
 pub(super) fn counterexample(terms: &Terms, goal: Term) -> Option<BTreeMap<String, u64>> {
     (assignments(terms, &[goal], 4000))
@@ -320,10 +325,11 @@ type Atom = (String, u128);
 /// A coefficient and what it multiplies.
 type Summand = (u128, Atom);
 
-/// Words are integers from 0 to 2^width - 1, and every wrap is a `mod`. A word
-/// that is multiplied is a sum of parts, halves or whole words, and a product of
-/// two parts is `(prod a b)`, of which Z3 learns the bounds and nothing else.
-/// What is left is linear. This is sound: the true product is one such function.
+/// Words are integers from 0 to 2^width - 1, and every wrap is a `mod`, but for
+/// those that the bounds of the operands exclude. A word that is multiplied is a
+/// sum of parts, halves or whole words, and a product of two parts is
+/// `(prod a b)`, of which Z3 learns the bounds and nothing else. What is left is
+/// linear. This is sound: the true product is one such function.
 struct Integers<'a> {
     terms: &'a Terms,
     /// Whether some term takes the half of a word. Otherwise the factors are
@@ -332,6 +338,8 @@ struct Integers<'a> {
     text: String,
     halves: HashMap<Term, [Atom; 2]>,
     products: HashSet<(String, String)>,
+    /// No word is larger, whatever the variables are.
+    most: HashMap<Term, u128>,
 }
 
 fn integers(terms: &Terms, goal: Term) -> Result<String, String> {
@@ -349,8 +357,27 @@ fn integers(terms: &Terms, goal: Term) -> Result<String, String> {
         text: "(set-option :smt.arith.solver 2)\n(declare-fun prod (Int Int) Int)\n(declare-fun shifted (Int Int) Int)\n".into(),
         halves: HashMap::new(),
         products: HashSet::new(),
+        most: HashMap::new(),
     };
     for term in needed {
+        if let Sort::Word(width) = terms.sort(term) {
+            let most = to.bound(term).min(mask(width).into());
+            to.most.insert(term, most);
+        }
+        // By what defines the quotient. From `div`, Z3 often does not find it.
+        if let Node::Op(Op::UDiv, args) = terms.node(term)
+            && let Some(by) = to.constant(args[1]).filter(|&by| by != 0)
+        {
+            let (quotient, value) = (term.0, args[0].0);
+            writeln!(
+                to.text,
+                "(declare-const t{quotient} Int)(declare-const r{quotient} Int)\n\
+                 (assert (and (<= 0 r{quotient} {}) (= t{value} (+ (* {by} t{quotient}) r{quotient}))))",
+                by - 1
+            )
+            .unwrap();
+            continue;
+        }
         let body = to.body(term)?;
         let ty = match terms.sort(term) {
             Sort::Bool => "Bool",
@@ -368,6 +395,43 @@ impl Integers<'_> {
             Node::Word(_, value) => Some(*value),
             _ => None,
         }
+    }
+
+    /// The largest value of a word whose operands have theirs in `most`. If it
+    /// does not fit the word, the operation may wrap.
+    fn bound(&self, term: Term) -> u128 {
+        let Node::Op(op, args) = self.terms.node(term) else {
+            return self.constant(term).map_or(u128::MAX, u128::from);
+        };
+        let most = |at: usize| self.most.get(&args[at]).copied();
+        let constant = args.get(1).and_then(|&b| self.constant(b)).map(u128::from);
+        let bound = match (op, constant) {
+            (Op::Add, _) => most(0).zip(most(1)).map(|(a, b)| a + b),
+            (Op::Mul, _) => most(0).zip(most(1)).and_then(|(a, b)| a.checked_mul(b)),
+            // What is left of a division by a constant.
+            (Op::Sub, _) if let Some(by) = self.divisor(args[0], args[1]) => Some(by - 1),
+            (Op::UDiv, Some(by)) if by != 0 => most(0).map(|a| a / by),
+            (Op::URem, Some(by)) if by != 0 => most(0).map(|a| a.min(by - 1)),
+            (Op::Shl, Some(by)) if by < 64 => most(0).map(|a| a << by),
+            (Op::Shr, Some(by)) if by < 64 => most(0).map(|a| a >> by),
+            (Op::BitAnd, _) => most(0).zip(most(1)).map(|(a, b)| a.min(b)),
+            (Op::ZeroExtend(_) | Op::Low(_), _) => most(0),
+            (Op::Select, _) => most(1).zip(most(2)).map(|(a, b)| a.max(b)),
+            _ => None,
+        };
+        bound.unwrap_or(u128::MAX)
+    }
+
+    /// `c` if `b` is `a / c * c`, which is at most `a`.
+    fn divisor(&self, a: Term, b: Term) -> Option<u128> {
+        let Node::Op(Op::Mul, product) = self.terms.node(b) else {
+            return None;
+        };
+        let Node::Op(Op::UDiv, quotient) = self.terms.node(product[0]) else {
+            return None;
+        };
+        let by = self.constant(quotient[1]).filter(|&by| by != 0)?;
+        (quotient[0] == a && self.constant(product[1]) == Some(by)).then_some(by.into())
     }
 
     /// A word of 32 bits as its high and low 16. Where the form of the word
@@ -506,9 +570,17 @@ impl Integers<'_> {
         };
         let sign = |a: Term| format!("(ite (>= t{0} {1}) (- t{0} {size}) t{0})", a.0, size / 2);
         let (a, b) = (t(args[0]), args.get(1).map(|&b| t(b)).unwrap_or_default());
+        let fits = self.bound(term) < size;
         Ok(match op {
+            Op::Add if fits => format!("(+ {a} {b})"),
+            Op::Sub if fits => format!("(- {a} {b})"),
             Op::Add => format!("(mod (+ {a} {b}) {size})"),
             Op::Sub => format!("(mod (- {a} {b}) {size})"),
+            // Linear as it is. Halves would only hide that.
+            Op::Mul if args.iter().any(|&a| self.constant(a).is_some()) => match fits {
+                true => format!("(* {a} {b})"),
+                false => format!("(mod (* {a} {b}) {size})"),
+            },
             Op::Mul => {
                 let (left, right) = (self.summands(args[0])?, self.summands(args[1])?);
                 let mut sum = String::from("0");
@@ -530,11 +602,11 @@ impl Integers<'_> {
                 }
                 format!("(mod (+ {sum} 0) {size})")
             }
-            Op::UDiv | Op::URem => {
+            // Quotients by a constant have no body.
+            Op::UDiv => return Err("a division by a variable".into()),
+            Op::URem => {
                 let by = self.constant(args[1]).filter(|&by| by != 0);
-                let by = by.ok_or("a division by a variable")?;
-                let op = if op == Op::UDiv { "div" } else { "mod" };
-                format!("({op} {a} {by})")
+                format!("(mod {a} {})", by.ok_or("a division by a variable")?)
             }
             Op::BitAnd => self.bit_and(args[0], args[1])?,
             // The top bit alone: adding it wraps where it was set.
@@ -550,7 +622,9 @@ impl Integers<'_> {
             Op::Shl | Op::Shr => {
                 let by = self.constant(args[1]).filter(|&by| 1_u128 << by < size);
                 let by = by.ok_or("a shift by a variable")?;
-                if op == Op::Shl {
+                if op == Op::Shl && fits {
+                    format!("(* {a} {})", 1_u128 << by)
+                } else if op == Op::Shl {
                     format!("(mod (* {a} {}) {size})", 1_u128 << by)
                 } else if by == 16 && size == 1 << 32 {
                     self.halves(args[0])[0].0.clone()
