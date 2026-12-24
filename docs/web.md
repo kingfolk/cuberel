@@ -80,7 +80,8 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 |等值连接：内、外、半、反连接，键是 32 位或 64 位整数、日期、时间戳|GPU 上建表和匹配，CPU 按匹配结果取列|
 |内连接、右半和右反连接之后的汇总和分组，构建侧的键唯一|全部在 GPU 上，见[对连接的结果分组](design/sql-group-by.md#对连接的结果分组)|
 |读很多列的 `GROUP BY` 或表达式，键很多的连接|CPU：WebGPU 的一个内核只能绑定 8 到 10 个缓冲区。可空列占两个，分组表和它的键也要占几个|
-|浮点数的比较和运算|CPU：各平台都如此，见 [SQL 语义](design/sql-semantics.md)|
+|`DOUBLE` 列的比较|GPU|
+|浮点数的运算、汇总和分组|CPU：各平台都如此，见 [SQL 语义](design/sql-semantics.md)|
 
 不经过 SQL，用 `Executor` 和 `Pipeline` 可以在 WebGPU 上对 F32 做过滤、投影和全局汇总，读结果用 `DevicePipeline::materialize_async`。页面上的“不经过 SQL 的对比”就是这样算的。
 
