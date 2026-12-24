@@ -486,14 +486,34 @@ impl Dictionary {
             .filter(|_| array.data_type() == &self.data_type)
             .ok_or_else(|| "string column type differs from its dictionary".to_string())?;
         let dictionary = Strings::new(self.values.as_ref()).expect("string dictionary");
+        let code = |row| {
+            self.code(&dictionary, strings.value(row))
+                .ok_or_else(|| "string value outside the snapshot dictionary".to_string())
+        };
+        // Equal views of an array are the same string, which most rows of a
+        // column with few strings share with a row just before.
+        let views = array.as_string_view_opt().map(|a| a.views());
+        let mut seen = vec![(0, None); if views.is_some() { SEEN_VIEWS } else { 0 }];
         let codes = (0..array.len())
             .map(|row| {
-                if array.is_valid(row) {
-                    self.code(&dictionary, strings.value(row))
-                        .ok_or_else(|| "string value outside the snapshot dictionary".to_string())
-                } else {
-                    Ok(0)
+                if !array.is_valid(row) {
+                    return Ok(0);
                 }
+                let Some(views) = views else {
+                    return code(row);
+                };
+                let view = views[row];
+                let folded = view as u64 ^ ((view >> 64) as u64).rotate_left(29);
+                let slot = folded.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+                let slot = &mut seen[slot as usize % SEEN_VIEWS];
+                if let (last, Some(code)) = *slot
+                    && last == view
+                {
+                    return Ok(code);
+                }
+                let code = code(row)?;
+                *slot = (view, Some(code));
+                Ok(code)
             })
             .collect::<Result<Vec<i32>, String>>()?;
         Ok(Arc::new(Int32Array::new(
@@ -733,6 +753,9 @@ fn pass_through(
     }
     None
 }
+
+/// Strings whose codes [`Dictionary::encode`] keeps in mind.
+const SEEN_VIEWS: usize = 1024;
 
 /// A cached dictionary, its key (value type and snapshot arrays) and last use.
 type CacheEntry = ((ArrowType, Vec<ArrayKey>), Arc<Dictionary>, u64);
@@ -1070,6 +1093,36 @@ mod tests {
             let code = code.as_any().downcast_ref::<Int32Array>().unwrap().value(0);
             assert_eq!(d.decode(&[Some(code)]).unwrap().as_ref(), late.as_ref());
         }
+    }
+
+    #[test]
+    fn copies_of_views_are_coded_like_their_strings() {
+        // More strings than `encode` keeps in mind, short and long, and a
+        // view of the first array that is another string in the second.
+        let value = |row: usize| {
+            let v = row * 7 % (3 * SEEN_VIEWS);
+            (row % 5 != 2).then(|| {
+                if v % 2 == 0 {
+                    format!("{v}")
+                } else {
+                    format!("a long string {v}")
+                }
+            })
+        };
+        let array = |from: usize| -> ArrayRef {
+            Arc::new(
+                (from..from + 9 * SEEN_VIEWS)
+                    .map(value)
+                    .collect::<StringViewArray>(),
+            )
+        };
+        let source = [array(0), array(1)];
+        let d = Dictionary::build(&ArrowType::Utf8View, &source).unwrap();
+        for (from, encoded) in source.iter().enumerate() {
+            let copy = d.encode(&array(from)).unwrap();
+            assert_eq!(copy.as_ref(), d.encode(encoded).unwrap().as_ref());
+        }
+        assert_eq!(d.misses(), 2);
     }
 
     #[test]
