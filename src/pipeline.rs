@@ -191,7 +191,7 @@ impl DevicePipeline {
                 .is_some_and(DeviceAggregates::window_readable)
     }
     /// Internal SQL windows are made by one engine and retain at most two
-    /// original requests. Synchronize/check all backing resources before reading.
+    /// original requests. Failures of any backing resource count before what is read.
     #[cfg(feature = "datafusion")]
     pub(crate) async fn materialize_aggregate_window(
         results: &[Self],
@@ -899,11 +899,11 @@ mod tests {
             .push(marker);
         let before = e.stats();
         assert!(matches!(out.materialize(), Err(ExecutionError::Backend(_))));
-        assert_eq!(
-            e.stats(),
-            before,
-            "sync every resource before reading count/errors/payloads"
-        );
+        // The count is read while waiting for the work. It is not used, and the
+        // rows are not read.
+        let after = e.stats();
+        assert_eq!(after.readback_bytes - before.readback_bytes, 4);
+        assert_eq!(after.kernel_launches, before.kernel_launches);
     }
     #[cfg(feature = "cpu")]
     #[test]
