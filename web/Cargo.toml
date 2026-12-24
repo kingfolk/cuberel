@@ -3,7 +3,7 @@ name = "cuberel-web"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Prototype of Cuberel in a browser, with filters and projections on WebGPU"
+description = "Cuberel in a browser, with operators on WebGPU"
 license = "MIT OR Apache-2.0"
 publish = false
 
