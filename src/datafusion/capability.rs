@@ -1459,7 +1459,11 @@ impl Translator<'_> {
             return Err(unsupported());
         };
         let part = text(part).ok_or_else(unsupported)?;
-        let part = part.trim_matches(|c| c == '\'' || c == '"');
+        // DataFusion takes off one pair of quotes, and rejects a part with more.
+        let quote = |c| c == '\'' || c == '"';
+        let inner = part.strip_prefix(quote);
+        let inner = inner.and_then(|part| part.strip_suffix(quote));
+        let part = inner.unwrap_or(&part);
         if self.sql_type(expr)? != ArrowType::Int32 {
             return Err(unsupported());
         }
