@@ -52,7 +52,7 @@ export class Connection {
     return this.#next("remove", name);
   }
 
-  query(sql, { gpu = this.gpuError === undefined, signal } = {}) {
+  query(sql, { gpu, signal } = {}) {
     const run = async () => {
       signal?.throwIfAborted();
       const stop = () => this.#call("cancel");

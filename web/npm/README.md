@@ -21,7 +21,9 @@ const rows = tableFromIPC(await db.query("SELECT zone, count(*) AS n FROM trips 
   in the browser as Parquet files, and are there the next time.
 - **Results and tables** are in the Arrow IPC format. The package itself has no
   dependencies.
-- **GPU:** `db.gpuError` says why there is none; queries then run on the CPU.
-  `query(sql, { gpu: false })` leaves it out.
+- **GPU:** the first run of a query is on the CPU. While nothing else is to be
+  done, the database gets the GPU ready for it, and later runs use what was
+  faster. `query(sql, { gpu: true })` always uses the GPU, and `gpu: false`
+  never. `db.gpuError` says why there is none.
 - **Serving:** the files must come from the page's own site, as browsers start
   no worker from another one. They are large, so serve them compressed.
