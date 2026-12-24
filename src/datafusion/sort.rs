@@ -1080,8 +1080,8 @@ mod tests {
     use arrow_array::{
         BinaryArray, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
         Int8Array, Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray,
-        StringViewArray, TimestampMillisecondArray, UInt8Array, UInt16Array, UInt32Array,
-        UInt64Array,
+        StringViewArray, TimestampMicrosecondArray, TimestampMillisecondArray, UInt8Array,
+        UInt16Array, UInt32Array, UInt64Array,
     };
 
     fn random(state: &mut u64) -> u64 {
@@ -1111,6 +1111,8 @@ mod tests {
             let word = |at: u32| ["blue ", "green ", "yellow ", "a "][(v >> at) as usize % 4];
             (0..12).step_by(2).map(word).collect::<String>() + &(v % 90).to_string()
         };
+        // Different at the last place that is looked at, and behind it.
+        let deep = |v: i64| format!("{:58}{:03}zz{:05}", "", v % 90, v * 7 % 100_000);
         let float = |v: i64| {
             [
                 f64::NAN,
@@ -1154,6 +1156,7 @@ mod tests {
             ("large", column!(LargeStringArray, days, |v| v.to_string())),
             ("long", column!(StringViewArray, days, long)),
             ("words", column!(StringArray, days, words)),
+            ("deep", column!(StringArray, days, deep)),
             ("bytes", column!(BinaryArray, few, |v| text(v).as_bytes())),
             ("f64", column!(Float64Array, few, float)),
             ("f32", column!(Float32Array, few, |v| float(v) as f32)),
@@ -1162,6 +1165,13 @@ mod tests {
                 column!(Float64Array, days, |v| (v - 50_000) as f64 / 100.0),
             ),
             ("time", column!(TimestampMillisecondArray, wide, |v| v)),
+            // Whole seconds, later only whole milliseconds.
+            ("clock", {
+                let step = |row| if row < count / 2 { 1_000_000 } else { 1000 };
+                let clock = days.iter().enumerate();
+                let clock = clock.map(|(row, v)| v.map(|v| (v - 50_000) * step(row)));
+                Arc::new(clock.collect::<TimestampMicrosecondArray>())
+            }),
             ("day", column!(Date32Array, days, |v| v as i32)),
             ("money", column!(Decimal128Array, days, i128::from)),
             ("huge", column!(Decimal128Array, wide, huge)),
@@ -1273,9 +1283,12 @@ mod tests {
         &["bool", "long", "large"],
         &["price", "large", "price", "long"],
         &["words"],
+        &["deep"],
         &["i8", "words", "i64", "u64", "f64"],
         &["view", "price", "u64", "huge", "i64", "words", "u8"],
         &["null", "text"],
+        &["clock"],
+        &["u8", "clock", "i64"],
         &["null"],
     ];
 

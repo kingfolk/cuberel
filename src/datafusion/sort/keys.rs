@@ -248,6 +248,27 @@ pub(super) struct Column {
     pub(super) array: ArrayRef,
     nulls: Option<NullBuffer>,
     values: Values,
+    /// What all values are multiples of, see [`step`].
+    step: u64,
+}
+
+/// Many timestamps count microseconds or less, but only name whole
+/// milliseconds or seconds: the largest of these steps that all of them are
+/// multiples of. Without it they often need no more than 64 bits.
+fn step(array: &dyn Array) -> u64 {
+    fn all<const STEP: i64>(values: &[i64]) -> Option<u64> {
+        let multiples = values.iter().all(|value| value % STEP == 0);
+        multiples.then_some(STEP as u64)
+    }
+    let values = match array.data_type() {
+        DataType::Timestamp(..) => crate::arrow::long_values(array),
+        _ => None,
+    };
+    let step = values.and_then(|v| {
+        let large = || all::<1_000_000_000>(v).or_else(|| all::<1_000_000>(v));
+        all::<1000>(v).map(|step| large().unwrap_or(step))
+    });
+    step.unwrap_or(1)
 }
 
 impl Column {
@@ -292,10 +313,16 @@ impl Column {
             true => Values::Empty,
             false => read(&array, Look(nulls.as_ref(), array.len())),
         };
+        let step = match range {
+            // Has no say in it.
+            Values::Empty => u64::MAX,
+            _ => step(&array),
+        };
         Self {
             array,
             nulls,
             values: range,
+            step,
         }
     }
 
@@ -310,6 +337,7 @@ impl Column {
             array,
             nulls,
             values: range,
+            step: 1,
         }
     }
 }
@@ -439,9 +467,10 @@ impl Ranks {
 enum Encoding {
     /// All rows have the same value, or none that is known.
     Nothing,
-    /// The distance from `from`, without its lowest bits.
+    /// The distance from `from`, in steps, without its lowest bits.
     Words {
         from: u64,
+        step: u64,
         cut: u32,
     },
     Wide {
@@ -610,6 +639,8 @@ impl Layout {
             let column = chunks.iter().map(|c| &c[at]);
             let mut range = Values::Empty;
             column.clone().for_each(|c| range = range.and(c.values));
+            // Each one is a multiple of the smaller ones.
+            let step = column.clone().map(|c| c.step).min().unwrap_or(1);
             let nulls = column.clone().any(|c| c.nulls.is_some());
             let descending = options.descending;
             let nulls_first = nulls.then_some(options.nulls_first);
@@ -626,7 +657,7 @@ impl Layout {
                     let bits = bits(ranks.count.saturating_sub(1) as u128);
                     (Encoding::Ranks(ranks), bits, (bits > room).then_some(0))
                 }
-                None => encoding(range, place, descending, room),
+                None => encoding(range, step, place, descending, room),
             };
             if matches!(range, Values::Text(_)) && (bits > FEW_BITS || rest.is_some()) {
                 long.push(at);
@@ -720,11 +751,12 @@ impl Layout {
     }
 }
 
-/// How the values between the ends of `range` are stored in at most `room` bits,
-/// how many they take, and where to go on if that is not all of them. Strings
-/// start at `place`.
+/// How the values between the ends of `range`, multiples of `step`, are stored
+/// in at most `room` bits, how many they take, and where to go on if that is
+/// not all of them. Strings start at `place`.
 fn encoding(
     range: Values,
+    step: u64,
     place: usize,
     descending: bool,
     room: u32,
@@ -738,11 +770,11 @@ fn encoding(
         Values::Empty => (Encoding::Nothing, 0, None),
         Values::Other => (Encoding::Nothing, 0, Some(0)),
         Values::Words(lo, hi) => {
-            let (cut, bits) = cut((hi - lo).into());
+            let (cut, bits) = cut(((hi - lo) / step).into());
             let from = if descending { hi } else { lo };
             match bits {
                 0 => (Encoding::Nothing, 0, rest(cut)),
-                _ => (Encoding::Words { from, cut }, bits, rest(cut)),
+                _ => (Encoding::Words { from, step, cut }, bits, rest(cut)),
             }
         }
         Values::Wide(lo, hi) => {
@@ -814,14 +846,18 @@ impl<K: Key> Reader for Write<'_, K> {
     fn words<T: Copy>(self, values: &[T], word: impl Fn(T) -> u64 + Copy) {
         let Self(keys, field, nulls, _) = self;
         let values = values.iter().copied();
+        // What is below a NULL can be anything.
+        let distance = |from: u64, v| match field.descending {
+            true => from.wrapping_sub(word(v)),
+            false => word(v).wrapping_sub(from),
+        };
         match field.encoding {
-            Encoding::Words { from, cut } if field.descending => {
-                // What is below a NULL can be anything.
-                let value = |v| K::new(from.wrapping_sub(word(v)) >> cut);
+            Encoding::Words { from, step: 1, cut } => {
+                let value = |v| K::new(distance(from, v) >> cut);
                 field.push(keys, nulls, values.map(value));
             }
-            Encoding::Words { from, cut } => {
-                let value = |v| K::new(word(v).wrapping_sub(from) >> cut);
+            Encoding::Words { from, step, cut } => {
+                let value = |v| K::new(distance(from, v) / step >> cut);
                 field.push(keys, nulls, values.map(value));
             }
             _ => field.push(keys, nulls, values.map(|_| K::default())),
