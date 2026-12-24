@@ -304,6 +304,13 @@ const INTENDED: &[(&str, &str, &str)] = &[
         "SELECT SUM(DISTINCT arrow_cast(ts, 'UInt64')) OVER (\n  ORDER BY ts ROWS BETWEEN 1",
         r#":UInt64"]: ["1", "3", "5"]"#,
     ),
+    // Two rows are equal by all three. The radix sort leaves them in the order
+    // of its input, where DataFusion's comes to the other one.
+    (
+        "information_schema.slt",
+        "select * from information_schema.parameters where specific_name = 'date_trunc' OR",
+        r#": ["datafusion|public|date_trunc|2|IN|expression|Date|NULL|false|0", "datafusion|public|date_trunc|1|OUT|NULL|Date|"#,
+    ),
 ];
 
 fn intended(record: &Record, actual: &Outcome) -> bool {

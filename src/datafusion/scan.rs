@@ -91,16 +91,21 @@ pub(crate) async fn spread<T: Send, S: Send>(
     let mut state = start();
     for item in items {
         work(&mut state, item);
-        let mut paused = false;
-        std::future::poll_fn(|context| {
-            if std::mem::replace(&mut paused, true) {
-                return Poll::Ready(());
-            }
-            context.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await;
+        pause().await;
     }
+}
+
+/// Gives the thread back once.
+pub(crate) async fn pause() {
+    let mut paused = false;
+    std::future::poll_fn(|context| {
+        if std::mem::replace(&mut paused, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// What `work` results in, which pauses but waits for nothing.

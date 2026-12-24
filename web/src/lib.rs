@@ -16,8 +16,8 @@ use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
     datafusion::{
         AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache, JoinBuildCache,
-        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, plan_in_steps, query_shape,
-        register, uses_device, without_tasks,
+        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, THROUGHPUT_RADIX_SORT_ROWS,
+        plan_in_steps, query_shape, register, uses_device, without_tasks,
     },
 };
 use datafusion::{
@@ -236,7 +236,8 @@ impl Database {
     pub async fn open() -> Result<Database, JsError> {
         // Not the throughput preset, whose GROUP BY on the CPU spawns tasks.
         // The sessions differ only in where the operators run.
-        let cpu = session(AdapterOptions::planning_only(), 8192)?;
+        let cpu = AdapterOptions::planning_only().with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS);
+        let cpu = session(cpu, 8192)?;
         let gpu = match device().await {
             Ok((executor, setup)) => {
                 // Each wait for the GPU takes a few milliseconds here.
@@ -251,7 +252,8 @@ impl Database {
                     // With this, columns stored in 8 or 16 bits stay in GPU memory too.
                     .with_aggregate_request_rows(BATCH_ROWS)
                     .with_group_aggregate_placement(OnGpu)
-                    .with_join_placement(OnGpu);
+                    .with_join_placement(OnGpu)
+                    .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS);
                 let cache = InputCache::new(RESIDENT_BYTES);
                 let joins = JoinBuildCache::new(JOIN_BYTES.0, JOIN_BYTES.1, 16);
                 Ok(Gpu {
