@@ -153,13 +153,14 @@ fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>
 }
 
 /// Plans whose output rows are input rows with the same columns.
-fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
+pub(crate) fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<RepartitionExec>()
         || plan.is::<CoalescePartitionsExec>()
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
         || plan.is::<super::DirectBuildExec>()
+        || plan.is::<super::yields::YieldExec>()
 }
 
 /// The interval of output column `column` of `plan`; `None` is unknown. Only

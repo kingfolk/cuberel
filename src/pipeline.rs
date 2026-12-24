@@ -44,11 +44,6 @@ impl Pipeline {
         let arguments = self.aggregates.iter().filter_map(|(_, a)| a.program());
         projections.chain(arguments)
     }
-    /// The filters, then what they select rows for.
-    #[cfg(feature = "datafusion")]
-    pub(crate) fn programs(&self) -> impl Iterator<Item = &KernelProgram> {
-        self.filters.iter().chain(self.outputs())
-    }
     /// Whether each expression's kernel can bind its buffers when every nullable
     /// column has a validity plane. WebGPU may allow as few as 8 of them.
     #[cfg(feature = "datafusion")]

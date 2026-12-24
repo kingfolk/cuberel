@@ -55,6 +55,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
         run: cargo test --locked --profile ci --features cpu,cli --lib --bins --tests --no-fail-fast
+      - name: Integers on a device with 32-bit ones only
+        run: >-
+          cargo test --locked --profile ci --features cpu,cli --test all --
+          i32:: i64:: narrow_storage:: integer_multirow:: datafusion_checked_integers::
+          datafusion_narrow_columns:: datafusion_global_stored:: datafusion_group_storage::
+        env:
+          CUBEREL_TEST_INPUT_WORDS: "1"
       - name: Documentation examples
         run: cargo test --locked --profile ci --features cpu,cli --doc
 
