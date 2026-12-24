@@ -102,8 +102,8 @@ pub use emitter::{CODEGEN_VERSION, ExpressionIdentity};
 pub use error::{Error, InputKind};
 pub use executor::{ExecutionError, Executor, NullableBool, NullableF32, NullableI32};
 pub use expr::{
-    Comparison, Expr, ExprId, ExprNode, KernelProgram, PrepareLimits, ScalarOp, TypedExpr, col,
-    param, prepare, prepare_with_limits,
+    Arithmetic, Comparison, Expr, ExprId, ExprNode, KernelProgram, PrepareLimits, ScalarOp,
+    TypedExpr, col, param, prepare, prepare_with_limits,
 };
 pub use group::{
     DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUP_KEYS,

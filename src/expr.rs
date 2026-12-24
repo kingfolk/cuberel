@@ -30,12 +30,23 @@ pub enum Comparison {
     GreaterThanOrEqual,
 }
 
+/// An operation of [`ExprNode::Wrapping`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+}
+
 /// An unbound node. Binary operands must precede their parent in the arena.
 ///
 /// Arithmetic is same-type: F32 is IEEE, I32 is checked (overflow is a row
-/// error) and I64 wraps in two's complement. `Cast` widens exactly: I32 to I64
-/// (sign extension), or a U8 / U16 storage column to I32 or I64 (zero
-/// extension); a storage column has no other use.
+/// error) and I64 wraps in two's complement. `Wrapping` is I32 arithmetic that
+/// wraps too: without a check there is no error plane to write and read back,
+/// so a caller that knows its operands' ranges uses it where nothing can
+/// overflow. `Cast` widens exactly: I32 to I64 (sign extension), or a U8 / U16
+/// storage column to I32 or I64 (zero extension); a storage column has no
+/// other use.
 /// `HighWord` / `LowWordBiased` split an I64 `x` into I32 halves with
 /// `x = HighWord(x) * 2^32 + LowWordBiased(x) + 2^31`, so exact wide sums can
 /// reuse I32 reductions. `Select(c, a, b)` is SQL `CASE WHEN c THEN a ELSE
@@ -57,6 +68,7 @@ pub enum ExprNode {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    Wrapping(Arithmetic, ExprId, ExprId),
 }
 
 impl ExprNode {
@@ -76,6 +88,7 @@ impl ExprNode {
             Self::HighWord(a) => Self::HighWord(rebase(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(rebase(a)),
             Self::Select(c, a, b) => Self::Select(rebase(c), rebase(a), rebase(b)),
+            Self::Wrapping(op, a, b) => Self::Wrapping(op, rebase(a), rebase(b)),
             leaf => leaf,
         }
     }
@@ -127,6 +140,11 @@ impl Expr {
     }
     pub fn or(self, rhs: Self) -> Self {
         self.combine(rhs, ExprNode::Or)
+    }
+
+    /// I32 arithmetic in two's complement: never a row error.
+    pub fn wrapping(self, op: Arithmetic, rhs: Self) -> Self {
+        self.combine(rhs, |a, b| ExprNode::Wrapping(op, a, b))
     }
 
     /// Construct a non-nullable Bool expression testing numeric or Bool validity.
@@ -279,6 +297,7 @@ pub enum ScalarOp {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    Wrapping(Arithmetic, ExprId, ExprId),
 }
 
 impl ScalarOp {
@@ -292,6 +311,7 @@ impl ScalarOp {
             Self::Add(a, b)
             | Self::Sub(a, b)
             | Self::Mul(a, b)
+            | Self::Wrapping(_, a, b)
             | Self::Compare(_, a, b)
             | Self::And(a, b)
             | Self::Or(a, b) => (Some(a), Some(b)),
@@ -318,6 +338,7 @@ impl ScalarOp {
             Self::HighWord(a) => Self::HighWord(f(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(f(a)),
             Self::Select(c, a, b) => Self::Select(f(c), f(a), f(b)),
+            Self::Wrapping(op, a, b) => Self::Wrapping(op, f(a), f(b)),
             leaf => leaf,
         }
     }
@@ -405,7 +426,7 @@ impl KernelProgram {
         &self.reachable
     }
     /// Whether the output depends on checked I32 add/sub/mul (requires an
-    /// error plane). Wrapping I64 arithmetic has no error plane.
+    /// error plane). Wrapping arithmetic, all of I64, has no error plane.
     pub fn has_integer_arithmetic(&self) -> bool {
         self.nodes
             .iter()
@@ -543,6 +564,13 @@ pub fn prepare_with_limits(
                     _ => unreachable!(),
                 };
                 (op, depth, ty)
+            }
+            ExprNode::Wrapping(op, a, b) => {
+                for &operand in [a, b] {
+                    validate_operand(&nodes, node_id, operand, DataType::I32)?;
+                }
+                let depth = depths[a.0].max(depths[b.0]) + 1;
+                (ScalarOp::Wrapping(*op, *a, *b), depth, DataType::I32)
             }
             ExprNode::Not(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::Bool)?;

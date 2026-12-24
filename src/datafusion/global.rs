@@ -13,8 +13,8 @@ use super::{
     range::{Interval, pow10},
 };
 use crate::{
-    Aggregate, AggregateValue, Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters,
-    Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
+    Aggregate, AggregateValue, Arithmetic, Executor, Expr, ExprId, ExprNode, Field, KernelProgram,
+    Parameters, Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
 };
 use ::datafusion::{
     common::{
@@ -902,19 +902,20 @@ fn pack_keys(
         let base = parameter(&mut nodes, format!("__key_pack_{i}_base"), word.base);
         nodes.push(ExprNode::IsNull(*root));
         let null = ExprId::new(nodes.len() - 1);
-        nodes.push(ExprNode::Sub(*root, base));
+        // Exact for every key in its range; a NULL's is not selected.
+        nodes.push(ExprNode::Wrapping(Arithmetic::Sub, *root, base));
         let offset = ExprId::new(nodes.len() - 1);
         nodes.push(ExprNode::Select(null, zero, offset));
         let mut digit = ExprId::new(nodes.len() - 1);
         if multiplier != 1 {
             let scale = parameter(&mut nodes, format!("__key_pack_{i}_scale"), multiplier);
-            nodes.push(ExprNode::Mul(digit, scale));
+            nodes.push(ExprNode::Wrapping(Arithmetic::Mul, digit, scale));
             digit = ExprId::new(nodes.len() - 1);
         }
         packed = Some(match packed {
             None => digit,
             Some(lower) => {
-                nodes.push(ExprNode::Add(digit, lower));
+                nodes.push(ExprNode::Wrapping(Arithmetic::Add, digit, lower));
                 ExprId::new(nodes.len() - 1)
             }
         });
@@ -1081,6 +1082,7 @@ fn widen_stored(
             ExprNode::HighWord(a) => ExprNode::HighWord(at(a)),
             ExprNode::LowWordBiased(a) => ExprNode::LowWordBiased(at(a)),
             ExprNode::Select(c, a, b) => ExprNode::Select(at(c), at(a), at(b)),
+            ExprNode::Wrapping(op, a, b) => ExprNode::Wrapping(op, at(a), at(b)),
             leaf @ (ExprNode::Column(_) | ExprNode::Parameter(_)) => leaf,
         };
         let column = match &node {
@@ -1099,7 +1101,8 @@ fn widen_stored(
                     }
                     let value = last(&nodes);
                     nodes.push(ExprNode::Parameter(parameter));
-                    nodes.push(ExprNode::Add(value, last(&nodes)));
+                    let base = last(&nodes);
+                    nodes.push(ExprNode::Wrapping(Arithmetic::Add, value, base));
                 }
             }
             if wide {
@@ -1146,6 +1149,7 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
         Op::HighWord(a) => ExprNode::HighWord(a),
         Op::LowWordBiased(a) => ExprNode::LowWordBiased(a),
         Op::Select(c, a, b) => ExprNode::Select(c, a, b),
+        Op::Wrapping(op, a, b) => ExprNode::Wrapping(op, a, b),
     }
 }
 

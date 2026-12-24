@@ -21,8 +21,8 @@ use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema};
 use super::dictionary::{self, Dictionary};
 use super::range::{ColumnRanges, Interval, pow10};
 use crate::{
-    Comparison, DataType, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters, ScalarValue,
-    Schema, col, param, prepare,
+    Arithmetic, Comparison, DataType, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters,
+    ScalarValue, Schema, col, param, prepare,
 };
 
 /// Years [`Translator::date_part`] spans with nested selects.
@@ -187,6 +187,7 @@ fn translate_pass(
         .map_err(|e| reject("binding", e.to_string()))?;
     let program =
         prepare(&value.expr, &own_schema).map_err(|e| reject("expression_limit", e.to_string()))?;
+    debug_assert!(value.effect || !program.has_integer_arithmetic());
     let sql_type = translator.sql_type(expr)?;
     let output = match sql_type {
         ArrowType::Boolean => DataType::Bool,
@@ -731,7 +732,11 @@ impl Translator<'_> {
         let mut nodes = input.nodes().to_vec();
         let mut root = tree(self, &mut nodes, input.root(), table)?;
         if subtract {
-            root = push(&mut nodes, ExprNode::Sub(input.root(), root));
+            // Between a date and a start of its own year or month.
+            root = push(
+                &mut nodes,
+                ExprNode::Wrapping(Arithmetic::Sub, input.root(), root),
+            );
         }
         Ok(Expr::from_nodes(nodes, root))
     }
@@ -922,6 +927,11 @@ impl Translator<'_> {
                     Operator::Minus => a.sub(b),
                     _ => a.mul(b),
                 };
+                let arithmetic = match op {
+                    Operator::Plus => Arithmetic::Add,
+                    Operator::Minus => Arithmetic::Sub,
+                    _ => Arithmetic::Mul,
+                };
                 let apply = |a: Expr, b: Expr| match op {
                     Operator::Plus => a + b,
                     Operator::Minus => a - b,
@@ -932,8 +942,9 @@ impl Translator<'_> {
                         let left = self.visit(binary.left(), depth + 1)?;
                         let right = self.visit(binary.right(), depth + 1)?;
                         let range = left.range.zip(right.range).and_then(|(a, b)| combine(a, b));
-                        // Proven: checked never fires, equal to wrapping. Unproven
-                        // checked SQL keeps its error as a device row error.
+                        // Proven: nothing overflows, so the device need not
+                        // check. Unproven checked SQL keeps its error as a
+                        // device row error.
                         let proven = range.is_some_and(Interval::fits_i32);
                         if !proven && !checked {
                             return Err(reject(
@@ -941,8 +952,13 @@ impl Translator<'_> {
                                 "wrapping I32 is not checked I32",
                             ));
                         }
+                        let expr = if proven {
+                            left.expr.wrapping(arithmetic, right.expr)
+                        } else {
+                            apply(left.expr, right.expr)
+                        };
                         Ok(Value {
-                            expr: apply(left.expr, right.expr),
+                            expr,
                             effect: left.effect || right.effect || !proven,
                             range: range.filter(|r| r.fits_i32()),
                         })

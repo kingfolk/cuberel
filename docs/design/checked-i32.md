@@ -96,6 +96,12 @@ The additional error plane costs 4*N device bytes plus checked readback and a ho
 scan for these programs. This simple per-row diagnostic is an initial correctness
 choice, not a throughput optimization.
 
+`Expr::wrapping` builds the same I32 operation without the check: two's complement,
+no error, and by itself no error plane. The SQL planner uses it where the value
+ranges of the input prove that no row can overflow (see [SQL semantics](sql-semantics.md)),
+so such a query neither writes nor reads the flags. An operation without a proof
+stays checked, and one checked operation keeps the plane for its program.
+
 Codegen v9 and ABI v4 invalidate incompatible cached artifacts. Typed node types,
 nullability and the presence of the error plane participate in identity; runtime
 values/null flags do not. The ordinary full-batch error output contains row flags, avoiding raw

@@ -40,7 +40,7 @@ use cubecl::{
 use crate::ColumnId;
 use crate::kernel_key::WithSettings;
 use crate::{
-    Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
+    Arithmetic, Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
     abi::{BindingLayout, InputValidity, PhysicalType},
     cubecl_abi::KernelDeclaration,
     ir_support::{load, uint},
@@ -449,9 +449,9 @@ pub(crate) fn emit_scalar_at(
                 if node.data_type() == DataType::I32 =>
             {
                 let op = match node.op() {
-                    ScalarOp::Add(..) => IntOp::Add,
-                    ScalarOp::Sub(..) => IntOp::Sub,
-                    _ => IntOp::Mul,
+                    ScalarOp::Add(..) => Arithmetic::Add,
+                    ScalarOp::Sub(..) => Arithmetic::Sub,
+                    _ => Arithmetic::Mul,
                 };
                 let (a, b) = (values[a.index()], values[b.index()]);
                 let (value, flag) = checked_i32(body, a, b, op, split);
@@ -462,11 +462,16 @@ pub(crate) fn emit_scalar_at(
                 if node.data_type() == DataType::I64 =>
             {
                 let op = match node.op() {
-                    ScalarOp::Add(..) => IntOp::Add,
-                    ScalarOp::Sub(..) => IntOp::Sub,
-                    _ => IntOp::Mul,
+                    ScalarOp::Add(..) => Arithmetic::Add,
+                    ScalarOp::Sub(..) => Arithmetic::Sub,
+                    _ => Arithmetic::Mul,
                 };
-                wrapping_i64(body, values[a.index()], values[b.index()], op)
+                let bits = (UIntKind::U64, IntKind::I64);
+                wrapping(body, values[a.index()], values[b.index()], op, bits)
+            }
+            ScalarOp::Wrapping(op, a, b) => {
+                let bits = (UIntKind::U32, IntKind::I32);
+                wrapping(body, values[a.index()], values[b.index()], op, bits)
             }
             ScalarOp::Sub(a, b) => {
                 // fma(-1,b,a) is exactly one rounded subtraction (-1*b is exact).
@@ -663,6 +668,7 @@ pub(crate) fn emit_scalar_at(
             ScalarOp::Add(a, b)
             | ScalarOp::Sub(a, b)
             | ScalarOp::Mul(a, b)
+            | ScalarOp::Wrapping(_, a, b)
             | ScalarOp::Compare(_, a, b)
                 if node.is_nullable() =>
             {
@@ -812,30 +818,26 @@ fn literal(scope: &Scope, value: ConstantValue, ty: ElemType) -> Value {
     ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IntOp {
-    Add,
-    Sub,
-    Mul,
-}
-
-fn unsigned_op(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
+fn unsigned_op(scope: &Scope, a: Value, b: Value, op: Arithmetic) -> Value {
     match op {
-        IntOp::Add => scope.register_with_result(&IAddOp::new(scope.ctx_mut(), a, b)),
-        IntOp::Sub => scope.register_with_result(&ISubOp::new(scope.ctx_mut(), a, b)),
-        IntOp::Mul => scope.register_with_result(&IMulOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Add => scope.register_with_result(&IAddOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Sub => scope.register_with_result(&ISubOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Mul => scope.register_with_result(&IMulOp::new(scope.ctx_mut(), a, b)),
     }
 }
 
-// Two's-complement wrapping I64 arithmetic, evaluated on U64 bits so no signed
-// overflow is ever evaluated.
-fn wrapping_i64(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
-    let u64_ty = ElemType::UInt(UIntKind::U64).to_type(scope.ctx());
-    let i64_ty = ElemType::Int(IntKind::I64).to_type(scope.ctx());
-    let ua = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, a));
-    let ub = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, b));
-    let bits = unsigned_op(scope, ua, ub, op);
-    scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), i64_ty, bits))
+// Two's-complement wrapping arithmetic on signed values, evaluated on the
+// unsigned bits so no signed overflow is ever evaluated.
+fn wrapping(
+    scope: &Scope,
+    a: Value,
+    b: Value,
+    op: Arithmetic,
+    (unsigned, signed): (UIntKind, IntKind),
+) -> Value {
+    let a = reinterpret(scope, a, unsigned);
+    let b = reinterpret(scope, b, unsigned);
+    reinterpret(scope, unsigned_op(scope, a, b, op), signed)
 }
 
 // All low-word arithmetic is U32 modulo 2^32, so no signed overflow is
@@ -846,8 +848,8 @@ fn wrapping_i64(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
 // when both operands share a sign the result lacks; subtraction when the
 // operands' signs differ and the result's sign differs from the minuend's.
 // Without I64 (`split`), CubeCL's signed high half is that of an unsigned product.
-fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp, split: bool) -> (Value, Value) {
-    let multiply = op == IntOp::Mul;
+fn checked_i32(scope: &Scope, a: Value, b: Value, op: Arithmetic, split: bool) -> (Value, Value) {
+    let multiply = op == Arithmetic::Mul;
     let u32_ty = ElemType::UInt(UIntKind::U32).to_type(scope.ctx());
     let i32_ty = ElemType::Int(IntKind::I32).to_type(scope.ctx());
     let int_zero = literal(scope, ConstantValue::Int(0), IntKind::I32.into());
@@ -875,7 +877,7 @@ fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp, split: bool) -> (Va
         let neg_a = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), a, int_zero));
         let neg_b = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), b, int_zero));
         let same_sign = bool_equal(scope, neg_a, neg_b);
-        let same_sign = if op == IntOp::Sub {
+        let same_sign = if op == Arithmetic::Sub {
             scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), same_sign))
         } else {
             same_sign
