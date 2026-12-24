@@ -228,6 +228,32 @@ const QUERIES: &[(&str, bool)] = &[
     ),
 ];
 
+/// (rows, SQL). A filter by the keys reads the key side a second time. If that
+/// gives other rows, it drops groups that the join still looks up. Every key
+/// here has a group, so the query returns every row of its key side.
+const READ_ONCE: &[(&str, &str)] = &[
+    // A volatile key: 369 parts have a brand.
+    (
+        "369",
+        "SELECT count(*) FROM (SELECT CAST(floor(random() * 400) AS BIGINT) AS k FROM part \
+         WHERE p_brand IS NOT NULL) b JOIN (SELECT l_part, sum(l_qty) AS s FROM line \
+         GROUP BY l_part) t ON k = l_part",
+    ),
+    // The rows that a limit picks, and those that a window numbers.
+    (
+        "100",
+        "SELECT count(*) FROM (SELECT p_key FROM (SELECT * FROM part LIMIT 100) \
+         WHERE p_key >= 0) b JOIN (SELECT l_part, sum(l_qty) AS s FROM line \
+         GROUP BY l_part) t ON p_key = l_part",
+    ),
+    (
+        "100",
+        "SELECT count(*) FROM (SELECT p_key FROM (SELECT p_key, row_number() OVER () AS n \
+         FROM part) WHERE n <= 100) b JOIN (SELECT l_part, sum(l_qty) AS s FROM line \
+         GROUP BY l_part) t ON p_key = l_part",
+    ),
+];
+
 async fn semantics(executor: Executor) {
     for (partitions, joins) in [
         (1, Placement::Device),
@@ -239,6 +265,15 @@ async fn semantics(executor: Executor) {
         let resources = SharedResources::default();
         let magic = adapter(&executor, &resources, partitions, joins, true);
         let plain = adapter(&executor, &resources, partitions, joins, false);
+        for (rows, sql) in READ_ONCE {
+            for _ in 0..3 {
+                assert_eq!(
+                    run(&magic, sql).await.1,
+                    [*rows],
+                    "{partitions} {joins:?} {sql}"
+                );
+            }
+        }
         for (sql, filtered) in QUERIES {
             let (_, expected) = run(&cpu, sql).await;
             let (plain_plan, before) = run(&plain, sql).await;
