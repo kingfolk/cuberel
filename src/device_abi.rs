@@ -37,6 +37,20 @@ impl PhysicalType {
     }
 }
 
+#[cfg(all(test, feature = "cpu"))]
+std::thread_local! {
+    static WORDS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+/// Runs `f` as on a device with 32-bit numbers only, or with all of them. Of
+/// this thread only.
+#[cfg(all(test, feature = "cpu"))]
+pub(crate) fn with_words<T>(words: bool, f: impl FnOnce() -> T) -> T {
+    let before = WORDS.replace(Some(words));
+    let result = f();
+    WORDS.set(before);
+    result
+}
+
 /// Whether kernels read a `ty` from the U32 words it is in, because the device
 /// lacks the type: WGSL has 32-bit numbers only.
 pub(crate) fn in_words(client: &Client, ty: PhysicalType) -> bool {
@@ -44,6 +58,10 @@ pub(crate) fn in_words(client: &Client, ty: PhysicalType) -> bool {
     static FORCED: LazyLock<bool> = LazyLock::new(|| {
         cfg!(feature = "cpu") && std::env::var_os("CUBEREL_TEST_INPUT_WORDS").is_some()
     });
+    #[cfg(all(test, feature = "cpu"))]
+    if let Some(words) = WORDS.get() {
+        return words && matches!(ty, PhysicalType::I64 | PhysicalType::U8 | PhysicalType::U16);
+    }
     matches!(ty, PhysicalType::I64 | PhysicalType::U8 | PhysicalType::U16)
         && (*FORCED || !client.properties().supports_type(ty.elem_type()))
 }

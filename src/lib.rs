@@ -83,6 +83,8 @@ mod join_kernel;
 mod kernel_key;
 mod pipeline;
 mod profiling;
+#[cfg(all(test, feature = "cpu"))]
+mod proof;
 mod reduction_kernel;
 mod reduction_mode;
 mod resident;
