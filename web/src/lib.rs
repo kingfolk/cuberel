@@ -310,6 +310,30 @@ impl Database {
         Ok(())
     }
 
+    /// The names of all tables.
+    pub fn tables(&self) -> Vec<String> {
+        let schema = self
+            .cpu
+            .catalog("datafusion")
+            .and_then(|c| c.schema("public"));
+        let mut names = schema.map(|s| s.table_names()).unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// The table `name` as a Parquet file.
+    pub async fn parquet(&self, name: String) -> Result<Vec<u8>, JsError> {
+        let work = async {
+            let table = self.cpu.table(TableReference::bare(name.as_str())).await;
+            let plan = table.map_err(failure)?.create_physical_plan().await;
+            let plan = plan.map_err(failure)?;
+            let batches = collect(plan.clone(), self.cpu.task_ctx()).await;
+            let batches = batches.map_err(failure)?;
+            interchange::write_parquet(plan.schema(), &batches).map_err(failure)
+        };
+        self.cancellable(work).await
+    }
+
     fn deregister(&self, name: &str) -> Result<(), JsError> {
         for session in self.sessions() {
             let name = TableReference::bare(name);

@@ -29,6 +29,13 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 - 解码后的列放进 `ColumnCache`，上限 1 GiB。估计超过 16 MiB 的列，第二次用到时才保留，见[首次扫描](parquet.md#首次扫描)。行组往往比较小，缓存把它们拼成最多约 100 万行一批（`ColumnCache::with_array_rows`），这样 GPU 请求少而大。
 - 同名的表再打开一次，就换成新文件。
 
+勾选“留在浏览器里”后，打开的文件会复制到浏览器给这个网站的私有文件系统（OPFS），下次打开页面时表还在：
+
+- 每张表是一个 Parquet 文件（[storage.js](../web/storage.js)）。URL 会整个下载，之后不再用网络。
+- 写入要么全部成功，要么不变：先写到临时文件，写完才替换。失败时还是原来的表。
+- 同一个数据库一次只能在一个页面里打开。
+- 空间不够时，浏览器可能删掉整个网站的数据。页面可以调用 `navigator.storage.persist()` 请求保留，这里没有调用，因为有的浏览器会弹窗询问。
+
 ## 后台线程和取消
 
 数据库在 Web Worker（[worker.js](../web/worker.js)）里，查询时页面照常响应。
@@ -59,6 +66,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - JavaScript 通常把字符串写成字典，加表时换成普通字符串（[interchange.rs](../web/src/interchange.rs)），否则很多算子用不上 GPU。
 - 每条查询默认在 GPU 上执行，用到的列留在显存里；`gpu: false` 只用 CPU。
 - 查询按调用的顺序一条一条执行，用 `AbortSignal` 取消。
+- `connect("名字")` 打开一个留在浏览器里的数据库。`addParquet` 复制文件，`addArrow` 把表写成 Parquet。
 - 本地试用：`npm pack ./web/dist` 得到一个能安装的文件。`package.json` 里有 `private`，发布前要去掉，并附上本项目和所有依赖的许可证。
 
 ## 哪些在 GPU 上

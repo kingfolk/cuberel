@@ -2,8 +2,32 @@
 // The page sends [id, method, ...arguments] and gets [id, result] or
 // [id, undefined, message of the error].
 import init, { Database, Place } from "./cuberel_web.js";
+import { Storage } from "./storage.js";
 
 let database;
+/** Where the tables stay, if they do. */
+let storage;
+
+/**
+ * Add a table, and keep what `data` returns as its file. Afterwards the table
+ * is the kept one: the new, or if anything fails the one from before.
+ */
+async function keep(table, add, data) {
+  try {
+    const columns = await add();
+    await storage.write(table, await data());
+    return columns;
+  } finally {
+    const file = await storage.read(table);
+    if (file) await database.add_parquet(table, file); else database.remove(table);
+  }
+}
+
+async function download(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: status ${response.status}`);
+  return response.body;
+}
 
 /** `answer` as a plain object, which can be sent. */
 function plain(answer) {
@@ -12,18 +36,30 @@ function plain(answer) {
 }
 
 const methods = {
-  /** Why there is no GPU, or undefined. */
-  async open() {
+  /** Why there is no GPU, or undefined. With a name, tables stay in the browser. */
+  async open(name) {
     await init();
+    if (name !== undefined) storage = await Storage.open(name);
     database = await Database.open();
+    for (const [table, file] of await storage?.tables() ?? []) await database.add_parquet(table, file);
     return database.gpu_error;
   },
   addSales: (rows) => database.add_sales(rows),
   /** `source` is a File, another Blob, or a URL. */
-  addParquet: (name, source) => database.add_parquet(name, source),
+  addParquet(name, source) {
+    const add = () => database.add_parquet(name, source);
+    return storage ? keep(name, add, () => source instanceof Blob ? source : download(source)) : add();
+  },
   /** `bytes` is an Arrow IPC stream or file. */
-  addArrow: (name, bytes) => database.add_arrow(name, bytes),
-  remove: (name) => database.remove(name),
+  addArrow(name, bytes) {
+    const add = () => database.add_arrow(name, bytes);
+    return storage ? keep(name, add, () => database.parquet(name)) : add();
+  },
+  async remove(name) {
+    await storage?.remove(name);
+    database.remove(name);
+  },
+  tables: () => database.tables(),
   /** The rows of the query as an Arrow IPC stream. */
   arrow: (sql, gpu) => database.arrow(sql, gpu ? Place.GpuResident : Place.Cpu),
   /** The query on the CPU and, if there is one, twice on the GPU. */

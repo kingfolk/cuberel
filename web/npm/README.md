@@ -17,6 +17,8 @@ const rows = tableFromIPC(await db.query("SELECT zone, count(*) AS n FROM trips 
   stops with an `AbortSignal`.
 - **Files** are not read as a whole: a query reads the columns it needs, from a
   URL with range requests. Another site must allow them (CORS).
+- **Tables that stay:** `connect("name")` opens a database whose tables are kept
+  in the browser as Parquet files, and are there the next time.
 - **Results and tables** are in the Arrow IPC format. The package itself has no
   dependencies.
 - **GPU:** `db.gpuError` says why there is none; queries then run on the CPU.
