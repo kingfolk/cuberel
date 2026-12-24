@@ -932,7 +932,7 @@ pub fn register(
     builder = builder.with_physical_optimizer_rule(Arc::new(CubeRule { options }));
     #[cfg(target_arch = "wasm32")]
     {
-        builder = builder.with_physical_optimizer_rule(Arc::new(yields::ScanYieldRule));
+        builder = builder.with_physical_optimizer_rule(Arc::new(yields::OneThreadRule));
     }
     builder.with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
 }

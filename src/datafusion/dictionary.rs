@@ -24,9 +24,7 @@ use ::datafusion::{
     common::tree_node::{Transformed, TreeNode},
     logical_expr::{ColumnarValue, Volatility},
     physical_expr::{PhysicalExpr, ScalarFunctionExpr, expressions::Column},
-    physical_plan::{
-        ExecutionPlan, coalesce_partitions::CoalescePartitionsExec, repartition::RepartitionExec,
-    },
+    physical_plan::ExecutionPlan,
 };
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Int32Array, LargeStringArray, RecordBatch, StringArray,
@@ -658,13 +656,7 @@ pub(crate) fn snapshot_arrays(
                 .map(|batch| (column < batch.num_columns()).then(|| batch.column(column).clone()))
                 .collect();
         }
-        if plan.is::<RepartitionExec>()
-            || plan.is::<CoalescePartitionsExec>()
-            || plan.is::<super::CachedJoinResultExec>()
-            || plan.is::<super::SharedSubplanExec>()
-            || plan.is::<super::SharedViewsExec>()
-            || plan.is::<super::DirectBuildExec>()
-        {
+        if super::lineage::passthrough(&plan) {
             plan = plan.children()[0].clone();
             continue;
         }

@@ -70,13 +70,20 @@ export function queries(seed, wide = false) {
   };
 }
 
+/** Plans that a browser runs in another way than other systems do. */
+const SPECIAL = [
+  "SELECT id FROM sales WHERE day < 9 UNION ALL SELECT cost FROM products",
+  "SELECT a, count(*) AS n FROM (SELECT fee AS a FROM sales UNION ALL SELECT category FROM products) GROUP BY a",
+  "SELECT city, count(DISTINCT product) AS n FROM sales GROUP BY city",
+  "SELECT city, fee, amount, id FROM sales ORDER BY city, fee DESC, amount, id",
+];
+
 /** Runs `count` queries, or fewer in `limitMs`. `call` sends the worker a message. */
 export async function run(call, count, seed, limitMs = 25000, wide = false) {
   const next = queries(seed, wide), start = performance.now();
   const summary = { queries: 0, onGpu: 0, operators: {}, overflow: 0, differ: [], failed: {} };
   while (summary.queries < count && performance.now() - start < limitMs) {
-    const sql = next();
-    summary.queries++;
+    const sql = SPECIAL[summary.queries++] ?? next();
     try {
       const { gpu, resident } = await call("everywhere", sql);
       if (gpu.kernel_launches && resident.kernel_launches) summary.onGpu++;
