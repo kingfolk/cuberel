@@ -49,7 +49,7 @@ fn arrow_schema_preserves_names_nullability_and_explicit_parameter_fields() {
         ]
     );
     assert_eq!(schema.parameters(), parameters);
-    for ty in [ArrowType::UInt32, ArrowType::Int16, ArrowType::Utf8] {
+    for ty in [ArrowType::Float64, ArrowType::Int16, ArrowType::Utf8] {
         assert!(
             matches!(schema_from_arrow(&ArrowSchema::new(vec![ArrowField::new("bad", ty.clone(), true)]), &[]), Err(ArrowAdapterError::UnsupportedType { data_type, .. }) if data_type == ty)
         );

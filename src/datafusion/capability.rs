@@ -756,7 +756,11 @@ impl Translator<'_> {
                 let ty = self.sql_type(expr)?;
                 if self.sql_type(left)? != ty
                     || self.sql_type(right)? != ty
-                    || matches!(ty, ArrowType::Float32 | ArrowType::Boolean)
+                    // To this function, -0 is not 0.
+                    || matches!(
+                        ty,
+                        ArrowType::Float32 | ArrowType::Float64 | ArrowType::Boolean
+                    )
                 {
                     return Err(reject(
                         "semantic_mismatch",
@@ -832,6 +836,10 @@ impl Translator<'_> {
             // Simple CASE compares with SQL equality. NULL never matches NULL.
             let comparison: Arc<dyn PhysicalExpr>;
             let when = if let Some(base) = case.expr() {
+                // DataFusion takes -0 for another value than 0 here.
+                if self.sql_type(base)? == ArrowType::Float64 {
+                    return Err(reject("semantic_mismatch", "simple CASE of a float"));
+                }
                 comparison = Arc::new(BinaryExpr::new(base.clone(), Operator::Eq, when.clone()));
                 &comparison
             } else {
@@ -1660,10 +1668,10 @@ impl Translator<'_> {
             (ArrowType::Int64, ArrowType::Float64) => true,
             _ => return Ok(None),
         };
-        // The integers that a Float64 has exactly. 0 is above -0 here.
+        // The integers that a Float64 has exactly.
         const EXACT: i128 = 1 << 53;
         let refused = || reject("semantic_mismatch", "an integer compared with this float");
-        if !limit.is_finite() || limit.abs() >= EXACT as f64 || limit.to_bits() == 1 << 63 {
+        if !limit.is_finite() || limit.abs() >= EXACT as f64 {
             return Err(refused());
         }
         let value = self.visit(cast.expr(), depth + 1)?;

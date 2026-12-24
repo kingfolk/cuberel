@@ -110,7 +110,12 @@ async fn exercise(executor: Executor) {
         ] {
             tests.push(format!("f {op} {value}"));
         }
-        for (column, value) in [("i", "2.5"), ("i", "-3.0"), ("l", "1500000000.25")] {
+        for (column, value) in [
+            ("i", "2.5"),
+            ("i", "-3.0"),
+            ("i", "-0.0"),
+            ("l", "1500000000.25"),
+        ] {
             if value.ends_with(".0") || !["=", "<>"].contains(&op) {
                 tests.push(format!("{column} {op} {value}"));
                 tests.push(format!("{value} {op} {column}"));
@@ -149,6 +154,10 @@ async fn exercise(executor: Executor) {
         "SELECT count(*), sum(a.x) FROM t a JOIN (SELECT DISTINCT g AS k FROM t WHERE x < 50) b ON a.f = b.k",
         "SELECT x, f FROM t WHERE f > 0 ORDER BY f DESC, x LIMIT 20",
         "SELECT count(DISTINCT f) FROM t",
+        "SELECT count(*), sum(x) FROM t WHERE f IN (0.0, 1.5, 2.5, 3)",
+        "SELECT count(*), sum(x) FROM t WHERE f NOT IN (-0.0, 1.5)",
+        "SELECT count(*), sum(x) FROM t WHERE nullif(f, 0.0) IS NULL",
+        "SELECT count(*), sum(x) FROM t WHERE CASE f WHEN 0.0 THEN 1 WHEN 1.5 THEN 2 ELSE 3 END < 3",
     ] {
         queries.push(query.into());
     }
