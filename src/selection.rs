@@ -109,10 +109,12 @@ impl DeviceSelection {
     /// count. This is an explicit blocking boundary, without reading indices.
     /// Each call repeats synchronization/count/error readback.
     pub fn selected_count(&self) -> Result<u32, ExecutionError> {
-        block_on(async {
-            synchronized(&self.client, &self.handles()).await?;
-            ExitContext::default().count(self).await
-        })
+        block_on(self.selected_count_async())
+    }
+    /// [`Self::selected_count`] without blocking the thread.
+    pub(crate) async fn selected_count_async(&self) -> Result<u32, ExecutionError> {
+        synchronized(&self.client, &self.handles()).await?;
+        ExitContext::default().count(self).await
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         let mut handles = self.retained.clone();

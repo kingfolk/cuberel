@@ -886,6 +886,7 @@ mod tests {
                 cost: None,
                 cached: false,
                 filter_order_rows: 0,
+                device: None,
             };
             let result = GlobalPlan::compile_for(plan.clone(), true, Some(&cache), prune);
             if limit == 3 {
@@ -970,6 +971,7 @@ mod tests {
             cost: Some(&model),
             cached: false,
             filter_order_rows: 0,
+            device: None,
         };
         for (sql, refused) in [
             // Four rows have at most four groups.

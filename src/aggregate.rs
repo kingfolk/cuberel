@@ -168,7 +168,10 @@ impl DeviceAggregates {
     /// Return one named scalar per aggregate, in request order, only after all
     /// completion/error checks succeed. Repeated calls repeat checks/readback.
     pub fn materialize(&self) -> Result<Vec<AggregateResult>, ExecutionError> {
-        block_on(async { self.read_results(self.completed().await?).await })
+        block_on(self.materialize_async())
+    }
+    pub(crate) async fn materialize_async(&self) -> Result<Vec<AggregateResult>, ExecutionError> {
+        self.read_results(self.completed().await?).await
     }
     pub(crate) async fn read_results(
         &self,
@@ -333,7 +336,7 @@ impl DeviceAggregates {
     /// their kernels. Reading them together does not expose invalid payloads:
     /// counts are validated before producing any result, and NULL still wins.
     #[cfg(feature = "datafusion")]
-    pub(crate) fn read_window(
+    pub(crate) async fn read_window(
         results: &[&Self],
     ) -> Result<Vec<Vec<AggregateValue>>, ExecutionError> {
         debug_assert!(results.iter().all(|a| a.window_readable()));
@@ -355,7 +358,8 @@ impl DeviceAggregates {
         }
         let mut words = first
             .counters
-            .read_words(&first.client, handles)?
+            .read_words_async(&first.client, handles)
+            .await?
             .into_iter();
         results
             .iter()
@@ -490,8 +494,7 @@ impl Executor {
                 self.preflight_expression(&layout, u64::from(batch.row_count()))?;
                 if selected
                     && batch.row_count() != 0
-                    && layout.buffers().len() as u64 + 3
-                        > u64::from(self.client.properties().hardware.max_bindings)
+                    && layout.buffers().len() + 2 > self.max_buffers()
                 {
                     return Err(ExecutionError::UnsupportedDevice {
                         reason: "selected aggregate argument exceeds binding limit",
@@ -1000,7 +1003,7 @@ mod window_tests {
         crate::completion::synchronize(&executor.client, &handles).unwrap();
         let before = executor.stats();
         assert_eq!(
-            DeviceAggregates::read_window(&[&a, &b]).unwrap(),
+            cubecl::future::block_on(DeviceAggregates::read_window(&[&a, &b])).unwrap(),
             vec![
                 vec![
                     AggregateValue::Count(3),
@@ -1022,7 +1025,7 @@ mod window_tests {
         Arc::get_mut(&mut a.retained).unwrap().push(count);
         crate::completion::synchronize(&executor.client, &a.handles()).unwrap();
         assert!(matches!(
-            DeviceAggregates::read_window(&[&a]),
+            cubecl::future::block_on(DeviceAggregates::read_window(&[&a])),
             Err(ExecutionError::InvalidAggregateCount { count: 4, rows: 3 })
         ));
         let high = b.entries[1]

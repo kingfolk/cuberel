@@ -1,5 +1,5 @@
 //! Prototype of cuberel in a browser. SQL runs on one thread, best that of a
-//! worker; filters and projections of 32-bit integers run on WebGPU.
+//! worker; filters, aggregates and joins of 32-bit integers run on WebGPU.
 #![cfg(target_arch = "wasm32")]
 
 use cubecl::{
@@ -9,13 +9,17 @@ use cubecl::{
     wgpu::{AutoGraphicsApi, RuntimeOptions, try_init_setup_async},
 };
 use cuberel::{
-    Executor,
-    datafusion::{AdapterOptions, ColumnCache, InputCache, ParquetTable, register},
+    AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
+    datafusion::{
+        AdapterOptions, AggregateCompletionMode, ColumnCache, InputCache, MAX_WINDOW_REQUESTS,
+        ParquetTable, Placement::Device as OnGpu, register,
+    },
 };
 use datafusion::{
     arrow::{
         array::{ArrayRef, Float32Array, Int32Array, RecordBatch, StringArray},
-        compute::concat_batches,
+        compute::{SortColumn, concat_batches, lexsort_to_indices, take_arrays},
+        error::ArrowError,
         util::display::array_value_to_string,
     },
     catalog::TableProvider,
@@ -49,7 +53,10 @@ const RESIDENT_BYTES: u64 = 512 << 20;
 /// Memory for the decoded columns of files. All of wasm has at most 4 GiB.
 const COLUMN_BYTES: u64 = 1 << 30;
 
-/// Where filters and projections run.
+/// Rows of the table `products`.
+const PRODUCTS: u32 = 20_000;
+
+/// Where the operators run that a GPU can take.
 #[wasm_bindgen]
 #[derive(Clone, Copy)]
 pub enum Place {
@@ -74,7 +81,29 @@ fn start() {
     // SAFETY: once, before anything else. CubeCL registers its compiler in these
     // constructors; without this call, each call from the page runs them again.
     unsafe { __wasm_call_ctors() };
-    std::panic::set_hook(Box::new(|panic| console_error(&panic.to_string())));
+    std::panic::set_hook(Box::new(|panic| {
+        let message = panic.to_string();
+        console_error(&message);
+        if let Some((_, error)) = message.split_once("wgpu error: ") {
+            GPU_ERROR.with_borrow_mut(|first| _ = first.get_or_insert(error.to_string()));
+        }
+    }));
+}
+
+thread_local! {
+    /// The first error of the running query that WebGPU did not return to its
+    /// caller. The work it refused is skipped, and the results are wrong.
+    static GPU_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The outcome of `work`, unless WebGPU refused a part of it.
+async fn guarded<T>(work: impl Future<Output = Result<T, JsError>>) -> Result<T, JsError> {
+    GPU_ERROR.take();
+    let result = work.await;
+    match GPU_ERROR.take() {
+        Some(error) => Err(JsError::new(&format!("WebGPU: {error}"))),
+        None => result,
+    }
 }
 
 fn failure(error: impl std::fmt::Display) -> JsError {
@@ -98,10 +127,23 @@ pub struct Answer {
 
 #[wasm_bindgen]
 impl Answer {
-    /// Whether both have the same rows in the same order.
+    /// Whether both have the same rows, in any order.
     pub fn equals(&self, other: &Answer) -> bool {
         self.batch.columns() == other.batch.columns()
+            || matches!((sorted(&self.batch), sorted(&other.batch)), (Ok(a), Ok(b)) if a == b)
     }
+}
+
+/// The columns of `batch`, with its rows in the order of their values.
+fn sorted(batch: &RecordBatch) -> Result<Vec<ArrayRef>, ArrowError> {
+    let columns = batch.columns().iter();
+    let columns: Vec<_> = columns
+        .map(|values| SortColumn {
+            values: values.clone(),
+            options: None,
+        })
+        .collect();
+    take_arrays(batch.columns(), &lexsort_to_indices(&columns, None)?, None)
 }
 
 /// One [`Workload`] on both sides, without SQL: medians in milliseconds.
@@ -140,12 +182,22 @@ pub struct Database {
 impl Database {
     /// Without WebGPU, `gpu_error` says why, and only [`Place::Cpu`] works.
     pub async fn open() -> Result<Database, JsError> {
-        // Not the throughput preset, whose GROUP BY spawns tasks. The sessions
-        // differ only in where filters and projections run.
+        // Not the throughput preset, whose GROUP BY on the CPU spawns tasks.
+        // The sessions differ only in where the operators run.
         let cpu = session(AdapterOptions::planning_only(), 8192)?;
         let gpu = match device().await {
             Ok(executor) => {
-                let options = AdapterOptions::with_executor(executor.clone());
+                // Each wait for the GPU takes a few milliseconds here.
+                let few_waits = executor
+                    .clone()
+                    .with_aggregate_reduction_mode(AggregateReductionMode::MultiRow)
+                    .with_input_validity_mode(InputValidityMode::Compact)
+                    .with_aggregate_readback_mode(AggregateReadbackMode::Batched);
+                let options = AdapterOptions::with_executor(few_waits)
+                    .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
+                    .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
+                    .with_group_aggregate_placement(OnGpu)
+                    .with_join_placement(OnGpu);
                 let cache = InputCache::new(RESIDENT_BYTES);
                 Ok(Gpu {
                     uploading: session(options.clone(), BATCH_ROWS)?,
@@ -168,11 +220,13 @@ impl Database {
         std::iter::once(&self.cpu).chain(gpu)
     }
 
-    /// The table `sales` of made-up rows.
+    /// The table `sales` of made-up rows, and `products` with what it sells.
     pub fn add_sales(&self, rows: usize) -> Result<(), JsError> {
-        let batches = sales(rows)?;
-        let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
-        self.add("sales", Arc::new(table))
+        for (name, batches) in [("sales", sales(rows)?), ("products", vec![products()?])] {
+            let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
+            self.add(name, Arc::new(table))?;
+        }
+        Ok(())
     }
 
     /// A Parquet file as table `name`: a `File`, another `Blob`, or a URL.
@@ -225,7 +279,7 @@ impl Database {
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
         let (handle, registration) = AbortHandle::new_pair();
         self.running.replace(Some(handle));
-        let query = pace::paced(self.query(sql, place));
+        let query = pace::paced(guarded(self.query(sql, place)));
         let result = Abortable::new(query, registration).await;
         self.running.replace(None);
         result.unwrap_or_else(|_| Err(JsError::new("the query was cancelled")))
@@ -275,6 +329,10 @@ impl Database {
 
     /// Every [`Workload`] on `rows` rows, `runs` times.
     pub async fn measure(&self, rows: usize, runs: usize) -> Result<Vec<Measurement>, JsError> {
+        guarded(self.measurements(rows, runs)).await
+    }
+
+    async fn measurements(&self, rows: usize, runs: usize) -> Result<Vec<Measurement>, JsError> {
         let executor = &self.gpu.as_ref().map_err(failure)?.executor;
         let client = Device::Wgpu(WgpuDevice::default()).client();
         let columns = Columns::new(rows);
@@ -345,6 +403,18 @@ fn session(options: AdapterOptions, batch_rows: usize) -> Result<SessionContext,
     Ok(session)
 }
 
+/// One row for each product of [`sales`].
+fn products() -> Result<RecordBatch, JsError> {
+    let ids = 0..PRODUCTS as i32;
+    let column = |values: Vec<i32>| Arc::new(Int32Array::from(values)) as ArrayRef;
+    let batch = RecordBatch::try_from_iter([
+        ("product_id", column(ids.clone().collect())),
+        ("category", column(ids.clone().map(|i| i % 37).collect())),
+        ("cost", column(ids.map(|i| i * 7 % 5000).collect())),
+    ]);
+    batch.map_err(failure)
+}
+
 /// The same made-up rows every time.
 fn sales(rows: usize) -> Result<Vec<RecordBatch>, JsError> {
     const CITIES: [&str; 5] = ["Beijing", "Shanghai", "Shenzhen", "Hangzhou", "Chengdu"];
@@ -364,6 +434,7 @@ fn sales(rows: usize) -> Result<Vec<RecordBatch>, JsError> {
             ))
         };
         let (day, amount, fee, city) = (ints(365), ints(10_000), ints(100), ints(5));
+        let product = ints(PRODUCTS);
         let city = city.as_any().downcast_ref::<Int32Array>().unwrap();
         let id = Int32Array::from_iter_values(ids.clone().map(|i| i as i32));
         let price = Float32Array::from_iter_values(ids.clone().map(|i| (i % 997) as f32 * 0.5));
@@ -375,6 +446,7 @@ fn sales(rows: usize) -> Result<Vec<RecordBatch>, JsError> {
             ("fee", fee),
             ("price", Arc::new(price)),
             ("city", Arc::new(city)),
+            ("product", product),
         ]);
         batches.push(batch.map_err(failure)?);
     }

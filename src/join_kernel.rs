@@ -42,8 +42,8 @@ use cubecl::{
         types::AtomicType,
     },
     prelude::{
-        BufferArg, BufferIOAttr, Client, CubeCount, CubeKernel, ElemType, KernelBuilder,
-        KernelDefinition, KernelId, KernelLauncher, KernelMetadata, KernelSettings, Scope,
+        BufferArg, BufferIOAttr, Client, CubeKernel, ElemType, KernelBuilder, KernelDefinition,
+        KernelId, KernelLauncher, KernelMetadata, KernelSettings, Scope,
     },
     server::Handle,
 };
@@ -474,7 +474,7 @@ impl JoinKernel {
         launcher.register_scalar(capacity);
         let blocks = rows.div_ceil(settings.cube_dim.x).max(1);
         guard.0.take().expect("registered launcher").launch(
-            CubeCount::Static(blocks, 1, 1),
+            crate::group_kernel::grid(&client, blocks),
             self,
             &client,
         );

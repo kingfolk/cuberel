@@ -213,8 +213,10 @@ const LANE_BASE: u64 = 1 << 40;
 /// device work there, so the group uses `max_device_requests` streams
 /// whichever blocking threads run it: their memory pools stay warm, and work
 /// of consecutive requests stays on one stream instead of crossing streams
-/// with every change of thread.
+/// with every change of thread. A browser has one thread, and so one stream.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Lanes(Mutex<Vec<u64>>);
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Lanes {
     /// A free lane. Call only while holding a gate permit: there are as
     /// many lanes as permits.
@@ -233,10 +235,12 @@ impl Lanes {
 }
 /// A lane taken for one request; returned to its group when dropped, which
 /// must happen before the request's gate permit is released.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Lane {
     lanes: Arc<Lanes>,
     id: u64,
 }
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Lane {
     /// Run `f` with this lane's stream as the current device stream.
     pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {

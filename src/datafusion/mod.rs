@@ -57,6 +57,7 @@ mod result_cache;
 mod rewrites;
 mod scan;
 mod snapshot;
+mod task;
 #[cfg(feature = "parquet")]
 mod text;
 mod yields;

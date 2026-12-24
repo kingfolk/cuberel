@@ -33,10 +33,6 @@ use super::{
 };
 use crate::Executor;
 
-/// Whether a thread may wait for the device. The operators that need it stay on
-/// the CPU in a browser: all but the filter/project fragments.
-const BLOCKING: bool = !cfg!(target_arch = "wasm32");
-
 /// A placed node's registration of the memory sources it holds.
 pub(crate) type Borrowed = OnceLock<super::resources::BorrowedSources>;
 
@@ -91,6 +87,7 @@ pub(crate) struct Engine {
     pub(crate) join_chains: bool,
     pub(crate) gate: Arc<Semaphore>,
     /// One device stream per gate permit; see [`super::resources::Lanes`].
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) lanes: Arc<super::resources::Lanes>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
@@ -188,6 +185,8 @@ impl Engine {
             + Send
             + 'static,
     {
+        let work =
+            async move |executor: &Executor, batch: &_, lease: &mut _| work(executor, batch, lease);
         self.run_observed(batch, scratch, canceled, None, work)
             .await
     }
@@ -201,7 +200,7 @@ impl Engine {
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Executor, &arrow_array::RecordBatch, &mut RequestLease) -> Result<T>
+        F: AsyncFnOnce(&Executor, &arrow_array::RecordBatch, &mut RequestLease) -> Result<T>
             + Send
             + 'static,
     {
@@ -210,7 +209,7 @@ impl Engine {
             scratch,
             canceled,
             observation,
-            async move |executor, batch, _, lease| work(executor, batch, lease),
+            async move |executor, batch, _, lease| work(executor, batch, lease).await,
         )
         .await
     }
@@ -390,7 +389,7 @@ impl Engine {
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T> + Send + 'static,
+        F: AsyncFnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T> + Send + 'static,
     {
         debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {
@@ -409,7 +408,20 @@ impl Engine {
         drop(queue_timer);
         drop(queue_trace);
         let engine = self.clone();
-        tokio::task::spawn_blocking(move || {
+        // Neither ends early when its awaiting stream is dropped.
+        #[cfg(target_arch = "wasm32")]
+        let worker = {
+            let (done, outcome) = tokio::sync::oneshot::channel();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _request = request;
+                let _permit = permit;
+                let outcome = engine.attempt_window(&mut requests, &canceled, &observation, work);
+                let _ = done.send(outcome.await);
+            });
+            outcome
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker = tokio::task::spawn_blocking(move || {
             let _request = request;
             let worker = context
                 .as_ref()
@@ -418,49 +430,63 @@ impl Engine {
             let _permit = permit;
             // Dropped before the permit: the lane is free again first.
             let lane = engine.lanes.take();
-            let outcome = lane.run(|| {
-                engine.resources.ensure_healthy()?;
-                if canceled.load(Ordering::Acquire) {
-                    return Err(execution("cancelled before window submission"));
-                }
-                let _observed = observation.worker(&engine.executor);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(&engine.executor, &mut requests)
-                }))
+            lane.run(|| {
+                cubecl::future::block_on(engine.attempt_window(
+                    &mut requests,
+                    &canceled,
+                    &observation,
+                    work,
+                ))
+            })
+        });
+        worker.await.map_err(execution)?
+    }
+
+    /// The requests of one admitted window, on the current device stream.
+    async fn attempt_window<T, F, B>(
+        &self,
+        requests: &mut [(B, RequestLease)],
+        canceled: &AtomicBool,
+        observation: &Arc<Observation>,
+        work: F,
+    ) -> Result<T>
+    where
+        F: AsyncFnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T>,
+    {
+        let outcome = async {
+            self.resources.ensure_healthy()?;
+            if canceled.load(Ordering::Acquire) {
+                return Err(execution("cancelled before window submission"));
+            }
+            let _observed = observation.worker(&self.executor);
+            let result = AssertUnwindSafe(work(&self.executor, requests))
+                .catch_unwind()
+                .await
                 .unwrap_or_else(|_| Err(execution("blocking window worker panicked")));
-                if result.is_err() {
-                    let _drain = crate::trace::scope!("窗口错误路径排空");
-                    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cubecl::future::block_on(engine.executor.client.sync())
-                    }));
-                    if !matches!(drained, Ok(Ok(()))) {
-                        engine.resources.poison();
-                        return Err(execution("backend drain failed; resource group poisoned"));
-                    }
+            if result.is_err() {
+                let _drain = crate::trace::scope!("窗口错误路径排空");
+                let drained = AssertUnwindSafe(async { self.executor.client.sync().await })
+                    .catch_unwind()
+                    .await;
+                if !matches!(drained, Ok(Ok(()))) {
+                    self.resources.poison();
+                    return Err(execution("backend drain failed; resource group poisoned"));
                 }
-                if result.is_ok() {
-                    for (_, lease) in &mut requests {
-                        lease.complete();
-                    }
+            }
+            if result.is_ok() {
+                for (_, lease) in requests.iter_mut() {
+                    lease.complete();
                 }
-                result
-            });
-            observation.add(
-                if outcome.is_ok() {
-                    "requests_completed"
-                } else {
-                    "request_errors"
-                },
-                if outcome.is_ok() {
-                    requests.len() as u64
-                } else {
-                    1
-                },
-            );
-            outcome
-        })
-        .await
-        .map_err(execution)?
+            }
+            result
+        }
+        .await;
+        let (counter, n) = match outcome {
+            Ok(_) => ("requests_completed", requests.len() as u64),
+            Err(_) => ("request_errors", 1),
+        };
+        observation.add(counter, n);
+        outcome
     }
 }
 impl fmt::Debug for Engine {
@@ -1027,8 +1053,7 @@ fn rewrite_at(
     let aggregate = plan.downcast_ref::<AggregateExec>();
     let grouped = aggregate.is_some_and(|agg| !agg.group_expr().is_true_no_grouping());
     let mut candidate = super::profile::Candidate::new(capture, id, plan.name(), budget);
-    if BLOCKING
-        && grouped
+    if grouped
         && candidate.enabled(engine.group_aggregates)
         && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
             plan.clone(),
@@ -1038,6 +1063,7 @@ fn rewrite_at(
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
                 filter_order_rows: engine.filter_order_rows,
+                device: None,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1094,8 +1120,7 @@ fn rewrite_at(
         };
         return keep_hash_partitioning(&plan, exec);
     }
-    if BLOCKING
-        && aggregate.is_some()
+    if aggregate.is_some()
         && !grouped
         && let Ok(mut exec) = super::global::CubeAggregateExec::try_new(
             plan.clone(),
@@ -1105,6 +1130,7 @@ fn rewrite_at(
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
                 filter_order_rows: engine.filter_order_rows,
+                device: None,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1173,8 +1199,7 @@ fn rewrite_at(
         rebuilt.id = id.into();
         return Ok(Arc::new(rebuilt));
     }
-    if BLOCKING
-        && plan.is::<HashJoinExec>()
+    if plan.is::<HashJoinExec>()
         && candidate.enabled(engine.joins)
         && let Ok(mut exec) = super::join::CubeHashJoinExec::try_new(plan.clone(), engine.clone())
             .inspect_err(|e| candidate.reject(e))
@@ -1979,7 +2004,7 @@ mod tests {
                 pending,
                 Arc::new(AtomicBool::new(false)),
                 o,
-                move |_, requests| {
+                async move |_, requests| {
                     for (_, lease) in requests {
                         lease.device(64)?;
                     }
@@ -2012,7 +2037,7 @@ mod tests {
                 requests(),
                 Arc::new(AtomicBool::new(false)),
                 observation.clone(),
-                |_, requests| -> datafusion::common::Result<()> {
+                async |_, requests: &mut [_]| -> datafusion::common::Result<()> {
                     for (_, lease) in requests {
                         lease.device(64)?;
                     }
@@ -2029,7 +2054,7 @@ mod tests {
                 requests(),
                 Arc::new(AtomicBool::new(false)),
                 observation.clone(),
-                |_, _| Ok(()),
+                async |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -2042,7 +2067,8 @@ mod tests {
         let o = observation.clone();
         let pending = requests();
         let queued = tokio::spawn(async move {
-            e.run_window(pending, Arc::new(AtomicBool::new(false)), o, move |_, _| {
+            let canceled = Arc::new(AtomicBool::new(false));
+            e.run_window(pending, canceled, o, async move |_, _| {
                 r.store(true, Ordering::Release);
                 Ok(())
             })
@@ -2064,7 +2090,7 @@ mod tests {
                 pending,
                 Arc::new(AtomicBool::new(false)),
                 observation,
-                move |_, _| {
+                async move |_, _| {
                     r.store(true, Ordering::Release);
                     Ok(())
                 },

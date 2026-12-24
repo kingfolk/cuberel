@@ -168,8 +168,7 @@ impl Executor {
             batch.validate(&self.client, &layout, parameters)?;
             self.preflight_expression(&layout, u64::from(batch.row_count()))?;
             if batch.row_count() != 0
-                && layout.buffers().len() as u64 + (if selected { 3 } else { 1 })
-                    > u64::from(self.client.properties().hardware.max_bindings)
+                && layout.buffers().len() + (if selected { 2 } else { 0 }) > self.max_buffers()
             {
                 return Err(ExecutionError::UnsupportedDevice {
                     reason: "projection expression exceeds buffer binding limit",

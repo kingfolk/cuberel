@@ -4,6 +4,7 @@
 //! dictionary-coded string columns (B4, through joins and filters: G2), and
 //! Date32 / Int64 / decimal columns as one or two I32 words (G2). See
 //! `docs/design/sql-group-by.md` and `docs/experiments/tpch-g2-group-keys.md`.
+use super::task::Task;
 use super::{
     Unsupported,
     exec::{CancelOnDrop, Engine, execution},
@@ -86,6 +87,20 @@ fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
         .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
+/// Whether the device can accumulate the plan's rows that pass `predicates`.
+fn accumulates_on(
+    plan: &GlobalPlan,
+    predicates: &[crate::KernelProgram],
+    executor: &crate::Executor,
+) -> bool {
+    let aggregates: Vec<_> = plan
+        .specs
+        .iter()
+        .map(|(name, spec)| (name.as_str(), spec.clone()))
+        .collect();
+    crate::group::accumulates_on(executor, &plan.keys, &aggregates, predicates)
+}
+
 /// Planning-only evidence for a grouped region.
 #[derive(Clone, Debug)]
 pub struct GroupAggregateInspection {
@@ -144,21 +159,14 @@ fn capacity(
 }
 
 /// The stream's one request in flight. Dropping the stream aborts the task
-/// awaiting it (the blocking worker sees the stream's cancellation).
-struct InFlight(Option<tokio::task::JoinHandle<Result<()>>>);
+/// awaiting it (the worker sees the stream's cancellation).
+struct InFlight(Option<Task<()>>);
 impl InFlight {
     /// Wait for the request in flight, if any, and return its outcome.
     async fn wait(&mut self) -> Result<()> {
         match self.0.take() {
-            Some(task) => task.await.map_err(execution)?,
+            Some(task) => task.outcome().await,
             None => Ok(()),
-        }
-    }
-}
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        if let Some(task) = &self.0 {
-            task.abort();
         }
     }
 }
@@ -181,11 +189,11 @@ struct State {
 impl State {
     /// Wait for the oldest deferred upload's work and stop retaining its
     /// inputs (its errors stay pending), releasing its bytes.
-    fn retire_oldest(&mut self) -> Result<bool> {
+    async fn retire_oldest(&mut self) -> Result<bool> {
         let Some(upload) = self.deferred.pop_front() else {
             return Ok(false);
         };
-        cubecl::future::block_on(upload.done).map_err(execution)?;
+        upload.done.await.map_err(execution)?;
         if let Some(table) = self.table.as_mut() {
             table.release_inputs(upload.through);
         }
@@ -193,6 +201,9 @@ impl State {
         Ok(true)
     }
 }
+
+/// Held by a worker request while it waits for the device; never contended.
+type StateLock = futures::lock::Mutex<State>;
 
 /// How one request's rows reach the device.
 enum Source {
@@ -228,11 +239,11 @@ fn take_rows(parts: &mut VecDeque<RecordBatch>, mut len: usize) -> Vec<RecordBat
 }
 impl State {
     /// Fold a materialized table into the host map.
-    fn spill(&mut self, kinds: &[Kind]) -> Result<()> {
+    async fn spill(&mut self, kinds: &[Kind]) -> Result<()> {
         let table = self.table.as_mut().expect("table");
-        let groups = table.materialize().map_err(execution)?;
+        let groups = table.materialize_async().await.map_err(execution)?;
         self.spilled.fold(kinds, groups)?;
-        table.reset().map_err(execution)?;
+        table.reset_async().await.map_err(execution)?;
         self.spills += 1;
         Ok(())
     }
@@ -364,6 +375,12 @@ pub(crate) struct LookupPlan {
     keys: Vec<Arc<dyn PhysicalExpr>>,
     /// The match predicate, then the plan's filters.
     predicates: Vec<crate::KernelProgram>,
+}
+impl LookupPlan {
+    fn binds_on(&self, plan: &GlobalPlan, executor: &crate::Executor) -> bool {
+        crate::join::gathers_on(executor, self.keys.len(), self.build.len())
+            && accumulates_on(plan, &self.predicates, executor)
+    }
 }
 impl fmt::Debug for LookupPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -525,7 +542,14 @@ impl CubeGroupAggregateExec {
         engine: Arc<Engine>,
         prune: Prune<'_>,
     ) -> Placement<Self> {
+        let prune = Prune {
+            device: Some(&engine.executor),
+            ..prune
+        };
         let plan = GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)?;
+        if !accumulates_on(&plan, &plan.filter_programs, &engine.executor) {
+            return Err(super::fragment::too_many_buffers());
+        }
         let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
         // The same rows in another order: a sort above may rely on two columns
         // being equal, or on one being constant.
@@ -538,7 +562,9 @@ impl CubeGroupAggregateExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
-        let lookup = lookup_plan(&plan).map(Arc::new);
+        let lookup = lookup_plan(&plan)
+            .filter(|lookup| lookup.binds_on(&plan, &engine.executor))
+            .map(Arc::new);
         Ok(Self {
             plan: Arc::new(plan),
             id: "root".into(),
@@ -579,10 +605,10 @@ impl CubeGroupAggregateExec {
     /// the cap is below [`MIN_PIECE`]. After each piece the local
     /// pre-aggregation plan follows the groups seen so far.
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    async fn run(
         plan: &GlobalPlan,
         (initial_groups, max_groups, fusion): (u32, u32, bool),
-        state: &Mutex<State>,
+        state: &StateLock,
         executor: &Executor,
         batch: &RecordBatch,
         source: &Source,
@@ -592,9 +618,8 @@ impl CubeGroupAggregateExec {
     ) -> Result<()> {
         // A resident request gathered again because it is split into pieces.
         let mut gathered: Option<RecordBatch> = None;
-        let mut state = state
-            .lock()
-            .map_err(|_| execution("group state poisoned"))?;
+        let mut state = state.lock().await;
+        let state = &mut *state;
         if state.table.is_none() {
             let aggregates: Vec<_> = plan
                 .specs
@@ -651,12 +676,13 @@ impl CubeGroupAggregateExec {
                 bound
             } else {
                 table
-                    .groups_upper_bound()
+                    .groups_upper_bound_async()
+                    .await
                     .map_err(execution)?
                     .min(table.stats().input_rows)
             };
             if after(held, remaining.min(MIN_PIECE)) > cap || input_overflow {
-                state.spill(&plan.kinds)?;
+                state.spill(&plan.kinds).await?;
                 observation.add("group_spills", 1);
                 held = 0;
             }
@@ -671,7 +697,7 @@ impl CubeGroupAggregateExec {
                     .map_err(execution)?;
                 if state.hold.reserve(peak).is_ok() {
                     let table = state.table.as_mut().expect("table");
-                    table.grow(target).map_err(execution)?;
+                    table.grow_async(target).await.map_err(execution)?;
                     observation.add("group_grows", 1);
                 } else {
                     // Other streams hold the device memory: keep this
@@ -679,7 +705,7 @@ impl CubeGroupAggregateExec {
                     observation.add("group_grows_denied", 1);
                     cap = u64::from(current);
                     if after(held, remaining.min(MIN_PIECE)) > cap {
-                        state.spill(&plan.kinds)?;
+                        state.spill(&plan.kinds).await?;
                         observation.add("group_spills", 1);
                         held = 0;
                     }
@@ -691,7 +717,8 @@ impl CubeGroupAggregateExec {
             match (runtime, source) {
                 (Some(runtime), _) => {
                     let piece = batch.slice(start, len as usize);
-                    Self::accumulate_joined(plan, table, executor, &piece, runtime, observation)?
+                    Self::accumulate_joined(plan, table, executor, &piece, runtime, observation)
+                        .await?
                 }
                 (None, Source::Resident { batch: device, .. }) if whole => {
                     let defer = fits && !input_overflow;
@@ -703,7 +730,8 @@ impl CubeGroupAggregateExec {
                         total,
                         defer,
                         observation,
-                    )?
+                    )
+                    .await?
                 }
                 (
                     None,
@@ -721,13 +749,13 @@ impl CubeGroupAggregateExec {
                         .expect("gathered")
                         .slice(start, len as usize);
                     let defer = fits && !input_overflow;
-                    Self::accumulate(plan, &mut state, executor, &piece, defer, observation)?;
+                    Self::accumulate(plan, state, executor, &piece, defer, observation).await?;
                 }
                 (None, Source::Host { retain }) => {
                     let piece = batch.slice(start, len as usize);
                     let defer = fits && !input_overflow;
                     let uploaded =
-                        Self::accumulate(plan, &mut state, executor, &piece, defer, observation)?;
+                        Self::accumulate(plan, state, executor, &piece, defer, observation).await?;
                     if *retain && whole {
                         state.uploaded = Some(uploaded);
                     }
@@ -759,7 +787,7 @@ impl CubeGroupAggregateExec {
     /// Its errors are checked at the next completion, in row order. Without
     /// this, every uncached request waited for its own work, so host and
     /// device never overlapped (see `docs/experiments/gpudb-roadmap.md`, 8a).
-    fn accumulate(
+    async fn accumulate(
         plan: &GlobalPlan,
         state: &mut State,
         executor: &Executor,
@@ -814,12 +842,12 @@ impl CubeGroupAggregateExec {
                     return Ok(resident);
                 }
                 let _complete = observation.complete_export.timer();
-                if !state.retire_oldest()? {
+                if !state.retire_oldest().await? {
                     break;
                 }
             }
         }
-        Self::complete(state.table.as_mut().expect("table"), observation)?;
+        Self::complete(state.table.as_mut().expect("table"), observation).await?;
         Ok(resident)
     }
 
@@ -832,7 +860,7 @@ impl CubeGroupAggregateExec {
     /// later request's, or materialization's), which checks its errors in
     /// row order. At most [`MAX_DEFERRED`] batches wait.
     #[allow(clippy::too_many_arguments)]
-    fn accumulate_resident(
+    async fn accumulate_resident(
         plan: &GlobalPlan,
         table: &mut DeviceGroupTable,
         executor: &Executor,
@@ -853,7 +881,7 @@ impl CubeGroupAggregateExec {
             observation.add("group_deferred_completions", 1);
             return Ok(());
         }
-        Self::complete(table, observation)?;
+        Self::complete(table, observation).await?;
         Ok(())
     }
 
@@ -876,18 +904,18 @@ impl CubeGroupAggregateExec {
 
     /// Per-piece completion keeps checked-error order, caches the claim
     /// count, and releases the piece's planes before its lease ends.
-    fn complete(
+    async fn complete(
         table: &mut DeviceGroupTable,
         observation: &super::observation::Observation,
     ) -> Result<()> {
         let _complete = observation.complete_export.timer();
-        table.complete().map_err(execution)?;
+        table.complete_async().await.map_err(execution)?;
         table.adapt_local_plan();
         Ok(())
     }
 
     /// [`Self::accumulate`] for a fused lookup: `batch` holds probe rows.
-    fn accumulate_joined(
+    async fn accumulate_joined(
         plan: &GlobalPlan,
         table: &mut DeviceGroupTable,
         executor: &Executor,
@@ -928,24 +956,26 @@ impl CubeGroupAggregateExec {
         let _submit = observation.upload_submit.timer();
         let resident = executor.upload(&host).map_err(execution)?;
         let build = &runtime.build.table;
-        let mut payload = runtime
-            .payload
-            .lock()
-            .map_err(|_| execution("join payload poisoned"))?;
-        if payload.is_none() {
-            let columns = lookup
-                .build
-                .iter()
-                .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
-                .collect::<Result<Vec<_>>>()?;
-            *payload = Some(build.payload(columns).map_err(execution)?);
-        }
-        let gathered = build
-            .lookup(
-                &super::join::join_keys(&keys, &valid),
-                payload.as_ref().expect("payload"),
-            )
-            .map_err(execution)?;
+        let gathered = {
+            let mut payload = runtime
+                .payload
+                .lock()
+                .map_err(|_| execution("join payload poisoned"))?;
+            if payload.is_none() {
+                let columns = lookup
+                    .build
+                    .iter()
+                    .map(|(_, i, _, _)| super::join::payload_column(runtime.build.batch.column(*i)))
+                    .collect::<Result<Vec<_>>>()?;
+                *payload = Some(build.payload(columns).map_err(execution)?);
+            }
+            build
+                .lookup(
+                    &super::join::join_keys(&keys, &valid),
+                    payload.as_ref().expect("payload"),
+                )
+                .map_err(execution)?
+        };
         let mut planes = vec![(
             MATCHED.to_string(),
             crate::DataType::I32,
@@ -967,14 +997,14 @@ impl CubeGroupAggregateExec {
         observation.add("join_lookups", 1);
         drop(_submit);
         let _complete = observation.complete_export.timer();
-        table.complete().map_err(execution)?;
+        table.complete_async().await.map_err(execution)?;
         table.adapt_local_plan();
         Ok(())
     }
 
     /// Materialize the table and merge any spills into one host map.
-    fn finish(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
-        let mut rows = Self::finish_words(plan, state)?;
+    async fn finish(plan: &GlobalPlan, state: &StateLock) -> Result<GroupRows> {
+        let mut rows = Self::finish_words(plan, state).await?;
         if let Some(words) = &plan.packed_keys {
             let packed = rows.keys.first().map(Vec::as_slice).unwrap_or(&[]);
             rows.keys = super::global::unpack_keys(words, packed).map_err(execution)?;
@@ -983,10 +1013,8 @@ impl CubeGroupAggregateExec {
     }
 
     /// [`Self::finish`] in device key words.
-    fn finish_words(plan: &GlobalPlan, state: &Mutex<State>) -> Result<GroupRows> {
-        let mut state = state
-            .lock()
-            .map_err(|_| execution("group state poisoned"))?;
+    async fn finish_words(plan: &GlobalPlan, state: &StateLock) -> Result<GroupRows> {
+        let mut state = state.lock().await;
         let spills = state.spills;
         let Some(table) = state.table.as_mut() else {
             return Ok(GroupRows {
@@ -996,7 +1024,7 @@ impl CubeGroupAggregateExec {
             });
         };
         if spills == 0 {
-            let groups = table.materialize().map_err(execution)?;
+            let groups = table.materialize_async().await.map_err(execution)?;
             let mut values = vec![Vec::with_capacity(groups.keys.len()); plan.kinds.len()];
             for (column, (_, out)) in values.iter_mut().zip(groups.columns) {
                 *column = out;
@@ -1009,7 +1037,7 @@ impl CubeGroupAggregateExec {
                 spills: 0,
             });
         }
-        state.spill(&plan.kinds)?;
+        state.spill(&plan.kinds).await?;
         let spills = state.spills - 1;
         let spilled = std::mem::replace(&mut state.spilled, Spilled::new(0, 0));
         Ok(GroupRows {
@@ -1264,7 +1292,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 let input_schema = input.schema();
                 let mut hold = super::resources::DeviceHold::new(&engine.resources);
                 hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
-                let state = Arc::new(Mutex::new(State {
+                let state = Arc::new(StateLock::new(State {
                     table: None,
                     spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
                     spills: 0,
@@ -1298,7 +1326,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 let mut inflight_pin: Option<Pinned> = None;
                 let settle = |pin: &mut Option<Pinned>, cache: &mut Option<WindowCache>| {
                     let Some(pin) = pin.take() else { return };
-                    let uploaded = state.lock().ok().and_then(|mut s| s.uploaded.take());
+                    // Free: no request is in flight.
+                    let uploaded = state.try_lock().and_then(|mut s| s.uploaded.take());
                     if let (Some(cache), Some(uploaded)) = (cache.as_mut(), uploaded) {
                         cache.miss(pin, uploaded);
                     }
@@ -1316,15 +1345,15 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                     let request_engine = engine.clone();
                     let canceled = cancellation.0.clone();
                     let observed = Some(stream_observation.clone());
-                    Ok(tokio::spawn(async move {
+                    Ok(Task::spawn(async move {
                         request_engine
                             .run_observed(
                                 part,
                                 scratch,
                                 canceled,
                                 observed,
-                                move |executor, batch, lease| {
-                                    Self::run(
+                                async move |executor, batch, lease| {
+                                    let run = Self::run(
                                         &worker.plan,
                                         (
                                             worker.initial_groups,
@@ -1338,7 +1367,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                                         lease,
                                         &worker_observation,
                                         worker_runtime.as_deref(),
-                                    )
+                                    );
+                                    run.await
                                 },
                             )
                             .await
@@ -1505,7 +1535,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                         0,
                         cancellation.0.clone(),
                         Some(stream_observation.clone()),
-                        move |_, _, _| Self::finish(&worker.plan, &worker_state),
+                        async move |_, _, _| Self::finish(&worker.plan, &worker_state).await,
                     )
                     .await?;
                 if let Some(cache) = cache.take() {
