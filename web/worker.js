@@ -35,6 +35,15 @@ function plain(answer) {
   return { columns, cells, rows, milliseconds, plan, gpu, kernel_launches, uploaded_bytes, read_bytes };
 }
 
+async function answered(sql, place) {
+  const answer = await database.sql(sql, place);
+  try {
+    return plain(answer);
+  } finally {
+    answer.free();
+  }
+}
+
 const methods = {
   /** Why there is no GPU, or undefined. With a name, tables stay in the browser. */
   async open(name) {
@@ -45,6 +54,7 @@ const methods = {
     return database.gpu_error;
   },
   addSales: (rows) => database.add_sales(rows),
+  addTrips: (rows) => database.add_trips(rows),
   /** `source` is a File, another Blob, or a URL. */
   addParquet(name, source) {
     const add = () => database.add_parquet(name, source);
@@ -63,15 +73,12 @@ const methods = {
   /** The rows of the query as an Arrow IPC stream. */
   arrow: (sql, gpu, parameters) =>
     database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu, parameters),
+  /** The table as a Parquet file. */
+  parquet: (name) => database.parquet(name),
+  /** The query in one place: "cpu", or "gpu" with the columns kept there. */
+  run: (sql, place) => answered(sql, place === "gpu" ? Place.GpuResident : Place.Cpu),
   /** The query where earlier runs of it were faster. */
-  async best(sql) {
-    const answer = await database.sql(sql, Place.Best);
-    try {
-      return plain(answer);
-    } finally {
-      answer.free();
-    }
-  },
+  best: (sql) => answered(sql, Place.Best),
   /** The query on the CPU and, if there is one, twice on the GPU. */
   async everywhere(sql) {
     const places = database.gpu_error === undefined
@@ -92,9 +99,9 @@ const methods = {
   },
   /** An OffscreenCanvas, on which `draw` shows its points. */
   setCanvas: (canvas) => database.set_canvas(canvas),
-  /** A point for each row of a query with two numeric columns. */
-  async draw(sql) {
-    const drawing = await database.draw(sql);
+  /** A point for each row of a query with two numeric columns. `ends` are those of the axes. */
+  async draw(sql, ends) {
+    const drawing = await database.draw(sql, ends);
     const { columns, bounds, rows, milliseconds, direct, read_bytes } = drawing;
     drawing.free();
     return { columns, bounds: [...bounds], rows, milliseconds, direct, read_bytes };

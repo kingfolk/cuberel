@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cuberel 浏览器演示</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ground: light-dark(#fff, #000); --ink: light-dark(#111, #f2f2f2); --soft: light-dark(#5c5c5c, #a3a3a3);
+    --line: light-dark(#d9d9d9, #333); --rest: light-dark(#c9ccd1, #44484f); --panel: light-dark(#f3f4f6, #15171a);
+    --blue: light-dark(#1f54b8, #6b9cf5); --on-blue: light-dark(#fff, #06122b); --bad: light-dark(#b3261e, #ff8a80);
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.6 "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; overflow-x: clip; }
+  header, section, footer { padding: 0 max(4vw, 16px); }
+  h1 { font-size: clamp(30px, 4.6vw, 52px); line-height: 1.12; font-weight: 800; letter-spacing: -.01em; margin: 0; }
+  h2 { font-size: clamp(24px, 3vw, 34px); line-height: 1.2; font-weight: 800; margin: 0 0 8px; }
+  h3 { font-size: 16px; margin: 0; }
+  p { margin: 0; max-width: 44em; }
+  .soft { color: var(--soft); }
+  small { font-size: 13px; color: var(--soft); }
+  header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 32px; align-items: end; padding-top: 28px; padding-bottom: 16px; }
+  header p { margin-top: 10px; }
+  #speed { text-align: right; }
+  #speed b { display: block; font-size: clamp(36px, 5vw, 60px); line-height: 1; font-weight: 800; color: var(--blue); font-variant-numeric: tabular-nums; }
+
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button, select, .file { min-height: 40px; padding: 6px 14px; border: 1px solid var(--ink); border-radius: 4px; background: var(--ground); cursor: pointer; }
+  button:hover:enabled, .file:hover { background: var(--panel); }
+  button:disabled, select:disabled { opacity: .45; cursor: default; }
+  button.main, button[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: var(--on-blue); }
+  button.plain { min-height: 0; padding: 0; border: 0; background: none; color: var(--blue); font-size: 13px; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  .chip { min-height: 34px; padding: 3px 12px; border-color: var(--rest); font-size: 14px; text-align: left; }
+  #presets { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; align-items: baseline; margin-top: 20px; }
+  @media (max-width: 600px) { #presets { grid-template-columns: minmax(0, 1fr); } }
+  #own { display: grid; gap: 12px; margin-top: 44px; }
+  li .row { margin: 6px 0 10px; }
+  .file input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .file:focus-within { outline: 3px solid var(--blue); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pair { display: flex; } .pair button:first-child { border-radius: 4px 0 0 4px; } .pair button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+
+  #map { position: relative; border-block: 1px solid var(--line); cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none; overflow: hidden; aspect-ratio: 5 / 2; }
+  #map canvas { display: block; width: 100%; height: 100%; }
+  @media (prefers-color-scheme: dark) { #map canvas { filter: invert(1) hue-rotate(180deg); } }
+  #map span { position: absolute; transform: translate(-50%, -50%); font-weight: 700; font-size: clamp(12px, 1.3vw, 17px); text-shadow: 0 0 3px var(--ground), 0 0 3px var(--ground), 0 0 6px var(--ground); pointer-events: none; }
+  #box { position: absolute; border: 2px solid var(--ink); background: color-mix(in srgb, var(--blue) 18%, transparent); pointer-events: none; }
+  #wait { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 16px; background: var(--ground); }
+  #wait[hidden] { display: none; }
+
+  .bar { justify-content: space-between; padding-block: 14px; }
+  #charts { display: grid; grid-template-columns: 1fr 1.3fr 1.5fr 1.1fr; gap: 24px 32px; padding-bottom: 20px; }
+  @media (max-width: 1000px) { #charts { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 600px) { #charts { grid-template-columns: 1fr; } header { grid-template-columns: 1fr; } #speed { text-align: left; } }
+  .head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .read { font-size: 13px; color: var(--soft); min-height: 1.6em; font-variant-numeric: tabular-nums; }
+  .bars { display: flex; align-items: flex-end; gap: 1px; height: 128px; border-bottom: 1px solid var(--soft); cursor: ew-resize; touch-action: pan-y; }
+  .bars.many { gap: 0; }
+  .bars i { flex: 1; background: var(--blue); min-height: 0; border-radius: 2px 2px 0 0; }
+  .bars i.off, .zones i.off { background: var(--rest); }
+  .ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--soft); }
+  .zones button { display: grid; grid-template-columns: 4em 1fr 5em; gap: 8px; align-items: center; width: 100%; min-height: 0; padding: 1px 0; border: 0; border-radius: 0; background: none; color: inherit; font-size: 14px; text-align: left; }
+  .zones button[aria-pressed=true] { font-weight: 700; }
+  .zones i { display: block; height: 12px; background: var(--blue); border-radius: 0 2px 2px 0; }
+  .zones span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+
+  #race { display: grid; gap: 6px; }
+  #race div { display: grid; grid-template-columns: 9em 1fr; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
+  #race .track { display: flex; align-items: center; gap: 8px; }
+  #race i { display: block; height: 20px; min-width: 2px; background: var(--blue); border-radius: 0 3px 3px 0; }
+  #race .cpu i { background: var(--soft); }
+  #race .track span { flex: none; }
+  .deep { background: var(--panel); padding-block: clamp(32px, 5vw, 60px); }
+  .bench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px 32px; margin-top: 20px; }
+  @media (max-width: 900px) { .bench { grid-template-columns: minmax(0, 1fr); } }
+  .bench > div { display: grid; gap: 12px; align-content: start; }
+  textarea { scroll-margin-top: 16px; width: 100%; min-height: 130px; padding: 12px; border: 1px solid var(--ink); border-radius: 4px; background: var(--ground); font: 14px/1.6 ui-monospace, Menlo, monospace; resize: vertical; }
+  pre { margin: 8px 0 0; font: 13px/1.6 ui-monospace, Menlo, monospace; overflow-x: auto; }
+  .scroll { overflow: auto; max-height: 340px; background: var(--ground); border: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--ground); }
+  .message { font-size: 14px; min-height: 1.6em; } .bad { color: var(--bad); }
+  ul { margin: 0; padding: 0; list-style: none; font-size: 14px; } li { padding: 3px 0; overflow-wrap: anywhere; }
+  body.drop::after { content: "松手，把 Parquet 文件打开成一张表"; position: fixed; inset: 12px; display: grid; place-content: center; font-size: 26px; font-weight: 700; background: color-mix(in srgb, var(--ground) 88%, transparent); border: 3px dashed var(--blue); z-index: 9; }
+  #facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 40px; padding-block: clamp(32px, 5vw, 60px); }
+  @media (max-width: 900px) { #facts { grid-template-columns: minmax(0, 1fr); } }
+  footer { padding-block: 0 40px; }
+</style>
+
+<header>
+  <div>
+    <h1>数据库就在这个标签页里</h1>
+    <p>SQL 引擎编译成 wasm，过滤、汇总和画图交给显卡（WebGPU）。没有服务器：拖动下面任何一张图，你的电脑就把每一行重新算一遍。</p>
+  </div>
+  <div id="speed" aria-live="off"><b id="ms">…</b><small id="work">正在加载</small></div>
+</header>
+
+<div id="map">
+  <canvas id="canvas" width="2000" height="800"></canvas>
+  <div id="labels"></div>
+  <div id="box" hidden></div>
+  <div id="wait"><b id="waiting">正在加载 wasm…</b><small>第一次打开要下载整个数据库</small></div>
+</div>
+
+<section>
+  <div class="row bar">
+    <div class="row">
+      <button id="play" class="main" disabled>播放一天</button>
+      <button id="whole" disabled>看全城</button>
+      <button id="clear" disabled>清除全部筛选</button>
+    </div>
+    <div class="row">
+      <label class="row"><small>行数</small> <select id="rows" disabled>
+        <option value="1000000">100 万</option><option value="4000000">400 万</option><option value="10000000">1000 万</option>
+      </select></label>
+      <div class="pair" role="group" aria-label="图表在哪里算">
+        <button id="gpu" aria-pressed="true" disabled>用 GPU 算</button><button id="cpu" aria-pressed="false" disabled>用 CPU 算</button>
+      </div>
+    </div>
+  </div>
+  <div id="charts"></div>
+  <div class="row bar">
+    <small>虚构城市的模拟出租车行程，由 wasm 在本机生成。每个点是一次上车。在地图上拖一个框可以放大。</small>
+    <button id="compare" disabled>这些图，CPU 和 GPU 各要多久？</button>
+  </div>
+  <p id="compared" class="message" role="status"></p>
+  <details><summary>刚才执行的 SQL</summary><pre id="ran"></pre></details>
+  <br>
+</section>
+
+<section class="deep">
+  <h2>点一个问题，看 SQL 和答案</h2>
+  <p>也可以改动 SQL，或者自己写。每条查询在 CPU 和 GPU 上各算一遍，结果逐行核对相同才显示。</p>
+  <div id="presets"></div>
+  <div class="bench">
+    <div>
+      <textarea id="sql" spellcheck="false" aria-label="SQL"></textarea>
+      <div class="row"><button id="run" class="main" disabled>运行并比较</button><button id="cancel" disabled>取消</button></div>
+    </div>
+    <div>
+      <p id="said" class="message" role="status"></p>
+      <div id="race"></div>
+      <div id="result" class="scroll" hidden></div>
+      <details id="planned" hidden><summary>物理计划：Cube 开头的算子在 GPU 上</summary><pre id="plan"></pre></details>
+    </div>
+  </div>
+  <div id="own">
+    <h2>用你自己的文件</h2>
+    <p class="soft">把 Parquet 文件拖进页面，会按它的列给出几条现成的查询。文件不会上传，也只读查询用到的列。</p>
+    <div class="row">
+      <label class="file">选择文件<input type="file" id="files" accept=".parquet" multiple></label>
+      <button id="export" disabled>没有文件？用 trips 生成一个</button>
+    </div>
+    <label><input type="checkbox" id="keep"> 把打开的文件留在浏览器里，下次还在</label>
+    <ul id="tables"></ul>
+  </div>
+</section>
+
+<section id="facts">
+  <div><h3>地图没有经过 CPU</h3><p class="soft">过滤后的坐标留在显存里，着色器直接读它们来画点。几百万行结果不用搬回来，也不用再上传。</p></div>
+  <div><h3>显卡不是总更快</h3><p class="soft">汇总和分组最适合 GPU，因为只读回几行。取出很多原始行时优势就小了，数据还没上传时 GPU 往往更慢。试试上面最后一组问题。</p></div>
+  <div><h3>没有 WebGPU 也能用</h3><p class="soft">同样的 SQL 会全部在 CPU 上执行，结果一样，只是地图画不出来。</p></div>
+</section>
+<footer><small>这是 cuberel 的原型。构建方法和限制见仓库里的 docs/web.md。</small></footer>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const make = (tag, properties = {}, ...children) => {
+  const element = Object.assign(document.createElement(tag), properties);
+  element.append(...children);
+  return element;
+};
+const number = (x) => Math.round(x).toLocaleString("zh-CN");
+const time = (ms) => ms < 10 ? `${ms.toFixed(1)} ms` : ms < 1e3 ? `${Math.round(ms)} ms` : `${(ms / 1e3).toFixed(1)} s`;
+const median = (xs) => xs.toSorted((a, b) => a - b)[xs.length >> 1];
+const quoted = (text) => `'${text.replaceAll("'", "''")}'`;
+
+// The database is in the worker; see there for the messages. It does one thing
+// at a time, so each call waits for the one before.
+const worker = new Worker("./worker.js", { type: "module" });
+const calls = new Map();
+let lastCall = 0, idle = Promise.resolve();
+worker.onmessage = ({ data: [id, result, error] }) => {
+  const { resolve, reject } = calls.get(id);
+  calls.delete(id);
+  if (error === undefined) resolve(result); else reject(new Error(error));
+};
+worker.onerror = (event) => {
+  for (const { reject } of calls.values()) reject(new Error(event.message ?? "worker 没有加载"));
+  calls.clear();
+};
+const now = (...message) => new Promise((resolve, reject) => {
+  calls.set(++lastCall, { resolve, reject });
+  worker.postMessage([lastCall, ...message], message.filter((x) => x instanceof OffscreenCanvas));
+});
+const call = (...message) => {
+  const result = idle.then(() => now(...message));
+  idle = result.catch(() => {});
+  return result;
+};
+
+// ---- The charts. A chart shows what the filters of all the others leave.
+const CITY = [0, 40000, 0, 16000];
+let view = CITY, gpu = false, place = "cpu", total = 0;
+const CHARTS = [
+  { key: "hour", title: "几点上车", size: 24, name: (i) => `${i} 点`, ends: ["0 点", "12 点", "23 点"] },
+  { key: "week", title: "一年中的第几周", size: 52, name: (i) => `第 ${i + 1} 周`, ends: ["第 1 周", "第 26 周", "第 52 周"] },
+  { key: "fare", title: "车费", size: 100, name: (i) => `${i} 元`, ends: ["0 元", "50 元", "99 元以上"] },
+  { key: "zone", title: "从哪个区出发" },
+];
+const picked = { hour: null, week: null, fare: null, zone: new Set() };
+
+/** The filters as SQL, without the one on `except`. */
+function where(except) {
+  const terms = [];
+  if (view !== CITY) terms.push(`x BETWEEN ${view[0]} AND ${view[1]}`, `y BETWEEN ${view[2]} AND ${view[3]}`);
+  for (const key of ["hour", "week", "fare"]) {
+    if (key !== except && picked[key]) terms.push(`${key} BETWEEN ${picked[key].join(" AND ")}`);
+  }
+  if (except !== "zone" && picked.zone.size) terms.push(`zone IN (${[...picked.zone].map(quoted).join(", ")})`);
+  return terms;
+}
+const filtered = (terms) => terms.length ? ` WHERE ${terms.join(" AND ")}` : "";
+const chartSql = (key) => `SELECT ${key}, count(*) AS trips FROM trips${filtered(where(key))} GROUP BY ${key}`;
+const TOTALS = "SELECT count(*) AS trips, avg(fare) AS fare FROM trips";
+const allSql = () => [TOTALS + filtered(where()), ...CHARTS.map((c) => chartSql(c.key))];
+// Only the rows of a filter stay in GPU memory, so there is always one.
+const mapSql = () => `SELECT x, y FROM trips${filtered(where().length ? where() : ["x >= 0"])}`;
+
+for (const chart of CHARTS) {
+  chart.read = make("div", { className: "read" });
+  chart.undo = make("button", { className: "plain", textContent: "清除", hidden: true });
+  chart.undo.onclick = () => { picked[chart.key] = chart.size ? null : new Set(); refresh(); };
+  const open = make("button", { className: "plain", textContent: "看 SQL", title: "把这张图现在的 SQL 放进下面的编辑器" });
+  open.onclick = () => {
+    stop();
+    document.querySelector(".deep").scrollIntoView();
+    ask(`${chartSql(chart.key).replace(/ (?=(FROM|WHERE|GROUP BY) )/g, "\n")}\nORDER BY ${chart.size ? chart.key : "trips DESC"}`);
+  };
+  const head = make("div", { className: "head" }, make("h3", { textContent: chart.title }), make("span", {}, chart.undo, " ", open));
+  chart.plot = make("div", { className: !chart.size ? "zones" : chart.size > 60 ? "bars many" : "bars" });
+  const parts = [head, chart.read, chart.plot];
+  if (chart.size) {
+    chart.bars = Array.from({ length: chart.size }, () => make("i"));
+    chart.plot.append(...chart.bars);
+    parts.push(make("div", { className: "ends" }, ...chart.ends.map((textContent) => make("span", { textContent }))));
+    brush(chart);
+  }
+  $("charts").append(make("div", {}, ...parts));
+}
+
+/** Choose a range by dragging, or with the arrow keys. */
+function brush(chart) {
+  const { plot, key, size } = chart;
+  const at = (event) => {
+    const { left, width } = plot.getBoundingClientRect();
+    return Math.min(size - 1, Math.max(0, Math.floor((event.clientX - left) / width * size)));
+  };
+  let start = null;
+  plot.onpointerdown = (event) => {
+    if (!total) return;
+    stop();
+    start = at(event);
+    plot.setPointerCapture(event.pointerId);
+    const old = picked[key];
+    picked[key] = old && old[0] === start && old[1] === start ? null : [start, start];
+    refresh();
+  };
+  plot.onpointermove = (event) => {
+    const here = at(event);
+    chart.hover = here;
+    readout(chart);
+    if (start === null) return;
+    const next = [Math.min(start, here), Math.max(start, here)];
+    if (picked[key]?.join() !== next.join() && (picked[key] || here !== start)) { picked[key] = next; refresh(); }
+  };
+  plot.onpointerup = plot.onpointercancel = () => { start = null; };
+  plot.onpointerleave = () => { chart.hover = undefined; readout(chart); };
+  plot.tabIndex = 0;
+  plot.role = "group";
+  plot.ariaLabel = `${chart.title}，用左右方向键移动选中的范围，Esc 清除`;
+  plot.onkeydown = (event) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (event.key === "Escape") picked[key] = null;
+    else if (step) {
+      const [a, b] = picked[key] ?? [step > 0 ? -1 : size, step > 0 ? -1 : size];
+      if (a + step < 0 || b + step >= size) return;
+      picked[key] = [a + step, b + step];
+    } else return;
+    event.preventDefault();
+    stop();
+    refresh();
+  };
+}
+
+function readout(chart) {
+  const range = picked[chart.key], one = chart.hover;
+  const sum = (from, to) => number(chart.counts.slice(from, to + 1).reduce((a, b) => a + b, 0));
+  chart.read.textContent = !chart.counts ? ""
+    : one !== undefined ? `${chart.name(one)}：${sum(one, one)} 次`
+    : range ? `${chart.name(range[0])}${range[0] === range[1] ? "" : ` 到 ${chart.name(range[1])}`}：${sum(...range)} 次`
+    : "拖动选择一段";
+}
+
+function show(chart, cells) {
+  const { key } = chart;
+  const pairs = Array.from({ length: cells.length / 2 }, (_, i) => [cells[2 * i], Number(cells[2 * i + 1])]);
+  const most = Math.max(1, ...pairs.map((p) => p[1]));
+  if (chart.size) {
+    chart.counts = new Array(chart.size).fill(0);
+    for (const [i, count] of pairs) chart.counts[i] = count;
+    const range = picked[key];
+    chart.bars.forEach((bar, i) => {
+      bar.style.height = `${chart.counts[i] / most * 100}%`;
+      bar.className = range && (i < range[0] || i > range[1]) ? "off" : "";
+    });
+    chart.undo.hidden = !range;
+    return readout(chart);
+  }
+  // Always in the order of the first result, so that no zone moves.
+  chart.zones ??= pairs.toSorted((a, b) => b[1] - a[1]).map(([zone]) => {
+    const bar = make("i"), count = make("span");
+    const button = make("button", {}, make("span", { textContent: zone }), make("span", {}, bar), count);
+    button.onclick = () => {
+      if (!picked.zone.delete(zone)) picked.zone.add(zone);
+      stop();
+      refresh();
+    };
+    chart.plot.append(button);
+    return { zone, bar, count, button };
+  });
+  const counts = new Map(pairs), chosen = picked.zone;
+  for (const { zone, bar, count, button } of chart.zones) {
+    bar.style.width = `${(counts.get(zone) ?? 0) / most * 100}%`;
+    bar.className = chosen.size && !chosen.has(zone) ? "off" : "";
+    button.ariaPressed = chosen.has(zone);
+    count.textContent = number(counts.get(zone) ?? 0);
+  }
+  chart.undo.hidden = !chosen.size;
+  chart.read.textContent = chosen.size ? [...chosen].join("，") : "点一个或几个区";
+}
+
+/** The answers for the charts as they are now, by their SQL. */
+let known = new Map(), changed = false, refreshing;
+/** Queries but for their constants. The GPU's kernels for each are compiled once. */
+const compiled = new Set();
+const shape = (sql) => sql.replace(/'[^']*'|\d+/g, "?");
+
+/** Bring everything up to date. While that runs, only the latest state counts. */
+function refresh() {
+  changed = true;
+  refreshing ??= (async () => {
+    try {
+      while (changed) {
+        changed = false;
+        await update();
+      }
+    } catch (error) {
+      $("work").textContent = `出错：${error.message}`;
+    } finally {
+      refreshing = undefined;
+    }
+  })();
+  return refreshing;
+}
+
+async function update() {
+  const queries = allSql(), map = mapSql(), bounds = view, answers = new Map();
+  let spent = 0, compiling = false;
+  const ran = [];
+  for (const sql of queries) {
+    let answer = known.get(sql);
+    if (!answer) {
+      answer = await call("run", sql, place);
+      spent += answer.milliseconds;
+      ran.push(sql);
+      if (place === "gpu" && !compiled.has(shape(sql))) compiling = compiled.add(shape(sql));
+    }
+    answers.set(sql, answer);
+  }
+  const [trips, fare] = answers.get(queries[0]).cells;
+  CHARTS.forEach((chart, i) => show(chart, answers.get(queries[i + 1]).cells));
+  // Last, because the queries would wait until the GPU has drawn all points.
+  const drawing = gpu && known.get("map") !== map ? await call("draw", map, bounds) : undefined;
+  if (gpu) answers.set("map", map);
+  known = answers;
+  $("whole").disabled = view === CITY;
+  $("clear").disabled = !where().length;
+  placeLabels(bounds);
+  if (!ran.length) return;
+  $("ms").textContent = time(spent);
+  $("work").replaceChildren(`${place === "gpu" ? "GPU" : "CPU"} 上 ${ran.length} 条 SQL，`
+      + (compiling ? "含首次编译内核" : `每条查 ${number(total / 1e4)} 万行`), make("br"),
+    Number(trips) ? `选中 ${number(trips)} 次行程，平均 ${Number(fare).toFixed(1)} 元` : "没有选中的行程",
+    make("br"), !gpu ? "没有 WebGPU" : drawing ? `地图画 ${number(drawing.rows)} 个点，${time(drawing.milliseconds)}` : "地图没有变");
+  $("ran").textContent = [...ran, ...(drawing ? [map] : [])].join(";\n") + ";";
+}
+
+// ---- The map.
+let zones = [];
+function placeLabels([x0, x1, y0, y1]) {
+  $("labels").replaceChildren(...zones.filter(([, x, y]) => x > x0 && x < x1 && y > y0 && y < y1).map(([zone, x, y]) => {
+    const label = make("span", { textContent: zone });
+    label.style.left = `${(x - x0) / (x1 - x0) * 100}%`;
+    label.style.top = `${(1 - (y - y0) / (y1 - y0)) * 100}%`;
+    return label;
+  }));
+}
+{
+  const map = $("map"), box = $("box");
+  let from = null, to = null;
+  const at = (event) => {
+    const { left, top, width, height } = map.getBoundingClientRect();
+    const part = (x) => Math.min(1, Math.max(0, x));
+    return [part((event.clientX - left) / width), part((event.clientY - top) / height)];
+  };
+  // The box has the shape of the map, so that zooming does not distort it.
+  const side = () => Math.min(1, Math.max(Math.abs(to[0] - from[0]), Math.abs(to[1] - from[1])));
+  const corner = (i, size) => Math.min(1 - size, Math.max(0, to[i] < from[i] ? from[i] - size : from[i]));
+  map.onpointerdown = (event) => {
+    if (!total || !gpu) return;
+    stop();
+    from = to = at(event);
+    map.setPointerCapture(event.pointerId);
+  };
+  map.onpointermove = (event) => {
+    if (!from) return;
+    to = at(event);
+    const size = side();
+    box.hidden = size < 0.01;
+    Object.assign(box.style, { left: `${corner(0, size) * 100}%`, top: `${corner(1, size) * 100}%`, width: `${size * 100}%`, height: `${size * 100}%` });
+  };
+  map.onpointercancel = () => { from = null; box.hidden = true; };
+  map.onpointerup = () => {
+    if (!from) return;
+    const size = side(), [left, top] = [corner(0, size), corner(1, size)];
+    from = null;
+    box.hidden = true;
+    const [x0, x1, y0, y1] = view, wide = x1 - x0, high = y1 - y0;
+    // Closer than this, single metres would show.
+    if (size < 0.01 || wide * size < 200) return;
+    view = [x0 + left * wide, x0 + (left + size) * wide, y1 - (top + size) * high, y1 - top * high].map(Math.round);
+    refresh();
+  };
+  $("whole").onclick = () => { view = CITY; refresh(); };
+}
+
+$("clear").onclick = () => {
+  stop();
+  view = CITY;
+  Object.assign(picked, { hour: null, week: null, fare: null, zone: new Set() });
+  refresh();
+};
+for (const name of ["gpu", "cpu"]) $(name).onclick = () => {
+  place = name;
+  for (const id of ["gpu", "cpu"]) $(id).ariaPressed = id === name;
+  known.clear();
+  refresh();
+};
+
+let playing = false;
+function stop() {
+  playing = false;
+  $("play").textContent = "播放一天";
+}
+$("play").onclick = async () => {
+  if (playing) return stop();
+  playing = true;
+  $("play").textContent = "暂停";
+  for (let hour = picked.hour?.[0] ?? 5; playing; hour = (hour + 1) % 24) {
+    picked.hour = [hour, hour];
+    await Promise.all([refresh(), new Promise((done) => setTimeout(done, 450))]);
+  }
+};
+
+$("compare").onclick = () => busy(async () => {
+  stop();
+  await refreshing;
+  const queries = allSql(), spent = { cpu: [], gpu: [] };
+  for (let i = 0; i < 6; i++) {
+    for (const where of ["cpu", "gpu"]) {
+      let sum = 0;
+      for (const sql of queries) sum += (await call("run", sql, where)).milliseconds;
+      if (i) spent[where].push(sum); // The first run may compile kernels.
+    }
+  }
+  const [cpu, gpu] = [median(spent.cpu), median(spent.gpu)];
+  $("compared").textContent = `现在的筛选下，同样 ${queries.length} 条 SQL：wasm 单线程 ${time(cpu)}，WebGPU ${time(gpu)}，`
+    + `${cpu > gpu ? "GPU" : "CPU"} 快 ${(Math.max(cpu, gpu) / Math.min(cpu, gpu)).toFixed(1)} 倍（5 次的中位数，数据已在显存）。`;
+}, $("compared"));
+
+// ---- Your own SQL.
+const PRESETS = {
+  "时间": {
+    "每小时多少单，平均多少钱": `SELECT hour, count(*) AS trips,
+  CAST(avg(fare) AS DECIMAL(5, 2)) AS fare,
+  CAST(avg(minutes) AS DECIMAL(5, 1)) AS minutes
+FROM trips
+GROUP BY hour
+ORDER BY hour`,
+    "到每个小时为止，一共多少单": `SELECT hour, trips, sum(trips) OVER (ORDER BY hour) AS so_far
+FROM (
+  SELECT hour, count(*) AS trips
+  FROM trips
+  GROUP BY hour)
+ORDER BY hour`,
+    "每周比上周多还是少": `SELECT week + 1 AS week, trips,
+  trips - lag(trips) OVER (ORDER BY week) AS change
+FROM (
+  SELECT week, count(*) AS trips
+  FROM trips
+  GROUP BY week)
+ORDER BY week`,
+  },
+  "地区": {
+    "早高峰从哪里出发": `SELECT zone, count(*) AS trips, CAST(avg(fare) AS DECIMAL(5, 2)) AS fare
+FROM trips
+WHERE hour BETWEEN 7 AND 9
+GROUP BY zone
+ORDER BY trips DESC`,
+    "每个区占全城多少": `SELECT zone, count(*) AS trips,
+  CAST(100.0 * count(*) / sum(count(*)) OVER () AS DECIMAL(4, 1)) AS percent
+FROM trips
+GROUP BY zone
+ORDER BY trips DESC`,
+    "每个区最忙的两个小时": `SELECT zone, hour, trips
+FROM (
+  SELECT zone, hour, count(*) AS trips,
+    row_number() OVER (PARTITION BY zone ORDER BY count(*) DESC, hour) AS place
+  FROM trips
+  GROUP BY zone, hour)
+WHERE place <= 2
+ORDER BY zone, place`,
+    "早高峰和晚高峰差多少": `WITH morning AS (
+  SELECT zone, count(*) AS trips FROM trips WHERE hour BETWEEN 7 AND 9 GROUP BY zone
+), evening AS (
+  SELECT zone, count(*) AS trips FROM trips WHERE hour BETWEEN 17 AND 19 GROUP BY zone
+)
+SELECT zone, morning.trips AS morning, evening.trips AS evening,
+  evening.trips - morning.trips AS difference
+FROM morning JOIN evening USING (zone)
+ORDER BY difference DESC`,
+    "哪个区深夜最忙": `SELECT zone,
+  count(*) FILTER (WHERE hour >= 22 OR hour < 5) AS night,
+  count(*) AS all_day
+FROM trips
+GROUP BY zone
+ORDER BY night DESC`,
+    "上车最多的 10 个 500 米方格": `SELECT x / 500 * 500 AS x, y / 500 * 500 AS y, count(*) AS trips
+FROM trips
+GROUP BY 1, 2
+ORDER BY trips DESC, x, y
+LIMIT 10`,
+  },
+  "车费": {
+    "哪个小时每分钟收入最高": `SELECT hour, sum(fare) AS fare, sum(minutes) AS minutes,
+  CAST(1.0 * sum(fare) / sum(minutes) AS DECIMAL(5, 2)) AS per_minute
+FROM trips
+GROUP BY hour
+ORDER BY per_minute DESC, hour`,
+    "比平均贵一倍以上的行程": `SELECT zone, count(*) AS trips
+FROM trips
+WHERE fare > 2 * (SELECT avg(fare) FROM trips)
+GROUP BY zone
+ORDER BY trips DESC`,
+    "每个区车费的中位数": `SELECT zone, median(fare) AS median, max(fare) AS most
+FROM trips
+GROUP BY zone
+ORDER BY median DESC, zone`,
+    "凌晨 3 点从机场走的，最久 20 次": `SELECT minutes, fare, week + 1 AS week, x, y
+FROM trips
+WHERE zone = '机场' AND hour = 3
+ORDER BY minutes DESC, fare DESC, week, x, y
+LIMIT 20`,
+  },
+  "CPU 和 GPU": {
+    "GPU 擅长：64 位整数求和": `SELECT hour, sum(CAST(fare AS BIGINT) * minutes) AS total
+FROM trips
+WHERE week < 26
+GROUP BY hour
+ORDER BY hour`,
+    "GPU 擅长：很多条件的汇总": `SELECT count(*) AS trips, sum(fare) AS fare, max(minutes) AS longest
+FROM trips
+WHERE (hour < 6 OR hour > 20) AND fare - minutes > 10
+  AND fare + minutes < 90 AND week <> 39`,
+    "差距变小：取出原始行": `SELECT x, y, fare, minutes
+FROM trips
+WHERE fare > 60 AND hour < 12`,
+  },
+};
+const PLACES = { cpu: "CPU，单线程", gpu: "GPU，先上传", resident: "GPU，已在显存" };
+
+let next = false;
+/** Put `sql` into the editor. */
+function write(sql) {
+  const editor = $("sql");
+  editor.value = sql;
+  editor.style.height = "auto";
+  editor.style.height = `${editor.scrollHeight + 4}px`;
+  mark();
+}
+/** Run `sql`, after what runs now. */
+function ask(sql) {
+  write(sql);
+  next = true;
+  if (!$("run").disabled) runNext();
+}
+function runNext() {
+  if (!next) return;
+  next = false;
+  const { top } = $("said").getBoundingClientRect();
+  if (top < 0 || top > innerHeight - 200) $("sql").scrollIntoView();
+  $("run").click();
+}
+/** Show which of the ready queries is in the editor. */
+function mark() {
+  for (const button of document.querySelectorAll("[data-sql]")) button.ariaPressed = button.dataset.sql === $("sql").value;
+}
+$("sql").oninput = mark;
+function ready(name, sql) {
+  const button = make("button", { className: "chip", textContent: name });
+  button.dataset.sql = sql;
+  button.onclick = () => ask(sql);
+  return button;
+}
+for (const [group, queries] of Object.entries(PRESETS)) {
+  $("presets").append(make("h3", { textContent: group }),
+    make("div", { className: "row" }, ...Object.entries(queries).map(([name, sql]) => ready(name, sql))));
+}
+write(PRESETS["地区"]["早高峰从哪里出发"]);
+
+const CONTROLS = ["play", "rows", "gpu", "cpu", "compare", "run", "files", "export"];
+function enable() {
+  for (const id of CONTROLS) $(id).disabled = false;
+  for (const id of ["gpu", "compare"]) $(id).disabled = !gpu;
+  $("cancel").disabled = true;
+  runNext();
+}
+/** Do `work` with the controls locked, and say in `said` how it failed. */
+async function busy(work, said = $("said")) {
+  for (const id of CONTROLS) $(id).disabled = true;
+  $("cancel").disabled = false;
+  said.className = "message";
+  said.textContent = "正在计算…";
+  try {
+    await work();
+  } catch (error) {
+    said.className = "message bad";
+    said.textContent = error.message.includes("cancelled") ? "已取消" : `出错：${error.message}`;
+  }
+  enable();
+}
+
+$("run").onclick = () => busy(async () => {
+  stop();
+  await refreshing;
+  const sql = $("sql").value, spent = {};
+  let answers, runs = 0;
+  // The first run compiles kernels. A slow query runs only once.
+  for (const start = performance.now(); runs < 6 && (runs < 1 || performance.now() - start < 2000); runs++) {
+    answers = await call("everywhere", sql);
+    for (const [where, { milliseconds }] of Object.entries(answers)) (spent[where] ??= []).push(milliseconds);
+  }
+  const times = Object.entries(spent).map(([where, all]) => [where, median(all.length > 1 ? all.slice(1) : all)]);
+  const most = Math.max(...times.map((t) => t[1]));
+  const { columns, cells, rows } = answers.cpu, width = columns.length;
+  $("race").replaceChildren(...times.map(([where, ms]) => {
+    const bar = make("i");
+    bar.style.width = `${ms / most * 75}%`;
+    return make("div", { className: where }, make("span", { textContent: PLACES[where] }),
+      make("div", { className: "track" }, bar, make("span", { textContent: time(ms) })));
+  }));
+  const shown = cells.length / (width || 1);
+  const onGpu = !answers.resident ? "" : answers.resident.kernel_launches ? "，各处结果相同" : "，这条查询没有适合 GPU 的部分，都在 CPU 上算";
+  $("said").textContent = `${number(rows)} 行${shown < rows ? `，显示前 ${shown} 行` : ""}${onGpu}。`
+    + (runs > 1 ? `时间是 ${runs - 1} 次的中位数。` : "只运行了一次，含编译内核的时间。");
+  const line = (tag, values) => make("tr", {}, ...values.map((textContent) => make(tag, { textContent })));
+  $("result").replaceChildren(make("table", {}, line("th", columns),
+    ...Array.from({ length: shown }, (_, i) => line("td", cells.slice(i * width, (i + 1) * width)))));
+  $("result").hidden = $("planned").hidden = false;
+  $("plan").textContent = (answers.resident ?? answers.cpu).plan;
+});
+$("cancel").onclick = () => now("cancel");
+
+// ---- Your own files.
+/** Queries for the table `name`, whose `columns` are [name, type]. */
+function questions(name, columns) {
+  const quote = (id) => `"${id.replaceAll('"', '""')}"`;
+  const table = quote(name);
+  const first = (type) => columns.find(([, t]) => type.test(t))?.[0];
+  const text = first(/^(Large)?Utf8/), day = first(/^(Date|Timestamp)/);
+  // Sums of floats depend on their order, so CPU and GPU would not agree.
+  const whole = columns.filter(([, t]) => /^(U?Int|Decimal)/.test(t)).map(([c]) => c);
+  const all = { "前 20 行": `SELECT *\nFROM ${table}\nLIMIT 20`, "一共多少行": `SELECT count(*) AS n\nFROM ${table}` };
+  if (whole.length) {
+    const some = whole.slice(0, 4).map((c) => `  min(${quote(c)}) AS ${quote(`min_${c}`)}, max(${quote(c)}) AS ${quote(`max_${c}`)}`);
+    all["数值的范围"] = `SELECT\n${some.join(",\n")}\nFROM ${table}`;
+  }
+  if (text !== undefined) {
+    all[`${text} 里最多的 20 个值`] = `SELECT ${quote(text)}, count(*) AS n\nFROM ${table}\nGROUP BY ${quote(text)}\nORDER BY n DESC, ${quote(text)}\nLIMIT 20`;
+    if (whole.length) all[`每个 ${text} 的 ${whole.at(-1)}`] = `SELECT ${quote(text)}, count(*) AS n, sum(${quote(whole.at(-1))}) AS total, max(${quote(whole.at(-1))}) AS most\nFROM ${table}\nGROUP BY ${quote(text)}\nORDER BY n DESC, ${quote(text)}\nLIMIT 20`;
+  }
+  if (day !== undefined) all["每个月多少行"] = `SELECT date_trunc('month', ${quote(day)}) AS month, count(*) AS n\nFROM ${table}\nGROUP BY month\nORDER BY month`;
+  return all;
+}
+/** List the table `name` with queries for it. Returns its columns. */
+async function showTable(name, note) {
+  const { cells } = await call("run", `DESCRIBE "${name}"`, "cpu");
+  const columns = Array.from({ length: cells.length / 3 }, (_, i) => cells.slice(3 * i, 3 * i + 2));
+  const remove = make("button", { className: "plain", textContent: "删除" });
+  const item = make("li", { id: `table-${name}` }, make("b", { textContent: name }), ` ${note ? `${note}，` : ""}${columns.length} 列 `, remove,
+    make("div", { className: "row" }, ...Object.entries(questions(name, columns)).map(([title, sql]) => ready(title, sql))));
+  remove.onclick = () => busy(async () => {
+    await call("remove", name);
+    item.remove();
+    $("said").textContent = `删除了表 ${name}`;
+  });
+  document.getElementById(`table-${name}`)?.remove();
+  $("tables").append(item);
+  return columns;
+}
+async function addFile(file, blob) {
+  const name = file.replace(/\.parquet$/i, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^(?=\d|$)/, "t");
+  if (name === "trips") throw new Error("表 trips 是页面自己用的，请给文件换个名字");
+  await call("addParquet", name, blob);
+  const columns = await showTable(name, `${(blob.size / 1e6).toFixed(1)} MB`);
+  write(questions(name, columns)["前 20 行"]);
+  $("said").textContent = `${file} 现在是表 ${name}：${columns.map((c) => c.join(" ")).join("，")}。点它下面的按钮就能查询。`;
+}
+const addFiles = (files) => busy(async () => {
+  for (const file of files) await addFile(file.name, file);
+  next = files.length > 0; // Show the first rows of the last one.
+});
+$("files").onchange = () => {
+  const files = [...$("files").files];
+  $("files").value = ""; // Or the same file could not be chosen again.
+  addFiles(files);
+};
+$("export").onclick = () => busy(async () => {
+  stop();
+  const start = performance.now();
+  const file = new Blob([await call("parquet", "trips")]);
+  const wrote = performance.now() - start;
+  await addFile("trips_file.parquet", file);
+  write(PRESETS["地区"]["早高峰从哪里出发"].replace("FROM trips", "FROM trips_file"));
+  const link = make("a", { href: URL.createObjectURL(file), download: "trips_file.parquet", textContent: "下载它" });
+  $("said").replaceChildren(`${time(wrote)} 写好了 ${number(total)} 行，已打开成表 trips_file。也可以`, link, "，再拖回来。");
+});
+$("keep").checked = new URLSearchParams(location.search).has("keep");
+$("keep").onchange = () => { location.search = $("keep").checked ? "keep" : ""; };
+let inside = 0;
+const hasFiles = (event) => event.dataTransfer?.types.includes("Files");
+addEventListener("dragenter", (event) => { if (hasFiles(event)) document.body.classList.toggle("drop", ++inside > 0); });
+addEventListener("dragleave", (event) => { if (hasFiles(event)) document.body.classList.toggle("drop", --inside > 0); });
+addEventListener("dragover", (event) => { if (hasFiles(event)) event.preventDefault(); });
+addEventListener("drop", (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  inside = 0;
+  document.body.classList.remove("drop");
+  if (total && !$("run").disabled) addFiles([...event.dataTransfer.files]);
+});
+
+// ---- Start.
+async function load() {
+  const rows = Number($("rows").value);
+  $("wait").hidden = false;
+  $("waiting").textContent = `正在生成 ${number(rows / 1e4)} 万行…`;
+  await call("addTrips", rows);
+  total = rows;
+  known.clear();
+  $("waiting").textContent = "正在编译 GPU 内核…";
+  zones = Object.values((await call("run", "SELECT zone, avg(x) AS x, avg(y) AS y FROM trips GROUP BY zone", "cpu")).cells
+    .reduce((all, cell, i) => { (all[i / 3 | 0] ??= []).push(i % 3 ? Number(cell) : cell); return all; }, []));
+  if (gpu) {
+    for (const sql of allSql()) {
+      await call("run", sql, "gpu");
+      compiled.add(shape(sql));
+    }
+  }
+  await refresh();
+  if (gpu) $("wait").hidden = true;
+  else $("wait").replaceChildren(make("b", { textContent: "这个浏览器没有可用的 WebGPU，地图画不出来" }),
+    make("small", { textContent: "下面的图表照常工作，在 CPU 上算" }));
+}
+$("rows").onchange = async () => {
+  stop();
+  await refreshing;
+  await busy(load, $("compared"));
+  if (!$("compared").classList.contains("bad")) $("compared").textContent = "";
+};
+try {
+  const error = await call("open", $("keep").checked ? "page" : undefined);
+  gpu = error === undefined;
+  place = gpu ? "gpu" : "cpu";
+  for (const id of ["gpu", "cpu"]) $(id).ariaPressed = id === place;
+  for (const name of await call("tables")) await showTable(name);
+  if (gpu) await call("setCanvas", $("canvas").transferControlToOffscreen());
+  $("rows").value = gpu ? "4000000" : "1000000";
+  await load();
+  enable();
+  const seen = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting || playing) return;
+    seen.disconnect();
+    if (!$("race").childElementCount && !$("run").disabled) $("run").click();
+  }, { threshold: 1 });
+  seen.observe($("run"));
+} catch (error) {
+  $("waiting").textContent = `没有打开：${error.message}`;
+}
+</script>
+</html>
