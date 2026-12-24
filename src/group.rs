@@ -5,7 +5,7 @@
 //! nothing is read back until [`DeviceGroupTable::materialize`]. See
 //! [`crate::group_kernel`] for the table layout and `docs/design/gpu-group-by.md` for
 //! the contract.
-use crate::completion::{ExitContext, Overflows, synchronized};
+use crate::completion::{ExitContext, Overflows, synchronized_with};
 use crate::{
     Aggregate, AggregateValue, DataType, DeviceBatch, DeviceProjection, DeviceSelection,
     ExecutionError, Executor, KernelProgram, Parameters, ResourceEstimate,
@@ -21,7 +21,7 @@ use crate::{
     group_top::{GroupRankKernel, GroupThresholdKernel, RANKS, TopGroups},
     resident::{ExecutionCounters, Plane},
 };
-use cubecl::{future::block_on, prelude::Client, server::Handle};
+use cubecl::{bytes::Bytes, future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
@@ -41,9 +41,12 @@ pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
 /// Most key columns of one table (each NULL takes one bit of a mask word).
 pub const MAX_GROUP_KEYS: usize = 16;
 
-/// Rows to make room for when only the first groups are read, at least: some
+/// Rows to make room for when it is not known how many will be read: some
 /// kilobytes more take no longer to read.
-const TOP_ROWS: u32 = 4096;
+const FEW_ROWS: u32 = 4096;
+/// Tables for more groups than this have most likely grown for them, so that a
+/// look for a few is in vain.
+const GUESS_GROUPS: u32 = 1 << 18;
 
 /// Largest fused program (key, arguments and predicates, in expression
 /// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
@@ -1089,14 +1092,26 @@ impl DeviceGroupTable {
         if self.poisoned {
             return Err(POISONED);
         }
-        let result = self.complete_impl().await;
+        self.complete_with(Vec::new()).await.map(|_| ())
+    }
+
+    /// [`Self::complete_async`] that also reads `more`, which nothing else has
+    /// to be known for, in the same round trip.
+    async fn complete_with(
+        &mut self,
+        more: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
+        let result = self.complete_impl(more).await;
         if result.is_err() {
             self.poisoned = true;
         }
         result
     }
 
-    async fn complete_impl(&mut self) -> Result<(), ExecutionError> {
+    async fn complete_impl(
+        &mut self,
+        more: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
         handles.extend(
@@ -1104,7 +1119,6 @@ impl DeviceGroupTable {
                 .iter()
                 .flat_map(|(_, h)| h.iter().cloned()),
         );
-        synchronized(&self.client, &handles).await?;
         // One read for the control words and every fused batch's error words.
         let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
         for batch in &self.pending {
@@ -1114,10 +1128,11 @@ impl DeviceGroupTable {
                 }
             }
         }
-        let planes = self
-            .counters
-            .read_planes_async(&self.client, planes)
-            .await?;
+        let own = planes.len();
+        planes.extend(more);
+        let read = self.counters.read_planes_async(&self.client, planes);
+        let mut planes = synchronized_with(&self.client, &handles, read).await?;
+        let more = planes.split_off(own);
         let to_words = |bytes: &[u8]| -> Vec<u32> {
             bytes
                 .as_chunks::<4>()
@@ -1166,7 +1181,7 @@ impl DeviceGroupTable {
         self.pending.clear();
         self.retained.clear();
         self.fused_inputs.clear();
-        Ok(())
+        Ok(more)
     }
 
     /// A batch with a row for each slot of a range below `capacity + 2`, for
@@ -1246,7 +1261,18 @@ impl DeviceGroupTable {
     }
     /// [`Self::materialize`] without blocking the thread.
     pub(crate) async fn materialize_async(&mut self) -> Result<GroupedResult, ExecutionError> {
-        self.complete_async().await?;
+        // How many groups there are is only known when the work is done. Often
+        // they are few: then this is the only round trip.
+        if !self.poisoned && !self.pending.is_empty() && self.max_groups <= GUESS_GROUPS {
+            let limit = self.max_groups.min(FEW_ROWS - 2) + 2;
+            let planes = self.compact(limit, None);
+            let planes = self.complete_with(planes).await?;
+            let present = first_word(&planes[0]);
+            if present <= limit.min(self.max_groups) {
+                return Ok(self.decode(present as usize, &planes[1]));
+            }
+        }
+        self.groups_upper_bound_async().await?;
         // Claimed hash slots plus the fixed slots bound the present groups.
         let bound = self.claimed + 2;
         let planes = self.compact(bound, None);
@@ -1275,8 +1301,8 @@ impl DeviceGroupTable {
         &mut self,
         top: &TopGroups,
     ) -> Result<Option<GroupedResult>, ExecutionError> {
-        self.complete_async().await?;
-        let limit = top.groups.saturating_mul(4).max(TOP_ROWS);
+        self.groups_upper_bound_async().await?;
+        let limit = top.groups.saturating_mul(4).max(FEW_ROWS);
         // A longer key can have two slots, each with some of its rows.
         if self.layout.keys.wide() || self.claimed / 4 < limit {
             return Ok(None);
