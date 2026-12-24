@@ -32,7 +32,8 @@ use datafusion::{
     catalog::TableProvider,
     common::TableReference,
     datasource::MemTable,
-    execution::{SessionStateBuilder, object_store::ObjectStoreUrl},
+    execution::{SessionStateBuilder, context::SQLOptions, object_store::ObjectStoreUrl},
+    object_store::path::Path,
     physical_plan::{collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
@@ -48,6 +49,7 @@ use workloads::{Columns, DeviceWorkload, Workload, median};
 
 mod draw;
 mod files;
+mod interchange;
 mod pace;
 mod workloads;
 
@@ -250,6 +252,16 @@ impl Database {
         std::iter::once(&self.cpu).chain(gpu)
     }
 
+    /// The session for `place`, and its device.
+    fn session(&self, place: Place) -> Result<(&SessionContext, Option<&Executor>), JsError> {
+        match (place, &self.gpu) {
+            (Place::Cpu, _) => Ok((&self.cpu, None)),
+            (Place::Gpu, Ok(gpu)) => Ok((&gpu.uploading, Some(&gpu.executor))),
+            (Place::GpuResident, Ok(gpu)) => Ok((&gpu.resident, Some(&gpu.executor))),
+            (_, Err(error)) => Err(failure(error)),
+        }
+    }
+
     /// The table `sales` of made-up rows, and `products` with what it sells.
     pub fn add_sales(&self, rows: usize) -> Result<(), JsError> {
         for (name, batches) in [("sales", sales(rows)?), ("products", vec![products()?])] {
@@ -264,33 +276,62 @@ impl Database {
     /// names and types of the file's columns.
     pub async fn add_parquet(&self, name: String, source: JsValue) -> Result<Vec<String>, JsError> {
         let files = files::shared();
-        let file = format!("{name}.parquet");
-        let path = match source.as_string() {
-            Some(url) => files.add_url(&file, &url).await.map_err(failure)?,
-            None => files.add_blob(&file, source.unchecked_into::<Blob>()),
+        let file = file_of(&name);
+        let before = files.entry(&Path::from(file.as_str())).ok();
+        let open = async {
+            let path = match source.as_string() {
+                Some(url) => files.add_url(&file, &url).await.map_err(failure)?,
+                None => files.add_blob(&file, source.unchecked_into::<Blob>()),
+            };
+            let url = format!("{FILES}{path}");
+            let table = ParquetTable::try_new(&self.cpu.state(), url, self.columns.clone()).await;
+            self.add(&name, Arc::new(table.map_err(failure)?))
         };
-        let url = format!("{FILES}{path}");
-        let table = ParquetTable::try_new(&self.cpu.state(), url, self.columns.clone()).await;
-        let table: Arc<dyn TableProvider> = Arc::new(table.map_err(failure)?);
-        let schema = table.schema();
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|f| format!("{} {}", f.name(), f.data_type()));
-        let columns = columns.collect();
-        self.add(&name, table)?;
-        Ok(columns)
+        let columns = open.await;
+        if columns.is_err() {
+            // An earlier table of this name still reads its file.
+            files.restore(&Path::from(file.as_str()), before);
+        }
+        columns
     }
 
-    fn add(&self, name: &str, table: Arc<dyn TableProvider>) -> Result<(), JsError> {
+    /// The rows of an Arrow IPC stream or file as table `name`. Returns the
+    /// names and types of the columns.
+    pub fn add_arrow(&self, name: String, bytes: Vec<u8>) -> Result<Vec<String>, JsError> {
+        let (schema, batches) = interchange::read(bytes, BATCH_ROWS).map_err(failure)?;
+        let table = MemTable::try_new(schema, vec![batches]).map_err(failure)?;
+        self.add(&name, Arc::new(table))
+    }
+
+    /// Forget the table `name`.
+    pub fn remove(&self, name: &str) -> Result<(), JsError> {
+        self.deregister(name)?;
+        files::shared().restore(&Path::from(file_of(name)), None);
+        Ok(())
+    }
+
+    fn deregister(&self, name: &str) -> Result<(), JsError> {
         for session in self.sessions() {
             let name = TableReference::bare(name);
-            session.deregister_table(name.clone()).map_err(failure)?;
+            session.deregister_table(name).map_err(failure)?;
+        }
+        Ok(())
+    }
+
+    /// Register `table` in each session. Returns the names and types of its columns.
+    fn add(&self, name: &str, table: Arc<dyn TableProvider>) -> Result<Vec<String>, JsError> {
+        self.deregister(name)?;
+        for session in self.sessions() {
+            let name = TableReference::bare(name);
             session
                 .register_table(name, table.clone())
                 .map_err(failure)?;
         }
-        Ok(())
+        let schema = table.schema();
+        let columns = schema.fields().iter();
+        Ok(columns
+            .map(|f| format!("{} {}", f.name(), f.data_type()))
+            .collect())
     }
 
     /// Stop the running query, which then fails.
@@ -308,6 +349,24 @@ impl Database {
     /// One query at a time.
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
         self.cancellable(self.query(sql, place)).await
+    }
+
+    /// The rows of one query as an Arrow IPC stream.
+    pub async fn arrow(&self, sql: String, place: Place) -> Result<Vec<u8>, JsError> {
+        let work = async {
+            let (session, _) = self.session(place)?;
+            // A table that a statement creates would be in one session only.
+            let only_queries = SQLOptions::new()
+                .with_allow_ddl(false)
+                .with_allow_dml(false)
+                .with_allow_statements(false);
+            let rows = session.sql_with_options(&sql, only_queries).await;
+            let plan = rows.map_err(failure)?.create_physical_plan().await;
+            let plan = plan.map_err(failure)?;
+            let batches = collect(plan.clone(), session.task_ctx()).await;
+            interchange::write(&plan.schema(), &batches.map_err(failure)?).map_err(failure)
+        };
+        self.cancellable(work).await
     }
 
     /// The canvas for [`Self::draw`], instead of an earlier one.
@@ -392,12 +451,7 @@ impl Database {
     }
 
     async fn query(&self, sql: String, place: Place) -> Result<Answer, JsError> {
-        let (session, executor) = match (place, &self.gpu) {
-            (Place::Cpu, _) => (&self.cpu, None),
-            (Place::Gpu, Ok(gpu)) => (&gpu.uploading, Some(&gpu.executor)),
-            (Place::GpuResident, Ok(gpu)) => (&gpu.resident, Some(&gpu.executor)),
-            (_, Err(error)) => return Err(failure(error)),
-        };
+        let (session, executor) = self.session(place)?;
         let before = executor.map(Executor::stats).unwrap_or_default();
         let start = Instant::now();
         let plan = session.sql(&sql).await.map_err(failure)?;
@@ -493,6 +547,19 @@ async fn device() -> Result<(Executor, WgpuSetup), String> {
         .map_err(|e| e.to_string())?;
     let executor = Executor::new(Device::Wgpu(device).client()).map_err(|e| e.to_string())?;
     Ok(DEVICE.with(|d| d.get_or_init(|| (executor, setup)).clone()))
+}
+
+/// The name of the file of a table. Any table has one of its own, that is the
+/// same in a URL.
+fn file_of(table: &str) -> String {
+    let mut file = String::new();
+    for c in table.chars() {
+        match c {
+            '0'..='9' | 'A'..='Z' | 'a'..='z' | '_' | '-' => file.push(c),
+            other => file += &format!(".{:x}.", other as u32),
+        }
+    }
+    file + ".parquet"
 }
 
 /// The numbers of a column, NaN for NULL.

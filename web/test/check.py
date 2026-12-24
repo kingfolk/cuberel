@@ -32,7 +32,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         name = path.split("?")[0].lstrip("/")
-        if name in ("check.html", "queries.js"):
+        if name in ("api.js", "check.html", "queries.js"):
             return str(HERE / name)
         return super().translate_path(path)
 

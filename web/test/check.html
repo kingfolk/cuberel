@@ -2,7 +2,9 @@
 <meta charset="utf-8">
 <title>Queries on the CPU and the GPU</title>
 <script type="module">
-// Runs random queries in the database's worker and sends check.py the outcome.
+// Tries the package, runs random queries in the page's worker, and sends
+// check.py the outcome.
+import { checkApi } from "./api.js";
 import { run } from "./queries.js";
 
 const worker = new Worker("./worker.js", { type: "module" });
@@ -23,6 +25,7 @@ const options = new URLSearchParams(location.search);
 const number = (name) => Number(options.get(name));
 worker.onerror = (event) => report({ error: event.message ?? "the worker did not load" });
 try {
+  await checkApi();
   const noGpu = await call("open");
   await call("addSales", number("rows"));
   const info = (await navigator.gpu?.requestAdapter())?.info;
