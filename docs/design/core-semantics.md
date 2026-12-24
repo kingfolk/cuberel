@@ -2,7 +2,7 @@
 
 这份文档规定内部的表达式和关系运算是什么意思，用来判断一个计划改写或一段设备代码有没有改变结果。它不是面向用户的查询定义：用户看到的 SQL 以 [SQL、类型与限制](../sql.md)和固定版本的 DataFusion 为准。
 
-表达式部分已经写成代码（`src/proof/reference.rs`），并且[用 Z3 证明](expression-proofs.md)内核与它一致。关系部分只在这里定义，没有机器检查。
+表达式部分已经写成代码（`src/proof/reference.rs`），并且[用 Z3 证明](expression-proofs.md)内核与它一致。不分组的整数聚合，设备内核也有[证明](expression-proofs.md#聚合)；关系部分的其余内容只在这里定义，没有机器检查。
 
 ## 结果与错误
 

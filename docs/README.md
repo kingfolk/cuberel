@@ -28,7 +28,7 @@
 - [Device batches and explicit completion](design/device-batch.md)
 - [Resident stage graphs and safe fusion](design/device-pipeline.md)
 - [SQL execution visualization](design/execution-visualization.md)
-- [设备整数表达式的证明](design/expression-proofs.md)
+- [设备整数表达式和聚合的证明](design/expression-proofs.md)
 - [Single-batch global COUNT / MIN / MAX](design/global-aggregates.md)
 - [Global SUM: F32 and widening I32 -> I64](design/global-sum.md)
 - [设备哈希 GROUP BY（GB1、GB3、GB4、E3、C2）](design/gpu-group-by.md)

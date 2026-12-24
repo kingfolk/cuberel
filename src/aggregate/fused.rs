@@ -305,18 +305,7 @@ impl FusedPlan {
         buffers.extend(arg_error.iter().cloned());
         retained.extend(buffers.iter().cloned());
         if !self.reduction.levels.is_empty() {
-            let kernel = FusedKernel {
-                layout: layout.clone(),
-                union: self.union,
-                predicate: self.predicate,
-                arguments: self.arguments,
-                specs: self.specs.clone(),
-                predicate_error: self.predicate_error,
-                argument_error: self.argument_error,
-                client: executor.client.clone(),
-                settings: executor.settings(),
-                definitions: executor.define_count.clone(),
-            };
+            let kernel = FusedKernel::new(&self, executor);
             let mut guard = LauncherGuard(Some(KernelLauncher::new(executor.settings())));
             let launcher = guard.0.as_mut().expect("fresh launcher");
             for (i, buffer) in buffers.into_iter().enumerate() {
@@ -424,6 +413,127 @@ impl FusedPlan {
         })
     }
 }
+/// Where a kernel has the state of an aggregate, as numbers of its buffers.
+#[cfg(all(test, feature = "cpu"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StateAt {
+    pub(crate) kind: ReductionKind,
+    pub(crate) count: usize,
+    pub(crate) low: Option<usize>,
+    pub(crate) high: Option<usize>,
+}
+
+/// A kernel of a plan, as `submit` binds it, for the proofs.
+#[cfg(all(test, feature = "cpu"))]
+pub(crate) struct AggregateKernel {
+    pub(crate) definition: KernelDefinition,
+    /// Of the first buffers and of the scalars, if it reads rows.
+    pub(crate) layout: Option<BindingLayout>,
+    pub(crate) schema: crate::Schema,
+    pub(crate) rows_per_lane: u32,
+    /// The states that it joins, if it does not read rows.
+    pub(crate) inputs: Option<Vec<StateAt>>,
+    pub(crate) first_output: usize,
+    pub(crate) outputs: Vec<StateAt>,
+    /// The state of each aggregate, and the one that counts the rows for which
+    /// the predicate is true.
+    pub(crate) entries: Vec<usize>,
+    pub(crate) counts_rows: Option<usize>,
+    pub(crate) predicate_error: Option<usize>,
+    pub(crate) argument_error: Option<usize>,
+}
+
+#[cfg(all(test, feature = "cpu"))]
+impl FusedPlan {
+    pub(crate) fn with_input_validity(mut self, validity: crate::abi::InputValidity) -> Self {
+        self.layout = BindingLayout::with_input_validities(&self.union, |_| validity);
+        self
+    }
+
+    /// The kernel for the rows, or the one that joins the states of all
+    /// aggregates or, if each has its own, of the one with this number.
+    pub(crate) fn kernel(&self, executor: &Executor, merge: Option<usize>) -> AggregateKernel {
+        use cubecl::prelude::CubeKernel as _;
+        let at = |spec: &Spec, count, low, high| StateAt {
+            kind: spec.kind,
+            count,
+            low: (spec.kind != ReductionKind::Count).then_some(low).flatten(),
+            high,
+        };
+        let inputs = (self.layout.buffers().iter())
+            .filter(|s| s.access() == BufferAccess::ReadOnly)
+            .count();
+        let first = merge.is_none();
+        // The states it joins, those it makes, and where its own buffers begin
+        // and the states end.
+        let (definition, joined, outputs, first_output, mut next);
+        if let Some(shape) = &self.multirow {
+            let words;
+            (definition, words) = integer::describe(self, executor, !first);
+            let states = |first: usize| -> Vec<StateAt> {
+                (self.specs.iter().zip(&words))
+                    .map(|(spec, &(count, low, high))| {
+                        let [low, high] = [low, high].map(|word| word.map(|word| first + word));
+                        at(spec, first + count, low, high)
+                    })
+                    .collect()
+            };
+            first_output = if first { inputs } else { shape.words };
+            joined = states(0);
+            outputs = states(first_output);
+            next = first_output + shape.words;
+        } else if let Some(number) = merge {
+            let spec = &self.specs[number];
+            let definitions = executor.define_count.clone();
+            let (client, settings) = (executor.client.clone(), executor.settings());
+            definition =
+                ReductionKernel::new(spec.kind, true, true, false, client, settings, definitions)
+                    .define();
+            let wide = |high| spec.kind.needs_high().then_some(high);
+            joined = vec![at(spec, 1, Some(0), wide(5))];
+            outputs = vec![at(spec, 4, Some(3), wide(6))];
+            (first_output, next) = (3, 7);
+        } else {
+            definition = FusedKernel::new(self, executor).define();
+            (first_output, next) = (inputs, inputs);
+            joined = Vec::new();
+            let states = self.specs.iter().map(|spec| {
+                let low = next;
+                next += spec.kind.state_words();
+                at(
+                    spec,
+                    low + 1,
+                    Some(low),
+                    spec.kind.needs_high().then_some(low + 2),
+                )
+            });
+            outputs = states.collect();
+        }
+        let mut plane = |there: bool| {
+            (there && first).then(|| {
+                next += 1;
+                next - 1
+            })
+        };
+        AggregateKernel {
+            definition,
+            layout: first.then(|| self.layout.clone()),
+            schema: self.union.schema().clone(),
+            rows_per_lane: match self.multirow {
+                Some(_) => integer::ROWS_PER_LANE,
+                None => 1,
+            },
+            inputs: (!first).then_some(joined),
+            first_output,
+            outputs,
+            entries: self.entry_states.iter().flatten().copied().collect(),
+            counts_rows: self.row_state,
+            predicate_error: plane(self.predicate_error),
+            argument_error: plane(self.argument_error),
+        }
+    }
+}
+
 struct FusedKernel {
     layout: BindingLayout,
     union: KernelProgram,
@@ -435,6 +545,22 @@ struct FusedKernel {
     client: Client,
     settings: KernelSettings,
     definitions: Arc<AtomicUsize>,
+}
+impl FusedKernel {
+    fn new(plan: &FusedPlan, executor: &Executor) -> Self {
+        Self {
+            layout: plan.layout.clone(),
+            union: plan.union.clone(),
+            predicate: plan.predicate.clone(),
+            arguments: plan.arguments.clone(),
+            specs: plan.specs.clone(),
+            predicate_error: plan.predicate_error,
+            argument_error: plan.argument_error,
+            client: executor.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+    }
 }
 impl KernelMetadata for FusedKernel {
     fn id(&self) -> KernelId {
@@ -705,21 +831,7 @@ mod tests {
             .unwrap();
         let args = [("sum", Aggregate::Sum(x.clone()))];
         let plan = FusedPlan::prepare(&e, &batch, None, &args, &Parameters::new()).unwrap();
-        let id = |plan: &FusedPlan| {
-            FusedKernel {
-                layout: plan.layout.clone(),
-                union: plan.union.clone(),
-                predicate: plan.predicate.clone(),
-                arguments: plan.arguments.clone(),
-                specs: plan.specs.clone(),
-                predicate_error: plan.predicate_error,
-                argument_error: plan.argument_error,
-                client: e.client.clone(),
-                settings: e.settings(),
-                definitions: e.define_count.clone(),
-            }
-            .id()
-        };
+        let id = |plan: &FusedPlan| FusedKernel::new(plan, &e).id();
         let sum_id = id(&plan);
         let renamed = FusedPlan::prepare(
             &e,

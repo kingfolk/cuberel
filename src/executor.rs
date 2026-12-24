@@ -90,6 +90,14 @@ impl Executor {
         })
     }
 
+    /// For kernels that nobody runs, so also with more lanes than the device has.
+    #[cfg(all(test, feature = "cpu"))]
+    pub(crate) fn with_any_cube_size(client: Client, cube_size: u32) -> Self {
+        let mut executor = Self::with_cube_size(client, 1).expect("one lane");
+        executor.cube_size = cube_size;
+        executor
+    }
+
     /// Queue the kernels one submission is about to launch so its first launch
     /// compiles them in one parallel batch instead of one launch after another.
     ///
