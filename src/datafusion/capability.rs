@@ -360,14 +360,16 @@ pub(crate) fn translate_dictionary_column(
 
 /// The device payload of a SQL input/value type. Date32 is I32 days, a
 /// timestamp its I64 count of units, Decimal128 its unscaled value as I64
-/// (placed only with a range proof), and a Boolean column 0 or 1.
+/// (placed only with a range proof), a Boolean column 0 or 1, and Float64 an
+/// I64 of the same order, for comparisons only (`crate::arrow::order_key`).
 pub(crate) fn device_type(ty: &ArrowType) -> Result<DataType, Unsupported> {
     match ty {
         ArrowType::Int32 | ArrowType::Date32 | ArrowType::Boolean => Ok(DataType::I32),
         ArrowType::Float32 => Ok(DataType::F32),
-        ArrowType::Int64 | ArrowType::Decimal128(..) | ArrowType::Timestamp(..) => {
-            Ok(DataType::I64)
-        }
+        ArrowType::Int64
+        | ArrowType::Float64
+        | ArrowType::Decimal128(..)
+        | ArrowType::Timestamp(..) => Ok(DataType::I64),
         _ => Err(reject("unsupported_type", format!("input {ty:?}"))),
     }
 }
@@ -654,6 +656,14 @@ impl Translator<'_> {
                     (DataType::I64, ScalarValue::NullableI64(narrow), *v)
                 }
                 SqlScalar::Float32(v) => (DataType::F32, ScalarValue::NullableF32(*v), None),
+                SqlScalar::Float64(v) => {
+                    let key = ScalarValue::NullableI64(v.map(crate::arrow::order_key));
+                    return Ok(Value {
+                        expr: self.bind(DataType::I64, key, v.is_none()),
+                        effect: false,
+                        range: None,
+                    });
+                }
                 _ => {
                     return Err(reject(
                         "unsupported_type",
@@ -746,7 +756,11 @@ impl Translator<'_> {
                 let ty = self.sql_type(expr)?;
                 if self.sql_type(left)? != ty
                     || self.sql_type(right)? != ty
-                    || matches!(ty, ArrowType::Float32 | ArrowType::Boolean)
+                    // To this function, -0 is not 0.
+                    || matches!(
+                        ty,
+                        ArrowType::Float32 | ArrowType::Float64 | ArrowType::Boolean
+                    )
                 {
                     return Err(reject(
                         "semantic_mismatch",
@@ -822,6 +836,10 @@ impl Translator<'_> {
             // Simple CASE compares with SQL equality. NULL never matches NULL.
             let comparison: Arc<dyn PhysicalExpr>;
             let when = if let Some(base) = case.expr() {
+                // DataFusion takes -0 for another value than 0 here.
+                if self.sql_type(base)? == ArrowType::Float64 {
+                    return Err(reject("semantic_mismatch", "simple CASE of a float"));
+                }
                 comparison = Arc::new(BinaryExpr::new(base.clone(), Operator::Eq, when.clone()));
                 &comparison
             } else {
@@ -1612,6 +1630,7 @@ impl Translator<'_> {
             ArrowType::Int32
             | ArrowType::Date32
             | ArrowType::Int64
+            | ArrowType::Float64
             | ArrowType::Timestamp(..)
             | ArrowType::Decimal128(..) => {}
             ArrowType::Boolean => (a, b) = (self.bit(a)?, self.bit(b)?),
@@ -1623,6 +1642,72 @@ impl Translator<'_> {
         let (no_a, no_b) = (a.expr.clone().is_null(), b.expr.clone().is_null());
         let both = (!no_a.clone()).and(!no_b.clone());
         Ok(no_a.and(no_b).or(both.and(a.expr.eq_expr(b.expr))))
+    }
+
+    /// `CAST(x AS DOUBLE) < 1.5`, which SQL makes of an integer `x`, as
+    /// `x <= 1`. None for other comparisons.
+    fn integer_with_float(
+        &mut self,
+        binary: &BinaryExpr,
+        depth: usize,
+    ) -> Result<Option<Value>, Unsupported> {
+        let mut op = *binary.op();
+        let (mut left, mut right) = (binary.left(), binary.right());
+        if left.is::<Literal>() {
+            (left, right) = (right, left);
+            op = op.swap().expect("a comparison");
+        }
+        let (Some(cast), Some(literal)) = (
+            left.downcast_ref::<CastExpr>(),
+            right.downcast_ref::<Literal>(),
+        ) else {
+            return Ok(None);
+        };
+        let from = self.sql_type(cast.expr())?;
+        let &SqlScalar::Float64(Some(limit)) = literal.value() else {
+            return Ok(None);
+        };
+        let wide = match (&from, self.sql_type(left)?) {
+            (ArrowType::Int32, ArrowType::Float64) => false,
+            (ArrowType::Int64, ArrowType::Float64) => true,
+            _ => return Ok(None),
+        };
+        // The integers that a Float64 has exactly.
+        const EXACT: i128 = 1 << 53;
+        let refused = || reject("semantic_mismatch", "an integer compared with this float");
+        if !limit.is_finite() || limit.abs() >= EXACT as f64 {
+            return Err(refused());
+        }
+        let value = self.visit(cast.expr(), depth + 1)?;
+        if wide && !value.range.is_some_and(|r| r.within(-EXACT, EXACT)) {
+            return Err(refused());
+        }
+        let limit = match op {
+            Operator::Lt | Operator::GtEq => limit.ceil(),
+            Operator::Gt | Operator::LtEq => limit.floor(),
+            _ if limit.fract() == 0.0 => limit,
+            _ => return Err(refused()),
+        } as i64;
+        let limit = match wide {
+            true => self.bind(DataType::I64, ScalarValue::NullableI64(Some(limit)), false),
+            false => match i32::try_from(limit) {
+                Ok(limit) => self.code_literal(limit),
+                Err(_) => return Err(refused()),
+            },
+        };
+        let expr = match op {
+            Operator::Eq => value.expr.eq_expr(limit),
+            Operator::NotEq => value.expr.ne_expr(limit),
+            Operator::Lt => value.expr.lt(limit),
+            Operator::LtEq => value.expr.le(limit),
+            Operator::Gt => value.expr.gt(limit),
+            _ => value.expr.ge(limit),
+        };
+        Ok(Some(Value {
+            expr,
+            effect: value.effect,
+            range: None,
+        }))
     }
 
     fn binary(
@@ -1660,15 +1745,20 @@ impl Translator<'_> {
             | Operator::LtEq
             | Operator::Gt
             | Operator::GtEq => {
+                if let Some(compared) = self.integer_with_float(binary, depth)? {
+                    return Ok(compared);
+                }
                 // Same-type integer payloads (equal decimal scales) order like
-                // their SQL values. Float total order/NaN and Bool comparisons
-                // differ from the device's IEEE comparisons.
+                // their SQL values, as do the keys of Float64. Float32 total
+                // order/NaN and Bool comparisons differ from the device's IEEE
+                // comparisons.
                 if left_type != right_type
                     || !matches!(
                         left_type,
                         ArrowType::Int32
                             | ArrowType::Date32
                             | ArrowType::Int64
+                            | ArrowType::Float64
                             | ArrowType::Timestamp(..)
                             | ArrowType::Decimal128(..)
                     )
