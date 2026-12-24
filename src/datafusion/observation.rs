@@ -115,6 +115,7 @@ impl Observation {
             "group_fused_batches",
             "group_deferred_completions",
             "output_groups",
+            "first_groups_read",
             "dictionary_misses",
             // Source rows whose pass-through columns skipped concatenation.
             "segmented_gather_rows",

@@ -10,6 +10,7 @@ use super::{
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
     global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
+    group_top::TopOrder,
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
     lookup::{Lookup, LookupPlan},
     nested::NestedPlan,
@@ -441,6 +442,9 @@ pub struct CubeGroupAggregateExec {
     observations: super::observation::ObservationCache,
     lookup: Option<Arc<LookupPlan>>,
     nested: Option<Arc<NestedPlan>>,
+    /// The parent keeps the first groups of an order only, so that others may
+    /// be left out.
+    top: Option<TopOrder>,
     borrowed: super::exec::Borrowed,
     /// The placement estimate, when a cost model placed it.
     pub(crate) cost: Option<super::cost::CostEstimate>,
@@ -529,8 +533,31 @@ impl CubeGroupAggregateExec {
             observations: Default::default(),
             lookup: lookup.map(Arc::new),
             nested,
+            top: None,
             borrowed: Default::default(),
             cost: None,
+        })
+    }
+
+    /// The same node for a parent that keeps the first groups of `top` only.
+    /// `None` when all of them have to be read anyway.
+    pub(super) fn with_top(&self, top: TopOrder) -> Option<Self> {
+        top.on_device(&self.plan)?;
+        (self.plan.keys.len() == 1).then(|| Self {
+            plan: self.plan.clone(),
+            id: self.id.clone(),
+            max_groups: self.max_groups,
+            initial_groups: self.initial_groups,
+            table_bytes: self.table_bytes,
+            properties: self.properties.clone(),
+            engine: self.engine.clone(),
+            metrics: ExecutionPlanMetricsSet::new(),
+            observations: Default::default(),
+            lookup: self.lookup.clone(),
+            nested: self.nested.clone(),
+            top: Some(top),
+            borrowed: Default::default(),
+            cost: self.cost,
         })
     }
 
@@ -920,8 +947,12 @@ impl CubeGroupAggregateExec {
     }
 
     /// Materialize the table and merge any spills into one host map.
-    async fn finish(plan: &GlobalPlan, state: &StateLock) -> Result<GroupRows> {
-        let mut rows = Self::finish_words(plan, state).await?;
+    async fn finish(
+        plan: &GlobalPlan,
+        state: &StateLock,
+        top: Option<TopOrder>,
+    ) -> Result<GroupRows> {
+        let mut rows = Self::finish_words(plan, state, top).await?;
         if let Some(words) = &plan.packed_keys {
             let packed = rows.keys.first().map(Vec::as_slice).unwrap_or(&[]);
             rows.keys = super::global::unpack_keys(words, packed).map_err(execution)?;
@@ -930,7 +961,11 @@ impl CubeGroupAggregateExec {
     }
 
     /// [`Self::finish`] in device key words.
-    async fn finish_words(plan: &GlobalPlan, state: &StateLock) -> Result<GroupRows> {
+    async fn finish_words(
+        plan: &GlobalPlan,
+        state: &StateLock,
+        top: Option<TopOrder>,
+    ) -> Result<GroupRows> {
         let mut state = state.lock().await;
         let spills = state.spills;
         let Some(table) = state.table.as_mut() else {
@@ -938,10 +973,19 @@ impl CubeGroupAggregateExec {
                 keys: vec![Vec::new(); plan.keys.len()],
                 values: vec![Vec::new(); plan.kinds.len()],
                 spills: 0,
+                top: false,
             });
         };
         if spills == 0 {
-            let groups = table.materialize_async().await.map_err(execution)?;
+            let first = match top.and_then(|top| top.on_device(plan)) {
+                Some(top) => table.materialize_top_async(&top).await.map_err(execution)?,
+                None => None,
+            };
+            let top = first.is_some();
+            let groups = match first {
+                Some(groups) => groups,
+                None => table.materialize_async().await.map_err(execution)?,
+            };
             let mut values = vec![Vec::with_capacity(groups.keys.len()); plan.kinds.len()];
             for (column, (_, out)) in values.iter_mut().zip(groups.columns) {
                 *column = out;
@@ -952,6 +996,7 @@ impl CubeGroupAggregateExec {
                 keys,
                 values,
                 spills: 0,
+                top,
             });
         }
         state.spill(&plan.kinds).await?;
@@ -961,6 +1006,7 @@ impl CubeGroupAggregateExec {
             keys: spilled.keys,
             values: spilled.values,
             spills,
+            top: false,
         })
     }
 
@@ -986,6 +1032,8 @@ struct GroupRows {
     keys: Vec<Vec<Option<i32>>>,
     values: Vec<Vec<AggregateValue>>,
     spills: u64,
+    /// Not all groups, but those that can be among the first ones.
+    top: bool,
 }
 impl GroupRows {
     fn len(&self) -> usize {
@@ -1036,6 +1084,9 @@ impl DisplayAs for CubeGroupAggregateExec {
         )?;
         if self.nested.is_some() {
             f.write_str(", input=groups_on_device")?;
+        }
+        if let Some(top) = &self.top {
+            write!(f, ", first_groups={}", top.groups)?;
         }
         match &self.cost {
             Some(cost) => write!(f, ", {cost}"),
@@ -1099,6 +1150,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
             Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
         rebuilt.cost = self.cost;
+        rebuilt.top = self.top;
         Ok(Arc::new(rebuilt))
     }
     fn metrics(&self) -> Option<MetricsSet> {
@@ -1172,6 +1224,7 @@ impl CubeGroupAggregateExec {
             lookup: self.lookup.clone(),
             nested: self.nested.clone(),
             // `self` holds the registration for as long as it holds the plan.
+            top: self.top,
             borrowed: Default::default(),
             cost: self.cost,
         });
@@ -1664,6 +1717,7 @@ impl Filled {
     async fn materialize(&mut self) -> Result<Vec<RecordBatch>> {
         let plan = self.exec.plan.clone();
         let state = self.state.clone();
+        let top = self.exec.top;
         let empty = RecordBatch::new_empty(plan.input_schema.clone());
         let rows = self
             .exec
@@ -1673,11 +1727,13 @@ impl Filled {
                 0,
                 self.canceled.clone(),
                 Some(self.observation.clone()),
-                async move |_, _, _| CubeGroupAggregateExec::finish(&plan, &state).await,
+                async move |_, _, _| CubeGroupAggregateExec::finish(&plan, &state, top).await,
             )
             .await?;
         self.commit();
         self.observation.add("group_spills", rows.spills);
+        self.observation
+            .add("first_groups_read", u64::from(rows.top));
         self.observation.add("output_groups", rows.len() as u64);
         let mut batches = Vec::new();
         let mut start = 0;

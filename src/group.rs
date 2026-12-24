@@ -18,6 +18,7 @@ use crate::{
         GroupRehashKernel, GroupSlotsKernel, GroupSource, KeyLayout, LocalPlan, SIGN, SlotPlane,
         compact_row_words,
     },
+    group_top::{GroupRankKernel, GroupThresholdKernel, RANKS, TopGroups},
     resident::{ExecutionCounters, Plane},
 };
 use cubecl::{future::block_on, prelude::Client, server::Handle};
@@ -39,6 +40,10 @@ pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
 
 /// Most key columns of one table (each NULL takes one bit of a mask word).
 pub const MAX_GROUP_KEYS: usize = 16;
+
+/// Rows to make room for when only the first groups are read, at least: some
+/// kilobytes more take no longer to read.
+const TOP_ROWS: u32 = 4096;
 
 /// Largest fused program (key, arguments and predicates, in expression
 /// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
@@ -163,8 +168,8 @@ pub struct GroupTableStats {
 }
 
 /// How one aggregate decodes from its slot words.
-#[derive(Clone, Copy, Debug)]
-enum Decode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Decode {
     /// COUNT(*) and COUNT(x) read one count word (0 is the row count).
     Count {
         count: u32,
@@ -1242,44 +1247,14 @@ impl DeviceGroupTable {
     /// [`Self::materialize`] without blocking the thread.
     pub(crate) async fn materialize_async(&mut self) -> Result<GroupedResult, ExecutionError> {
         self.complete_async().await?;
-        let capacity = self.capacity as usize;
-        let width = compact_row_words(&self.layout) as usize;
         // Claimed hash slots plus the fixed slots bound the present groups.
         let bound = self.claimed + 2;
-        let executor = &self.executor;
-        let count = executor.allocate(4);
-        let rows = executor.allocate(bound as usize * width * 4);
-        GroupInitKernel::new(
-            vec![vec![0]],
-            self.client.clone(),
-            executor.settings(),
-            executor.define_count.clone(),
-        )
-        .launch(&[(count.clone(), 1)]);
-        GroupCompactKernel {
-            layout: self.layout.clone(),
-            client: self.client.clone(),
-            settings: executor.settings(),
-            definitions: executor.define_count.clone(),
-        }
-        .launch(
-            self.capacity,
-            bound,
-            [
-                self.keys.clone(),
-                self.states.clone(),
-                count.clone(),
-                rows.clone(),
-            ],
-        );
-        self.counters.launches.fetch_add(2, Ordering::Relaxed);
-        let planes = vec![(count, 4), (rows, bound as usize * width * 4)];
+        let planes = self.compact(bound, None);
         let planes = self
             .counters
             .read_planes_async(&self.client, planes)
             .await?;
-        let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
-        let present = u32::from_ne_bytes(planes[0][..4].try_into().expect("count word"));
+        let present = first_word(&planes[0]);
         if present > bound {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "group compaction found more groups than claimed",
@@ -1290,11 +1265,123 @@ impl DeviceGroupTable {
                 max_groups: self.max_groups,
             });
         }
-        let data: &[u8] = &planes[1];
+        Ok(self.decode(present as usize, &planes[1]))
+    }
+
+    /// The groups that can be among the first of `top`, in no order and with
+    /// others, up to all of them. `None` when the table has to read all of
+    /// them: few groups, or too many that are close to the last one needed.
+    pub(crate) async fn materialize_top_async(
+        &mut self,
+        top: &TopGroups,
+    ) -> Result<Option<GroupedResult>, ExecutionError> {
+        self.complete_async().await?;
+        let limit = top.groups.saturating_mul(4).max(TOP_ROWS);
+        // A longer key can have two slots, each with some of its rows.
+        if self.layout.keys.wide() || self.claimed / 4 < limit {
+            return Ok(None);
+        }
+        let ranks = self.rank(top);
+        let mut planes = self.compact(limit, Some(ranks.clone()));
+        planes.push((ranks[1].clone(), 8));
+        let planes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?;
+        let groups = u32::from_ne_bytes(planes[2][4..8].try_into().expect("group count"));
+        if groups > self.max_groups {
+            return Err(ExecutionError::GroupLimitExceeded {
+                max_groups: self.max_groups,
+            });
+        }
+        let present = first_word(&planes[0]);
+        Ok((present <= limit).then(|| self.decode(present as usize, &planes[1])))
+    }
+
+    /// The rank of every slot, and the lowest one that `top` needs: the two
+    /// last buffers of a ranked [`GroupCompactKernel`].
+    fn rank(&self, top: &TopGroups) -> [Handle; 2] {
+        let executor = &self.executor;
+        let slots = self.capacity as usize + 2;
+        let ranks = executor.allocate(slots * 4);
+        let counts = executor.allocate(RANKS as usize * 4);
+        let found = executor.allocate(8);
+        GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            executor.settings(),
+            executor.define_count.clone(),
+        )
+        .launch(&[(counts.clone(), RANKS)]);
+        GroupRankKernel {
+            stride: self.layout.stride,
+            order: self.entries[top.aggregate].decode,
+            descending: top.descending,
+            nulls_first: top.nulls_first,
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(
+            self.capacity,
+            top.base,
+            [self.states.clone(), ranks.clone(), counts.clone()],
+        );
+        GroupThresholdKernel {
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(top.groups, counts, found.clone());
+        self.counters.launches.fetch_add(3, Ordering::Relaxed);
+        [ranks, found]
+    }
+
+    /// Writes the present groups, or the ones of `ranks`, next to each other:
+    /// their number, and up to `limit` rows of [`compact_row_words`].
+    fn compact(&self, limit: u32, ranks: Option<[Handle; 2]>) -> Vec<(Handle, usize)> {
+        let executor = &self.executor;
+        let bytes = limit as usize * compact_row_words(&self.layout) as usize * 4;
+        let count = executor.allocate(4);
+        let rows = executor.allocate(bytes);
+        GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            executor.settings(),
+            executor.define_count.clone(),
+        )
+        .launch(&[(count.clone(), 1)]);
+        GroupCompactKernel {
+            layout: self.layout.clone(),
+            ranked: ranks.is_some(),
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(
+            self.capacity,
+            limit,
+            [
+                self.keys.clone(),
+                self.states.clone(),
+                count.clone(),
+                rows.clone(),
+            ],
+            ranks,
+        );
+        self.counters.launches.fetch_add(2, Ordering::Relaxed);
+        vec![(count, 4), (rows, bytes)]
+    }
+
+    /// `present` rows that [`Self::compact`] wrote.
+    fn decode(&self, present: usize, data: &[u8]) -> GroupedResult {
+        let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
+        let capacity = self.capacity as usize;
+        let width = compact_row_words(&self.layout) as usize;
         let word = |index: usize| {
             u32::from_ne_bytes(data[index * 4..index * 4 + 4].try_into().expect("word"))
         };
-        let slots = 0..present as usize;
+        let slots = 0..present;
         let key_columns = self.layout.keys.columns();
         let key_words = self.layout.keys.words() as usize;
         let mut out_keys: Vec<Vec<Option<i32>>> = (0..key_columns)
@@ -1349,12 +1436,16 @@ impl DeviceGroupTable {
             .zip(columns)
             .collect();
         let mut out_keys = out_keys.into_iter();
-        Ok(GroupedResult {
+        GroupedResult {
             keys: out_keys.next().expect("one key column"),
             extra_keys: out_keys.collect(),
             columns,
-        })
+        }
     }
+}
+
+fn first_word(bytes: &[u8]) -> u32 {
+    u32::from_ne_bytes(bytes[..4].try_into().expect("one word"))
 }
 
 /// A column of [`DeviceGroupTable::slots`].

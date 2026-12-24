@@ -29,6 +29,7 @@ mod fragment;
 mod fused;
 mod global;
 mod group;
+mod group_top;
 mod input_cache;
 mod join;
 mod key_bitmap;

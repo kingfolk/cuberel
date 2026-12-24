@@ -75,6 +75,7 @@ mod executor;
 mod expr;
 mod group;
 mod group_kernel;
+mod group_top;
 mod input;
 mod input_bytes;
 mod ir_support;
