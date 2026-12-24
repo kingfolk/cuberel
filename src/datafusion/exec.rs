@@ -653,7 +653,9 @@ impl CubeExec {
             let sink = Some(sink.clone());
             let mut stream = self.execute_stream(partition, context.clone(), None, sink)?;
             while let Some(batch) = stream.next().await {
-                batch?;
+                if batch?.num_rows() != 0 {
+                    return Err(execution("rows that did not stay on the device"));
+                }
             }
         }
         let mut rows = sink.lock().map_err(execution)?;
