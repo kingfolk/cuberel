@@ -89,15 +89,25 @@ async fn run(ctx: &SessionContext, sql: &str) -> (String, String) {
 async fn exercise(executor: Executor) {
     let batch = batch();
     let cpu = context(None, &batch);
-    let options =
-        AdapterOptions::with_executor(executor).with_group_aggregate_placement(Placement::Device);
+    let options = AdapterOptions::with_executor(executor)
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(Placement::Device);
     let device = context(Some(options.clone()), &batch);
-    let kept = context(Some(options.with_input_cache(InputCache::new(1 << 28))), &batch);
+    let kept = context(
+        Some(options.with_input_cache(InputCache::new(1 << 28))),
+        &batch,
+    );
     let mut wrong = Vec::new();
     let mut tests = Vec::new();
     for op in ["<", "<=", ">", ">=", "=", "<>"] {
         tests.push(format!("f {op} g"));
-        for value in ["0.0", "-0.0", "1.5", "CAST('NaN' AS DOUBLE)", "CAST('-inf' AS DOUBLE)"] {
+        for value in [
+            "0.0",
+            "-0.0",
+            "1.5",
+            "CAST('NaN' AS DOUBLE)",
+            "CAST('-inf' AS DOUBLE)",
+        ] {
             tests.push(format!("f {op} {value}"));
         }
         for (column, value) in [("i", "2.5"), ("i", "-3.0"), ("l", "1500000000.25")] {
@@ -123,11 +133,30 @@ async fn exercise(executor: Executor) {
     queries.push("SELECT i, count(f), sum(x) FROM t WHERE g > -5 GROUP BY i ORDER BY i".into());
     queries.push("SELECT f > 0 AS p, count(*) FROM t GROUP BY 1 ORDER BY 1".into());
     queries.push("SELECT f, g, x FROM t WHERE f < g AND x < 90".into());
-    for sql in queries {
+    // A float is an integer of the same order there, so nothing may compute
+    // with it or return it. These may stay on the CPU.
+    let device_queries = queries.len();
+    for query in [
+        "SELECT f, count(*), sum(x) FROM t GROUP BY f ORDER BY f",
+        "SELECT i, min(f), max(f), sum(g), avg(g) FROM t WHERE x < 500 GROUP BY i ORDER BY i",
+        "SELECT min(f), max(f), min(g) FROM t",
+        "SELECT CASE WHEN i > 0 THEN f ELSE g END AS c, x FROM t WHERE x < 90",
+        "SELECT nullif(f, 1.5) AS c, coalesce(f, g) AS d FROM t WHERE x < 90",
+        "SELECT count(*), sum(x) FROM t WHERE f + 1 > g",
+        "SELECT count(*), sum(x) FROM t WHERE -f > g",
+        "SELECT count(*), sum(x) FROM t WHERE TRY_CAST(f AS BIGINT) > 5 AND abs(f) < 100",
+        "SELECT count(*), sum(x) FROM t WHERE f IN (1.5, 2.0, -1.5)",
+        "SELECT count(*), sum(a.x) FROM t a JOIN (SELECT DISTINCT g AS k FROM t WHERE x < 50) b ON a.f = b.k",
+        "SELECT x, f FROM t WHERE f > 0 ORDER BY f DESC, x LIMIT 20",
+        "SELECT count(DISTINCT f) FROM t",
+    ] {
+        queries.push(query.into());
+    }
+    for (at, sql) in queries.into_iter().enumerate() {
         let (_, expected) = run(&cpu, &sql).await;
         for ctx in [&device, &kept, &kept] {
             let (plan, actual) = run(ctx, &sql).await;
-            if !plan.contains("Cube") {
+            if at < device_queries && !plan.contains("Cube") {
                 wrong.push(format!("on the CPU: {sql}\n{plan}"));
                 break;
             }
