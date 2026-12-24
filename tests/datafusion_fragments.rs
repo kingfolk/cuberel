@@ -728,10 +728,8 @@ async fn sparse_snapshot(executor: &Executor) {
 async fn on_device(client: &Client, executor: &Executor) {
     let words = |handle: &cubecl::server::Handle| -> Vec<i32> {
         let bytes = client.read_one(handle.clone()).unwrap();
-        let words = bytes.chunks_exact(4);
-        words
-            .map(|w| i32::from_ne_bytes(w.try_into().unwrap()))
-            .collect()
+        let (words, _) = bytes.as_chunks::<4>();
+        words.iter().map(|w| i32::from_ne_bytes(*w)).collect()
     };
     let context = SessionContext::new().task_ctx();
     let base = source((0..999).map(|i| (i % 7 != 0).then_some(i)).collect(), true).await;
