@@ -4,7 +4,7 @@ use crate::{
     DeviceResult, DeviceSelection, ExecutionError, Executor, Field, KernelProgram, Parameters,
     ResourceEstimate, SelectedColumn,
     aggregate::fused::FusedPlan,
-    completion::{ExitContext, check_all, synchronized},
+    completion::{ExitContext, check_all, synchronized_with},
 };
 use cubecl::{
     future::block_on,
@@ -191,7 +191,7 @@ impl DevicePipeline {
                 .is_some_and(DeviceAggregates::window_readable)
     }
     /// Internal SQL windows are made by one engine and retain at most two
-    /// original requests. Synchronize/check all backing resources before reading.
+    /// original requests. Failures of any backing resource count before what is read.
     #[cfg(feature = "datafusion")]
     pub(crate) async fn materialize_aggregate_window(
         results: &[Self],
@@ -204,14 +204,12 @@ impl DevicePipeline {
             return Ok(Vec::new());
         };
         let handles = results.iter().flat_map(Self::handles).collect::<Vec<_>>();
-        synchronized(&first.client, &handles).await?;
-        DeviceAggregates::read_window(
-            &results
-                .iter()
-                .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
-                .collect::<Vec<_>>(),
-        )
-        .await
+        let aggregates = results
+            .iter()
+            .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
+            .collect::<Vec<_>>();
+        let read = DeviceAggregates::read_window(&aggregates);
+        synchronized_with(&first.client, &handles, read).await
     }
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.
@@ -219,8 +217,11 @@ impl DevicePipeline {
         self.source.allocations(self.handles()).values().sum()
     }
     async fn finish(&self) -> Result<(u32, u32), ExecutionError> {
-        let handles = self.handles();
-        synchronized(&self.client, &handles).await?;
+        synchronized_with(&self.client, &self.handles(), self.check()).await
+    }
+    /// The number of selected rows and of those that the aggregates read, once
+    /// nothing has failed.
+    async fn check(&self) -> Result<(u32, u32), ExecutionError> {
         let mut exit = ExitContext::default();
         // Filter-stage errors take precedence over terminal expressions.
         let rows = if let Some(s) = &self.selection {
@@ -898,11 +899,11 @@ mod tests {
             .push(marker);
         let before = e.stats();
         assert!(matches!(out.materialize(), Err(ExecutionError::Backend(_))));
-        assert_eq!(
-            e.stats(),
-            before,
-            "sync every resource before reading count/errors/payloads"
-        );
+        // The count is read while waiting for the work. It is not used, and the
+        // rows are not read.
+        let after = e.stats();
+        assert_eq!(after.readback_bytes - before.readback_bytes, 4);
+        assert_eq!(after.kernel_launches, before.kernel_launches);
     }
     #[cfg(feature = "cpu")]
     #[test]

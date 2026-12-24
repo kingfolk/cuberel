@@ -42,7 +42,7 @@ sync, read, launch or allocation API is called by Host collection.
 | `runtime_allocate_ns` | Explicit `client.empty` calls; excludes input creation and runtime internal/cache allocations |
 | `pipeline_prepare_ns` | Host pipeline budget enforcement inside upload/submit, plus descriptor/prepare when called through `execute_pipeline_host`. DataFusion fragments prepare each batch once during resource preflight (since 2026-12-06), so there it covers only enforcement; separate from adapter preflight |
 | `pipeline_submit_ns` | Existing stage submission, including intermediate allocations and kernel preparation/runtime calls; not isolated driver time |
-| `completion_sync_ns` | Existing checked completion synchronization calls; no new sync in Host mode |
+| `completion_sync_ns` | Existing checked completion synchronization calls; no new sync in Host mode. The first read of a completion is submitted with it, so this overlaps `readback_api_ns` |
 | `readback_api_ns` | Existing single-/multi-buffer read API invocations, including pending work/runtime wait; not pure copy time |
 | `scalar_decode_ns` | Aggregate U32 word decoding; Batched also includes returned shape/count validation, not projection payload decoding |
 | `arrow_export_ns` | Arrow construction/bitmap packing inside pipeline materialization; SQL global aggregate final output uses the metric below |
