@@ -44,6 +44,23 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 - 坐标轴的范围要另算一次最小值和最大值。有 NULL 的行不画。
 - 两条路画出来的图逐像素相同，在带 NULL 的列、浮点列和空结果上核对过。
 
+## 当成 npm 包用
+
+`web/build.sh` 生成的 `web/dist` 也是一个 npm 包，还没有发布。接口见 [index.d.ts](../web/npm/index.d.ts)，用法见[包的说明](../web/npm/README.md)：
+
+```js
+import { connect } from "cuberel";
+const db = await connect();
+await db.addParquet("trips", file);
+const bytes = await db.query("SELECT count(*) FROM trips");
+```
+
+- 表和结果都用 Arrow IPC 格式传递，包本身没有依赖。读结果用 `apache-arrow` 的 `tableFromIPC`。
+- JavaScript 通常把字符串写成字典，加表时换成普通字符串（[interchange.rs](../web/src/interchange.rs)），否则很多算子用不上 GPU。
+- 每条查询默认在 GPU 上执行，用到的列留在显存里；`gpu: false` 只用 CPU。
+- 查询按调用的顺序一条一条执行，用 `AbortSignal` 取消。
+- 本地试用：`npm pack ./web/dist` 得到一个能安装的文件。`package.json` 里有 `private`，发布前要去掉，并附上本项目和所有依赖的许可证。
+
 ## 哪些在 GPU 上
 
 |计算|位置|
@@ -78,7 +95,7 @@ web/build.sh
 python3 web/test/check.py
 ```
 
-[check.py](../web/test/check.py) 在没有窗口的 Chrome 里打开检查页，让数据库执行随机生成的查询（[queries.js](../web/test/queries.js)），每条都在 CPU 和 GPU 上各执行一遍，核对行是否相同。`--seed` 换一批查询，`--queries` 和 `--rows` 改数量。
+[check.py](../web/test/check.py) 在没有窗口的 Chrome 里打开检查页，先试一遍包的接口（[api.js](../web/test/api.js)），再让数据库执行随机生成的查询（[queries.js](../web/test/queries.js)），每条都在 CPU 和 GPU 上各执行一遍，核对行是否相同。`--seed` 换一批查询，`--queries` 和 `--rows` 改数量。
 
 CI 的 `web` 任务也这样检查。那里没有 GPU，用 `--software` 让 Chrome 在 CPU 上模拟 WebGPU。
 

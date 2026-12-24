@@ -1,0 +1,25 @@
+# cuberel
+
+An analytical SQL database in the browser. It queries Parquet files and Arrow
+tables on the page, and uses the GPU through WebGPU where there is one.
+
+```js
+import { connect } from "cuberel";
+import { tableFromIPC, tableToIPC } from "apache-arrow";
+
+const db = await connect();
+await db.addParquet("trips", "https://example.com/trips.parquet"); // or a File
+await db.addArrow("zones", tableToIPC(zones));
+const rows = tableFromIPC(await db.query("SELECT zone, count(*) AS n FROM trips GROUP BY zone"));
+```
+
+- **Queries** run in a worker, one after the other. `query(sql, { signal })`
+  stops with an `AbortSignal`.
+- **Files** are not read as a whole: a query reads the columns it needs, from a
+  URL with range requests. Another site must allow them (CORS).
+- **Results and tables** are in the Arrow IPC format. The package itself has no
+  dependencies.
+- **GPU:** `db.gpuError` says why there is none; queries then run on the CPU.
+  `query(sql, { gpu: false })` leaves it out.
+- **Serving:** the files must come from the page's own site, as browsers start
+  no worker from another one. They are large, so serve them compressed.

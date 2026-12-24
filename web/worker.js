@@ -21,6 +21,11 @@ const methods = {
   addSales: (rows) => database.add_sales(rows),
   /** `source` is a File, another Blob, or a URL. */
   addParquet: (name, source) => database.add_parquet(name, source),
+  /** `bytes` is an Arrow IPC stream or file. */
+  addArrow: (name, bytes) => database.add_arrow(name, bytes),
+  remove: (name) => database.remove(name),
+  /** The rows of the query as an Arrow IPC stream. */
+  arrow: (sql, gpu) => database.arrow(sql, gpu ? Place.GpuResident : Place.Cpu),
   /** The query on the CPU and, if there is one, twice on the GPU. */
   async everywhere(sql) {
     const places = database.gpu_error === undefined
@@ -54,7 +59,8 @@ const methods = {
 
 onmessage = async ({ data: [id, method, ...rest] }) => {
   try {
-    postMessage([id, await methods[method](...rest)]);
+    const result = await methods[method](...rest);
+    postMessage([id, result], result instanceof Uint8Array ? [result.buffer] : []);
   } catch (error) {
     postMessage([id, undefined, error.message ?? String(error)]);
   }

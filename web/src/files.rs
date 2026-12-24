@@ -105,8 +105,9 @@ enum Source {
     Url(String),
 }
 
+/// A file, whose content is still where it was.
 #[derive(Clone, Debug)]
-struct Entry {
+pub struct Entry {
     meta: ObjectMeta,
     source: Source,
 }
@@ -118,6 +119,15 @@ pub struct BrowserFiles {
 }
 
 impl BrowserFiles {
+    /// Have at `location` what [`Self::entry`] returned earlier, or nothing.
+    pub fn restore(&self, location: &Path, entry: Option<Entry>) {
+        let mut entries = self.entries.lock().unwrap();
+        match entry {
+            Some(entry) => entries.insert(location.clone(), entry),
+            None => entries.remove(location),
+        };
+    }
+
     fn add(&self, name: &str, size: u64, source: Source) -> Path {
         let location = Path::from(name);
         let mut entries = self.entries.lock().unwrap();
@@ -169,7 +179,7 @@ impl BrowserFiles {
         Ok(self.add_blob(name, blob.unchecked_into()))
     }
 
-    fn entry(&self, location: &Path) -> Result<Entry> {
+    pub fn entry(&self, location: &Path) -> Result<Entry> {
         let entries = self.entries.lock().unwrap();
         entries
             .get(location)
