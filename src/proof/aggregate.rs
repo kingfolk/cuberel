@@ -607,7 +607,7 @@ impl Case {
                     goals.add(t, format!("round {at}: no race"), two_lanes, no_race);
                 }
             }
-            for number in 0..of.outputs.len() {
+            for (number, output) in of.outputs.iter().enumerate() {
                 let loaded = |own: bool| {
                     move |memory: Memory, _: Term| {
                         let mut loads = round.loads.iter();
@@ -624,7 +624,7 @@ impl Case {
                     )
                     .value
                 });
-                let joined = join(t, of.outputs[number].kind, mine, theirs);
+                let joined = join(t, output.kind, mine, theirs);
                 let equal = same(t, stored, joined);
                 let fits = fits(t, mine, theirs);
                 let given = t.and(when, fits);
