@@ -1,0 +1,510 @@
+//! An aggregate over a join that looks its rows up in the join's table and
+//! never reads the pairs back.
+//!
+//! The aggregate reads the probe side's rows itself. For every request, the
+//! device matches the probe keys and gathers the build columns that the
+//! aggregate reads. The probe rows of a table in memory can stay on the device
+//! ([`InputCache`]), with their keys.
+use super::{
+    dictionary::Dictionary,
+    exec::{Engine, execution},
+    global::{GlobalPlan, Snapshot, merge},
+    group::{accumulates_on, request_bytes},
+    input_cache::{InputCache, StreamColumn, StreamKey, WindowCache},
+    join::{Build, CubeHashJoinExec},
+    nested::{evaluate, pipeline},
+    observation::Observation,
+    resources::StreamLease,
+};
+use crate::{
+    AggregateValue, DeviceBatch, Executor, arrow::ArrowBatch, pipeline::PipelineCache,
+    resident::Plane,
+};
+use ::datafusion::{
+    common::{JoinType, Result},
+    execution::TaskContext,
+    physical_expr::{PhysicalExpr, expressions::Column},
+    physical_plan::{ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream},
+};
+use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_schema::Schema as ArrowSchema;
+use std::{
+    fmt,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+
+/// Rows of a request of a global aggregate, at most.
+const MAX_ROWS: u64 = 1 << 21;
+
+/// Name of the device-only match column of a fused lookup.
+const MATCHED: &str = "__cuberel_join_matched";
+/// Names of the probe keys, by position, that are uploaded with the rows.
+const PROBE_KEY: &str = "__cuberel_probe_key_";
+
+/// A fused lookup (TPC-H D2): the region's input is a device inner join whose
+/// build keys are proven unique, so each probe row matches at most once, or
+/// a right semi/anti join (D3), which only asks whether a match exists. The
+/// aggregate then reads probe batches directly; per request the probe keys
+/// are matched on the device and the build columns the aggregate reads are
+/// gathered on the device into probe-aligned planes. The pairs never come
+/// back to the host. A match flag, as a nullable column, is the first
+/// predicate.
+pub(crate) struct LookupPlan {
+    join: Arc<dyn ExecutionPlan>,
+    probe: Vec<Input>,
+    build: Vec<Input>,
+    keys: Vec<Arc<dyn PhysicalExpr>>,
+    /// The memory snapshot whose own arrays the probe side streams, when the
+    /// keys are columns of it: its uploads may enter the input cache.
+    pub(crate) snapshot: Option<(Arc<Snapshot>, Arc<StreamKey>)>,
+    /// The match predicate, then the plan's filters.
+    pub(crate) predicates: Vec<crate::KernelProgram>,
+}
+/// A column that the programs of an aggregate read from one side of a join.
+struct Input {
+    /// In the programs.
+    name: String,
+    /// In the schema of its side.
+    column: usize,
+    ty: crate::DataType,
+    nullable: bool,
+    /// The strings, which are read as codes.
+    dictionary: Option<Arc<Dictionary>>,
+}
+impl Input {
+    fn array(&self, batch: &RecordBatch) -> Result<ArrayRef> {
+        let array = batch.column(self.column);
+        match &self.dictionary {
+            Some(dictionary) => dictionary.encode(array).map_err(execution),
+            None => Ok(array.clone()),
+        }
+    }
+}
+
+impl LookupPlan {
+    /// For a grouped aggregate, when the device can run it.
+    pub(crate) fn grouped(plan: &GlobalPlan, executor: &Executor) -> Option<Self> {
+        Self::new(plan).filter(|lookup| {
+            crate::join::looks_up_on(executor, lookup.keys.len())
+                && accumulates_on(plan, &lookup.predicates, executor)
+        })
+    }
+
+    /// For a global aggregate over the rows of a table in memory, which the
+    /// input cache keeps.
+    pub(crate) fn global(plan: &GlobalPlan, engine: &Engine) -> Option<Self> {
+        engine.input_cache.as_ref()?;
+        Self::new(plan).filter(|lookup| {
+            lookup.snapshot.is_some()
+                && crate::join::looks_up_on(&engine.executor, lookup.keys.len())
+                && pipeline(plan, &lookup.predicates).binds_on(&engine.executor)
+        })
+    }
+
+    fn new(plan: &GlobalPlan) -> Option<Self> {
+        let exec = plan.input.downcast_ref::<CubeHashJoinExec>()?;
+        let join = exec.hash_join();
+        if join.filter().is_some() {
+            return None;
+        }
+        if join.right().output_partitioning().partition_count() != 1 {
+            return None;
+        }
+        let anti = match join.join_type() {
+            JoinType::Inner => {
+                let keys = super::lineage::key_columns(join, true)?;
+                if !super::lineage::unique(join.left(), &keys, 0) {
+                    return None;
+                }
+                false
+            }
+            // Existence only: the first match decides, duplicates are harmless.
+            JoinType::RightSemi => false,
+            JoinType::RightAnti => true,
+            _ => return None,
+        };
+        let origins = super::lineage::join_origins(join);
+        let mut probe = Vec::new();
+        let mut build = Vec::new();
+        for (pos, &c) in plan.columns.iter().enumerate() {
+            let field = plan.input_schema.field(pos);
+            let input = |column| {
+                Some(Input {
+                    name: field.name().clone(),
+                    column,
+                    ty: super::capability::device_type(field.data_type()).ok()?,
+                    nullable: field.is_nullable(),
+                    dictionary: plan.dictionaries.get(&c).cloned(),
+                })
+            };
+            match origins[c] {
+                super::lineage::Origin::Right(i) => probe.push(input(i)?),
+                super::lineage::Origin::Left(i) => {
+                    // Build payloads are gathered in their input type; a column
+                    // the plan narrows (an Int64 proven to fit Int32) is bound
+                    // narrower than the payload.
+                    if plan.device_schema.field(pos).data_type() != field.data_type() {
+                        return None;
+                    }
+                    build.push(input(i)?);
+                }
+                super::lineage::Origin::Mark => return None,
+            }
+        }
+        // A filtered dimension used only for membership (Q11). Fusing the
+        // lookup here would force the lower join to materialize every pair and
+        // upload every aggregate argument before applying the match flag.
+        if *join.join_type() == JoinType::Inner
+            && build.is_empty()
+            && join
+                .left()
+                .downcast_ref::<super::CubeExec>()
+                .is_some_and(|f| f.fragment_filters() > 0)
+            && exec.probes_build_origin()
+        {
+            return None;
+        }
+        let schema = crate::Schema::from_fields(
+            &[crate::Field::new(MATCHED, crate::DataType::I32).with_nullable(true)],
+            &[],
+        )
+        .ok()?;
+        let matched = if anti {
+            crate::col(MATCHED).is_null()
+        } else {
+            !crate::col(MATCHED).is_null()
+        };
+        let matched = crate::prepare(&matched, &schema).ok()?;
+        let mut predicates = vec![matched];
+        predicates.extend(plan.filter_programs.iter().cloned());
+        let keys: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
+        let snapshot = probe_stream(plan, join.right(), &probe, &keys);
+        Some(Self {
+            join: plan.input.clone(),
+            probe,
+            build,
+            snapshot,
+            keys,
+            predicates,
+        })
+    }
+
+    fn join(&self) -> &CubeHashJoinExec {
+        self.join.downcast_ref().expect("lookup join")
+    }
+
+    /// Builds the table of the join. `lease` holds its payload.
+    pub(crate) async fn open(
+        self: &Arc<Self>,
+        lease: &mut StreamLease,
+        context: Arc<TaskContext>,
+        canceled: Arc<AtomicBool>,
+    ) -> Result<Lookup> {
+        let build = self.join().build_future(context, canceled).await?;
+        if !build.table.unique() && !self.build.is_empty() {
+            // The plan proved the build keys unique on the same snapshot;
+            // anything else is a bug.
+            return Err(execution("fused lookup found duplicate build keys"));
+        }
+        let rows = build.batch.num_rows() as u64;
+        let words = |input: &Input| 2 + u64::from(input.ty == crate::DataType::I64);
+        let payload_bytes = self.build.iter().map(|input| rows * 4 * words(input)).sum();
+        lease.device(payload_bytes)?;
+        Ok(Lookup {
+            plan: self.clone(),
+            build,
+            payload: Mutex::new(None),
+            payload_bytes,
+        })
+    }
+
+    /// The probe rows, for an input that is no snapshot.
+    pub(crate) fn probe(&self, context: Arc<TaskContext>) -> Result<SendableRecordBatchStream> {
+        self.join().hash_join().right().execute(0, context)
+    }
+
+    /// The probe rows `start..start + len` of the snapshot.
+    pub(crate) fn rows(
+        &self,
+        snapshot: &Snapshot,
+        start: usize,
+        len: usize,
+    ) -> Result<RecordBatch> {
+        let schema = self.join().hash_join().right().schema();
+        let batch = |(rows, columns): (usize, Vec<ArrayRef>)| {
+            let options = RecordBatchOptions::new().with_row_count(Some(rows));
+            RecordBatch::try_new_with_options(schema.clone(), columns, &options)
+        };
+        let parts: Vec<_> = snapshot.parts(start, len).into_iter().map(batch).collect();
+        let parts = parts
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, _>>();
+        let parts = parts.map_err(execution)?;
+        match &parts[..] {
+            [one] => Ok(one.clone()),
+            _ => ::datafusion::arrow::compute::concat_batches(&schema, &parts).map_err(execution),
+        }
+    }
+}
+impl fmt::Debug for LookupPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LookupPlan(probe={}, build={})",
+            self.probe.len(),
+            self.build.len()
+        )
+    }
+}
+
+/// The snapshot below the probe side, and what identifies its uploads.
+fn probe_stream(
+    plan: &GlobalPlan,
+    side: &Arc<dyn ExecutionPlan>,
+    probe: &[Input],
+    keys: &[Arc<dyn PhysicalExpr>],
+) -> Option<(Arc<Snapshot>, Arc<StreamKey>)> {
+    let snapshot = Arc::new(super::global::snapshot(side)?);
+    let schema = side.schema();
+    let mut columns = Vec::with_capacity(probe.len() + keys.len());
+    for input in probe {
+        // A stored column's payload also depends on its base.
+        let base = plan.stored.get(&input.name).map_or(0, |s| s.storage.base());
+        let ty = plan.device_schema.field_with_name(&input.name).ok()?;
+        columns.push(StreamColumn {
+            source: input.column,
+            name: input.name.clone(),
+            data_type: ty.data_type().clone(),
+            dictionary: input.dictionary.clone(),
+            base,
+        });
+    }
+    for (i, key) in keys.iter().enumerate() {
+        let source = key.downcast_ref::<Column>()?.index();
+        columns.push(StreamColumn {
+            source,
+            name: format!("{PROBE_KEY}{i}"),
+            data_type: schema.field(source).data_type().clone(),
+            dictionary: None,
+            base: 0,
+        });
+    }
+    let key = StreamKey::of(&snapshot, columns, None);
+    Some((snapshot, key))
+}
+
+/// The table of a join during one execution.
+pub(crate) struct Lookup {
+    pub(crate) plan: Arc<LookupPlan>,
+    build: Arc<Build>,
+    /// The build columns, once uploaded.
+    payload: Mutex<Option<crate::join::BuildPayload>>,
+    /// Device bytes of the build columns.
+    payload_bytes: u64,
+}
+
+impl Lookup {
+    /// Device bytes of a request of `rows` probe rows, next to those of the
+    /// aggregate: the build columns, the probe keys, the first match and both
+    /// planes of every build column.
+    pub(crate) fn request_bytes(&self, rows: u64) -> u64 {
+        let columns = self.plan.keys.len() + 1 + self.plan.build.len();
+        self.payload_bytes + rows * 12 * columns as u64
+    }
+
+    /// The columns and keys that the lookup reads of the probe rows `batch`,
+    /// on the device.
+    pub(crate) fn upload(
+        &self,
+        plan: &GlobalPlan,
+        executor: &Executor,
+        batch: &RecordBatch,
+        observation: &Observation,
+    ) -> Result<DeviceBatch> {
+        let lookup = &self.plan;
+        let _prepare = observation.prepare.timer();
+        let fields = lookup.probe.iter().map(|input| {
+            let field = plan.input_schema.field_with_name(&input.name);
+            field.cloned().map(Arc::new)
+        });
+        let fields = fields.collect::<std::result::Result<Vec<_>, _>>();
+        let arrays = lookup.probe.iter().map(|input| input.array(batch));
+        let input = RecordBatch::try_new_with_options(
+            Arc::new(ArrowSchema::new(fields.map_err(execution)?)),
+            arrays.collect::<Result<_>>()?,
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(execution)?;
+        let input = plan.store_columns(input)?;
+        let arrow = ArrowBatch::try_new_partial(
+            &plan.input_program,
+            &input,
+            executor.input_validity_mode(),
+        )
+        .map_err(execution)?;
+        let host = arrow.as_batch().map_err(execution)?;
+        let (keys, valid) = super::join::evaluate_keys(&lookup.keys, batch)?;
+        let device = executor.upload(&host).map_err(execution)?;
+        let keys = executor
+            .upload_probe_keys(&super::join::join_keys(&keys, &valid))
+            .map_err(execution)?;
+        // The first key has the validity of all of them.
+        let mut valid = keys.valid;
+        let columns = keys.columns.into_iter().zip(keys.widths).enumerate();
+        let planes = columns.map(|(i, (values, width))| Plane {
+            name: format!("{PROBE_KEY}{i}"),
+            ty: if width == 2 {
+                crate::DataType::I64
+            } else {
+                crate::DataType::I32
+            },
+            nullable: valid.is_some(),
+            values,
+            valid: valid.take(),
+        });
+        device.with_planes(planes.collect()).map_err(execution)
+    }
+
+    /// `probe` with the matches of its rows and the build columns.
+    pub(crate) fn matches(&self, probe: &DeviceBatch) -> Result<DeviceBatch> {
+        let lookup = &self.plan;
+        let build = &self.build.table;
+        let mut keys = crate::join::ProbeKeys {
+            columns: Vec::with_capacity(lookup.keys.len()),
+            widths: Vec::with_capacity(lookup.keys.len()),
+            valid: None,
+        };
+        for i in 0..lookup.keys.len() {
+            let Some((ty, values, valid)) = probe.plane(&format!("{PROBE_KEY}{i}")) else {
+                break; // No rows.
+            };
+            keys.columns.push(values);
+            keys.widths.push(1 + u32::from(ty == crate::DataType::I64));
+            keys.valid = keys.valid.or(valid);
+        }
+        let mut payload = self
+            .payload
+            .lock()
+            .map_err(|_| execution("join payload poisoned"))?;
+        let payload = match &*payload {
+            Some(payload) => payload,
+            None => {
+                let columns = lookup
+                    .build
+                    .iter()
+                    .map(|input| super::join::payload_column(&input.array(&self.build.batch)?));
+                let columns = columns.collect::<Result<Vec<_>>>()?;
+                payload.insert(build.payload(columns).map_err(execution)?)
+            }
+        };
+        let rows = probe.row_count() as usize;
+        let found = build.lookup(rows, &keys, payload).map_err(execution)?;
+        let mut planes = vec![Plane {
+            name: MATCHED.to_string(),
+            ty: crate::DataType::I32,
+            nullable: true,
+            values: found.flag,
+            valid: Some(found.flag_valid),
+        }];
+        for (input, (values, valid)) in lookup.build.iter().zip(found.columns) {
+            planes.push(Plane {
+                name: input.name.clone(),
+                ty: input.ty,
+                nullable: input.nullable,
+                values,
+                valid: Some(valid),
+            });
+        }
+        probe.with_planes(planes).map_err(execution)
+    }
+}
+
+/// A global aggregate over the join, whose probe rows are ranges of a snapshot.
+pub(crate) async fn aggregate(
+    (plan, lookup): (&Arc<GlobalPlan>, &Arc<LookupPlan>),
+    engine: &Arc<Engine>,
+    (lease, context): (&mut StreamLease, Arc<TaskContext>),
+    canceled: Arc<AtomicBool>,
+    observation: Arc<Observation>,
+    states: &mut [AggregateValue],
+) -> Result<()> {
+    let (snapshot, stream) = lookup.snapshot.clone().expect("checked when planned");
+    let lookup = Arc::new(lookup.open(lease, context, canceled.clone()).await?);
+    let bytes = {
+        let (plan, lookup) = (plan.clone(), lookup.clone());
+        let predicates = lookup.plan.predicates.len();
+        move |rows| request_bytes(&plan, predicates, rows) + lookup.request_bytes(rows)
+    };
+    // The same for every execution: the uploads are kept by their ranges.
+    let budget = engine.executor.budget().max_device_bytes;
+    let budget = budget.min(engine.resources.limits().max_device_bytes / 2);
+    let mut request = 1 << engine.executor.max_pipeline_rows().min(MAX_ROWS).ilog2();
+    while request > 1 && bytes(request) > budget {
+        request /= 2;
+    }
+    let mut cache = WindowCache::new(engine.input_cache.as_ref().expect("checked when planned"));
+    let evaluated = Arc::new((
+        pipeline(plan, &lookup.plan.predicates),
+        PipelineCache::default(),
+    ));
+    for start in (0..snapshot.rows).step_by(request as usize) {
+        let rows = (snapshot.rows - start).min(request as usize);
+        observation.input(rows);
+        let pin = InputCache::range(&engine.executor, &stream, start, rows);
+        let resident = cache.cache().get(&pin.key);
+        let (part, scratch) = match &resident {
+            Some(_) => (RecordBatch::new_empty(Arc::new(ArrowSchema::empty())), 0),
+            None => {
+                let columns = lookup.plan.probe.len() + lookup.plan.keys.len();
+                let scratch = super::resources::aggregate_workspace(rows, columns, 0)?;
+                (lookup.plan.rows(&snapshot, start, rows)?, scratch)
+            }
+        };
+        let hit = resident.is_some();
+        observation.add(
+            if hit {
+                "input_cache_hits"
+            } else {
+                "input_cache_misses"
+            },
+            1,
+        );
+        let (worker, lookup) = (plan.clone(), lookup.clone());
+        let (evaluated, observed) = (evaluated.clone(), observation.clone());
+        let least = bytes(rows as u64);
+        let (values, device) = engine
+            .run_observed(
+                part,
+                scratch,
+                canceled.clone(),
+                Some(observation.clone()),
+                async move |executor, batch, lease| {
+                    lease.device(least)?;
+                    let probe = match resident {
+                        Some(probe) => probe,
+                        None => lookup.upload(&worker, executor, batch, &observed)?,
+                    };
+                    let joined = lookup.matches(&probe)?;
+                    let run = evaluate(
+                        &worker,
+                        &evaluated,
+                        executor,
+                        joined,
+                        (lease, least),
+                        &observed,
+                    );
+                    Ok((run.await?, probe))
+                },
+            )
+            .await?;
+        observation.add("join_lookups", 1);
+        if hit {
+            cache.hit(pin.key);
+        } else {
+            cache.miss(pin, device);
+        }
+        merge(&plan.kinds, states, values)?;
+    }
+    cache.commit();
+    Ok(())
+}

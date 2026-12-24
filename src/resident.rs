@@ -275,6 +275,16 @@ struct ResidentColumn {
     validity: Option<Handle>,
 }
 
+/// A column that is on the device already, for [`DeviceBatch::with_planes`].
+pub(crate) struct Plane {
+    pub(crate) name: String,
+    pub(crate) ty: DataType,
+    pub(crate) nullable: bool,
+    pub(crate) values: Handle,
+    /// One word a row. A column that no program reads can do without.
+    pub(crate) valid: Option<Handle>,
+}
+
 /// An owned, immutable upload of exactly the columns present in a host Batch.
 /// No host borrows, raw imports, implicit address cache or mutable buffers.
 /// Independently uploaded snapshots have distinct identities, even if equal.
@@ -336,7 +346,7 @@ impl DeviceBatch {
     pub(crate) fn of_planes(
         client: Client,
         rows: u32,
-        planes: Vec<(String, DataType, bool, Handle, Handle)>,
+        planes: Vec<Plane>,
     ) -> Result<Self, ExecutionError> {
         let source = Arc::new(crate::backing::BatchSource::new(0, None));
         let columns = BTreeMap::new();
@@ -348,25 +358,22 @@ impl DeviceBatch {
         };
         empty.with_planes(planes)
     }
-    /// This batch plus device planes produced for it (same row count):
-    /// `(name, type, nullable, values, dense validity)`. The planes become
-    /// dense-validity columns; a name already present is an error.
-    pub(crate) fn with_planes(
-        &self,
-        planes: Vec<(String, DataType, bool, Handle, Handle)>,
-    ) -> Result<Self, ExecutionError> {
+    /// This batch plus device planes produced for it (same row count). They
+    /// become dense-validity columns; a name already present is an error.
+    pub(crate) fn with_planes(&self, planes: Vec<Plane>) -> Result<Self, ExecutionError> {
         let mut columns = self.columns.clone();
         let mut bytes = self.source.input_bytes;
-        for (name, ty, nullable, values, validity) in planes {
-            bytes += values.size_in_used() + validity.size_in_used();
+        for plane in planes {
+            let valid = plane.valid.as_ref().map_or(0, Handle::size_in_used);
+            bytes += plane.values.size_in_used() + valid;
             let column = ResidentColumn {
-                field: Field::new(&name, ty).with_nullable(nullable),
-                has_null: nullable,
+                field: Field::new(&plane.name, plane.ty).with_nullable(plane.nullable),
+                has_null: plane.nullable,
                 validity_kind: crate::abi::InputValidity::Dense,
-                values: (self.rows != 0).then_some(values),
-                validity: (self.rows != 0).then_some(validity),
+                values: (self.rows != 0).then_some(plane.values),
+                validity: plane.valid.filter(|_| self.rows != 0),
             };
-            if columns.insert(name, column).is_some() {
+            if columns.insert(plane.name, column).is_some() {
                 return Err(ExecutionError::InvalidProjectionName);
             }
         }
@@ -376,6 +383,13 @@ impl DeviceBatch {
             source: Arc::new(crate::backing::BatchSource::new(bytes, None)),
             columns,
         })
+    }
+    /// The values and validity of a column.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn plane(&self, name: &str) -> Option<(crate::DataType, Handle, Option<Handle>)> {
+        let column = self.columns.get(name)?;
+        let ty = column.field.data_type();
+        Some((ty, column.values.clone()?, column.validity.clone()))
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         self.columns

@@ -230,49 +230,68 @@ impl StreamKey {
         plan: &GlobalPlan,
         date_range: Option<(usize, i32, i32)>,
     ) -> Option<Arc<Self>> {
-        let snapshot = plan.snapshot.clone()?;
-        let columns: Vec<_> = plan
-            .device_schema
-            .fields()
-            .iter()
-            .zip(&plan.columns)
-            .map(|(field, i)| {
-                let dictionary = plan
-                    .dictionaries
-                    .get(i)
-                    .map_or(0, |d| Arc::as_ptr(d) as usize);
-                // A stored column's payload also depends on its base.
-                let base = plan
-                    .stored
-                    .get(field.name())
-                    .map_or(0, |s| s.storage.base());
-                (
-                    field.name().clone(),
-                    field.data_type().clone(),
-                    dictionary,
-                    base,
-                )
-            })
-            .collect();
-        let mut arrays = Vec::with_capacity(snapshot.batches.len() * plan.columns.len());
+        let snapshot = plan.snapshot.as_ref()?;
+        let fields = plan.device_schema.fields().iter();
+        let columns = fields.zip(&plan.columns).map(|(field, &source)| {
+            // A stored column's payload also depends on its base.
+            let stored = plan.stored.get(field.name());
+            StreamColumn {
+                source,
+                name: field.name().clone(),
+                data_type: field.data_type().clone(),
+                dictionary: plan.dictionaries.get(&source).cloned(),
+                base: stored.map_or(0, |s| s.storage.base()),
+            }
+        });
+        Some(Self::of(snapshot, columns.collect(), date_range))
+    }
+
+    /// The key of the requests that upload `columns` of `snapshot`.
+    pub(crate) fn of(
+        snapshot: &Arc<Snapshot>,
+        columns: Vec<StreamColumn>,
+        date_range: Option<(usize, i32, i32)>,
+    ) -> Arc<Self> {
+        let mut arrays = Vec::with_capacity(snapshot.batches.len() * columns.len());
         for batch in &snapshot.batches {
-            for &i in &plan.columns {
-                arrays.push(Arc::as_ptr(batch.column(snapshot.columns[i])) as *const () as usize);
+            for column in &columns {
+                let array = batch.column(snapshot.columns[column.source]);
+                arrays.push(Arc::as_ptr(array) as *const () as usize);
             }
         }
+        let dictionaries = columns.iter().filter_map(|c| c.dictionary.clone());
+        let dictionaries = dictionaries.collect();
+        let columns: Vec<_> = columns
+            .into_iter()
+            .map(|c| {
+                let dictionary = c.dictionary.map_or(0, |d| Arc::as_ptr(&d) as usize);
+                (c.name, c.data_type, dictionary, c.base)
+            })
+            .collect();
         let mut hasher = DefaultHasher::new();
         columns.hash(&mut hasher);
         arrays.hash(&mut hasher);
         date_range.hash(&mut hasher);
-        Some(Arc::new(Self {
+        Arc::new(Self {
             hash: hasher.finish(),
             date_range,
             columns,
             arrays,
-            _dictionaries: plan.dictionaries.values().cloned().collect(),
-            _snapshot: snapshot,
-        }))
+            _dictionaries: dictionaries,
+            _snapshot: snapshot.clone(),
+        })
     }
+}
+
+/// A column that a request uploads, for [`StreamKey::of`].
+pub(crate) struct StreamColumn {
+    /// The input column of the snapshot.
+    pub(crate) source: usize,
+    pub(crate) name: String,
+    /// As uploaded.
+    pub(crate) data_type: arrow_schema::DataType,
+    pub(crate) dictionary: Option<Arc<Dictionary>>,
+    pub(crate) base: i32,
 }
 impl PartialEq for StreamKey {
     fn eq(&self, other: &Self) -> bool {

@@ -2896,6 +2896,7 @@ pub struct CubeAggregateExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     nested: Option<Arc<super::nested::NestedPlan>>,
+    lookup: Option<Arc<super::lookup::LookupPlan>>,
     borrowed: super::exec::Borrowed,
     /// The cost model's estimates when it placed this aggregate.
     pub(crate) cost: Option<super::CostEstimate>,
@@ -2948,9 +2949,11 @@ impl CubeAggregateExec {
         };
         let plan = GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
         let nested = super::nested::NestedPlan::global(&plan, &engine.executor);
+        let lookup = super::lookup::LookupPlan::global(&plan, &engine);
         Ok(Self {
             plan: Arc::new(plan),
             nested: nested.map(Arc::new),
+            lookup: lookup.map(Arc::new),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
@@ -2985,6 +2988,9 @@ impl DisplayAs for CubeAggregateExec {
         )?;
         if self.nested.is_some() {
             f.write_str(", input=groups_on_device")?;
+        }
+        if self.lookup.is_some() {
+            f.write_str(", join_lookup=fused")?;
         }
         if let Some(cost) = &self.cost {
             write!(f, ", {cost}")?;
@@ -3063,6 +3069,7 @@ impl ExecutionPlan for CubeAggregateExec {
         self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let plan = self.plan.clone();
         let nested = self.nested.clone();
+        let lookup = self.lookup.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let observation = super::observation::Observation::cached(
@@ -3130,6 +3137,21 @@ impl ExecutionPlan for CubeAggregateExec {
                     &mut states,
                 )
                 .await?;
+                let selected = match lookup {
+                    Some(lookup) if !selected => {
+                        super::lookup::aggregate(
+                            (&plan, &lookup),
+                            &engine,
+                            (&mut stream_lease, context.clone()),
+                            cancellation.0.clone(),
+                            stream_observation.clone(),
+                            &mut states,
+                        )
+                        .await?;
+                        true
+                    }
+                    _ => selected,
+                };
                 let mut input = None;
                 let selected = selected
                     || match super::nested::aggregate(

@@ -18,7 +18,7 @@ use crate::{
         GroupRehashKernel, GroupSlotsKernel, GroupSource, KeyLayout, LocalPlan, SIGN, SlotPlane,
         compact_row_words,
     },
-    resident::ExecutionCounters,
+    resident::{ExecutionCounters, Plane},
 };
 use cubecl::{future::block_on, prelude::Client, server::Handle};
 use std::{
@@ -1198,8 +1198,13 @@ impl DeviceGroupTable {
             std::slice::from_ref(&flag),
             [0; 4],
         );
-        let flag = (present.into(), DataType::I32, true, flag.clone(), flag);
-        let mut planes = vec![flag];
+        let mut planes = vec![Plane {
+            name: present.into(),
+            ty: DataType::I32,
+            nullable: true,
+            values: flag.clone(),
+            valid: Some(flag),
+        }];
         for column in columns {
             let wide = column.wide;
             let (values, valid) = (plane(1 + usize::from(wide)), plane(1));
@@ -1214,8 +1219,13 @@ impl DeviceGroupTable {
                 &[values.clone(), valid.clone()],
                 [divisor, radix, base as u32, (base >> 32) as u32],
             );
-            let ty = if wide { DataType::I64 } else { DataType::I32 };
-            planes.push((column.name.clone(), ty, column.nullable, values, valid));
+            planes.push(Plane {
+                name: column.name.clone(),
+                ty: if wide { DataType::I64 } else { DataType::I32 },
+                nullable: column.nullable,
+                values,
+                valid: Some(valid),
+            });
         }
         let launches = planes.len() as u64;
         self.counters

@@ -6,10 +6,10 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema};
 use cuberel::{
-    Executor,
+    Executor, ResourceBudget,
     datafusion::{
-        AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, CubeHashJoinExec, Placement,
-        register,
+        AdapterOptions, CubeAggregateExec, CubeGroupAggregateExec, CubeHashJoinExec, InputCache,
+        Placement, register,
     },
 };
 use datafusion::{
@@ -149,6 +149,7 @@ fn context_with(partitions: usize, executor: Option<Executor>, fusion: bool) -> 
         fusion,
         (true, false),
         true,
+        None,
     )
 }
 
@@ -174,7 +175,14 @@ fn partitioned_context_with(
     let optimizer = &mut config.options_mut().optimizer;
     optimizer.hash_join_single_partition_threshold = 0;
     optimizer.hash_join_single_partition_threshold_rows = 0;
-    context_config(config, executor, true, (place_partitioned, semi), true)
+    context_config(
+        config,
+        executor,
+        true,
+        (place_partitioned, semi),
+        true,
+        None,
+    )
 }
 
 fn context_config(
@@ -183,6 +191,7 @@ fn context_config(
     fusion: bool,
     (place_partitioned, semi): (bool, bool),
     chains: bool,
+    cache: Option<InputCache>,
 ) -> SessionContext {
     let partitions = config.target_partitions();
     let ctx = match executor {
@@ -190,6 +199,7 @@ fn context_config(
             register(
                 SessionStateBuilder::new_with_default_features().with_config(config),
                 AdapterOptions::with_executor(executor)
+                    .with_input_cache(cache.unwrap_or_else(|| InputCache::new(0)))
                     .with_join_placement(Placement::Device)
                     .with_group_aggregate_placement(Placement::Device)
                     .with_group_fusion(fusion)
@@ -419,6 +429,14 @@ async fn fused(executor: Executor) {
     // they run as a selection chain over the same gathered planes.
     for fusion in [true, false] {
         let device = context_with(1, Some(executor.clone()), fusion);
+        let cached_device = context_config(
+            SessionConfig::new().with_target_partitions(1),
+            Some(executor.clone()),
+            fusion,
+            (true, false),
+            true,
+            Some(InputCache::new(64 << 20)),
+        );
         for sql in [
             // Group key from the build side.
             "SELECT d_k2, count(*), sum(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
@@ -430,14 +448,74 @@ async fn fused(executor: Executor) {
             "SELECT d_k2, count(f_date), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_k2",
             // Two-column join key.
             "SELECT d_k2, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2 GROUP BY d_k2",
+            // Strings of the build side, of the probe side, and of both.
+            "SELECT d_name, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_name",
+            "SELECT f_s, count(*), max(d_k2) FROM fact JOIN dim ON f_key = d_key GROUP BY f_s",
+            "SELECT d_name, f_s, count(*), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_name, f_s",
+            // More columns of the build side than one kernel gathers in a browser.
+            "SELECT d_name, d_k2, count(d_date), min(d_date), sum(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_name, d_k2",
         ] {
-            let sql = format!("{sql} ORDER BY 1");
+            let sql = format!("{sql} ORDER BY 1, 2");
             let (_, expected) = run(&cpu, &sql).await;
-            let (plan, actual) = run(&device, &sql).await;
-            let shown = displayable(plan.as_ref()).indent(true).to_string();
-            assert!(shown.contains("join_lookup=fused"), "{sql}\n{shown}");
-            assert!(!expected.is_empty(), "{sql}");
-            assert_eq!(actual, expected, "{sql}\n{shown}");
+            // With a cache, the first run leaves its probe rows on the device.
+            for run_of_query in 0..3 {
+                let ctx = [&device, &cached_device, &cached_device][run_of_query];
+                let (plan, actual) = run(ctx, &sql).await;
+                let shown = displayable(plan.as_ref()).indent(true).to_string();
+                assert!(shown.contains("join_lookup=fused"), "{sql}\n{shown}");
+                assert!(!expected.is_empty(), "{sql}");
+                assert_eq!(actual, expected, "{sql}\n{shown}");
+                let group = first::<CubeGroupAggregateExec>(&plan).unwrap();
+                let found = group.metrics().unwrap().sum_by_name("input_cache_hits");
+                let found = found.unwrap().as_usize();
+                // The second may read what another query has left.
+                assert!(
+                    run_of_query == 1 || (found > 0) == (run_of_query == 2),
+                    "{sql}"
+                );
+            }
+        }
+    }
+}
+
+/// The same without a GROUP BY, over probe rows that the input cache keeps.
+async fn fused_global(executor: Executor) {
+    let cpu = context(1, None);
+    let cache = Some(InputCache::new(64 << 20));
+    let config = SessionConfig::new().with_target_partitions(1);
+    let small = ResourceBudget {
+        max_device_bytes: 1 << 20,
+        ..ResourceBudget::UNLIMITED
+    };
+    let split = executor.clone().with_budget(small);
+    let flags = (true, false);
+    let one = context_config(config.clone(), Some(executor), true, flags, true, cache);
+    // Several requests.
+    let cache = Some(InputCache::new(64 << 20));
+    let many = context_config(config, Some(split), true, flags, true, cache);
+    for sql in [
+        "SELECT count(*), sum(f_val), min(f_date), max(d_date) FROM fact JOIN dim ON f_key = d_key",
+        "SELECT count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key WHERE d_name = 'n17'",
+        "SELECT sum(f_val + d_k2), count(d_date) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2",
+        "SELECT count(*) FROM fact WHERE f_key IN (SELECT d_key FROM dim WHERE d_k2 = 1)",
+        "SELECT count(*), max(f_val) FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        // Nothing matches.
+        "SELECT count(*), sum(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key WHERE d_name = 'none'",
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        for (ctx, requests) in [(&one, 1..2), (&many, 2..99)] {
+            for resident in [false, true] {
+                let (plan, actual) = run(ctx, sql).await;
+                let shown = displayable(plan.as_ref()).indent(true).to_string();
+                assert!(shown.contains("join_lookup=fused"), "{sql}\n{shown}");
+                assert_eq!(actual, expected, "{sql}\n{shown}");
+                let global = first::<CubeAggregateExec>(&plan).unwrap();
+                let metrics = global.metrics().unwrap();
+                let metric = |name| metrics.sum_by_name(name).map_or(0, |m| m.as_usize());
+                let (lookups, hits) = (metric("join_lookups"), metric("input_cache_hits"));
+                assert!(requests.contains(&lookups), "{sql}: {lookups} requests");
+                assert!(!resident || hits == lookups, "{sql}: {hits} of {lookups}");
+            }
         }
     }
 }
@@ -576,8 +654,15 @@ async fn semi_anti_segments(executor: Executor) {
             config.options_mut().optimizer.join_reordering = false;
             config
         };
-        let cpu = context_config(config(), None, true, (true, false), true);
-        let device = context_config(config(), Some(executor.clone()), true, (true, false), true);
+        let cpu = context_config(config(), None, true, (true, false), true, None);
+        let device = context_config(
+            config(),
+            Some(executor.clone()),
+            true,
+            (true, false),
+            true,
+            None,
+        );
         for (sql, nonempty) in [
             (
                 "SELECT d_name, d_key FROM dimb WHERE EXISTS (SELECT 1 FROM fact WHERE f_key = d_key AND f_val < 50)",
@@ -640,9 +725,16 @@ async fn chains(executor: Executor) {
         config.options_mut().optimizer.join_reordering = false;
         config
     };
-    let cpu = context_config(config(), None, true, (true, false), true);
-    let chained = context_config(config(), Some(executor.clone()), true, (true, false), true);
-    let streamed = context_config(config(), Some(executor), true, (true, false), false);
+    let cpu = context_config(config(), None, true, (true, false), true, None);
+    let chained = context_config(
+        config(),
+        Some(executor.clone()),
+        true,
+        (true, false),
+        true,
+        None,
+    );
+    let streamed = context_config(config(), Some(executor), true, (true, false), false, None);
     for (sql, nonempty, origins) in [
         // Inner over inner, duplicate keys in the upper build.
         (
@@ -1762,7 +1854,7 @@ async fn shared_builds(executor: Executor) {
         c.options_mut().optimizer.join_reordering = false;
         c
     };
-    let cpu = context_config(config(), None, true, (true, false), false);
+    let cpu = context_config(config(), None, true, (true, false), false, None);
     let pool = SharedResources::default();
     let device = SessionContext::new_with_state(
         register(
@@ -1889,6 +1981,7 @@ backends!(
     placement,
     bounds,
     fused,
+    fused_global,
     semi_anti,
     semi_anti_segments,
     partitions_in_turn,
