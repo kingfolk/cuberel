@@ -16,8 +16,8 @@ use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
     datafusion::{
         AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache, JoinBuildCache,
-        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, query_shape, register,
-        uses_device, without_tasks,
+        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, plan_in_steps, query_shape,
+        register, uses_device, without_tasks,
     },
 };
 use datafusion::{
@@ -444,7 +444,8 @@ impl Database {
             rows.map(|_| start.elapsed()).map_err(failure)
         };
         let work = guarded(async {
-            if !uses_device(&planned(gpu.resident.sql(&sql).await).await?) {
+            let plan = async || planned(gpu.resident.sql(&sql).await).await;
+            if !uses_device(&plan_in_steps(plan).await?) {
                 return Ok(None);
             }
             if again {
