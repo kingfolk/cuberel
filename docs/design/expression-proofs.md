@@ -8,6 +8,8 @@ cargo test --locked --profile ci --features cpu,metal,cli --lib -- proof::
 
 需要 `z3` 命令（macOS：`brew install z3`）。没有时测试打印 `SKIPPED, nothing is proved` 并通过；设了 `CUBEREL_REQUIRE_Z3` 就改为失败。
 
+CI 的 `test` 任务装了 Z3 4.16.0，每个 PR 都会证明一遍，证明不成立或没有结论时任务失败。新增一种 `ExprNode` 时，要在 `reference.rs` 写出它的含义，并在 `mod.rs` 的 `single_nodes` 里加上用例。
+
 ## 两边
 
 |一边|另一边|
@@ -86,4 +88,4 @@ I64 不能作为内核的输出，所以分别证明它的 `HighWord` 和 `LowWo
 
 `FALSE` 后面是反例，按缓冲区和标量在布局里的序号给出各个字的值。`NOT PROVED` 是超时或 Z3 没有结论，不等于有错，但也不算证明。
 
-接入 CI 需要在 `test` 任务里安装固定版本的 Z3 4.16.0 并设 `CUBEREL_REQUIRE_Z3=1`。发行版自带的旧版本没有试过。
+换 Z3 的版本时，在 [ci.yml](../../.github/workflows/ci.yml) 里一起改版本号和 SHA-256。发行版自带的旧版本没有试过。
