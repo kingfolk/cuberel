@@ -79,7 +79,9 @@ Earlier filter-stage failures take precedence. Terminal expression failures
 report the smallest original source row across projections and aggregate
 arguments. Fused predicates retain a separate error plane; false/NULL predicate
 rows cannot hide predicate errors. Checked I32 arguments only execute for active
-rows. Backend failures are checked before count/error/payload reads; no partial
+rows. The synchronization and the first read (counts and errors, or the aggregates of
+a window) are submitted together and take one round trip. A backend failure takes
+precedence over what was read, and payloads are read only without one; no partial
 host result is returned if any branch fails. Checked arithmetic still needs error
 readback at this explicit exit, and filtered execution needs a count read there.
 
