@@ -543,7 +543,7 @@ impl KernelMetadata for GroupAccumulateKernel {
     }
 }
 
-fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
+pub(crate) fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
     let p = ptr(s, buffer, index);
     s.register_with_result(&AtomicIAddOp::new(s.ctx_mut(), p, value))
 }
@@ -572,11 +572,11 @@ fn atomic_store(s: &Scope, buffer: Value, index: Value, value: Value) {
     s.register(&AtomicStoreOp::new(s.ctx_mut(), p, value));
 }
 
-fn add(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn add(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IAddOp::new(s.ctx_mut(), a, b))
 }
 
-fn mul(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn mul(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IMulOp::new(s.ctx_mut(), a, b))
 }
 
@@ -584,7 +584,7 @@ fn eq(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IEqualOp::new(s.ctx_mut(), a, b))
 }
 
-fn ne(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn ne(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&INotEqualOp::new(s.ctx_mut(), a, b))
 }
 
@@ -1653,7 +1653,7 @@ fn stored_wide_words(
 
 /// Registers `buffers` (with their IO) and U32 `scalars`, then launches one
 /// lane per item over `items`.
-fn launch_lanes<K: CubeKernel>(
+pub(crate) fn launch_lanes<K: CubeKernel>(
     kernel: K,
     client: &Client,
     settings: &KernelSettings,
@@ -1716,27 +1716,46 @@ fn a_grid_holds_every_block() {
 ///
 /// ABI: keys, states (read), count (one atomic word, zeroed), rows (write).
 /// Scalars: capacity, row limit (rows past it are counted but not written).
+///
+/// With `ranked`, only the groups that can be among the first ones (see
+/// [`crate::group_top`]); the ABI goes on with ranks and found (read).
 pub(crate) struct GroupCompactKernel {
     pub(crate) layout: GroupLayout,
+    pub(crate) ranked: bool,
     pub(crate) client: Client,
     pub(crate) settings: KernelSettings,
     pub(crate) definitions: Arc<AtomicUsize>,
 }
 impl GroupCompactKernel {
-    pub(crate) fn launch(self, capacity: u32, limit: u32, buffers: [Handle; 4]) {
+    /// `ranks` are the two last buffers of a `ranked` kernel.
+    pub(crate) fn launch(
+        self,
+        capacity: u32,
+        limit: u32,
+        buffers: [Handle; 4],
+        ranks: Option<[Handle; 2]>,
+    ) {
+        assert_eq!(self.ranked, ranks.is_some());
         let client = self.client.clone();
         let settings = self.settings.clone();
         let [keys, states, count, rows] = buffers;
+        let mut buffers = vec![
+            (keys, BufferIOAttr::ReadOnly),
+            (states, BufferIOAttr::ReadOnly),
+            (count, BufferIOAttr::ReadWrite),
+            (rows, BufferIOAttr::WriteOnly),
+        ];
+        buffers.extend(
+            ranks
+                .into_iter()
+                .flatten()
+                .map(|b| (b, BufferIOAttr::ReadOnly)),
+        );
         launch_lanes(
             self,
             &client,
             &settings,
-            &[
-                (keys, BufferIOAttr::ReadOnly),
-                (states, BufferIOAttr::ReadOnly),
-                (count, BufferIOAttr::ReadWrite),
-                (rows, BufferIOAttr::WriteOnly),
-            ],
+            &buffers,
             &[capacity, limit],
             capacity + 2,
         );
@@ -1746,9 +1765,10 @@ impl KernelMetadata for GroupCompactKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .with_info((
-                1u32,
+                2u32,
                 "slot-key-states-rows-v2",
                 self.layout.clone(),
+                self.ranked,
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
@@ -1775,6 +1795,9 @@ impl CubeKernel for GroupCompactKernel {
         let states = builder.buffer(ty);
         let count = builder.buffer(atomic);
         let rows = builder.buffer(ty);
+        let ranks = self
+            .ranked
+            .then(|| (builder.buffer(ty), builder.buffer(ty)));
         let capacity_ordinal = builder.scalar(UIntKind::U32.into());
         let limit_ordinal = builder.scalar(UIntKind::U32.into());
         let s = &builder.scope;
@@ -1789,10 +1812,22 @@ impl CubeKernel for GroupCompactKernel {
         branch(s, inside, |s| {
             let stride_value = uint(s, stride);
             let base = mul(s, slot, stride_value);
-            let n = load(s, states, base);
             let zero = uint(s, 0);
-            let present = ne(s, n, zero);
-            branch(s, present, |s| {
+            let wanted = match ranks {
+                // The rank of a slot without a group is 0, and none is found.
+                Some((ranks, found)) => {
+                    let (rank, lowest) = (load(s, ranks, slot), load(s, found, zero));
+                    let below =
+                        s.register_with_result(&ULessThanOp::new(s.ctx_mut(), rank, lowest));
+                    let no = s.register_with_result(&IEqualOp::new(s.ctx_mut(), rank, zero));
+                    let not = s.register_with_result(&BoolOrOp::new(s.ctx_mut(), below, no));
+                    let one = uint(s, 1);
+                    let kept = s.register_with_result(&SelectOp::new(s.ctx_mut(), not, zero, one));
+                    ne(s, kept, zero)
+                }
+                None => ne(s, load(s, states, base), zero),
+            };
+            branch(s, wanted, |s| {
                 let zero = uint(s, 0);
                 let one = uint(s, 1);
                 let at = atomic_add(s, count, zero, one);
