@@ -11,9 +11,9 @@
 //!    order of the sort expressions, see [`keys`].
 //! 3. Some of the integers, sorted, are the bounds of buckets that get about
 //!    [`BUCKET`] rows each. Every chunk is scattered into them.
-//! 4. A task per bucket sorts its integers with a radix sort, compares the rows
-//!    that these cannot tell apart, and collects their columns. The buckets
-//!    are in order, so nothing is left to merge.
+//! 4. A task per bucket sorts its integers with a radix sort, orders the rows
+//!    that these cannot tell apart by further ones, and collects the columns.
+//!    The buckets are in order, so nothing is left to merge.
 //!
 //! Without further threads, as in a browser, the same steps run one after the
 //! other, with a pause after each piece of work.
@@ -81,6 +81,8 @@ const CHUNKS: Range<usize> = 1 << 16..1 << 20;
 const DIGIT: u32 = 11;
 /// With more passes than this, comparing the integers is faster.
 const MOST_PASSES: usize = 6;
+/// More integers for rows that are equal by the first one.
+const MOST_LAYOUTS: usize = 6;
 /// Memory for each row besides its columns.
 const ROW_BYTES: usize = 40;
 
@@ -129,6 +131,10 @@ impl RadixSortExec {
             merges: merge.is_some(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
+    }
+
+    pub(crate) fn expr(&self) -> &LexOrdering {
+        &self.by
     }
 
     /// The same, without what was measured.
@@ -461,12 +467,20 @@ impl Run {
         rows: usize,
         held: Vec<MemoryReservation>,
     ) -> Result<Batches> {
+        let columns: Vec<_> = chunks.iter().map(|chunk| &chunk.by[..]).collect();
+        let options: Vec<_> = self.sort.by.iter().map(|by| by.options).collect();
+        let mut more: Vec<Layout> = vec![];
+        while more.len() < MOST_LAYOUTS
+            && let Some(next) = more.last().unwrap_or(&layout).next(&columns, &options)
+        {
+            more.push(next);
+        }
         let layout = Arc::new(layout);
         let encoded = each(self.tasks, 0..chunks.len(), {
             let (chunks, layout, time) = (chunks.clone(), layout.clone(), self.time.clone());
             move |chunk| {
                 let _timer = time.timer();
-                Ok(layout.encode::<K>(&chunks[chunk].by, chunk))
+                Ok(layout.numbered::<K>(&chunks[chunk].by, chunk))
             }
         });
         let encoded: Vec<Vec<K>> = encoded.try_collect().await?;
@@ -474,9 +488,10 @@ impl Run {
             true => rows.div_ceil(BUCKET).min(MOST_BUCKETS),
             false => 1,
         };
-        let Some(bounds) = Bounds::sampled(&encoded, &layout, count) else {
-            // Most rows are equal by their integers, and would all be compared
-            // on one thread.
+        let bounds = Bounds::sampled(&encoded, &layout, count);
+        // Many rows are equal by their integers, and one thread would have to
+        // order them all.
+        if bounds.largest > (count / 8).max(4) && self.tasks > 1 {
             let mut parts: Vec<_> = held.into_iter().map(|held| (vec![], held)).collect();
             let count = parts.len();
             for (at, chunk) in chunks.iter().enumerate() {
@@ -488,7 +503,7 @@ impl Run {
                 held,
             });
             return self.hand_on(parts.collect());
-        };
+        }
         let buckets = bounds.count;
         let time = self.time.clone();
         let parts = each(self.tasks, encoded, move |keys| {
@@ -499,6 +514,7 @@ impl Run {
             parts: parts.try_collect().await?,
             chunks,
             layout,
+            more,
             sort: self.sort.clone(),
             batch_rows: self.context.session_config().batch_size(),
             _held: held,
@@ -515,18 +531,12 @@ impl Run {
     /// Leaves the sort to the operators that this one replaces.
     fn hand_on(self, collected: Vec<Collected>) -> Result<Batches> {
         let schema = self.sort.schema();
+        // Those operators need memory before they take the first row, and reserve
+        // each batch that they take. So what is held for the rows is given back
+        // at once, and until they are read nobody counts them.
         let partitions = collected.into_iter().map(|c| {
-            let Collected {
-                batches,
-                rest,
-                held,
-            } = c;
-            let batches = futures::stream::iter(batches).map(move |batch| {
-                // They reserve it themselves.
-                held.shrink(held.size().min(bytes(&batch)));
-                Ok(batch)
-            });
-            let rows = match rest {
+            let batches = futures::stream::iter(c.batches.into_iter().map(Ok));
+            let rows = match c.rest {
                 Some(rest) => batches.chain(rest).boxed(),
                 None => batches.boxed(),
             };
@@ -680,12 +690,13 @@ struct Bounds<K> {
     bounds: Vec<K>,
     /// How many buckets there are.
     count: usize,
+    /// Buckets that the largest one is as large as.
+    largest: usize,
 }
 
 impl<K: Key> Bounds<K> {
-    /// Bounds for about `count` buckets. `None` if too many rows would have to
-    /// be in one, since their integers do not tell them apart.
-    fn sampled(encoded: &[Vec<K>], layout: &Layout, count: usize) -> Option<Self> {
+    /// Bounds for about `count` buckets.
+    fn sampled(encoded: &[Vec<K>], layout: &Layout, count: usize) -> Self {
         let mut starts = vec![0];
         for keys in encoded {
             starts.push(starts[starts.len() - 1] + keys.len() as u64);
@@ -701,19 +712,22 @@ impl<K: Key> Bounds<K> {
         let mut samples: Vec<K> = samples.collect();
         samples.sort_unstable();
         let mut bounds: Vec<K> = samples.into_iter().step_by(SAMPLES).skip(1).collect();
+        let mut largest = 1;
         if layout.tied.is_some() {
-            // Rows that must be compared stay together.
+            // Rows that are equal by their integers stay together.
             let low = layout.number_bits();
             bounds.iter_mut().for_each(|b| *b = *b >> low << low);
-            let largest = bounds.chunk_by(|a, b| a == b).map(<[K]>::len).max();
-            if largest.unwrap_or(0) > (count / 8).max(4) {
-                return None;
-            }
+            let equal = bounds.chunk_by(|a, b| a == b).map(<[K]>::len);
+            largest = equal.max().unwrap_or(1);
             bounds.dedup();
         }
         let count = bounds.len() + 1;
         bounds.resize(count.next_power_of_two() - 1, K::MAX);
-        Some(Self { bounds, count })
+        Self {
+            bounds,
+            count,
+            largest,
+        }
     }
 
     /// How many bounds are not above `key`.
@@ -768,6 +782,8 @@ struct Buckets<K> {
     parts: Vec<Scattered<K>>,
     chunks: Arc<Vec<Chunk>>,
     layout: Arc<Layout>,
+    /// For the rows that are equal by the layouts before.
+    more: Vec<Layout>,
     sort: Arc<RadixSortExec>,
     batch_rows: usize,
     _held: Vec<MemoryReservation>,
@@ -784,8 +800,8 @@ impl<K: Key> Buckets<K> {
             parts.collect::<Vec<_>>().concat(),
             self.layout.number_bits(),
         );
-        if let Some(from) = self.layout.tied {
-            self.settle(&mut keys, from)?;
+        if self.layout.tied.is_some() {
+            self.settle(&mut keys)?;
         }
         let rows: Vec<_> = keys.into_iter().map(|key| self.layout.row(key)).collect();
         let schema = self.sort.schema();
@@ -810,38 +826,100 @@ impl<K: Key> Buckets<K> {
         batches.collect()
     }
 
-    /// Order the rows whose integers differ only by their numbers, by the
-    /// sort expressions from number `from` on.
-    fn settle(&self, keys: &mut [K], from: usize) -> Result<()> {
+    /// Order the rows whose integers differ only by their numbers.
+    fn settle(&self, keys: &mut [K]) -> Result<()> {
         let low = self.layout.number_bits();
-        let equal = |a: &K, b: &K| *a >> low == *b >> low;
-        let ties: Vec<&mut [K]> = keys.chunk_by_mut(equal).filter(|t| t.len() > 1).collect();
-        if ties.is_empty() {
+        let mut ties = vec![0..keys.len()];
+        ties = still_tied(ties, |a, b| keys[a] >> low == keys[b] >> low);
+        for layout in &self.more {
+            let columns = self.tied(keys, &ties, layout.columns())?;
+            if columns.is_empty() {
+                return Ok(());
+            }
+            let columns: Vec<_> = columns.into_iter().map(Column::some).collect();
+            let more = layout.encode::<u128>(&columns, 0);
+            // Where in `more` the row of each place is.
+            let mut found = vec![0; keys.len()];
+            let mut start = 0;
+            for tie in &ties {
+                let more = &more[start..];
+                let mut order: Vec<_> = (0..tie.len()).map(|at| (more[at], at as u32)).collect();
+                order.sort_unstable();
+                reorder(
+                    &mut keys[tie.clone()],
+                    order.iter().map(|&(_, at)| at as usize),
+                );
+                for (to, (_, at)) in found[tie.clone()].iter_mut().zip(order) {
+                    *to = start + at as usize;
+                }
+                start += tie.len();
+            }
+            ties = still_tied(ties, |a, b| more[found[a]] == more[found[b]]);
+        }
+        let Some(from) = self.more.last().unwrap_or(&self.layout).tied else {
+            return Ok(());
+        };
+        let by = &self.sort.by[from.column..];
+        let columns = self.tied(keys, &ties, from.column..self.sort.by.len())?;
+        if columns.is_empty() {
             return Ok(());
         }
-        let rows = ties.iter().flat_map(|tie| tie.iter());
-        let rows: Vec<_> = rows.map(|&key| self.layout.row(key)).collect();
-        let (mut fields, mut columns) = (vec![], vec![]);
-        for (at, by) in self.sort.by.iter().enumerate().skip(from) {
-            let arrays = self.chunks.iter().map(|chunk| chunk.by[at].array.as_ref());
-            columns.push(interleave(&arrays.collect::<Vec<&dyn Array>>(), &rows)?);
-            fields.push(sort_field(
-                by.expr.as_ref(),
-                by.options,
-                &self.sort.input.schema(),
-            )?);
-        }
-        let rows = RowConverter::new(fields)?.convert_columns(&columns)?;
+        let schema = self.sort.input.schema();
+        let fields = by
+            .iter()
+            .map(|by| sort_field(by.expr.as_ref(), by.options, &schema));
+        let converter = RowConverter::new(fields.collect::<Result<_>>()?)?;
+        let rows = converter.convert_columns(&columns)?;
         let mut start = 0;
         for tie in ties {
-            let mut order: Vec<(usize, K)> = (start..).zip(tie.iter().copied()).collect();
+            let mut order: Vec<_> = (start..start + tie.len()).collect();
+            order.sort_by(|&a, &b| rows.row(a).cmp(&rows.row(b)));
+            reorder(
+                &mut keys[tie.clone()],
+                order.into_iter().map(|at| at - start),
+            );
             start += tie.len();
-            order.sort_by(|a, b| rows.row(a.0).cmp(&rows.row(b.0)));
-            for (to, (_, key)) in tie.iter_mut().zip(order) {
-                *to = key;
-            }
         }
         Ok(())
+    }
+
+    /// Some sort expressions of the rows in `ties`. Empty if there are none.
+    fn tied(&self, keys: &[K], ties: &[Range<usize>], by: Range<usize>) -> Result<Vec<ArrayRef>> {
+        if ties.is_empty() {
+            return Ok(vec![]);
+        }
+        let rows = ties.iter().flat_map(|tie| &keys[tie.clone()]);
+        let rows: Vec<_> = rows.map(|&key| self.layout.row(key)).collect();
+        let columns = by.map(|at| {
+            let arrays = self.chunks.iter().map(|chunk| chunk.by[at].array.as_ref());
+            Ok(interleave(&arrays.collect::<Vec<&dyn Array>>(), &rows)?)
+        });
+        columns.collect()
+    }
+}
+
+/// The runs of `equal` places in `ties` that have more than one.
+fn still_tied(ties: Vec<Range<usize>>, equal: impl Fn(usize, usize) -> bool) -> Vec<Range<usize>> {
+    let mut still = vec![];
+    for tie in ties {
+        let mut start = tie.start;
+        for at in tie.start + 1..=tie.end {
+            if at == tie.end || !equal(at - 1, at) {
+                if at - start > 1 {
+                    still.push(start..at);
+                }
+                start = at;
+            }
+        }
+    }
+    still
+}
+
+/// `keys` as `order` says where each one was.
+fn reorder<K: Key>(keys: &mut [K], order: impl Iterator<Item = usize>) {
+    let before = keys.to_vec();
+    for (to, from) in keys.iter_mut().zip(order) {
+        *to = before[from];
     }
 }
 
@@ -909,7 +987,7 @@ mod tests {
     use super::*;
     use ::datafusion::{
         datasource::memory::MemorySourceConfig,
-        execution::{memory_pool::GreedyMemoryPool, runtime_env::RuntimeEnvBuilder},
+        execution::{memory_pool::FairSpillPool, runtime_env::RuntimeEnvBuilder},
         physical_expr::{PhysicalSortExpr, expressions::col},
         physical_plan::collect,
         prelude::SessionConfig,
@@ -943,6 +1021,11 @@ mod tests {
         let ints = column(&|v| [i32::MIN, i32::MAX, v as i32 % 100][v as usize % 3].into());
         let long = |v: i64| format!("{}{:x}", "the same start ".repeat(5), v % 1000);
         let text = |v: i64| ["", "a", "ab", "b", "a longer string", "\u{e9}", "a\0"][v as usize];
+        // Equal at the start, and then in more places than an integer holds.
+        let words = |v: i64| {
+            let word = |at: u32| ["blue ", "green ", "yellow ", "a "][(v >> at) as usize % 4];
+            (0..12).step_by(2).map(word).collect::<String>() + &(v % 90).to_string()
+        };
         let float = |v: i64| {
             [
                 f64::NAN,
@@ -978,6 +1061,7 @@ mod tests {
             ("view", column!(StringViewArray, few, text)),
             ("large", column!(LargeStringArray, days, |v| v.to_string())),
             ("long", column!(StringViewArray, days, long)),
+            ("words", column!(StringArray, days, words)),
             ("bytes", column!(BinaryArray, few, |v| text(v).as_bytes())),
             ("f64", column!(Float64Array, few, float)),
             ("f32", column!(Float32Array, few, |v| float(v) as f32)),
@@ -1025,7 +1109,7 @@ mod tests {
     async fn run(plan: Arc<dyn ExecutionPlan>, memory: Option<usize>) -> Result<RecordBatch> {
         let mut runtime = RuntimeEnvBuilder::new();
         if let Some(bytes) = memory {
-            runtime = runtime.with_memory_pool(Arc::new(GreedyMemoryPool::new(bytes)));
+            runtime = runtime.with_memory_pool(Arc::new(FairSpillPool::new(bytes)));
         }
         let config = SessionConfig::new()
             .with_target_partitions(4)
@@ -1095,6 +1179,9 @@ mod tests {
         &["long", "i8"],
         &["bool", "long", "large"],
         &["price", "large", "price", "long"],
+        &["words"],
+        &["i8", "words", "i64", "u64", "f64"],
+        &["view", "price", "u64", "huge", "i64", "words", "u8"],
         &["null", "text"],
         &["null"],
     ];
@@ -1116,38 +1203,43 @@ mod tests {
         }
     }
 
+    /// Whenever DataFusion can sort with little memory, this can.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rows_without_memory_go_to_datafusion() {
-        let rows = rows(60_000);
-        let by = || {
+        let rows = rows(60_000).project(&[0, 4, 11, 15]).unwrap();
+        let order = || {
             vec![
-                ("day", SortOptions::default()),
+                ("i64", SortOptions::default()),
                 ("row", SortOptions::default()),
             ]
         };
-        let expected = run(Arc::new(sort_by(by(), input(&rows, 1))), None)
-            .await
-            .unwrap();
-        for partitions in [1, 3] {
-            let sort = sort_by(by(), input(&rows, partitions)).with_preserve_partitioning(true);
-            let order = sort.expr().clone();
-            let plan = SortPreservingMergeExec::new(order, Arc::new(sort));
-            let radix = RadixSortExec::try_new(&(Arc::new(plan) as _), 0).unwrap();
-            let radix: Arc<dyn ExecutionPlan> = Arc::new(radix);
-            let mut errors = 0;
-            for megabytes in [1, 4, 16, 64] {
-                match run(radix.clone(), Some(megabytes << 20)).await {
-                    Ok(found) => assert!(found == expected, "{megabytes} MB"),
-                    Err(e) => {
-                        let e = e.find_root().to_string();
-                        assert!(e.contains("Resources exhausted"), "{e}");
-                        errors += 1;
-                    }
+        let expected = run(Arc::new(sort_by(order(), input(&rows, 1))), None).await;
+        let expected = expected.unwrap();
+        // DataFusion counts all of an array for each slice of it.
+        let batches = (0..rows.num_rows()).step_by(500).map(|start| {
+            let none = rows.slice(0, 0);
+            joined(&rows.schema(), vec![none, rows.slice(start, 500)]).unwrap()
+        });
+        let batches: Vec<_> = batches.collect();
+        let needed: usize = batches.iter().map(bytes).sum();
+        let input = MemorySourceConfig::try_new_exec(&[batches], rows.schema(), None);
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(sort_by(order(), input.unwrap()));
+        let radix = Arc::new(RadixSortExec::try_new(&plan, 0).unwrap());
+        let mut spilled = 0;
+        for kilobytes in [100, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 100_000] {
+            let memory = Some(kilobytes << 10);
+            let found = run(radix.clone(), memory).await;
+            match run(plan.clone().reset_state().unwrap(), memory).await {
+                Ok(sorted) => {
+                    assert!(sorted == expected, "DataFusion with {kilobytes} kB");
+                    let found = found.unwrap_or_else(|e| panic!("{kilobytes} kB: {e}"));
+                    assert!(found == expected, "{kilobytes} kB");
+                    spilled += u32::from(kilobytes << 10 < needed);
                 }
+                Err(e) => assert!(e.to_string().contains("Resources exhausted"), "{e}"),
             }
-            // DataFusion needs some megabytes to spill at all.
-            assert!(errors <= 2, "{errors} of 4");
         }
+        assert!(spilled > 1, "{spilled} of those below {needed} bytes");
     }
 
     /// Integers that do not tell most rows apart are no order for a radix

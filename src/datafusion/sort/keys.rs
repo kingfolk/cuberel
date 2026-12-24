@@ -8,7 +8,8 @@
 //! are numbered in their order.
 //!
 //! What does not fit is cut off. Then rows can be equal by their integers and
-//! still differ: [`Layout::tied`] is the first column to compare them by.
+//! still differ. For them, another [`Layout`] goes on where the first one
+//! ended.
 use ::datafusion::{
     common::{Result, hash_utils::create_hashes},
     physical_plan::repartition::REPARTITION_RANDOM_STATE,
@@ -26,7 +27,7 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, SortOptions};
 use std::{
     fmt::Debug,
-    ops::{BitOr, BitXor, Shl, Shr},
+    ops::{BitOr, BitXor, Range, Shl, Shr},
 };
 
 /// Places of a string that are looked at.
@@ -177,7 +178,7 @@ pub(super) fn has_order(ty: &DataType) -> bool {
 
 /// The least and the largest value.
 #[derive(Clone, Copy, Debug)]
-enum Range {
+enum Values {
     /// Every row is NULL.
     Empty,
     Words(u64, u64),
@@ -223,18 +224,18 @@ impl Text {
     }
 }
 
-impl Range {
+impl Values {
     fn and(self, other: Self) -> Self {
         match (self, other) {
-            (Range::Empty, range) | (range, Range::Empty) => range,
-            (Range::Words(a, b), Range::Words(c, d)) => Range::Words(a.min(c), b.max(d)),
-            (Range::Wide(a, b), Range::Wide(c, d)) => Range::Wide(a.min(c), b.max(d)),
-            (Range::Text(mut a), Range::Text(b)) => {
+            (Values::Empty, range) | (range, Values::Empty) => range,
+            (Values::Words(a, b), Values::Words(c, d)) => Values::Words(a.min(c), b.max(d)),
+            (Values::Wide(a, b), Values::Wide(c, d)) => Values::Wide(a.min(c), b.max(d)),
+            (Values::Text(mut a), Values::Text(b)) => {
                 a.include(&b.least, &b.largest);
                 a.unclear |= b.unclear;
-                Range::Text(a)
+                Values::Text(a)
             }
-            _ => Range::Other,
+            _ => Values::Other,
         }
     }
 }
@@ -244,7 +245,7 @@ impl Range {
 pub(super) struct Column {
     pub(super) array: ArrayRef,
     nulls: Option<NullBuffer>,
-    range: Range,
+    values: Values,
 }
 
 impl Column {
@@ -259,40 +260,54 @@ impl Column {
             }
         }
         impl Reader for Look<'_> {
-            type Out = Range;
-            fn words<T: Copy>(self, values: &[T], word: impl Fn(T) -> u64 + Copy) -> Range {
+            type Out = Values;
+            fn words<T: Copy>(self, values: &[T], word: impl Fn(T) -> u64 + Copy) -> Values {
                 let ends = |(lo, hi): (u64, u64), v| (lo.min(word(v)), hi.max(word(v)));
                 let none = (u64::MAX, 0);
                 let (lo, hi) = match self.0 {
                     None => values.iter().copied().fold(none, ends),
                     Some(_) => self.fold(none, |all, row| ends(all, values[row])),
                 };
-                Range::Words(lo, hi)
+                Values::Words(lo, hi)
             }
-            fn wide(self, values: &[i128]) -> Range {
+            fn wide(self, values: &[i128]) -> Values {
                 let ends = |(lo, hi): (i128, i128), row| (lo.min(values[row]), hi.max(values[row]));
                 let (lo, hi) = self.fold((i128::MAX, i128::MIN), ends);
-                Range::Wide(lo, hi)
+                Values::Wide(lo, hi)
             }
-            fn text<'a>(self, string: impl Fn(usize) -> &'a [u8]) -> Range {
+            fn text<'a>(self, string: impl Fn(usize) -> &'a [u8]) -> Values {
                 let mut text = Text::NONE;
                 self.fold((), |(), row| text.add(string(row)));
-                Range::Text(text)
+                Values::Text(text)
             }
-            fn other(self) -> Range {
-                Range::Other
+            fn other(self) -> Values {
+                Values::Other
             }
         }
         let nulls = array.logical_nulls().filter(|n| n.null_count() > 0);
         let missing = nulls.as_ref().map_or(0, NullBuffer::null_count);
         let range = match missing == array.len() {
-            true => Range::Empty,
+            true => Values::Empty,
             false => read(&array, Look(nulls.as_ref(), array.len())),
         };
         Self {
             array,
             nulls,
-            range,
+            values: range,
+        }
+    }
+
+    /// For a layout that is known already.
+    pub(super) fn some(array: ArrayRef) -> Self {
+        let nulls = array.logical_nulls().filter(|n| n.null_count() > 0);
+        let range = match &nulls {
+            Some(nulls) if nulls.null_count() == array.len() => Values::Empty,
+            _ => Values::Other,
+        };
+        Self {
+            array,
+            nulls,
+            values: range,
         }
     }
 }
@@ -446,19 +461,27 @@ struct Field {
     nulls_first: Option<bool>,
 }
 
-/// How the sort expressions become an integer. The number of the row has the
-/// lowest bits, so that no two are equal.
+/// Where in the sort expressions a layout starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Start {
+    pub(super) column: usize,
+    /// The place in its strings.
+    place: usize,
+}
+
+/// How the sort expressions, from one of them on, become an integer.
 #[derive(Debug)]
 pub(super) struct Layout {
+    start: Start,
     fields: Vec<Field>,
     /// Bits of the sort expressions.
     pub(super) bits: u32,
-    /// Bits of a row's number within its chunk, and of the chunk's.
+    /// Bits of a row's number within its chunk, and of the chunk's. They are
+    /// the lowest, so that no two integers are equal.
     row_bits: u32,
     chunk_bits: u32,
-    /// The first sort expression that rows with equal bits can still differ
-    /// by.
-    pub(super) tied: Option<usize>,
+    /// Where rows with equal bits can still differ.
+    pub(super) tied: Option<Start>,
 }
 
 impl Layout {
@@ -468,38 +491,59 @@ impl Layout {
     pub(super) fn new(
         chunks: &[&[Column]],
         options: &[SortOptions],
-        mut numbered: Vec<(usize, Vec<Strings>)>,
+        numbered: Vec<(usize, Vec<Strings>)>,
     ) -> (Self, Vec<usize>) {
         let longest = chunks.iter().map(|c| c[0].array.len()).max().unwrap_or(0);
         let row_bits = bits(longest.saturating_sub(1) as u128);
         let chunk_bits = bits(chunks.len().saturating_sub(1) as u128);
+        let number = (row_bits, chunk_bits);
+        Self::from(Start::default(), chunks, options, number, numbered)
+    }
+
+    /// For the rows that are equal by this one. Its integers have no number.
+    /// `None` when nothing more is known about their order.
+    pub(super) fn next(&self, chunks: &[&[Column]], options: &[SortOptions]) -> Option<Self> {
+        let start = self.tied?;
+        let next = Self::from(start, chunks, options, (0, 0), vec![]).0;
+        (next.bits > 0 && next.tied != Some(start)).then_some(next)
+    }
+
+    fn from(
+        start: Start,
+        chunks: &[&[Column]],
+        options: &[SortOptions],
+        (row_bits, chunk_bits): (u32, u32),
+        mut numbered: Vec<(usize, Vec<Strings>)>,
+    ) -> (Self, Vec<usize>) {
         let mut room = u128::BITS - 1 - row_bits - chunk_bits;
         let mut long = vec![];
         let mut fields = vec![];
         let mut tied = None;
-        for (at, options) in options.iter().enumerate() {
+        for (at, options) in options.iter().enumerate().skip(start.column) {
+            let place = if at == start.column { start.place } else { 0 };
+            let start = |place| Start { column: at, place };
             let column = chunks.iter().map(|c| &c[at]);
-            let mut range = Range::Empty;
-            column.clone().for_each(|c| range = range.and(c.range));
+            let mut range = Values::Empty;
+            column.clone().for_each(|c| range = range.and(c.values));
             let nulls = column.clone().any(|c| c.nulls.is_some());
             let descending = options.descending;
             let nulls_first = nulls.then_some(options.nulls_first);
             if nulls {
                 let Some(rest) = room.checked_sub(1) else {
-                    tied = Some(at);
+                    tied = Some(start(place));
                     break;
                 };
                 room = rest;
             }
-            let (encoding, bits, whole) = match numbered.iter().position(|(n, _)| *n == at) {
+            let (encoding, bits, rest) = match numbered.iter().position(|(n, _)| *n == at) {
                 Some(found) => {
                     let ranks = Ranks::new(column, numbered.swap_remove(found).1);
                     let bits = bits(ranks.count.saturating_sub(1) as u128);
-                    (Encoding::Ranks(ranks), bits, bits <= room)
+                    (Encoding::Ranks(ranks), bits, (bits > room).then_some(0))
                 }
-                None => encoding(range, descending, room),
+                None => encoding(range, place, descending, room),
             };
-            if matches!(range, Range::Text(_)) && (bits > FEW_BITS || !whole) {
+            if matches!(range, Values::Text(_)) && (bits > FEW_BITS || rest.is_some()) {
                 long.push(at);
             }
             // Numbers without room for them. The integers tell enough without.
@@ -514,8 +558,8 @@ impl Layout {
                 descending,
                 nulls_first,
             });
-            if !whole {
-                tied = Some(at);
+            if let Some(place) = rest {
+                tied = Some(start(place));
                 break;
             }
         }
@@ -523,6 +567,7 @@ impl Layout {
             .iter()
             .map(|f| f.bits + u32::from(f.nulls_first.is_some()));
         let layout = Self {
+            start,
             bits: bits.sum(),
             fields,
             row_bits,
@@ -546,10 +591,24 @@ impl Layout {
     }
 
     /// The integers of all rows of chunk number `chunk`.
+    pub(super) fn numbered<K: Key>(&self, columns: &[Column], chunk: usize) -> Vec<K> {
+        let mut keys = self.encode(columns, chunk);
+        let chunk = (chunk as u64) << self.row_bits;
+        for (row, key) in keys.iter_mut().enumerate() {
+            *key = (*key << self.number_bits()) | K::new(chunk | row as u64);
+        }
+        keys
+    }
+
+    /// The sort expressions that this needs.
+    pub(super) fn columns(&self) -> Range<usize> {
+        self.start.column..self.start.column + self.fields.len()
+    }
+
+    /// The same without numbers, from only [`Self::columns`].
     pub(super) fn encode<K: Key>(&self, columns: &[Column], chunk: usize) -> Vec<K> {
         let mut keys = vec![K::default(); columns[0].array.len()];
-        for (at, (field, column)) in self.fields.iter().zip(columns).enumerate() {
-            debug_assert!(at == 0 || self.tied.is_none_or(|tied| at <= tied));
+        for (field, column) in self.fields.iter().zip(columns) {
             let nulls = column.nulls.as_ref();
             if let Encoding::Ranks(ranks) = &field.encoding {
                 let (codes, places) = &ranks.chunks[chunk];
@@ -564,60 +623,64 @@ impl Layout {
                     })
                 });
                 field.push(&mut keys, nulls, values);
-            } else if let Range::Empty = column.range {
+            } else if let Values::Empty = column.values {
                 field.push(&mut keys, nulls, std::iter::repeat(K::default()));
             } else {
                 read(&column.array, Write(&mut keys, field, nulls));
             }
-        }
-        let chunk = (chunk as u64) << self.row_bits;
-        for (row, key) in keys.iter_mut().enumerate() {
-            *key = (*key << self.number_bits()) | K::new(chunk | row as u64);
         }
         keys
     }
 }
 
 /// How the values between the ends of `range` are stored in at most `room` bits,
-/// how many they take, and whether that is all of them.
-fn encoding(range: Range, descending: bool, room: u32) -> (Encoding, u32, bool) {
+/// how many they take, and where to go on if that is not all of them. Strings
+/// start at `place`.
+fn encoding(
+    range: Values,
+    place: usize,
+    descending: bool,
+    room: u32,
+) -> (Encoding, u32, Option<usize>) {
     let cut = |range: u128| {
         let bits = bits(range);
         (bits.saturating_sub(room), bits.min(room))
     };
+    let rest = |cut: u32| (cut > 0).then_some(0);
     match range {
-        Range::Empty => (Encoding::Nothing, 0, true),
-        Range::Other => (Encoding::Nothing, 0, false),
-        Range::Words(lo, hi) => {
+        Values::Empty => (Encoding::Nothing, 0, None),
+        Values::Other => (Encoding::Nothing, 0, Some(0)),
+        Values::Words(lo, hi) => {
             let (cut, bits) = cut((hi - lo).into());
             let from = if descending { hi } else { lo };
             match bits {
-                0 => (Encoding::Nothing, 0, cut == 0),
-                _ => (Encoding::Words { from, cut }, bits, cut == 0),
+                0 => (Encoding::Nothing, 0, rest(cut)),
+                _ => (Encoding::Words { from, cut }, bits, rest(cut)),
             }
         }
-        Range::Wide(lo, hi) => {
+        Values::Wide(lo, hi) => {
             let (cut, bits) = cut(hi.wrapping_sub(lo) as u128);
             let from = if descending { hi } else { lo };
             match bits {
-                0 => (Encoding::Nothing, 0, cut == 0),
-                _ => (Encoding::Wide { from, cut }, bits, cut == 0),
+                0 => (Encoding::Nothing, 0, rest(cut)),
+                _ => (Encoding::Wide { from, cut }, bits, rest(cut)),
             }
         }
-        Range::Text(text) => {
-            let ends = text.least.iter().zip(&text.largest).enumerate();
-            let (mut used, mut whole) = (0, !text.unclear);
+        Values::Text(text) => {
+            let ends = text.least.iter().zip(&text.largest).enumerate().skip(place);
+            // Behind the last place, nothing is known.
+            let (mut used, mut rest) = (0, text.unclear.then_some(PLACES));
             let mut places = vec![];
             for (place, (&least, &largest)) in ends.filter(|(_, (a, b))| a != b) {
                 let bits = bits((largest - least).into());
                 if used + bits > room {
-                    whole = false;
+                    rest = Some(place);
                     break;
                 }
                 used += bits;
                 places.push((place, if descending { largest } else { least }, bits));
             }
-            (Encoding::Places(places), used, whole)
+            (Encoding::Places(places), used, rest)
         }
     }
 }

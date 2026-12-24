@@ -1173,6 +1173,7 @@ mod preset_tests {
         );
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
+        assert_eq!(rewrites.radix_sorts, super::THROUGHPUT_RADIX_SORT_ROWS);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
         assert_eq!(
             rewrites.fused_aggregates,
