@@ -30,6 +30,7 @@ mod datafusion_execution;
 mod datafusion_expressions;
 mod datafusion_filter_order;
 mod datafusion_first_groups;
+mod datafusion_floats;
 mod datafusion_fragments;
 mod datafusion_fused_aggregate;
 mod datafusion_fuzz;
