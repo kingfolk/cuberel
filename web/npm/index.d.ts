@@ -1,5 +1,11 @@
-/** Start a database. It has no tables yet. */
-export function connect(): Promise<Connection>;
+/**
+ * Start a database.
+ *
+ * @param name Its tables stay in the browser, in the private file system of the
+ *   site, and are there again the next time. One page at a time can have it
+ *   open. Without a name, the tables are gone when the connection closes.
+ */
+export function connect(name?: string): Promise<Connection>;
 
 /** An SQL database in a worker. It does one thing at a time, in order. */
 export interface Connection {
@@ -8,7 +14,8 @@ export interface Connection {
 
   /**
    * Make a Parquet file the table `name`, instead of an earlier table of that
-   * name. Queries read only the parts of it that they need.
+   * name. Queries read only the parts of it that they need. A database with a
+   * name keeps a copy of the whole file.
    *
    * @param source A `File`, another `Blob`, or a URL.
    * @returns The name and type of each column.
@@ -24,7 +31,10 @@ export interface Connection {
    */
   addArrow(name: string, bytes: Uint8Array): Promise<string[]>;
 
-  /** Forget the table `name`. */
+  /** The names of all tables. */
+  tables(): Promise<string[]>;
+
+  /** Forget the table `name`, and delete what the browser kept of it. */
   remove(name: string): Promise<void>;
 
   /**

@@ -1,14 +1,22 @@
 //! Tables and results in the Arrow IPC format, which `apache-arrow` for
 //! JavaScript reads and writes.
 
-use datafusion::arrow::{
-    array::{RecordBatch, RecordBatchOptions},
-    compute::{BatchCoalescer, cast},
-    datatypes::{DataType, Schema, SchemaRef},
-    error::ArrowError,
-    ipc::{
-        reader::{FileReader, StreamReader},
-        writer::StreamWriter,
+use datafusion::{
+    arrow::{
+        array::{RecordBatch, RecordBatchOptions},
+        compute::{BatchCoalescer, cast},
+        datatypes::{DataType, Schema, SchemaRef},
+        error::ArrowError,
+        ipc::{
+            reader::{FileReader, StreamReader},
+            writer::StreamWriter,
+        },
+    },
+    parquet::{
+        arrow::ArrowWriter,
+        basic::{Compression, ZstdLevel},
+        errors::ParquetError,
+        file::properties::WriterProperties,
     },
 };
 use std::{io::Cursor, sync::Arc};
@@ -51,6 +59,20 @@ pub(crate) fn write(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<Vec<u
     let mut writer = StreamWriter::try_new(Vec::new(), &schema)?;
     for batch in batches {
         writer.write(&as_schema(batch, &schema)?)?;
+    }
+    writer.into_inner()
+}
+
+/// `batches` as a Parquet file.
+pub(crate) fn write_parquet(
+    schema: SchemaRef,
+    batches: &[RecordBatch],
+) -> Result<Vec<u8>, ParquetError> {
+    let compression = Compression::ZSTD(ZstdLevel::default());
+    let properties = WriterProperties::builder().set_compression(compression);
+    let mut writer = ArrowWriter::try_new(Vec::new(), schema, Some(properties.build()))?;
+    for batch in batches {
+        writer.write(batch)?;
     }
     writer.into_inner()
 }

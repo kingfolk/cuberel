@@ -1,10 +1,10 @@
 // The database runs in a worker of its own, so that the page keeps responding.
 // See index.d.ts for what each method does.
 
-export async function connect() {
+export async function connect(name) {
   const connection = new Connection();
   try {
-    await connection.open();
+    await connection.open(name);
   } catch (error) {
     connection.close();
     throw error;
@@ -30,8 +30,8 @@ export class Connection {
     this.#worker.onerror = (event) => this.#end(event.message ?? "the worker did not load");
   }
 
-  async open() {
-    this.gpuError = await this.#next("open");
+  async open(name) {
+    this.gpuError = await this.#next("open", name);
   }
 
   addParquet(name, source) {
@@ -42,6 +42,10 @@ export class Connection {
 
   addArrow(name, bytes) {
     return this.#next("addArrow", name, bytes);
+  }
+
+  tables() {
+    return this.#next("tables");
   }
 
   remove(name) {

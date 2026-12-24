@@ -18,6 +18,7 @@
     "cuberel_web_bg.wasm",
     "index.d.ts",
     "index.js",
+    "storage.js",
     "worker.js"
   ]
 }

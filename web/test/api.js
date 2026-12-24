@@ -48,4 +48,36 @@ export async function checkApi() {
   db.close();
   await fails(last, "closed");
   await fails(db.query("SELECT 1"), "closed");
+  await checkStorage(rows);
+}
+
+/** As a browser that was killed during a write does. */
+async function leaveHalfAFile(database) {
+  let directory = await navigator.storage.getDirectory();
+  for (const part of ["cuberel", encodeURIComponent(database)]) directory = await directory.getDirectoryHandle(part);
+  const file = await (await directory.getFileHandle("half.parquet.tmp", { create: true })).createWritable();
+  await file.write("PAR1");
+  await file.close();
+}
+
+async function checkStorage(rows) {
+  const name = `check ${crypto.randomUUID()}`;
+  let db = await connect(name);
+  await db.addArrow("Kept / 表", rows);
+  await db.addArrow("gone", rows);
+  await db.remove("gone");
+  await fails(db.addParquet("new", new Blob(["not Parquet"])), "");
+  await fails(db.addParquet("Kept / 表", new Blob(["not Parquet"])), "");
+  await fails(connect(name), "open in another page");
+  db.close();
+  await leaveHalfAFile(name);
+
+  db = await connect(name);
+  check((await db.tables()).join() === "Kept / 表", `tables ${await db.tables()}`);
+  check(same(await db.query('SELECT * FROM "Kept / 表"'), rows), "another table after opening again");
+  await db.remove("Kept / 表");
+  db.close();
+  db = await connect(name);
+  check((await db.tables()).length === 0, "a removed table is back");
+  db.close();
 }

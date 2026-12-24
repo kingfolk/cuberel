@@ -24,6 +24,7 @@
 <p>
   <label>打开 Parquet 文件 <input type="file" id="files" accept=".parquet" multiple></label>
   <label>或 URL <input type="url" id="url" size="40"></label><button id="load" disabled>打开</button>
+  <label><input type="checkbox" id="keep"> 留在浏览器里，下次打开还在</label>
 </p>
 <ul id="tables"></ul>
 <textarea id="sql" rows="6" spellcheck="false" aria-label="SQL"></textarea>
@@ -82,7 +83,8 @@ function table(head, rows) {
 }
 
 async function open() {
-  const error = await call("open");
+  const error = await call("open", $("keep").checked ? "page" : undefined);
+  for (const name of await call("tables")) showTable(name);
   gpu = error === undefined;
   if (gpu) await call("setCanvas", $("plot").transferControlToOffscreen());
   await addSales();
@@ -98,14 +100,25 @@ async function addSales() {
   $("summary").textContent = `sales 有 ${$("rows").value} 行`;
 }
 
+/** The table `name` in the list, with a button to remove it. */
+function showTable(name, columns) {
+  document.getElementById(`table-${name}`)?.remove();
+  const item = Object.assign(document.createElement("li"), { id: `table-${name}` });
+  const remove = Object.assign(document.createElement("button"), { textContent: "删除" });
+  remove.onclick = () => guarded(async () => {
+    await call("remove", name);
+    item.remove();
+  });
+  item.append(columns ? `${name}（${columns.join("，")}） ` : `${name} `, remove);
+  $("tables").append(item);
+}
+
 /** A table for each [file name, File or URL]. */
 async function addParquet(sources) {
   for (const [file, source] of sources) {
     const name = file.replace(/\.parquet$/i, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^(?=\d|$)/, "t");
     const columns = await call("addParquet", name, source);
-    document.getElementById(`table-${name}`)?.remove();
-    $("tables").append(Object.assign(document.createElement("li"), {
-      id: `table-${name}`, textContent: `${name}（${columns.join("，")}）` }));
+    showTable(name, columns);
     $("sql").value = `SELECT * FROM ${name} LIMIT 20`;
     $("summary").textContent = `${file} 是表 ${name}`;
   }
@@ -192,6 +205,8 @@ $("load").onclick = () => guarded(async () => {
   const url = new URL($("url").value, location.href);
   await addParquet([[url.pathname.split("/").pop(), url.href]]);
 });
+$("keep").checked = new URLSearchParams(location.search).has("keep");
+$("keep").onchange = () => { location.search = $("keep").checked ? "keep" : ""; };
 $("cancel").onclick = () => call("cancel");
 for (const [id, action] of Object.entries(actions)) $(id).onclick = () => guarded(action);
 await guarded(open);
