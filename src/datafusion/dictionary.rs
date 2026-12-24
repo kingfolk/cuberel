@@ -1102,7 +1102,7 @@ mod tests {
         let value = |row: usize| {
             let v = row * 7 % (3 * SEEN_VIEWS);
             (row % 5 != 2).then(|| {
-                if v % 2 == 0 {
+                if v.is_multiple_of(2) {
                     format!("{v}")
                 } else {
                     format!("a long string {v}")
