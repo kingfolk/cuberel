@@ -587,9 +587,11 @@ impl CubeGroupAggregateExec {
         }
         // Pieces run one after another, each within this estimate.
         let total = batch.num_rows();
-        let lookup_bytes = runtime.map_or(0, |lookup| lookup.request_bytes(total as u64));
         let predicates = plan.filter_programs.len();
-        lease.device(request_bytes(plan, predicates, total as u64) + lookup_bytes)?;
+        lease.device(match runtime {
+            Some(lookup) => lookup.bytes(plan, total as u64),
+            None => request_bytes(plan, predicates, total as u64),
+        })?;
         let mut cap = u64::from(max_groups);
         // Slots claimed after a piece of `len` rows when at most `held` are:
         // at most one more per row, and never more than the claim bound.
@@ -682,7 +684,7 @@ impl CubeGroupAggregateExec {
                         }
                     };
                     let fused = table.stats().fused_batches;
-                    let joined = runtime.matches(&device)?;
+                    let joined = runtime.matches(plan, executor, &device)?;
                     let predicates = &runtime.plan.predicates;
                     Self::submit((plan, predicates), table, &joined, observation)?;
                     observation.add("join_lookups", 1);
@@ -1433,6 +1435,14 @@ impl Filling {
             if total as u64 > exec.plan.inspection.input_upper_bound {
                 return Err(execution("input violated proven aggregate row bound"));
             }
+            // A lookup takes several kernels for every request, and the table
+            // takes any number of rows once it holds every group.
+            let slice = match &runtime {
+                Some(lookup) if initial_groups as u64 >= exec.plan.groups_upper_bound => {
+                    lookup.request_rows(&exec.plan, &engine)
+                }
+                _ => slice,
+            };
             let mut start = 0;
             while start < total {
                 let len = slice.min(total - start);

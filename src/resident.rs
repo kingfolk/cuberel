@@ -369,7 +369,11 @@ impl DeviceBatch {
             let column = ResidentColumn {
                 field: Field::new(&plane.name, plane.ty).with_nullable(plane.nullable),
                 has_null: plane.nullable,
-                validity_kind: crate::abi::InputValidity::Dense,
+                validity_kind: if plane.valid.is_some() {
+                    crate::abi::InputValidity::Dense
+                } else {
+                    crate::abi::InputValidity::AllValid
+                },
                 values: (self.rows != 0).then_some(plane.values),
                 validity: plane.valid.filter(|_| self.rows != 0),
             };

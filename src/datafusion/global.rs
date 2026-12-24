@@ -1132,7 +1132,7 @@ fn widen_stored(
 }
 
 /// The unbound node of a bound operation, by schema names.
-fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
+pub(crate) fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
     use crate::ScalarOp as Op;
     let schema = program.schema();
     match op {

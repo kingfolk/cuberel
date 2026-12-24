@@ -1704,9 +1704,10 @@ impl ExecutionPlan for CubeHashJoinExec {
 /// Int64 and Decimal128 narrowed to I64: two) and dense validity.
 pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadColumn> {
     use ::datafusion::arrow::datatypes::Float32Type;
-    let valid: Vec<u32> = (0..array.len())
-        .map(|i| u32::from(array.is_valid(i)))
-        .collect();
+    let valid = (array.null_count() > 0).then(|| {
+        let valid = (0..array.len()).map(|i| u32::from(array.is_valid(i)));
+        valid.collect()
+    });
     let (values, width) = match array.data_type() {
         DataType::Int32 => (
             crate::input_bytes::copy(
