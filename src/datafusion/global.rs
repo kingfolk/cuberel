@@ -2,7 +2,7 @@
 use super::{
     CubeExec, Unsupported,
     capability::{
-        check_expression_limits, device_type, translate_dictionary_column, translate_key,
+        KeySteps, check_expression_limits, device_type, translate_dictionary_column, translate_key,
         translate_with,
     },
     checked::{CheckedSum, is_sum, out_of_range},
@@ -106,6 +106,11 @@ pub(crate) enum KeyOutput {
         base: i128,
         step: i128,
     },
+    /// A number of these I64 payloads.
+    Listed {
+        data_type: ArrowType,
+        values: Arc<[i64]>,
+    },
     /// 0 or 1.
     Boolean,
     /// An I64 payload as two words, `HighWord` then `LowWordBiased`:
@@ -159,6 +164,13 @@ impl KeyOutput {
             Self::Boolean => {
                 let bits = first.iter().map(|w| w.map(|w| w != 0));
                 Arc::new(bits.collect::<BooleanArray>())
+            }
+            Self::Listed {
+                data_type,
+                values: listed,
+            } => {
+                let value = |w| listed[w as usize];
+                payload(first.iter().map(|w| w.map(value)).collect(), data_type)?
             }
             Self::Narrow {
                 data_type,
@@ -1762,12 +1774,23 @@ impl GlobalPlan {
                 {
                     let (program, range, steps) = read(&expr, format!("k{k}"), Reading::Key)?;
                     domains = domains.saturating_mul(domain(range));
-                    if let Some((base, step)) = steps {
+                    if let Some(steps) = steps {
                         let data_type = ty.clone();
-                        let output = KeyOutput::Narrow {
-                            data_type,
-                            base,
-                            step,
+                        let output = match steps {
+                            KeySteps::Every { origin, step } => KeyOutput::Narrow {
+                                data_type,
+                                base: origin,
+                                step,
+                            },
+                            KeySteps::Listed(values) => {
+                                let payload = |v| {
+                                    let outside = |_| reject("range_unproven", "GROUP BY key");
+                                    i64::try_from(v).map_err(outside)
+                                };
+                                let values = values.into_iter().map(payload);
+                                let values = values.collect::<Placement<Vec<_>>>()?.into();
+                                KeyOutput::Listed { data_type, values }
+                            }
                         };
                         (program, output, range)
                     } else if program.output_type() == crate::DataType::I32 {

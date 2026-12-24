@@ -133,9 +133,8 @@ pub struct TranslatedExpression {
     pub(crate) dictionaries: Vec<(usize, Arc<Dictionary>)>,
     /// Proven payload interval of the result, if known.
     pub(crate) range: Option<Interval>,
-    /// Of a key read as its steps, the value of step 0 and the distance
-    /// between two: see [`translate_key`].
-    pub(crate) steps: Option<(i128, i128)>,
+    /// Of a key read as its steps, see [`translate_key`].
+    pub(crate) steps: Option<KeySteps>,
     /// Whether evaluation can raise a row error (checked arithmetic).
     pub(crate) effect: bool,
 }
@@ -256,9 +255,15 @@ fn translate_pass(
     };
     let sql_type = translator.sql_type(expr)?;
     let mut steps = None;
-    let value = match key.then(|| translator.steps(expr, 0)).transpose()? {
+    let value = match key.then(|| translator.steps(expr, 0, true)).transpose()? {
         Some(Some(found)) if !found.wide => {
-            steps = Some((found.origin, found.step));
+            steps = Some(match found.listed {
+                Some(values) => KeySteps::Listed(values),
+                None => KeySteps::Every {
+                    origin: found.origin,
+                    step: found.step,
+                },
+            });
             found.index
         }
         _ => translator.visit(expr, 0)?,
@@ -400,6 +405,19 @@ struct Steps {
     wide: bool,
     origin: i128,
     step: i128,
+    /// Only for a key: the values, instead of the origin and the step.
+    listed: Option<Vec<i128>>,
+}
+
+/// The values of a key that is read as the numbers of its steps.
+#[derive(Clone, Debug)]
+pub(crate) enum KeySteps {
+    Every {
+        origin: i128,
+        step: i128,
+    },
+    /// The value of each number, for steps that are not equally long.
+    Listed(Vec<i128>),
 }
 
 struct Translator<'a> {
@@ -684,7 +702,7 @@ impl Translator<'_> {
         if let Some(case) = expr.downcast_ref::<CaseExpr>() {
             return self.case(expr, case, depth);
         }
-        if let Some(steps) = self.steps(expr, depth)? {
+        if let Some(steps) = self.steps(expr, depth, false)? {
             return self.stepped(steps);
         }
         if let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>() {
@@ -1147,6 +1165,7 @@ impl Translator<'_> {
             wide,
             origin,
             step,
+            listed: None,
         })
     }
 
@@ -1165,6 +1184,7 @@ impl Translator<'_> {
         &mut self,
         expr: &Arc<dyn PhysicalExpr>,
         depth: usize,
+        key: bool,
     ) -> Result<Option<Steps>, Unsupported> {
         let Some(function) = expr.downcast_ref::<ScalarFunctionExpr>() else {
             return Ok(None);
@@ -1177,7 +1197,7 @@ impl Translator<'_> {
             let part = text(part).ok_or_else(unsupported)?;
             let ty = self.sql_type(time)?;
             let unit = clock(&ty).ok_or_else(unsupported)?;
-            return self.date_trunc(&part, time, unit, depth).map(Some);
+            return self.date_trunc(&part, time, unit, depth, key).map(Some);
         }
         if udf.is::<DateBinFunc>()
             && let [stride, time, origin @ ..] = args
@@ -1242,6 +1262,7 @@ impl Translator<'_> {
         time: &Arc<dyn PhysicalExpr>,
         unit: i128,
         depth: usize,
+        key: bool,
     ) -> Result<Steps, Unsupported> {
         let fine = match part {
             "microsecond" => 1_000,
@@ -1283,7 +1304,17 @@ impl Translator<'_> {
                 (days, monday, 7)
             }
             "month" | "quarter" | "year" => {
-                let start = self.period(days, part)?;
+                let (start, listed) = self.period(days, part, key)?;
+                if let Some(firsts) = listed {
+                    let day = DAY / unit;
+                    return Ok(Steps {
+                        index: start,
+                        wide: false,
+                        origin: 0,
+                        step: 1,
+                        listed: Some(firsts.into_iter().map(|first| first * day).collect()),
+                    });
+                }
                 let first = start.range.expect("the range of its table").lo;
                 (start, first, 1)
             }
@@ -1302,11 +1333,19 @@ impl Translator<'_> {
             wide,
             origin: origin * day,
             step: step * day,
+            listed: None,
         })
     }
 
-    /// The first day of the month, quarter or year of a day.
-    fn period(&mut self, days: Value, part: &str) -> Result<Value, Unsupported> {
+    /// The first day of the month, quarter or year of a day. If it is
+    /// `numbered` and there are few, its number, and the first days: the
+    /// groups of 12 numbers fit where those of 365 days do not.
+    fn period(
+        &mut self,
+        days: Value,
+        part: &str,
+        numbered: bool,
+    ) -> Result<(Value, Option<Vec<i128>>), Unsupported> {
         let range = days.range.expect("a proven range");
         let months = match part {
             "month" => 1,
@@ -1326,8 +1365,11 @@ impl Translator<'_> {
             lo: first(from),
             hi: first(to),
         };
-        let expr = if to - from < MAX_PERIODS {
-            let table: Vec<_> = (from..=to).map(|n| (first(n), first(n))).collect();
+        let few = to - from < MAX_PERIODS;
+        let numbered = numbered && few;
+        let expr = if few {
+            let value = |n| if numbered { n - from } else { first(n) };
+            let table: Vec<_> = (from..=to).map(|n| (first(n), value(n))).collect();
             let start = self.calendar_lookup(days.expr.clone(), &table, false)?;
             self.known(days.expr, start, DataType::I32)?
         } else if part == "month" {
@@ -1340,11 +1382,16 @@ impl Translator<'_> {
                 format!("{part}s of {MAX_PERIODS} years"),
             ));
         };
-        Ok(Value {
+        let numbers = Interval {
+            lo: 0,
+            hi: to - from,
+        };
+        let value = Value {
             expr,
             effect: days.effect,
-            range: Some(starts),
-        })
+            range: Some(if numbered { numbers } else { starts }),
+        };
+        Ok((value, numbered.then(|| (from..=to).map(first).collect())))
     }
 
     /// `value`, NULL where `input` is.
