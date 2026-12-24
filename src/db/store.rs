@@ -40,7 +40,7 @@ mod tests;
 mod write;
 
 use super::{Error, Result, change::Editable};
-use crate::datafusion::{ColumnCache, ParquetTable};
+use crate::datafusion::{ColumnCache, ParquetTable, unmarked};
 use ::datafusion::{
     arrow::ipc::{reader::StreamReader, writer::StreamWriter},
     catalog::{SchemaProvider, Session, TableProvider},
@@ -923,7 +923,8 @@ impl Store {
             let LogicalPlan::TableScan(mut scan) = node else {
                 return change::current(node, find);
             };
-            let provider = source_as_provider(&scan.source)?;
+            // The plan of a prepared statement went through the optimizer.
+            let provider = unmarked(source_as_provider(&scan.source)?);
             let Some(stored) = provider.downcast_ref::<Stored>() else {
                 return change::current(LogicalPlan::TableScan(scan), find);
             };

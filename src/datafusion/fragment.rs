@@ -268,12 +268,25 @@ pub(crate) struct Fragment {
     /// The region input schema plus the code columns, when there are any.
     coded_schema: Option<SchemaRef>,
 }
+pub(crate) fn too_many_buffers() -> Unsupported {
+    reject(
+        "device_bindings",
+        "a kernel would read more buffers than this device can bind",
+    )
+}
 pub(crate) enum SelectedOutput {
     Rows(RecordBatch, Vec<u32>),
     Aggregates(Vec<crate::AggregateValue>),
 }
 
 impl Fragment {
+    /// Whether this device can run every expression, whatever the rows hold.
+    pub(crate) fn supported_by(&self, executor: &Executor) -> std::result::Result<(), Unsupported> {
+        if !self.pipeline.binds_on(executor) {
+            return Err(too_many_buffers());
+        }
+        Ok(())
+    }
     fn compile(
         region: &Region,
         strings: Option<&DictionaryCache>,
@@ -362,12 +375,12 @@ impl Fragment {
                 // Projections export only these Arrow types. Any other output
                 // must be a plain input column: the device selects the rows,
                 // the host takes them (G1 in docs/experiments/tpch-status.md).
-                if !matches!(
-                    field.data_type(),
-                    arrow_schema::DataType::Int32
-                        | arrow_schema::DataType::Float32
-                        | arrow_schema::DataType::Boolean
-                ) {
+                let taken = expr.is::<Column>() && filter_count > 0;
+                if match field.data_type() {
+                    arrow_schema::DataType::Int32 | arrow_schema::DataType::Float32 => false,
+                    arrow_schema::DataType::Boolean => taken,
+                    _ => true,
+                } {
                     let column = expr.downcast_ref::<Column>().filter(|_| filter_count > 0);
                     let Some(column) = column else {
                         return Err(reject(
@@ -656,7 +669,7 @@ impl Fragment {
         self.selected_columns()?.get(output).copied()
     }
 
-    pub(crate) fn selected_probe(
+    pub(crate) async fn selected_probe(
         &self,
         executor: &Executor,
         sources: &[RecordBatch],
@@ -666,7 +679,7 @@ impl Fragment {
         observation: &super::observation::Observation,
         input_cache: Option<&super::InputCache>,
     ) -> Result<(RecordBatch, Vec<u32>)> {
-        match self.selected_run(
+        let run = self.selected_run(
             executor,
             sources,
             key,
@@ -676,14 +689,15 @@ impl Fragment {
             input_cache,
             &[],
             None,
-        )? {
+        );
+        match run.await? {
             SelectedOutput::Rows(batch, ids) => Ok((batch, ids)),
             SelectedOutput::Aggregates(_) => unreachable!("row probe"),
         }
     }
 
     /// Filter and probe one raw request before exporting any selected row IDs.
-    pub(crate) fn selected_run(
+    pub(crate) async fn selected_run(
         &self,
         executor: &Executor,
         sources: &[RecordBatch],
@@ -845,7 +859,9 @@ impl Fragment {
             lease.device(bytes.max(estimate.device_bytes))?;
             let values = executor
                 .aggregate_selected(&resident, &matched, &specs, parameters)
-                .and_then(|a| a.materialize())
+                .map_err(super::exec::execution)?
+                .materialize_async()
+                .await
                 .map_err(super::exec::execution)?
                 .into_iter()
                 .map(|a| a.value)
@@ -859,7 +875,8 @@ impl Fragment {
             return Ok(SelectedOutput::Aggregates(values));
         }
         let matches = pending
-            .materialize_compact()
+            .materialize_compact_async()
+            .await
             .map_err(super::exec::execution)?;
         let values = source_columns
             .iter()
@@ -899,7 +916,7 @@ impl Fragment {
         super::InputCache::segments(executor, batches, &columns)
     }
 
-    pub(crate) fn run(
+    pub(crate) async fn run(
         &self,
         executor: &Executor,
         input: &RecordBatch,
@@ -908,6 +925,7 @@ impl Fragment {
         observation: &super::observation::Observation,
         late: Option<(SchemaRef, u32)>,
         cached: Option<(super::InputCache, super::input_cache::Pinned)>,
+        keep: Option<super::device_rows::DeviceSink>,
     ) -> Result<RecordBatch> {
         let prepare_timer_trace = crate::trace::scope!("批次准备");
         let prepare_timer = observation.prepare.timer();
@@ -994,11 +1012,20 @@ impl Fragment {
             "cuberel::DevicePipeline::materialize_arrow"
         );
         let complete_timer = observation.complete_export.timer();
-        let (materialized, indices) = result
-            .materialize_arrow_selected()
-            .map_err(super::exec::execution)?;
-        let materialized = materialized.projections;
-        let result = if self.passthrough.iter().all(Option::is_none) {
+        let (materialized, indices) = if let Some(keep) = &keep {
+            let rows = (result.finish_on_device().await).map_err(super::exec::execution)?;
+            if rows.row_count != 0 {
+                keep.lock().map_err(super::exec::execution)?.push(rows);
+            }
+            (None, None)
+        } else {
+            let (materialized, indices) =
+                (result.materialize_arrow_selected().await).map_err(super::exec::execution)?;
+            (materialized.projections, indices)
+        };
+        let result = if keep.is_some() {
+            RecordBatch::new_empty(self.output_schema.clone())
+        } else if self.passthrough.iter().all(Option::is_none) {
             let materialized =
                 materialized.ok_or_else(|| super::exec::execution("missing projection"))?;
             let result =

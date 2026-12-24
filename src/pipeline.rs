@@ -4,9 +4,12 @@ use crate::{
     DeviceResult, DeviceSelection, ExecutionError, Executor, Field, KernelProgram, Parameters,
     ResourceEstimate, SelectedColumn,
     aggregate::fused::FusedPlan,
-    completion::{ExitContext, check_all, synchronize},
+    completion::{ExitContext, check_all, synchronized_with},
 };
-use cubecl::prelude::{Client, CubeKernel};
+use cubecl::{
+    future::block_on,
+    prelude::{Client, CubeKernel},
+};
 use std::{collections::BTreeSet, sync::Arc};
 
 /// Auto falls back to the device reference plan when fusion cannot preserve
@@ -33,6 +36,26 @@ impl Pipeline {
     }
     pub(crate) fn filter_programs(&self) -> Vec<KernelProgram> {
         self.filters.clone()
+    }
+    /// What is computed for the rows that pass the filters.
+    #[cfg(feature = "datafusion")]
+    fn outputs(&self) -> impl Iterator<Item = &KernelProgram> {
+        let projections = self.projections.iter().map(|(_, program)| program);
+        let arguments = self.aggregates.iter().filter_map(|(_, a)| a.program());
+        projections.chain(arguments)
+    }
+    /// Whether each expression's kernel can bind its buffers when every nullable
+    /// column has a validity plane. WebGPU may allow as few as 8 of them.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn binds_on(&self, executor: &Executor) -> bool {
+        let binds = |program, others| {
+            crate::abi::BindingLayout::new(program).buffers().len() + others
+                <= executor.max_buffers()
+        };
+        // The selected rows and their number.
+        let others = if self.filters.is_empty() { 0 } else { 2 };
+        self.filters.iter().all(|program| binds(program, 0))
+            && self.outputs().all(|program| binds(program, others))
     }
     pub(crate) fn aggregate_specs(&self) -> Vec<(String, Aggregate)> {
         self.aggregates.clone()
@@ -168,9 +191,9 @@ impl DevicePipeline {
                 .is_some_and(DeviceAggregates::window_readable)
     }
     /// Internal SQL windows are made by one engine and retain at most two
-    /// original requests. Synchronize/check all backing resources before reading.
+    /// original requests. Failures of any backing resource count before what is read.
     #[cfg(feature = "datafusion")]
-    pub(crate) fn materialize_aggregate_window(
+    pub(crate) async fn materialize_aggregate_window(
         results: &[Self],
     ) -> Result<Vec<Vec<crate::AggregateValue>>, ExecutionError> {
         debug_assert!(
@@ -181,39 +204,41 @@ impl DevicePipeline {
             return Ok(Vec::new());
         };
         let handles = results.iter().flat_map(Self::handles).collect::<Vec<_>>();
-        synchronize(&first.client, &handles)?;
-        DeviceAggregates::read_window(
-            &results
-                .iter()
-                .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
-                .collect::<Vec<_>>(),
-        )
+        let aggregates = results
+            .iter()
+            .map(|r| r.aggregates.as_ref().expect("aggregate-only window"))
+            .collect::<Vec<_>>();
+        let read = DeviceAggregates::read_window(&aggregates);
+        synchronized_with(&first.client, &handles, read).await
     }
     /// Current result-owned logical allocation bytes, without a device query.
     /// Excludes runtime pins/cache and allocations held only by external inputs.
     pub fn residency_bytes(&self) -> u64 {
         self.source.allocations(self.handles()).values().sum()
     }
-    fn finish(&self) -> Result<(u32, u32), ExecutionError> {
-        let handles = self.handles();
-        synchronize(&self.client, &handles)?;
+    async fn finish(&self) -> Result<(u32, u32), ExecutionError> {
+        synchronized_with(&self.client, &self.handles(), self.check()).await
+    }
+    /// The number of selected rows and of those that the aggregates read, once
+    /// nothing has failed.
+    async fn check(&self) -> Result<(u32, u32), ExecutionError> {
         let mut exit = ExitContext::default();
         // Filter-stage errors take precedence over terminal expressions.
         let rows = if let Some(s) = &self.selection {
-            exit.count(s)?
+            exit.count(s).await?
         } else {
             self.rows
         };
         let mut checks = Vec::new();
         if let Some(p) = &self.dense {
-            checks.push(p.complete_in(&mut exit));
+            checks.push(p.complete_in(&mut exit).await);
         }
         if let Some(p) = &self.selected {
-            checks.push(p.complete_in(&mut exit).map(|_| ()));
+            checks.push(p.complete_in(&mut exit).await.map(|_| ()));
         }
         let mut aggregate_rows = rows;
         if let Some(a) = &self.aggregates {
-            checks.push(a.complete_in(&mut exit).map(|count| {
+            checks.push(a.complete_in(&mut exit).await.map(|count| {
                 aggregate_rows = count;
             }));
         }
@@ -231,30 +256,60 @@ impl DevicePipeline {
     /// filters) from one completion: one synchronization and one count read
     /// instead of three (G8).
     #[cfg(feature = "datafusion")]
-    pub(crate) fn materialize_selected(
+    pub(crate) async fn materialize_selected(
         &self,
     ) -> Result<(PipelineResult, Option<Vec<u32>>), ExecutionError> {
-        let (rows, aggregate_rows) = self.finish()?;
-        let indices = self
-            .selection
-            .as_ref()
-            .map(|s| s.read_indices(rows))
-            .transpose()?;
-        Ok((self.read(rows, aggregate_rows)?, indices))
+        let (rows, aggregate_rows) = self.finish().await?;
+        let indices = match &self.selection {
+            Some(selection) => Some(selection.read_indices(rows).await?),
+            None => None,
+        };
+        Ok((self.read(rows, aggregate_rows).await?, indices))
+    }
+    /// Wait for the device and check for errors, but leave the projections there.
+    #[cfg(feature = "datafusion")]
+    pub(crate) async fn finish_on_device(
+        &self,
+    ) -> Result<crate::datafusion::DeviceRows, ExecutionError> {
+        let (row_count, _) = self.finish().await?;
+        let column = |data_type, output: &crate::executor::SubmittedExpression| {
+            Some(crate::datafusion::DeviceColumn {
+                data_type,
+                values: output.values.clone()?,
+                validity: output.validity.clone(),
+            })
+        };
+        let columns = match (&self.selected, &self.dense) {
+            _ if row_count == 0 => Some(Vec::new()),
+            (Some(p), _) => (p.outputs.iter())
+                .map(|o| column(o.field.data_type(), &o.submitted))
+                .collect(),
+            (None, Some(p)) => p.submitted().map(|(ty, o)| column(ty, o)).collect(),
+            (None, None) => None,
+        };
+        Ok(crate::datafusion::DeviceRows {
+            row_count,
+            columns: columns.expect("a buffer for each projection of some rows"),
+        })
     }
     pub fn complete(&self) -> Result<u32, ExecutionError> {
-        self.finish().map(|(rows, _)| rows)
+        block_on(self.finish()).map(|(rows, _)| rows)
     }
     pub fn materialize(&self) -> Result<PipelineResult, ExecutionError> {
-        let (rows, aggregate_rows) = self.finish()?;
-        self.read(rows, aggregate_rows)
+        block_on(self.materialize_async())
+    }
+    /// [`Self::materialize`] without blocking the thread, as a browser needs.
+    pub async fn materialize_async(&self) -> Result<PipelineResult, ExecutionError> {
+        let (rows, aggregate_rows) = self.finish().await?;
+        self.read(rows, aggregate_rows).await
     }
     /// Read the results of a finished pipeline.
-    fn read(&self, rows: u32, aggregate_rows: u32) -> Result<PipelineResult, ExecutionError> {
+    async fn read(&self, rows: u32, aggregate_rows: u32) -> Result<PipelineResult, ExecutionError> {
         let projections = if let Some(p) = &self.selected {
-            p.read_columns(rows)?
+            p.read_columns(rows).await?
         } else if let Some(p) = &self.dense {
-            p.read_columns()?
+            p.read_columns()
+                .await?
                 .into_iter()
                 .zip(&self.fields)
                 .map(|(data, field)| SelectedColumn {
@@ -265,12 +320,10 @@ impl DevicePipeline {
         } else {
             Vec::new()
         };
-        let aggregates = self
-            .aggregates
-            .as_ref()
-            .map(|a| a.read_results(aggregate_rows))
-            .transpose()?
-            .unwrap_or_default();
+        let aggregates = match &self.aggregates {
+            Some(aggregates) => aggregates.read_results(aggregate_rows).await?,
+            None => Vec::new(),
+        };
         Ok(PipelineResult {
             row_count: rows,
             projections,
@@ -382,6 +435,11 @@ impl Executor {
             plan: self.prepare_pipeline(pipeline, &descriptor, parameters, cache)?,
             rows: descriptor.row_count(),
         })
+    }
+    /// The most rows of a batch that a pipeline can read: one row of cubes.
+    pub(crate) fn max_pipeline_rows(&self) -> u64 {
+        let cubes = self.client.properties().hardware.max_cube_count.0;
+        u64::from(cubes) * u64::from(self.cube_size())
     }
     /// Validate the cached upload against the current pipeline and parameters.
     /// Repeat budget checks even though the original host arrays are not needed.
@@ -841,11 +899,11 @@ mod tests {
             .push(marker);
         let before = e.stats();
         assert!(matches!(out.materialize(), Err(ExecutionError::Backend(_))));
-        assert_eq!(
-            e.stats(),
-            before,
-            "sync every resource before reading count/errors/payloads"
-        );
+        // The count is read while waiting for the work. It is not used, and the
+        // rows are not read.
+        let after = e.stats();
+        assert_eq!(after.readback_bytes - before.readback_bytes, 4);
+        assert_eq!(after.kernel_launches, before.kernel_launches);
     }
     #[cfg(feature = "cpu")]
     #[test]

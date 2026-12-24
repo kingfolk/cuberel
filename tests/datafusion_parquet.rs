@@ -4,7 +4,9 @@
 use cuberel::datafusion::{ColumnCache, enable_parquet, register_parquet};
 use datafusion::{
     arrow::{
-        array::{ArrayRef, Date32Array, Int32Array, Int64Array, RecordBatch, StringArray},
+        array::{
+            ArrayRef, BinaryArray, Date32Array, Int32Array, Int64Array, RecordBatch, StringArray,
+        },
         util::pretty::pretty_format_batches,
     },
     parquet::{arrow::ArrowWriter, file::properties::WriterProperties},
@@ -183,6 +185,36 @@ async fn columns_of_small_row_groups_take_no_more_than_their_rows() {
 }
 
 #[tokio::test]
+async fn small_row_groups_can_be_joined_into_larger_batches() {
+    let dir = Directory::new("joined-groups");
+    write(&dir.file("a.parquet"), &batch(0, 10_500), 1_000);
+    write(&dir.file("b.parquet"), &batch(10_500, 700), 1_000);
+    let cache = ColumnCache::new(1 << 30).with_array_rows(4_000);
+    let config = SessionConfig::new()
+        .with_target_partitions(1)
+        .with_batch_size(1 << 20);
+    let ctx = SessionContext::new_with_config(config);
+    let url = dir.0.to_str().unwrap();
+    register_parquet(&ctx, "t", url, &cache).await.unwrap();
+    // The second query adds a column to those that are cached.
+    for sql in ["SELECT id, s FROM t", "SELECT id, k, d, s FROM t"] {
+        let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+        let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+        assert_eq!(rows, [4_000, 4_000, 2_500, 700]);
+        let ids = batches.iter().flat_map(|b| {
+            let ids = b.column(0).as_any().downcast_ref::<Int64Array>();
+            ids.unwrap().values().to_vec()
+        });
+        assert!(ids.eq(0..11_200));
+    }
+    let direct = SessionContext::new();
+    let files = ParquetReadOptions::default();
+    direct.register_parquet("t", url, files).await.unwrap();
+    let sql = "SELECT s, count(*), count(k), min(d), sum(id) FROM t GROUP BY s ORDER BY s";
+    assert_eq!(query(&ctx, sql).await, query(&direct, sql).await);
+}
+
+#[tokio::test]
 async fn new_and_replaced_files_are_seen() {
     for capacity in [1 << 30, 0] {
         let directory = Directory::new(&format!("replace-{capacity}"));
@@ -316,4 +348,57 @@ async fn sql_reads_files_through_the_cache() {
             .await
             .is_err()
     );
+}
+
+/// Bytes that a file does not call text, read as text.
+#[tokio::test]
+async fn bytes_read_as_text_are_checked() {
+    let directory = Directory::new("not-text");
+    let path = directory.file("t.parquet");
+    let rows = 1_000;
+    let text = |bad: bool| {
+        let id = Arc::new(Int64Array::from_iter_values(0..rows)) as ArrayRef;
+        let s: BinaryArray = (0..rows)
+            .map(|i| match i {
+                777 if bad => Some(b"a text that is not \xff\xfe UTF-8".to_vec()),
+                i if i % 11 == 0 => None,
+                i => Some(format!("ещё одно значение {i}").into_bytes()),
+            })
+            .collect();
+        RecordBatch::try_from_iter([("id", id), ("s", Arc::new(s) as ArrayRef)]).unwrap()
+    };
+    let sql = [
+        "SELECT MAX(s), COUNT(s), COUNT(DISTINCT s) FROM t",
+        "SELECT id, s FROM t WHERE s LIKE '%77%' ORDER BY id",
+        "SELECT id, s FROM t WHERE id > 990 ORDER BY id",
+        "SELECT s FROM t LIMIT 1000",
+    ];
+    for capacity in [1 << 30, 0] {
+        let cache = ColumnCache::new(capacity);
+        let ctx = enable_parquet(context(), &cache);
+        let set = "SET datafusion.execution.parquet.binary_as_string = true";
+        ctx.sql(set).await.unwrap().collect().await.unwrap();
+        let create = format!(
+            "CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '{}'",
+            path.display()
+        );
+        write(&path, &text(false), 300);
+        ctx.sql(&create).await.unwrap().collect().await.unwrap();
+        for (sql, lines) in sql.into_iter().zip([5, 21, 13, 1004]) {
+            assert_eq!(query(&ctx, sql).await.lines().count(), lines, "{sql}");
+        }
+        if capacity == 0 {
+            // The other column still tells which row groups to read.
+            let frame = ctx.sql(sql[2]).await.unwrap();
+            let shown = frame.explain(true, true).unwrap().collect().await.unwrap();
+            let shown = pretty_format_batches(&shown).unwrap().to_string();
+            assert!(shown.contains("pruning_predicate=id_null_count"), "{shown}");
+        }
+        write(&path, &text(true), 300);
+        for sql in [sql[0], sql[1], sql[3]] {
+            let result = ctx.sql(sql).await.unwrap().collect().await;
+            let error = result.expect_err(sql).to_string();
+            assert!(error.contains("UTF-8"), "{sql}: {error}");
+        }
+    }
 }

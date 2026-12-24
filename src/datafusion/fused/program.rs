@@ -42,8 +42,9 @@ use std::{collections::HashMap, sync::Arc};
 const MAX_NODES: usize = 48;
 /// Expressions grow where a projection's output is read many times.
 const MAX_DEPTH: usize = 32;
-/// Column `c` of lookup `l` is column `(l + 1) * JOINED + c`.
-const JOINED: usize = 1 << 32;
+/// Column `c` of lookup `l` is column `(l + 1) * JOINED + c`: more than any
+/// table has.
+const JOINED: usize = 1 << (usize::BITS / 2);
 
 /// How one lane of a block is computed. Operands come before it.
 #[derive(Clone, Copy, Debug, PartialEq)]

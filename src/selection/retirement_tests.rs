@@ -359,7 +359,7 @@ fn exercise_shared_retirement_witness(device: cubecl::Device) {
     );
     super::completion_tests::reject_output(&client, executor.settings(), error);
     assert!(matches!(
-        retired.complete(&client, &executor.counters),
+        cubecl::future::block_on(retired.complete(&client, &executor.counters)),
         Err(crate::ExecutionError::Backend(_))
     ));
     // A rejected write to the error range must not taint disjoint siblings.

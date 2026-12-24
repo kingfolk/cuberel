@@ -27,16 +27,10 @@
 //!
 //! [`Connection::interrupt`]: super::Connection::interrupt
 use super::admitted;
-use crate::datafusion::{AdapterOptions, QueryPool, on_host, uses_device};
+use crate::datafusion::{AdapterOptions, QueryPool, on_host, query_shape, uses_device};
 use ::datafusion::{
-    dataframe::DataFrame,
-    execution::SessionState,
-    logical_expr::LogicalPlan,
+    dataframe::DataFrame, execution::SessionState, logical_expr::LogicalPlan,
     physical_plan::execute_stream,
-    sql::sqlparser::{
-        dialect::GenericDialect,
-        tokenizer::{Token, Tokenizer},
-    },
 };
 use futures::TryStreamExt;
 use std::{
@@ -340,14 +334,7 @@ pub(super) fn key(
         return None;
     }
     let mut hash = DefaultHasher::new();
-    let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize().ok()?;
-    for token in tokens {
-        match token {
-            Token::Whitespace(_) => {}
-            Token::Number(..) | Token::SingleQuotedString(_) => 0_u8.hash(&mut hash),
-            token => token.hash(&mut hash),
-        }
-    }
+    query_shape(sql)?.hash(&mut hash);
     let mut tables = 0;
     plan.apply_with_subqueries(|node| {
         if let Some(id) = identity(node) {

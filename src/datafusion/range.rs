@@ -17,7 +17,7 @@ use ::datafusion::{
     physical_plan::ExecutionPlan,
 };
 use arrow_array::{
-    Array, ArrayRef, ArrowNumericType,
+    Array, ArrayRef, ArrowNumericType, Int64Array,
     cast::AsArray,
     types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
 };
@@ -112,6 +112,7 @@ pub(crate) fn column_range(arrays: &[ArrayRef]) -> Option<Interval> {
                 | ArrowType::Int32
                 | ArrowType::Int64
                 | ArrowType::Date32
+                | ArrowType::Timestamp(..)
                 | ArrowType::Decimal128(..)
         )
     }) {
@@ -158,6 +159,10 @@ fn array_range(array: &dyn Array) -> Option<Interval> {
         ArrowType::Int32 => ends::<Int32Type>(array),
         ArrowType::Int64 => ends::<Int64Type>(array),
         ArrowType::Date32 => ends::<Date32Type>(array),
+        ArrowType::Timestamp(..) => {
+            let values = crate::arrow::long_values(array)?.clone();
+            ends::<Int64Type>(&Int64Array::new(values, array.nulls().cloned()))
+        }
         _ => ends::<Decimal128Type>(array),
     }
 }

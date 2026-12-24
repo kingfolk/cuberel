@@ -98,7 +98,7 @@ let groups = table.materialize()?.sorted();
 
 ## 限制
 
-- 键只能是 I32（字符串列按字典码，见 [字符串](sql-strings.md)），不支持 I64 键、F32 SUM / MIN / MAX、DISTINCT。
+- 键只能是 I32（字符串列按字典码，见 [字符串](sql-strings.md)），不支持 I64 键、F32 SUM / MIN / MAX。
 - 65 到约 128 组之间不使用局部表（槽位按负载 0.5 计算要 256 个），这一段仍有一些全局原子争用。
 - CPU 后端在共享内存上做原子操作和 barrier 非常慢，比全局原子慢几个数量级，所以 CPU 上总是走全局路径。
 - 融合 kernel 里，谓词和键 / 参数之间的公共子表达式会各算一次（谓词各自单独求值）。

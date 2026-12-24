@@ -13,10 +13,11 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use futures::TryStreamExt;
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use std::{
     cell::Cell,
     fmt,
+    panic::AssertUnwindSafe,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -89,6 +90,7 @@ pub(crate) struct Engine {
     pub(crate) join_chains: bool,
     pub(crate) gate: Arc<Semaphore>,
     /// One device stream per gate permit; see [`super::resources::Lanes`].
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) lanes: Arc<super::resources::Lanes>,
     pub(crate) resources: SharedResources,
     /// Cross-query upload reuse for windowed global aggregates; opt-in.
@@ -187,6 +189,8 @@ impl Engine {
             + Send
             + 'static,
     {
+        let work =
+            async move |executor: &Executor, batch: &_, lease: &mut _| work(executor, batch, lease);
         self.run_observed(batch, scratch, canceled, None, work)
             .await
     }
@@ -200,7 +204,7 @@ impl Engine {
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Executor, &arrow_array::RecordBatch, &mut RequestLease) -> Result<T>
+        F: AsyncFnOnce(&Executor, &arrow_array::RecordBatch, &mut RequestLease) -> Result<T>
             + Send
             + 'static,
     {
@@ -209,11 +213,13 @@ impl Engine {
             scratch,
             canceled,
             observation,
-            move |executor, batch, _, lease| work(executor, batch, lease),
+            async move |executor, batch, _, lease| work(executor, batch, lease).await,
         )
         .await
     }
 
+    /// `work` may wait for the device without blocking its thread, which a
+    /// browser does not allow. Elsewhere it has a blocking thread to itself.
     pub(crate) async fn run_retained<T, F>(
         self: &Arc<Self>,
         (batch, sources): (arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>),
@@ -224,7 +230,7 @@ impl Engine {
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(
+        F: AsyncFnOnce(
                 &Executor,
                 &arrow_array::RecordBatch,
                 &[arrow_array::RecordBatch],
@@ -255,7 +261,7 @@ impl Engine {
                 .check(batch.num_rows())
                 .map_err(|e| failure(DataFusionError::External(Box::new(e))))?;
         }
-        let mut lease = self
+        let lease = self
             .resources
             .request_with_sources(&batch, &sources, scratch)
             .map_err(failure)?;
@@ -274,7 +280,28 @@ impl Engine {
         drop(queue_trace);
         let engine = self.clone();
         let worker_observation = observation.clone();
-        tokio::task::spawn_blocking(move || {
+        // Neither ends early when its awaiting stream is dropped.
+        #[cfg(target_arch = "wasm32")]
+        let worker = {
+            let (done, outcome) = tokio::sync::oneshot::channel();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _request = request;
+                let _permit = permit;
+                let outcome = engine
+                    .attempt(
+                        (batch, sources),
+                        lease,
+                        &canceled,
+                        worker_observation.as_ref(),
+                        work,
+                    )
+                    .await;
+                let _ = done.send(outcome);
+            });
+            outcome
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker = tokio::task::spawn_blocking(move || {
             let _request = request; // worker retains request lineage after caller cancellation
             let worker_trace = request_context
                 .as_ref()
@@ -283,50 +310,76 @@ impl Engine {
             let _permit = permit;
             // Dropped before the permit: the lane is free again first.
             let lane = engine.lanes.take();
-            let outcome = lane.run(|| {
-                engine.resources.ensure_healthy()?;
-                if canceled.load(Ordering::Acquire) {
-                    return Err(execution("cancelled before submission"));
-                }
-                let _observed = worker_observation
-                    .as_ref()
-                    .map(|o| o.worker(&engine.executor));
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(&engine.executor, &batch, &sources, &mut lease)
-                }))
-                .unwrap_or_else(|_| Err(execution("blocking device worker panicked")));
-                if result.is_err() {
-                    // Retain admission/reservations until submitted backend work is
-                    // drained, including errors/panics during upload or submission.
-                    let _drain_trace = crate::trace::scope!("错误路径排空");
-                    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cubecl::future::block_on(engine.executor.client.sync())
-                    }));
-                    if !matches!(drained, Ok(Ok(()))) {
-                        engine.resources.poison();
-                        return Err(execution("backend drain failed; resource group poisoned"));
-                    }
-                }
-                if result.is_ok() {
-                    lease.complete();
-                }
-                result
-            });
-            if let Some(o) = &worker_observation {
-                o.add(
-                    if outcome.is_ok() {
-                        "requests_completed"
-                    } else {
-                        "request_errors"
-                    },
-                    1,
-                );
+            lane.run(|| {
+                cubecl::future::block_on(engine.attempt(
+                    (batch, sources),
+                    lease,
+                    &canceled,
+                    worker_observation.as_ref(),
+                    work,
+                ))
+            })
+        });
+        worker.await.map_err(execution).map_err(failure)?
+    }
+
+    /// One admitted request, on the current device stream. Its reservations
+    /// are held until the device has finished with it.
+    async fn attempt<T, F>(
+        &self,
+        (batch, sources): (arrow_array::RecordBatch, Vec<arrow_array::RecordBatch>),
+        mut lease: RequestLease,
+        canceled: &AtomicBool,
+        observation: Option<&Arc<Observation>>,
+        work: F,
+    ) -> Result<T>
+    where
+        F: AsyncFnOnce(
+            &Executor,
+            &arrow_array::RecordBatch,
+            &[arrow_array::RecordBatch],
+            &mut RequestLease,
+        ) -> Result<T>,
+    {
+        let outcome = async {
+            self.resources.ensure_healthy()?;
+            if canceled.load(Ordering::Acquire) {
+                return Err(execution("cancelled before submission"));
             }
-            outcome
-        })
-        .await
-        .map_err(execution)
-        .map_err(failure)?
+            let _observed = observation.map(|o| o.worker(&self.executor));
+            let result = AssertUnwindSafe(work(&self.executor, &batch, &sources, &mut lease))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err(execution("blocking device worker panicked")));
+            if result.is_err() {
+                // Retain admission/reservations until submitted backend work is
+                // drained, including errors/panics during upload or submission.
+                let _drain_trace = crate::trace::scope!("错误路径排空");
+                let drained = AssertUnwindSafe(async { self.executor.client.sync().await })
+                    .catch_unwind()
+                    .await;
+                if !matches!(drained, Ok(Ok(()))) {
+                    self.resources.poison();
+                    return Err(execution("backend drain failed; resource group poisoned"));
+                }
+            }
+            if result.is_ok() {
+                lease.complete();
+            }
+            result
+        }
+        .await;
+        if let Some(o) = observation {
+            o.add(
+                if outcome.is_ok() {
+                    "requests_completed"
+                } else {
+                    "request_errors"
+                },
+                1,
+            );
+        }
+        outcome
     }
     /// Requests are admitted before they are retained while polling the child.
     /// The worker owns every lease and one device permit through drain,
@@ -340,7 +393,7 @@ impl Engine {
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T> + Send + 'static,
+        F: AsyncFnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T> + Send + 'static,
     {
         debug_assert!(!requests.is_empty() && requests.len() <= super::MAX_WINDOW_REQUESTS);
         let request = self.trace.as_ref().map(|context| {
@@ -359,7 +412,20 @@ impl Engine {
         drop(queue_timer);
         drop(queue_trace);
         let engine = self.clone();
-        tokio::task::spawn_blocking(move || {
+        // Neither ends early when its awaiting stream is dropped.
+        #[cfg(target_arch = "wasm32")]
+        let worker = {
+            let (done, outcome) = tokio::sync::oneshot::channel();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _request = request;
+                let _permit = permit;
+                let outcome = engine.attempt_window(&mut requests, &canceled, &observation, work);
+                let _ = done.send(outcome.await);
+            });
+            outcome
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker = tokio::task::spawn_blocking(move || {
             let _request = request;
             let worker = context
                 .as_ref()
@@ -368,49 +434,63 @@ impl Engine {
             let _permit = permit;
             // Dropped before the permit: the lane is free again first.
             let lane = engine.lanes.take();
-            let outcome = lane.run(|| {
-                engine.resources.ensure_healthy()?;
-                if canceled.load(Ordering::Acquire) {
-                    return Err(execution("cancelled before window submission"));
-                }
-                let _observed = observation.worker(&engine.executor);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(&engine.executor, &mut requests)
-                }))
+            lane.run(|| {
+                cubecl::future::block_on(engine.attempt_window(
+                    &mut requests,
+                    &canceled,
+                    &observation,
+                    work,
+                ))
+            })
+        });
+        worker.await.map_err(execution)?
+    }
+
+    /// The requests of one admitted window, on the current device stream.
+    async fn attempt_window<T, F, B>(
+        &self,
+        requests: &mut [(B, RequestLease)],
+        canceled: &AtomicBool,
+        observation: &Arc<Observation>,
+        work: F,
+    ) -> Result<T>
+    where
+        F: AsyncFnOnce(&Executor, &mut [(B, RequestLease)]) -> Result<T>,
+    {
+        let outcome = async {
+            self.resources.ensure_healthy()?;
+            if canceled.load(Ordering::Acquire) {
+                return Err(execution("cancelled before window submission"));
+            }
+            let _observed = observation.worker(&self.executor);
+            let result = AssertUnwindSafe(work(&self.executor, requests))
+                .catch_unwind()
+                .await
                 .unwrap_or_else(|_| Err(execution("blocking window worker panicked")));
-                if result.is_err() {
-                    let _drain = crate::trace::scope!("窗口错误路径排空");
-                    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cubecl::future::block_on(engine.executor.client.sync())
-                    }));
-                    if !matches!(drained, Ok(Ok(()))) {
-                        engine.resources.poison();
-                        return Err(execution("backend drain failed; resource group poisoned"));
-                    }
+            if result.is_err() {
+                let _drain = crate::trace::scope!("窗口错误路径排空");
+                let drained = AssertUnwindSafe(async { self.executor.client.sync().await })
+                    .catch_unwind()
+                    .await;
+                if !matches!(drained, Ok(Ok(()))) {
+                    self.resources.poison();
+                    return Err(execution("backend drain failed; resource group poisoned"));
                 }
-                if result.is_ok() {
-                    for (_, lease) in &mut requests {
-                        lease.complete();
-                    }
+            }
+            if result.is_ok() {
+                for (_, lease) in requests.iter_mut() {
+                    lease.complete();
                 }
-                result
-            });
-            observation.add(
-                if outcome.is_ok() {
-                    "requests_completed"
-                } else {
-                    "request_errors"
-                },
-                if outcome.is_ok() {
-                    requests.len() as u64
-                } else {
-                    1
-                },
-            );
-            outcome
-        })
-        .await
-        .map_err(execution)?
+            }
+            result
+        }
+        .await;
+        let (counter, n) = match outcome {
+            Ok(_) => ("requests_completed", requests.len() as u64),
+            Err(_) => ("request_errors", 1),
+        };
+        observation.add(counter, n);
+        outcome
     }
 }
 impl fmt::Debug for Engine {
@@ -460,6 +540,7 @@ impl CubeExec {
         engine: Arc<Engine>,
     ) -> std::result::Result<Self, Unsupported> {
         let (region, fragment) = Region::discover_with(region, Some(&engine.dictionaries))?;
+        fragment.supported_by(&engine.executor)?;
         Ok(Self {
             input: region.input.clone(),
             properties: region.root().properties().clone(),
@@ -555,11 +636,36 @@ impl ExecutionPlan for CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        self.execute_stream(partition, context, None)
+        self.execute_stream(partition, context, None, None)
     }
 }
 
 impl CubeExec {
+    /// Run every partition and leave the rows in device memory, which the
+    /// caller then holds: [`SharedLimits`](super::SharedLimits) no longer count
+    /// it. `None` when the operator reads some output from its input on the
+    /// host, as it does for types other than Int32, Float32 and Boolean.
+    pub async fn collect_on_device(
+        &self,
+        context: Arc<TaskContext>,
+    ) -> Result<Option<Vec<super::DeviceRows>>> {
+        if self.fragment.passthrough.iter().any(Option::is_some) {
+            return Ok(None);
+        }
+        let sink = super::device_rows::DeviceSink::default();
+        for partition in 0..self.properties.output_partitioning().partition_count() {
+            let sink = Some(sink.clone());
+            let mut stream = self.execute_stream(partition, context.clone(), None, sink)?;
+            while let Some(batch) = stream.next().await {
+                if batch?.num_rows() != 0 {
+                    return Err(execution("rows that did not stay on the device"));
+                }
+            }
+        }
+        let mut rows = sink.lock().map_err(execution)?;
+        Ok(Some(std::mem::take(&mut *rows)))
+    }
+
     /// Only the join's private input may request selection IDs in place
     /// of decimals. The ExecutionPlan stream always has its public schema.
     pub(crate) fn execute_stream(
@@ -567,6 +673,7 @@ impl CubeExec {
         partition: usize,
         context: Arc<TaskContext>,
         late: Option<(arrow_schema::SchemaRef, u32)>,
+        keep: Option<super::device_rows::DeviceSink>,
     ) -> Result<SendableRecordBatchStream> {
         let reuse = context
             .session_config()
@@ -594,6 +701,7 @@ impl CubeExec {
             lease: None,
             held: None,
             late: late.clone(),
+            keep,
             sparse: None,
             cache_inputs: self.input.fetch().is_none()
                 && self
@@ -644,6 +752,7 @@ impl CubeExec {
                 let cancelled = state.cancellation.0.clone();
                 let worker_observation = state.observation.clone();
                 let late = state.late.clone();
+                let keep = state.keep.clone();
                 let cached = state.engine.input_cache.clone().zip(pin);
                 if let Some((_, base)) = &mut state.late {
                     // The snapshot check bounded the entire partition by u32::MAX.
@@ -656,16 +765,19 @@ impl CubeExec {
                         scratch,
                         cancelled,
                         Some(state.observation.clone()),
-                        move |executor, batch, sources, lease| {
-                            fragment.run(
-                                executor,
-                                batch,
-                                sources,
-                                lease,
-                                &worker_observation,
-                                late,
-                                cached,
-                            )
+                        async move |executor, batch, sources, lease| {
+                            fragment
+                                .run(
+                                    executor,
+                                    batch,
+                                    sources,
+                                    lease,
+                                    &worker_observation,
+                                    late,
+                                    cached,
+                                    keep,
+                                )
+                                .await
                         },
                     )
                     .await?;
@@ -727,6 +839,7 @@ struct StreamState {
     /// An input batch read ahead that did not fit the previous request.
     held: Option<arrow_array::RecordBatch>,
     late: Option<(arrow_schema::SchemaRef, u32)>,
+    keep: Option<super::device_rows::DeviceSink>,
     // Once a request exceeds 1/32 selectivity, keep the ordinary size for
     // the remainder of the partition. No source batch is split.
     sparse: Option<bool>,
@@ -1008,6 +1121,7 @@ fn rewrite_at(
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
                 filter_order_rows: engine.filter_order_rows,
+                device: None,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1053,8 +1167,9 @@ fn rewrite_at(
             budget,
             capture,
         )?;
+        let same = Arc::ptr_eq(&input, &original_input) && !exec.plan.needs_groups;
         let exec: Arc<dyn ExecutionPlan> = Arc::new(exec);
-        let exec = if Arc::ptr_eq(&input, &original_input) {
+        let exec = if same {
             exec
         } else {
             exec.replace_children(
@@ -1074,6 +1189,7 @@ fn rewrite_at(
                 cost: engine.cost_model.as_ref(),
                 cached: engine.input_cache.is_some(),
                 filter_order_rows: engine.filter_order_rows,
+                device: None,
             },
         )
         .inspect_err(|e| candidate.reject(e))
@@ -1104,8 +1220,9 @@ fn rewrite_at(
             budget,
             capture,
         )?;
+        let same = Arc::ptr_eq(&input, &original_input) && !exec.plan.needs_groups;
         let exec = Arc::new(exec);
-        return if Arc::ptr_eq(&input, &original_input) {
+        return if same {
             Ok(exec)
         } else {
             exec.replace_children(
@@ -1959,7 +2076,7 @@ mod tests {
                 pending,
                 Arc::new(AtomicBool::new(false)),
                 o,
-                move |_, requests| {
+                async move |_, requests| {
                     for (_, lease) in requests {
                         lease.device(64)?;
                     }
@@ -1992,7 +2109,7 @@ mod tests {
                 requests(),
                 Arc::new(AtomicBool::new(false)),
                 observation.clone(),
-                |_, requests| -> datafusion::common::Result<()> {
+                async |_, requests: &mut [_]| -> datafusion::common::Result<()> {
                     for (_, lease) in requests {
                         lease.device(64)?;
                     }
@@ -2009,7 +2126,7 @@ mod tests {
                 requests(),
                 Arc::new(AtomicBool::new(false)),
                 observation.clone(),
-                |_, _| Ok(()),
+                async |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -2022,7 +2139,8 @@ mod tests {
         let o = observation.clone();
         let pending = requests();
         let queued = tokio::spawn(async move {
-            e.run_window(pending, Arc::new(AtomicBool::new(false)), o, move |_, _| {
+            let canceled = Arc::new(AtomicBool::new(false));
+            e.run_window(pending, canceled, o, async move |_, _| {
                 r.store(true, Ordering::Release);
                 Ok(())
             })
@@ -2044,7 +2162,7 @@ mod tests {
                 pending,
                 Arc::new(AtomicBool::new(false)),
                 observation,
-                move |_, _| {
+                async move |_, _| {
                     r.store(true, Ordering::Release);
                     Ok(())
                 },

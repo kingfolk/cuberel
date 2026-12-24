@@ -54,6 +54,16 @@ import cuberel
 cuberel.sql("SELECT * FROM 'people.csv'").df()   # pandas; also .pl(), .arrow()
 ```
 
+**Browser** (a prototype, with WebGPU)
+
+```js
+const db = await connect();
+await db.addParquet("people", file);
+const bytes = await db.query("SELECT * FROM people");   // Arrow IPC
+```
+
+[How to build it](docs/web.md), in Chinese, and [its interface](web/npm/README.md).
+
 ## What it does
 
 - **SQL** of DataFusion: joins, window functions, CTEs, subqueries, nested types. See [SQL, types and limits](docs/sql.md).

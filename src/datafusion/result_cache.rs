@@ -420,6 +420,8 @@ impl Builder {
             };
             let sort = if let Some(s) = plan.downcast_ref::<SortExec>() {
                 Some(s.expr())
+            } else if let Some(s) = plan.downcast_ref::<super::sort::RadixSortExec>() {
+                Some(s.expr())
             } else {
                 plan.downcast_ref::<SortPreservingMergeExec>()
                     .map(|s| s.expr())

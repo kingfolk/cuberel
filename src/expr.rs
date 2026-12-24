@@ -30,17 +30,30 @@ pub enum Comparison {
     GreaterThanOrEqual,
 }
 
+/// An operation of [`ExprNode::Wrapping`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+}
+
 /// An unbound node. Binary operands must precede their parent in the arena.
 ///
 /// Arithmetic is same-type: F32 is IEEE, I32 is checked (overflow is a row
-/// error) and I64 wraps in two's complement. `Cast` widens exactly: I32 to I64
-/// (sign extension), or a U8 / U16 storage column to I32 or I64 (zero
-/// extension); a storage column has no other use.
+/// error) and I64 wraps in two's complement. `Wrapping` is I32 arithmetic that
+/// wraps too: without a check there is no error plane to write and read back,
+/// so a caller that knows its operands' ranges uses it where nothing can
+/// overflow. `Cast` widens exactly: I32 to I64 (sign extension), or a U8 / U16
+/// storage column to I32 or I64 (zero extension); a storage column has no
+/// other use.
 /// `HighWord` / `LowWordBiased` split an I64 `x` into I32 halves with
 /// `x = HighWord(x) * 2^32 + LowWordBiased(x) + 2^31`, so exact wide sums can
 /// reuse I32 reductions. `Select(c, a, b)` is SQL `CASE WHEN c THEN a ELSE
 /// b END`: `a` where `c` is true, `b` where it is false or NULL. Both branches
 /// are evaluated, so a checked I32 overflow in either one is a row error.
+/// `Quotient(x, by)` divides the bits of `x`, as an unsigned integer, by a
+/// constant, see [`Expr::quotient`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprNode {
     Column(String),
@@ -57,6 +70,8 @@ pub enum ExprNode {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    Wrapping(Arithmetic, ExprId, ExprId),
+    Quotient(ExprId, u32),
 }
 
 impl ExprNode {
@@ -76,6 +91,8 @@ impl ExprNode {
             Self::HighWord(a) => Self::HighWord(rebase(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(rebase(a)),
             Self::Select(c, a, b) => Self::Select(rebase(c), rebase(a), rebase(b)),
+            Self::Wrapping(op, a, b) => Self::Wrapping(op, rebase(a), rebase(b)),
+            Self::Quotient(a, by) => Self::Quotient(rebase(a), by),
             leaf => leaf,
         }
     }
@@ -129,6 +146,11 @@ impl Expr {
         self.combine(rhs, ExprNode::Or)
     }
 
+    /// I32 arithmetic in two's complement: never a row error.
+    pub fn wrapping(self, op: Arithmetic, rhs: Self) -> Self {
+        self.combine(rhs, |a, b| ExprNode::Wrapping(op, a, b))
+    }
+
     /// Construct a non-nullable Bool expression testing numeric or Bool validity.
     pub fn is_null(self) -> Self {
         self.unary(ExprNode::IsNull)
@@ -140,6 +162,13 @@ impl Expr {
     /// The signed high 32 bits of an I64 (arithmetic shift right by 32).
     pub fn high_word(self) -> Self {
         self.unary(ExprNode::HighWord)
+    }
+    /// The value divided by the constant `by`, without the remainder: an I32
+    /// by less than 2^31, an I64 by less than 2^16 or by a power of two. Two
+    /// in a row divide by the product. A negative value counts as the unsigned
+    /// integer with the same bits, so `-x` of the least `x` is divided right.
+    pub fn quotient(self, by: u32) -> Self {
+        self.unary(|a| ExprNode::Quotient(a, by))
     }
     /// The low 32 bits of an I64 minus 2^31, as I32 (no overflow is possible).
     pub fn low_word_biased(self) -> Self {
@@ -279,6 +308,8 @@ pub enum ScalarOp {
     HighWord(ExprId),
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
+    Wrapping(Arithmetic, ExprId, ExprId),
+    Quotient(ExprId, u32),
 }
 
 impl ScalarOp {
@@ -292,6 +323,7 @@ impl ScalarOp {
             Self::Add(a, b)
             | Self::Sub(a, b)
             | Self::Mul(a, b)
+            | Self::Wrapping(_, a, b)
             | Self::Compare(_, a, b)
             | Self::And(a, b)
             | Self::Or(a, b) => (Some(a), Some(b)),
@@ -299,7 +331,8 @@ impl ScalarOp {
             | Self::IsNull(a)
             | Self::Cast(a, _)
             | Self::HighWord(a)
-            | Self::LowWordBiased(a) => (Some(a), None),
+            | Self::LowWordBiased(a)
+            | Self::Quotient(a, _) => (Some(a), None),
         };
         [a, b, None].into_iter().flatten()
     }
@@ -318,6 +351,8 @@ impl ScalarOp {
             Self::HighWord(a) => Self::HighWord(f(a)),
             Self::LowWordBiased(a) => Self::LowWordBiased(f(a)),
             Self::Select(c, a, b) => Self::Select(f(c), f(a), f(b)),
+            Self::Wrapping(op, a, b) => Self::Wrapping(op, f(a), f(b)),
+            Self::Quotient(a, by) => Self::Quotient(f(a), by),
             leaf => leaf,
         }
     }
@@ -405,7 +440,7 @@ impl KernelProgram {
         &self.reachable
     }
     /// Whether the output depends on checked I32 add/sub/mul (requires an
-    /// error plane). Wrapping I64 arithmetic has no error plane.
+    /// error plane). Wrapping arithmetic, all of I64, has no error plane.
     pub fn has_integer_arithmetic(&self) -> bool {
         self.nodes
             .iter()
@@ -544,6 +579,13 @@ pub fn prepare_with_limits(
                 };
                 (op, depth, ty)
             }
+            ExprNode::Wrapping(op, a, b) => {
+                for &operand in [a, b] {
+                    validate_operand(&nodes, node_id, operand, DataType::I32)?;
+                }
+                let depth = depths[a.0].max(depths[b.0]) + 1;
+                (ScalarOp::Wrapping(*op, *a, *b), depth, DataType::I32)
+            }
             ExprNode::Not(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::Bool)?;
                 (ScalarOp::Not(*a), depths[a.0] + 1, DataType::Bool)
@@ -613,6 +655,34 @@ pub fn prepare_with_limits(
                 validate_operand(&nodes, node_id, *b, ty)?;
                 let depth = depths[c.0].max(depths[a.0]).max(depths[b.0]) + 1;
                 (ScalarOp::Select(*c, *a, *b), depth, ty)
+            }
+            ExprNode::Quotient(a, by) => {
+                let ty = nodes
+                    .get(a.index())
+                    .ok_or(Error::InvalidReference {
+                        node: node_id,
+                        operand: *a,
+                    })?
+                    .data_type;
+                let allowed = match ty {
+                    DataType::I32 => (1..1 << 31).contains(by),
+                    DataType::I64 => (1..1 << 16).contains(by) || by.is_power_of_two(),
+                    actual => {
+                        return Err(Error::OperandTypeMismatch {
+                            node: node_id,
+                            operand: *a,
+                            expected: DataType::I32,
+                            actual,
+                        });
+                    }
+                };
+                if !allowed {
+                    return Err(Error::InvalidDivisor {
+                        node: node_id,
+                        by: *by,
+                    });
+                }
+                (ScalarOp::Quotient(*a, *by), depths[a.0] + 1, ty)
             }
             ExprNode::HighWord(a) | ExprNode::LowWordBiased(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::I64)?;

@@ -329,9 +329,9 @@ pub(crate) struct DeviceFilter {
 
 impl DeviceFilter {
     /// `join`'s filter, when it is a left semi/anti join's and the filter
-    /// translates to a device program that reads both sides and raises no
-    /// row errors.
-    fn try_new(join: &HashJoinExec) -> Option<Self> {
+    /// translates to a program `executor` can run that reads both sides and
+    /// raises no row errors.
+    fn try_new(join: &HashJoinExec, executor: &Executor) -> Option<Self> {
         let filter = join.filter()?;
         if !matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti) {
             return None;
@@ -358,6 +358,12 @@ impl DeviceFilter {
             }
         }
         if build.is_empty() || probe.is_empty() {
+            return None;
+        }
+        let program = &translated.program;
+        // All but the output are inputs; the marks are one more.
+        let inputs = crate::abi::BindingLayout::new(program).buffers().len();
+        if !crate::join::probes_on(executor, join.on().len(), inputs + 1) {
             return None;
         }
         Some(Self {
@@ -452,6 +458,10 @@ impl CubeHashJoinExec {
     }
     pub(crate) fn try_new(plan: Arc<dyn ExecutionPlan>, engine: Arc<Engine>) -> Placement<Self> {
         let join = check_join(&plan)?;
+        // Listing the matches takes the most: a cursor and the list.
+        if !crate::join::probes_on(&engine.executor, join.on().len(), 2) {
+            return Err(super::fragment::too_many_buffers());
+        }
         // DataFusion sorts a Right join's probe side instead of its output and
         // counts on the join to keep that order. Unmatched probe rows come
         // after the matched ones of their request here.
@@ -658,7 +668,7 @@ impl CubeHashJoinExec {
         partition: usize,
         observation: Option<Arc<super::observation::Observation>>,
     ) -> Result<Arc<Build>> {
-        let timed = |name: &'static str, start: std::time::Instant| {
+        let timed = |name: &'static str, start: cubecl::benchmark::Instant| {
             if let Some(o) = &observation {
                 o.add(name, start.elapsed().as_nanos() as u64);
             }
@@ -696,13 +706,13 @@ impl CubeHashJoinExec {
             }
         }
         let left = join.left().clone();
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let batches: Vec<RecordBatch> = left.execute(partition, context)?.try_collect().await?;
         timed("join_build_collect_ns", start);
-        let filter = DeviceFilter::try_new(join).map(Arc::new);
+        let filter = DeviceFilter::try_new(join, &engine.executor).map(Arc::new);
         let marks = device_marks(join, filter.is_some());
         let exprs: Vec<_> = join.on().iter().map(|(l, _)| l.clone()).collect();
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let (batch, segments, exprs, filter_build) = if marks {
             let (batch, exprs, filter_build) = key_columns(
                 &left.schema(),
@@ -723,7 +733,7 @@ impl CubeHashJoinExec {
         let host_visited = (emits_build_rows(*join.join_type()) && !marks)
             .then(|| Mutex::new(vec![false; rows as usize]));
         // A partitioned build is probed by its own partition's stream only.
-        let start = std::time::Instant::now();
+        let start = cubecl::benchmark::Instant::now();
         let probe_streams = if Self::partitioned(join) {
             1
         } else {
@@ -897,13 +907,14 @@ async fn device_table(
         lease.device(rows.max(1) * 12 * columns.len() as u64)?;
     }
     let (table, visited, filter) = engine
-        .run_observed(batch, 0, cancel, None, move |executor, batch, _| {
+        .run_observed(batch, 0, cancel, None, async move |executor, batch, _| {
             let (keys, valid) = evaluate_keys(&exprs, batch)?;
             let table = executor
-                .join_table(&join_keys(&keys, &valid))
+                .join_table_async(&join_keys(&keys, &valid))
+                .await
                 .map_err(execution)?;
             let visited = if marks {
-                Some(table.visited().map_err(execution)?)
+                Some(table.visited_async().await.map_err(execution)?)
             } else {
                 None
             };
@@ -1132,7 +1143,7 @@ impl DisplayAs for CubeHashJoinExec {
                 ""
             },
             match join.join_type() {
-                _ if DeviceFilter::try_new(join).is_some() => {
+                _ if DeviceFilter::try_new(join, &self.engine.executor).is_some() => {
                     "filter=device_mark, output=device_visited_build_rows"
                 }
                 _ if join.filter().is_some() => "filter=host_pairs",
@@ -1209,7 +1220,7 @@ impl ProbeState {
             self.selected = Some(selected);
             return result;
         }
-        let input_start = std::time::Instant::now();
+        let input_start = cubecl::benchmark::Instant::now();
         let mut pending = Vec::new();
         let mut rows = 0;
         while !self.done && rows < REQUEST_ROWS {
@@ -1247,7 +1258,7 @@ impl ProbeState {
             "join_probe_input_ns",
             input_start.elapsed().as_nanos() as u64,
         );
-        let device_start = std::time::Instant::now();
+        let device_start = cubecl::benchmark::Instant::now();
         let exprs: Vec<_> = join.on().iter().map(|(_, r)| r.clone()).collect();
         let worker = build.clone();
         let scratch = super::resources::workspace(rows, exprs.len(), 2)?;
@@ -1260,25 +1271,22 @@ impl ProbeState {
                         scratch,
                         self.cancellation.0.clone(),
                         Some(self.observation.clone()),
-                        move |executor, batch, _| {
+                        async move |executor, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
                             let table = &worker.table;
                             let visited = worker.visited.as_ref().expect("left join marks");
                             let keys = join_keys(&keys, &valid);
                             match &worker.filter {
-                                None => table.mark(&keys, visited),
+                                None => table.mark_async(&keys, visited).await,
                                 Some((filter, build)) => {
                                     let probe = filter.upload(executor, batch, &filter.probe)?;
-                                    table.mark_filtered(
-                                        &keys,
-                                        visited,
-                                        &PairFilter {
-                                            program: &filter.program,
-                                            parameters: &filter.parameters,
-                                            build,
-                                            probe: &probe,
-                                        },
-                                    )
+                                    let pairs = PairFilter {
+                                        program: &filter.program,
+                                        parameters: &filter.parameters,
+                                        build,
+                                        probe: &probe,
+                                    };
+                                    table.mark_filtered(&keys, visited, &pairs).await
                                 }
                             }
                             .map_err(execution)
@@ -1296,11 +1304,12 @@ impl ProbeState {
                         scratch,
                         self.cancellation.0.clone(),
                         Some(self.observation.clone()),
-                        move |_, batch, _| {
+                        async move |_, batch, _| {
                             let (keys, valid) = evaluate_keys(&exprs, batch)?;
                             let table = &worker.table;
                             table
-                                .probe_first(&join_keys(&keys, &valid))
+                                .probe_first_async(&join_keys(&keys, &valid))
+                                .await
                                 .map_err(execution)
                         },
                     )
@@ -1318,10 +1327,11 @@ impl ProbeState {
                 scratch,
                 self.cancellation.0.clone(),
                 Some(self.observation.clone()),
-                move |_, batch, _| {
+                async move |_, batch, _| {
                     let (keys, valid) = evaluate_keys(&exprs, batch)?;
                     let table = &worker.table;
-                    table.probe(&join_keys(&keys, &valid)).map_err(execution)
+                    let probed = table.probe_async(&join_keys(&keys, &valid)).await;
+                    probed.map_err(execution)
                 },
             )
             .await?;
@@ -1329,7 +1339,7 @@ impl ProbeState {
             "join_probe_device_ns",
             device_start.elapsed().as_nanos() as u64,
         );
-        let output_start = std::time::Instant::now();
+        let output_start = cubecl::benchmark::Instant::now();
         let matches = match join.filter() {
             Some(filter) => filter_pairs(filter, &build.batch, &probe, matches)?,
             None => matches,
@@ -1432,10 +1442,13 @@ impl ProbeState {
                         0,
                         self.cancellation.0.clone(),
                         None,
-                        move |_, _, _| {
+                        async move |_, _, _| {
                             let table = &worker.table;
                             table
-                                .read_visited(worker.visited.as_ref().expect("left join marks"))
+                                .read_visited_async(
+                                    worker.visited.as_ref().expect("left join marks"),
+                                )
+                                .await
                                 .map_err(execution)
                         },
                     )
@@ -1687,13 +1700,14 @@ impl ExecutionPlan for CubeHashJoinExec {
     }
 }
 
-/// One build-side column as device payload words (I32/Date32/F32: one word,
-/// Int64 and Decimal128 narrowed to I64: two) and dense validity.
+/// One build-side column as device payload words (I32/Date32/Boolean/F32: one
+/// word, Int64, timestamp and Decimal128 narrowed to I64: two) and dense validity.
 pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadColumn> {
-    use ::datafusion::arrow::datatypes::Float32Type;
-    let valid: Vec<u32> = (0..array.len())
-        .map(|i| u32::from(array.is_valid(i)))
-        .collect();
+    use ::datafusion::arrow::datatypes::{Float32Type, Float64Type};
+    let valid = (array.null_count() > 0).then(|| {
+        let valid = (0..array.len()).map(|i| u32::from(array.is_valid(i)));
+        valid.collect()
+    });
     let (values, width) = match array.data_type() {
         DataType::Int32 => (
             crate::input_bytes::copy(
@@ -1725,16 +1739,21 @@ pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadCol
             ),
             1,
         ),
-        DataType::Int64 => (
-            crate::input_bytes::copy(
-                array
-                    .as_primitive::<Int64Type>()
-                    .values()
-                    .inner()
-                    .as_slice(),
-            ),
-            2,
-        ),
+        DataType::Int64 | DataType::Timestamp(..) => {
+            let values = crate::arrow::long_values(array).expect("64-bit integers");
+            (crate::input_bytes::copy(values.inner().as_slice()), 2)
+        }
+        DataType::Float64 => {
+            let values = array.as_primitive::<Float64Type>().values().iter();
+            let keys: Vec<_> = values.map(|v| crate::arrow::order_key(*v)).collect();
+            let keys = arrow_buffer::ScalarBuffer::from(keys);
+            (crate::input_bytes::copy(keys.inner().as_slice()), 2)
+        }
+        DataType::Boolean => {
+            let bits: Vec<i32> = crate::arrow::bits(array.as_boolean()).collect();
+            let bits = arrow_buffer::ScalarBuffer::from(bits);
+            (crate::input_bytes::copy(bits.inner().as_slice()), 1)
+        }
         DataType::Decimal128(..) => {
             let KeyData::I64(v) = key_data(array)? else {
                 unreachable!("decimal narrows to I64")

@@ -41,6 +41,7 @@ impl PartitionStream for Probe {
             self.partition,
             context,
             Some((self.schema.clone(), self.base)),
+            None,
         )
         .unwrap_or_else(|error| {
             Box::pin(RecordBatchStreamAdapter::new(

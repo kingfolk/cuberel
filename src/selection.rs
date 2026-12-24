@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::completion::{ExitContext, synchronize};
+use crate::completion::{ExitContext, synchronized};
 use cubecl::{
+    future::block_on,
     prelude::{Client, CubeKernel},
     server::Handle,
 };
@@ -108,8 +109,12 @@ impl DeviceSelection {
     /// count. This is an explicit blocking boundary, without reading indices.
     /// Each call repeats synchronization/count/error readback.
     pub fn selected_count(&self) -> Result<u32, ExecutionError> {
-        synchronize(&self.client, &self.handles())?;
-        ExitContext::default().count(self)
+        block_on(self.selected_count_async())
+    }
+    /// [`Self::selected_count`] without blocking the thread.
+    pub(crate) async fn selected_count_async(&self) -> Result<u32, ExecutionError> {
+        synchronized(&self.client, &self.handles()).await?;
+        ExitContext::default().count(self).await
     }
     pub(crate) fn handles(&self) -> Vec<Handle> {
         let mut handles = self.retained.clone();
@@ -148,7 +153,7 @@ impl DeviceSelection {
             dependency_bytes: unique.values().sum(),
         }
     }
-    pub(crate) fn count_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
+    pub(crate) async fn count_in(&self, exit: &mut ExitContext) -> Result<u32, ExecutionError> {
         let mut previous = 0;
         for check in self.checks.iter() {
             let key = Arc::as_ptr(check) as usize;
@@ -161,19 +166,24 @@ impl DeviceSelection {
             } else {
                 if let Some(predicate) = &check.predicate {
                     if check.selected {
-                        predicate.check_selected_errors(&self.client, &self.counters, previous)?;
+                        predicate
+                            .check_selected_errors(&self.client, &self.counters, previous)
+                            .await?;
                     } else {
-                        predicate.check_errors(&self.client, &self.counters)?;
+                        predicate.check_errors(&self.client, &self.counters).await?;
                     }
                 }
                 self.counters
                     .count_reads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let bytes = self.counters.read(
-                    &self.client,
-                    check.count.clone().expect("nonempty count"),
-                    4,
-                )?;
+                let bytes = self
+                    .counters
+                    .read_async(
+                        &self.client,
+                        check.count.clone().expect("nonempty count"),
+                        4,
+                    )
+                    .await?;
                 let count = u32::from_ne_bytes(bytes.as_chunks::<4>().0[0]);
                 if count > check.capacity {
                     return Err(ExecutionError::InvalidSelectionCount {
@@ -195,11 +205,11 @@ impl DeviceSelection {
     /// CubeCL allocation/transport APIs may panic, as in the existing executor.
     pub fn materialize(&self) -> Result<Vec<u32>, ExecutionError> {
         let count = self.selected_count()?;
-        self.read_indices(count)
+        block_on(self.read_indices(count))
     }
     /// The first `count` selected row IDs, for a selection already completed
     /// and counted (one count read per request, G8).
-    pub(crate) fn read_indices(&self, count: u32) -> Result<Vec<u32>, ExecutionError> {
+    pub(crate) async fn read_indices(&self, count: u32) -> Result<Vec<u32>, ExecutionError> {
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -208,7 +218,8 @@ impl DeviceSelection {
         let handle = handle.offset_end(u64::from(self.capacity - count) * 4);
         let bytes = self
             .counters
-            .read(&self.client, handle, count as usize * 4)?;
+            .read_async(&self.client, handle, count as usize * 4)
+            .await?;
         Ok(bytes
             .as_chunks::<4>()
             .0

@@ -39,7 +39,7 @@ pub use statements::split_statements;
 
 use crate::datafusion::{
     AdapterOptions, AdmissionExec, ColumnCache, ProfiledQuery, QueryPool, QueryPoolStats,
-    QueryProfile, enable_parquet, register,
+    QueryProfile, enable_parquet, register, unmarked,
 };
 use ::datafusion::{
     arrow::util::pretty::pretty_format_batches_with_schema,
@@ -732,7 +732,7 @@ fn identity(node: &LogicalPlan) -> Option<u64> {
     let LogicalPlan::TableScan(scan) = node else {
         return None;
     };
-    let provider = source_as_provider(&scan.source).ok()?;
+    let provider = unmarked(source_as_provider(&scan.source).ok()?);
     // Files are looked up anew each time. Their names are in the statement.
     let memory = || match provider.is::<MemTable>() {
         true => Arc::as_ptr(&provider).cast::<()>() as u64,

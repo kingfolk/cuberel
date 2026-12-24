@@ -20,10 +20,12 @@ use crate::{
         BindingError, BindingLayout, BufferAccess, BufferDescriptor, BufferExtent, BufferSource,
         PhysicalType, ScalarArgument, ScalarSource,
     },
+    wide::Words,
 };
+use std::sync::LazyLock;
 
 impl PhysicalType {
-    fn elem_type(self) -> ElemType {
+    pub(crate) fn elem_type(self) -> ElemType {
         match self {
             Self::F32 => FloatKind::F32.into(),
             Self::U32 => UIntKind::U32.into(),
@@ -35,13 +37,61 @@ impl PhysicalType {
     }
 }
 
+#[cfg(all(test, feature = "cpu"))]
+std::thread_local! {
+    static WORDS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+/// Runs `f` as on a device with 32-bit numbers only, or with all of them. Of
+/// this thread only.
+#[cfg(all(test, feature = "cpu"))]
+pub(crate) fn with_words<T>(words: bool, f: impl FnOnce() -> T) -> T {
+    let before = WORDS.replace(Some(words));
+    let result = f();
+    WORDS.set(before);
+    result
+}
+
+/// Whether kernels read a `ty` from the U32 words it is in, because the device
+/// lacks the type: WGSL has 32-bit numbers only.
+pub(crate) fn in_words(client: &Client, ty: PhysicalType) -> bool {
+    /// Every device can do it, so that tests need no browser.
+    static FORCED: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(feature = "cpu") && std::env::var_os("CUBEREL_TEST_INPUT_WORDS").is_some()
+    });
+    #[cfg(all(test, feature = "cpu"))]
+    if let Some(words) = WORDS.get() {
+        return words && matches!(ty, PhysicalType::I64 | PhysicalType::U8 | PhysicalType::U16);
+    }
+    matches!(ty, PhysicalType::I64 | PhysicalType::U8 | PhysicalType::U16)
+        && (*FORCED || !client.properties().supports_type(ty.elem_type()))
+}
+
+impl ScalarArgument {
+    /// Pass it to a kernel in the form that [`KernelDeclaration`] expects.
+    pub(crate) fn register(self, launcher: &mut KernelLauncher, client: &Client) {
+        match self {
+            Self::U32(value) => launcher.register_scalar(value),
+            Self::F32(value) => launcher.register_scalar(value),
+            Self::I32(value) => launcher.register_scalar(value),
+            Self::I64(value) if in_words(client, PhysicalType::I64) => {
+                launcher.register_scalar(value as u32);
+                launcher.register_scalar((value >> 32) as u32);
+            }
+            Self::I64(value) => launcher.register_scalar(value),
+        }
+    }
+}
+
 /// Context-local declaration. Do not store its values in a persistent program.
 pub struct KernelDeclaration {
     layout: BindingLayout,
     builder: KernelBuilder,
     buffers: Vec<Value>,
     parameters: Vec<(ParameterId, Value)>,
+    /// The I64 ones, on a device without I64.
+    long_parameters: Vec<(ParameterId, Words)>,
     parameter_validities: Vec<(ParameterId, Value)>,
+    client: Client,
     selected: Option<(Value, Value)>,
     row_count_raw: Value,
     row_count: Value,
@@ -50,6 +100,16 @@ pub struct KernelDeclaration {
 impl KernelDeclaration {
     pub(crate) fn selected(&self) -> Option<(Value, Value)> {
         self.selected
+    }
+    /// See [`in_words`]. The buffer of such a column has U32 elements.
+    pub(crate) fn in_words(&self, ty: PhysicalType) -> bool {
+        in_words(&self.client, ty)
+    }
+    pub(crate) fn long_parameter(&self, id: ParameterId) -> Option<Words> {
+        self.long_parameters
+            .iter()
+            .find(|(parameter, _)| *parameter == id)
+            .map(|(_, words)| *words)
     }
     pub fn layout(&self) -> &BindingLayout {
         &self.layout
@@ -202,7 +262,12 @@ impl BindingLayout {
             .iter()
             .filter(|s| !inputs_only || s.access() == BufferAccess::ReadOnly)
         {
-            let ty = slot.element_type().elem_type().to_type(builder.scope.ctx());
+            let ty = if in_words(client, slot.element_type()) {
+                UIntKind::U32.into()
+            } else {
+                slot.element_type().elem_type()
+            };
+            let ty = ty.to_type(builder.scope.ctx());
             buffers.push(builder.buffer(ty));
         }
         let selected = selected.then(|| {
@@ -210,19 +275,31 @@ impl BindingLayout {
             (builder.buffer(ty), builder.buffer(ty))
         });
         let mut parameters = Vec::new();
+        let mut long_parameters = Vec::new();
         let mut parameter_validities = Vec::new();
         let mut raw_count = None;
         for slot in self.scalars() {
-            let elem = slot.element_type().elem_type();
-            let id = builder.scalar(elem);
-            assert_eq!(
-                id,
-                slot.ordinal_within_type(),
+            let mut read = |elem: ElemType| {
+                let id = builder.scalar(elem);
+                let scope = &builder.scope;
+                let ty = elem.to_type(scope.ctx());
+                let read = ReadScalarOp::new(scope.ctx_mut(), ty, id);
+                (id, scope.register_with_result(&read))
+            };
+            if in_words(client, slot.element_type())
+                && let ScalarSource::Parameter(id) = slot.source()
+            {
+                let word = UIntKind::U32.into();
+                let ((_, low), (_, high)) = (read(word), read(word));
+                long_parameters.push((id, Words { low, high }));
+                continue;
+            }
+            let (ordinal, value) = read(slot.element_type().elem_type());
+            // Words take ordinals of U32 that the layout does not count.
+            assert!(
+                ordinal == slot.ordinal_within_type() || !long_parameters.is_empty(),
                 "fresh builder scalar ordinal"
             );
-            let scope = &builder.scope;
-            let ty = elem.to_type(scope.ctx());
-            let value = scope.register_with_result(&ReadScalarOp::new(scope.ctx_mut(), ty, id));
             match slot.source() {
                 ScalarSource::RowCount => raw_count = Some(value),
                 ScalarSource::Parameter(id) => parameters.push((id, value)),
@@ -238,7 +315,9 @@ impl BindingLayout {
             builder,
             buffers,
             parameters,
+            long_parameters,
             parameter_validities,
+            client: client.clone(),
             selected,
             row_count_raw: raw_count,
             row_count: count,
@@ -425,15 +504,18 @@ impl ValidatedBindings {
             });
             // SAFETY: bind_device checked and narrowed the handle to exactly the
             // logical extent. ABI v4 has scalar F32/U32 buffers, not vector lanes.
-            let buffer = unsafe {
-                BufferArg::from_raw_parts(
-                    handle,
-                    self.layout
-                        .buffer_len(slot, u64::from(self.extent.row_count()))
-                        as usize,
-                )
-            };
-            launcher.register_buffer(buffer, slot.element_type().size_bytes() as usize, 1);
+            let len = self
+                .layout
+                .buffer_len(slot, u64::from(self.extent.row_count()));
+            let mut size = slot.element_type().size_bytes();
+            let mut len = len as usize;
+            if in_words(client, slot.element_type()) {
+                // The allocation holds the rest of a last word.
+                len = len * size as usize / 4;
+                size = 4;
+            }
+            let buffer = unsafe { BufferArg::from_raw_parts(handle, len) };
+            launcher.register_buffer(buffer, size as usize, 1);
         }
         if let Some((indices, selected_count)) = selected {
             for (handle, len) in [
@@ -446,12 +528,7 @@ impl ValidatedBindings {
             }
         }
         for scalar in self.scalars {
-            match scalar {
-                ScalarArgument::U32(value) => launcher.register_scalar(value),
-                ScalarArgument::F32(value) => launcher.register_scalar(value),
-                ScalarArgument::I32(value) => launcher.register_scalar(value),
-                ScalarArgument::I64(value) => launcher.register_scalar(value),
-            }
+            scalar.register(launcher, client);
         }
         guard
             .0

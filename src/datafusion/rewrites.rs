@@ -46,6 +46,9 @@ pub(crate) struct Rewrites {
     /// Input rows bound from which a CPU aggregate with few groups runs in one
     /// pass with the filters and projections below it; 0: never.
     pub(crate) fused_aggregates: u64,
+    /// Input rows bound from which a sort without a limit runs as a radix
+    /// sort; 0: never.
+    pub(crate) radix_sorts: u64,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -139,6 +142,15 @@ impl Rewrites {
         if self.direct_join_density > 0.0 {
             let _span = planning_span("direct_joins");
             plan = super::direct_join::rewrite(plan, self.direct_join_density)?;
+        }
+        if self.radix_sorts > 0 {
+            let _span = planning_span("radix_sorts");
+            plan = super::sort::rewrite(plan, self.radix_sorts)?;
+        }
+        // The rewrites above share equal aggregates, which these are not.
+        if engine.is_some() {
+            let _span = planning_span("first_groups");
+            plan = super::group_top::rewrite(plan)?;
         }
         Ok(plan)
     }

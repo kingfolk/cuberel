@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Queries on the CPU and the GPU</title>
+<script type="module">
+// Tries the package, runs random queries in the page's worker, and sends
+// check.py the outcome.
+import { checkApi } from "./api.js";
+import { run } from "./queries.js";
+
+const worker = new Worker("./worker.js", { type: "module" });
+const calls = new Map();
+let calledId = 0;
+worker.onmessage = ({ data: [id, result, error] }) => {
+  const { resolve, reject } = calls.get(id);
+  calls.delete(id);
+  if (error === undefined) resolve(result); else reject(new Error(error));
+};
+const call = (...message) => new Promise((resolve, reject) => {
+  calls.set(++calledId, { resolve, reject });
+  worker.postMessage([calledId, ...message]);
+});
+const report = (outcome) => fetch("/outcome", { method: "POST", body: JSON.stringify(outcome) });
+
+const options = new URLSearchParams(location.search);
+const number = (name) => Number(options.get(name));
+worker.onerror = (event) => report({ error: event.message ?? "the worker did not load" });
+try {
+  await checkApi();
+  const noGpu = await call("open");
+  await call("addSales", number("rows"));
+  // The queries of demo.html. This fails if the CPU and the GPU disagree.
+  await call("addTrips", number("rows"));
+  for (const key of ["hour", "week", "fare", "zone"]) {
+    await call("everywhere", `SELECT ${key}, count(*) AS trips FROM trips WHERE x BETWEEN 9000 AND 30000
+      AND y BETWEEN 2000 AND 12000 AND hour < 20 AND zone IN ('老城', '机场') GROUP BY ${key}`);
+  }
+  const info = (await navigator.gpu?.requestAdapter())?.info;
+  const outcome = await run(call, number("queries"), number("seed"), number("seconds") * 1e3, true);
+  await report({ noGpu, adapter: `${info?.vendor} ${info?.architecture}`, ...outcome });
+} catch (error) {
+  await report({ error: error.message });
+}
+</script>

@@ -26,7 +26,9 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 
 ## 内存不够时
 
-查询不会拿着内存等内存，两条这样的查询会互相等死。做法是：
+没有 `LIMIT` 的排序由基数排序完成（[sort.rs](../src/datafusion/sort.rs)），它把所有行留在内存里。申请不到内存时，它把已经收集的行和剩下的输入一起交给 DataFusion 的排序，由后者落盘，查询不用重跑。
+
+除此以外，查询不会拿着内存等内存，两条这样的查询会互相等死。做法是：
 
 1. 查询先按原计划运行，同时运行的数量有上限，其余按先后顺序排队。
 2. 内存不足时，放弃这次运行并释放内存，等到独占时重新规划：不用设备和 Cuberel 的算子，hash join 换成 sort-merge join（它的排序可以落盘），最多 4 个分区。

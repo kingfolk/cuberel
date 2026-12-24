@@ -17,12 +17,10 @@ use ::datafusion::{
     physical_plan::{
         ExecutionPlan,
         aggregates::AggregateExec,
-        coalesce_partitions::CoalescePartitionsExec,
         displayable,
         filter::FilterExec,
         joins::HashJoinExec,
         projection::ProjectionExec,
-        repartition::RepartitionExec,
         sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
     },
 };
@@ -30,10 +28,10 @@ use arrow_array::{
     Array, BooleanArray, RecordBatch, RecordBatchOptions, cast::AsArray, types::Int64Type,
 };
 use arrow_schema::DataType;
+use cubecl::benchmark::Instant;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
-    time::Instant,
 };
 
 /// Snapshot batches a sample reads, spread evenly over the snapshot.
@@ -61,14 +59,7 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
             statistics.num_rows.get_value().map(|&rows| rows as f64)
         });
     }
-    if plan.is::<ProjectionExec>()
-        || plan.is::<RepartitionExec>()
-        || plan.is::<CoalescePartitionsExec>()
-        || plan.is::<super::CachedJoinResultExec>()
-        || plan.is::<super::SharedSubplanExec>()
-        || plan.is::<super::SharedViewsExec>()
-        || plan.is::<super::DirectBuildExec>()
-    {
+    if plan.is::<ProjectionExec>() || lineage::passthrough(plan) {
         return rows_at(plan.children()[0], depth + 1);
     }
     if let Some(rows) = Passing::remembered(plan) {
@@ -84,7 +75,8 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
     if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
         return rows_at(&fragment.source_plan(), depth + 1);
     }
-    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
+    let radix = plan.is::<super::sort::RadixSortExec>();
+    if radix || plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
         let limit = plan.fetch().map_or(f64::INFINITY, |n| n as f64);
         return rows_at(plan.children()[0], depth + 1).map(|rows| rows.min(limit));
     }
@@ -146,7 +138,7 @@ fn kept_of_other(join: &HashJoinExec, left: bool, depth: usize) -> Option<f64> {
     } else {
         (join.right(), join.left())
     };
-    while side.is::<RepartitionExec>() || side.is::<CoalescePartitionsExec>() {
+    while lineage::passthrough(side) {
         side = side.children()[0];
     }
     if let Some(filtered) = lineage::hash_join(side)
@@ -256,8 +248,7 @@ static PASSING: Mutex<VecDeque<Passing>> = Mutex::new(VecDeque::new());
 const PASSING_ENTRIES: usize = 64;
 
 impl Passing {
-    /// Of a chain of filters directly over a memory snapshot; its estimate
-    /// is unset.
+    /// Of a chain of filters over a memory snapshot; its estimate is unset.
     fn new(plan: &Arc<dyn ExecutionPlan>) -> Option<Self> {
         let mut filters = vec![];
         let mut input = plan;
@@ -265,6 +256,9 @@ impl Passing {
             let projection = filter.projection().as_ref().map(|p| p.to_vec());
             filters.push((filter.predicate().clone(), projection));
             input = filter.input();
+        }
+        while lineage::passthrough(input) {
+            input = input.children()[0];
         }
         let memory = (input.downcast_ref::<DataSourceExec>()?)
             .data_source()
@@ -339,10 +333,7 @@ pub(super) fn filters_ms(plan: &Arc<dyn ExecutionPlan>) -> f64 {
                 let median = times.get(times.len() / 2).copied().unwrap_or(0.0);
                 ms += median * times.len() as f64 * scale;
             }
-        } else if !(at.is::<ProjectionExec>()
-            || at.is::<RepartitionExec>()
-            || at.is::<CoalescePartitionsExec>())
-        {
+        } else if !(at.is::<ProjectionExec>() || lineage::passthrough(at)) {
             return ms;
         }
         at = at.children()[0];
@@ -381,7 +372,7 @@ pub(super) fn sample(
         };
         return Some((batches, scale));
     }
-    if plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>() {
+    if lineage::passthrough(plan) {
         return sample(plan.children()[0], depth + 1);
     }
     if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
@@ -454,5 +445,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows(&plan), Some(1000.0));
+    }
+
+    /// In a browser, a `YieldExec` is above each scan. The same rows are
+    /// expected, and a filter seen without it is not evaluated again.
+    #[tokio::test]
+    async fn estimates_read_through_yields() {
+        use super::super::yields::OneThreadRule;
+        use ::datafusion::{
+            common::config::ConfigOptions, physical_optimizer::PhysicalOptimizerRule,
+        };
+        let ctx = SessionContext::new();
+        let ids = Arc::new(Int32Array::from_iter_values(0..300)) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("id", ids)]).unwrap();
+        ctx.register_batch("t", batch).unwrap();
+        for (sql, expected) in [
+            ("SELECT id FROM t WHERE id < 7", 7.0),
+            ("SELECT id FROM t WHERE id < 9 ORDER BY id", 9.0),
+            (
+                "SELECT a.id FROM t a JOIN (SELECT DISTINCT id FROM t WHERE id < 11) b \
+                 ON a.id = b.id",
+                11.0,
+            ),
+        ] {
+            let plan = ctx.sql(sql).await.unwrap();
+            let plan = plan.create_physical_plan().await.unwrap();
+            let yielding = OneThreadRule.optimize(plan.clone(), &ConfigOptions::new());
+            let yielding = yielding.unwrap();
+            let shown = displayable(yielding.as_ref()).indent(true).to_string();
+            assert!(shown.contains("YieldExec"), "{shown}");
+            assert_eq!(rows(&plan), Some(expected), "{shown}");
+            if plan.is::<FilterExec>() {
+                assert_eq!(Passing::remembered(&yielding), Some(expected), "{shown}");
+            }
+            assert_eq!(rows(&yielding), Some(expected), "{shown}");
+        }
     }
 }

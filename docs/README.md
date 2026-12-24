@@ -9,6 +9,7 @@
 - [内存上限与并发](memory.md)
 - [查询剖析](query-profile.md)：为什么慢，什么放到了 GPU 上
 - [只用 DataFusion 适配器](datafusion-integration.md)
+- [在浏览器里运行（原型）](web.md)、[浏览器 GPU 路线图](roadmap-browser-gpu.md)
 - [变更与兼容承诺](../CHANGELOG.md)、[路线图](roadmap-database.md)、[发布](release.md)
 
 ## 设计
@@ -22,10 +23,12 @@
 - [Checked I32 expressions and Milestone 02 scope](design/checked-i32.md)
 - [Compact input validity ABI foundation](design/compact-validity-abi.md)
 - [Compact input validity transport](design/compact-validity-input.md)
+- [核心语义：表达式与关系运算](design/core-semantics.md)
 - [Correlated runtime observation](design/correlated-observation.md)
 - [Device batches and explicit completion](design/device-batch.md)
 - [Resident stage graphs and safe fusion](design/device-pipeline.md)
 - [SQL execution visualization](design/execution-visualization.md)
+- [设备整数表达式和聚合的证明](design/expression-proofs.md)
 - [Single-batch global COUNT / MIN / MAX](design/global-aggregates.md)
 - [Global SUM: F32 and widening I32 -> I64](design/global-sum.md)
 - [设备哈希 GROUP BY（GB1、GB3、GB4、E3、C2）](design/gpu-group-by.md)
@@ -64,9 +67,11 @@
 - [SSB：数据常驻的热运行（2026-12-21）](experiments/ssb-2026-12-21.md)
 - [全量基准：提升来自 CPU 还是 GPU（2026-12-21）](experiments/full-bench-2026-12-21.md)
 - [缩短首次运行：先用 CPU，空闲时准备设备（2026-12-23）](experiments/first-run-2026-12-23.md)
+- [首次查询大文件：先扫描，再缓存（2026-12-23）](experiments/first-scan-2026-12-23.md)
 - [产品放置、首次规划与 SSB 融合实验（2026-12-21）](experiments/product-device-placement-2026-12-21.md)
 - [CPU 融合聚合：Q1、Q6（2026-12-22）](experiments/cpu-fused-aggregate-2026-12-22.md)
 - [CPU 窄列存储（2026-12-23）](experiments/cpu-narrow-columns-2026-12-23.md)
+- [CPU 基数排序（2026-12-24）](experiments/radix-sort-2026-12-24.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
 - [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)

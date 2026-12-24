@@ -164,7 +164,7 @@ pub(super) fn input(
             values: Arc::new(values),
             observation,
         };
-        let stream = exec.execute_stream(partition, context, Some((schema, 0)))?;
+        let stream = exec.execute_stream(partition, context, Some((schema, 0)), None)?;
         return Ok((stream, Some(payload)));
     }
     Ok((plan.execute(partition, context)?, None))

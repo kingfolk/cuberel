@@ -4,7 +4,7 @@ use super::{AggregateState, Dependency, DeviceAggregates, Entry, FusedPlan, Spec
 use crate::kernel_key::WithSettings;
 use crate::{
     Aggregate, DeviceBatch, ExecutionError, Executor, Parameters,
-    abi::{BufferAccess, BufferSource, ScalarArgument},
+    abi::{BufferAccess, BufferSource},
     cubecl_abi::LauncherGuard,
     emitter::emit_scalar,
     executor::SubmittedExpression,
@@ -88,6 +88,21 @@ impl StateShape {
     }
 }
 
+/// For the proofs: the kernel of the first level or of the others, and the
+/// places of count, low and high word of each state among its words.
+#[cfg(all(test, feature = "cpu"))]
+pub(super) fn describe(
+    plan: &FusedPlan,
+    executor: &Executor,
+    merge: bool,
+) -> (KernelDefinition, Vec<(usize, Option<usize>, Option<usize>)>) {
+    let shape = plan.multirow.as_ref().expect("multi-row plan");
+    let words = (0..plan.specs.len())
+        .map(|i| (shape.counts[i], shape.lows[i], shape.highs[i]))
+        .collect();
+    (OwnedKernel::new(plan, executor, merge).define(), words)
+}
+
 pub(super) fn submit(
     plan: FusedPlan,
     executor: &Executor,
@@ -157,12 +172,7 @@ pub(super) fn submit(
                 .layout
                 .bind_scalars(plan.layout.extent(u64::from(rows))?, parameters)?
             {
-                match scalar {
-                    ScalarArgument::U32(v) => launcher.register_scalar(v),
-                    ScalarArgument::F32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I32(v) => launcher.register_scalar(v),
-                    ScalarArgument::I64(v) => launcher.register_scalar(v),
-                }
+                scalar.register(launcher, &executor.client);
             }
         } else {
             launcher.register_scalar(rows);

@@ -12,6 +12,7 @@ use std::{
 
 use cubecl::{
     bytes::Bytes,
+    future::block_on,
     prelude::{
         AddressType, Client, CubeCount, CubeDim, CubeKernel, ExecutionMode, KernelId,
         KernelMetadata, KernelSettings,
@@ -22,6 +23,7 @@ use cubecl::{
 use crate::{
     Batch, DataType, DeviceBatch, DeviceSelection, KernelProgram, Parameters,
     abi::{BindingError, BindingLayout, BufferSource, PhysicalType},
+    completion::synchronized,
     cubecl_abi::DeviceBuffer,
     emitter::{ExpressionIdentity, ExpressionKernel},
     resident::ExecutionCounters,
@@ -88,6 +90,14 @@ impl Executor {
         })
     }
 
+    /// For kernels that nobody runs, so also with more lanes than the device has.
+    #[cfg(all(test, feature = "cpu"))]
+    pub(crate) fn with_any_cube_size(client: Client, cube_size: u32) -> Self {
+        let mut executor = Self::with_cube_size(client, 1).expect("one lane");
+        executor.cube_size = cube_size;
+        executor
+    }
+
     /// Queue the kernels one submission is about to launch so its first launch
     /// compiles them in one parallel batch instead of one launch after another.
     ///
@@ -101,6 +111,11 @@ impl Executor {
         first: Box<dyn CubeKernel>,
         rest: impl FnOnce() -> Vec<Box<dyn CubeKernel>>,
     ) {
+        // A browser has no threads to compile on, and CubeCL queues kernels for
+        // WebGPU without their metadata binding, which the browser rejects.
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         let fresh: Vec<_> = {
             let mut queued = self
                 .queued_kernels
@@ -328,6 +343,17 @@ impl Executor {
         Ok(())
     }
 
+    /// The most buffers a kernel may use besides its metadata, which CubeCL
+    /// leaves out of a WebGPU device's limit.
+    pub(crate) fn max_buffers(&self) -> usize {
+        let limit = self.client.properties().hardware.max_bindings as usize;
+        if cfg!(target_arch = "wasm32") {
+            limit
+        } else {
+            limit.saturating_sub(1)
+        }
+    }
+
     pub(crate) fn require_output_type(
         &self,
         program: &KernelProgram,
@@ -403,8 +429,7 @@ impl Executor {
             return Ok(());
         }
         let hw = &self.client.properties().hardware;
-        // Each buffer plus the packed scalar/metadata info buffer needs a binding.
-        if layout.buffers().len() as u64 + 1 > u64::from(hw.max_bindings) {
+        if layout.buffers().len() > self.max_buffers() {
             return Err(ExecutionError::UnsupportedDevice {
                 reason: "program exceeds the device buffer binding limit",
             });
@@ -562,25 +587,25 @@ pub(crate) struct SubmittedExpression {
 }
 
 impl SubmittedExpression {
-    pub(crate) fn complete(
+    pub(crate) async fn complete(
         &self,
         client: &Client,
         counters: &ExecutionCounters,
     ) -> Result<(), ExecutionError> {
         if self.rows != 0 {
-            let _profile = crate::profiling::scope!(crate::profiling::Metric::CompletionSyncNs);
-            cubecl::future::block_on(client.sync_buffers(self.retained.iter()))
-                .map_err(ExecutionError::Backend)?;
+            synchronized(client, &self.retained).await?;
         }
-        self.check_errors(client, counters)
+        self.check_errors(client, counters).await
     }
     pub(crate) fn materialize_bytes(
         &self,
         client: &Client,
         counters: &ExecutionCounters,
     ) -> Result<OutputBytes, ExecutionError> {
-        self.complete(client, counters)?;
-        self.read_bytes(client, counters)
+        block_on(async {
+            self.complete(client, counters).await?;
+            self.read_bytes(client, counters).await
+        })
     }
     /// Value then validity plane, each with its full dense byte length.
     pub(crate) fn planes(&self) -> impl Iterator<Item = (Handle, usize)> + '_ {
@@ -602,19 +627,20 @@ impl SubmittedExpression {
             .map(|_| bytes.next().expect("validity plane read"));
         OutputBytes { values, validity }
     }
-    pub(crate) fn read_bytes(
+    async fn read_bytes(
         &self,
         client: &Client,
         counters: &ExecutionCounters,
     ) -> Result<OutputBytes, ExecutionError> {
         let mut bytes = counters
-            .read_planes(client, self.planes().collect())?
+            .read_planes_async(client, self.planes().collect())
+            .await?
             .into_iter();
         Ok(self.take_bytes(&mut bytes))
     }
 
     /// Selected error words encode original row + 1; only the active prefix is initialized.
-    pub(crate) fn check_selected_errors(
+    pub(crate) async fn check_selected_errors(
         &self,
         client: &Client,
         counters: &ExecutionCounters,
@@ -630,7 +656,9 @@ impl SubmittedExpression {
             && let Some(error) = &self.error
         {
             let handle = error.clone().offset_end(u64::from(self.rows - count) * 4);
-            let flags = counters.read(client, handle, count as usize * 4)?;
+            let flags = counters
+                .read_async(client, handle, count as usize * 4)
+                .await?;
             let first = flags
                 .as_chunks::<4>()
                 .0
@@ -646,13 +674,15 @@ impl SubmittedExpression {
         }
         Ok(())
     }
-    pub(crate) fn check_errors(
+    pub(crate) async fn check_errors(
         &self,
         client: &Client,
         counters: &ExecutionCounters,
     ) -> Result<(), ExecutionError> {
         if let Some(handle) = &self.error {
-            let flags = counters.read(client, handle.clone(), self.rows as usize * 4)?;
+            let flags = counters
+                .read_async(client, handle.clone(), self.rows as usize * 4)
+                .await?;
             for (row, chunk) in flags.as_chunks::<4>().0.iter().enumerate() {
                 match u32::from_ne_bytes(*chunk) {
                     0 => {}
@@ -665,14 +695,18 @@ impl SubmittedExpression {
     }
 }
 
-pub(crate) fn read_plane(
+pub(crate) async fn read_plane(
     client: &Client,
     handle: Handle,
     expected: usize,
 ) -> Result<Bytes, ExecutionError> {
     let bytes = {
         let _profile = crate::profiling::scope!(crate::profiling::Metric::ReadbackApiNs);
-        client.read_one(handle).map_err(ExecutionError::Backend)?
+        let mut planes = client
+            .read_async(vec![handle])
+            .await
+            .map_err(ExecutionError::Backend)?;
+        planes.pop().expect("one plane for one handle")
     };
     if bytes.len() != expected {
         return Err(ExecutionError::OutputLength {

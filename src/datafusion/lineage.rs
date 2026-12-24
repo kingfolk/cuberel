@@ -147,13 +147,14 @@ fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>
 }
 
 /// Plans whose output rows are input rows with the same columns.
-fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
+pub(crate) fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<RepartitionExec>()
         || plan.is::<CoalescePartitionsExec>()
         || plan.is::<super::CachedJoinResultExec>()
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
         || plan.is::<super::DirectBuildExec>()
+        || plan.is::<super::yields::YieldExec>()
 }
 
 /// The interval of output column `column` of `plan`; `None` is unknown. Only
@@ -186,6 +187,13 @@ pub(crate) fn column_range(
         let expr = &projection.expr().get(column)?.expr;
         let column = expr.downcast_ref::<Column>()?.index();
         return column_range(projection.input(), column, depth + 1);
+    }
+    if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        // A key of a group is the value of one of its rows.
+        let group = aggregate.group_expr();
+        let (expr, _) = group.expr().get(column).filter(|_| group.is_single())?;
+        let column = expr.downcast_ref::<Column>()?.index();
+        return column_range(aggregate.input(), column, depth + 1);
     }
     let join = hash_join(plan)?;
     let join: &HashJoinExec = join.downcast_ref().expect("hash join");

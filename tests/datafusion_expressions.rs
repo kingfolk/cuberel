@@ -224,6 +224,143 @@ async fn expressions(executor: Executor) {
     }
 }
 
+/// `x` ends 100 below the largest Int32 and `n` 100 above the smallest one, so
+/// with `y`, 0 to 100, nothing overflows and `x + y` still reaches the largest
+/// one. `z` reaches 101, but not where `x` is that large; `w` does there.
+/// `unknown` hides the ranges.
+fn limits() -> RecordBatch {
+    let rows = 0..20_000_i32;
+    let with_nulls = |value: &dyn Fn(i32) -> i32, garbage: i32| -> ArrayRef {
+        let values: Vec<i32> = rows
+            .clone()
+            .map(|i| if i % 7 == 3 { garbage } else { value(i) })
+            .collect();
+        let valid = rows.clone().map(|i| i % 7 != 3).collect::<Vec<bool>>();
+        Arc::new(Int32Array::new(values.into(), Some(valid.into())))
+    };
+    let column = |value: &dyn Fn(i32) -> i32| -> ArrayRef {
+        Arc::new(Int32Array::from_iter_values(rows.clone().map(value)))
+    };
+    let large = |i: i32| i % 5 == 0;
+    RecordBatch::try_from_iter_with_nullable([
+        ("i", column(&|i| i), false),
+        // What a NULL row holds would overflow.
+        (
+            "x",
+            with_nulls(&|i| if large(i) { i32::MAX - 100 } else { i }, i32::MAX),
+            true,
+        ),
+        (
+            "n",
+            with_nulls(&|i| if large(i) { i32::MIN + 100 } else { -i }, i32::MIN),
+            true,
+        ),
+        (
+            "y",
+            column(&|i| if large(i) { 100 } else { i % 100 }),
+            false,
+        ),
+        ("z", column(&|i| if large(i) { 100 } else { 101 }), false),
+        ("w", column(&|i| if i == 10_000 { 101 } else { 0 }), false),
+        (
+            "d",
+            Arc::new(Date32Array::from_iter_values(
+                rows.clone().map(|i| i % 1000 - 500),
+            )),
+            false,
+        ),
+    ])
+    .unwrap()
+}
+
+/// I32 arithmetic that the columns' ranges prove to stay within I32 is not
+/// checked for each row, so no flags come back; anything else is.
+async fn proven_ranges(executor: Executor) {
+    let batch = limits();
+    let flags = batch.num_rows() as u64 * 4;
+    let (cpu, device) = (context(None), context(Some(&executor)));
+    cpu.register_batch("t", batch.clone()).unwrap();
+    device.register_batch("t", batch).unwrap();
+    let read = || executor.stats().readback_bytes;
+    let cases = "CASE WHEN y > 50 THEN x + y WHEN y > 20 THEN n - y ELSE x - y END";
+    for (sql, proven) in [
+        (
+            "SELECT sum(x + y), max(x + y), min(n - y), count(x + y) FROM t",
+            Some(true),
+        ),
+        (
+            "SELECT sum(x - y - y), min(n + y + y - y) FROM t",
+            Some(true),
+        ),
+        ("SELECT max(y * y * y), min(y * -100) FROM t", Some(true)),
+        (
+            &format!("SELECT sum({cases}), max({cases}), min({cases}) FROM t"),
+            Some(true),
+        ),
+        (
+            "SELECT count(*), sum(y) FROM t WHERE x + y > 7 AND n - y < -7",
+            Some(true),
+        ),
+        ("SELECT sum(date_part('day', d)) FROM t", Some(true)),
+        (
+            "SELECT y, sum(x + y), min(n - y) FROM t GROUP BY y ORDER BY y",
+            Some(true),
+        ),
+        (
+            "SELECT i, x + y, n - y FROM t WHERE i < 300 AND x + y > 0",
+            Some(true),
+        ),
+        // One more, in the ranges only.
+        (
+            "SELECT sum(x + z), max(x + z), min(n - z) FROM t",
+            Some(false),
+        ),
+        (
+            "SELECT count(*), sum(y) FROM t WHERE x + z > 7",
+            Some(false),
+        ),
+        // Nothing on the device may fail for a row that CASE skips.
+        (
+            "SELECT sum(CASE WHEN y > 50 THEN x ELSE x + z END) FROM t",
+            None,
+        ),
+        // The input's range is not known.
+        (
+            "SELECT sum(u + y) FROM (SELECT CAST(x % 9 AS INT) AS u, y FROM t)",
+            Some(false),
+        ),
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        let before = read();
+        let (plan, actual) = run(&device, sql).await;
+        let read = read() - before;
+        let text = displayable(plan.as_ref()).indent(true).to_string();
+        let on_device = count::<CubeGroupAggregateExec>(&plan)
+            + count::<CubeAggregateExec>(&plan)
+            + count::<CubeExec>(&plan);
+        assert_eq!(on_device > 0, proven.is_some(), "{sql}\n{text}");
+        assert_eq!(actual, expected, "{sql}\n{text}");
+        let unchecked = proven.unwrap_or(true);
+        assert_eq!(
+            read < flags,
+            unchecked,
+            "{sql} read back {read} bytes\n{text}"
+        );
+    }
+    // One more, in a row.
+    for sql in [
+        "SELECT sum(x + w) FROM t",
+        "SELECT count(*) FROM t WHERE x + w > 7",
+        "SELECT i, x + w FROM t",
+        "SELECT y, max(x + w) FROM t GROUP BY y",
+        "SELECT sum(CASE WHEN y > 50 THEN x + w ELSE 0 END) FROM t",
+    ] {
+        let result = device.sql(sql).await.unwrap().collect().await;
+        let error = result.expect_err(sql).to_string().to_lowercase();
+        assert!(error.contains("overflow"), "{sql}: {error}");
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -246,4 +383,4 @@ macro_rules! backends {
         }
     };
 }
-backends!(expressions);
+backends!(expressions, proven_ranges);

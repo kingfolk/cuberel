@@ -30,10 +30,19 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
   columns, renames tables and changes defaults.
 - The `cuberel` command: a prompt, scripts, and output as tables, CSV or JSON.
 - A Python package for pandas, Polars and pyarrow.
+- The first query of a single table that reads large columns of a file scans it.
+  The second one keeps them in memory, decoded.
+- Bytes that a Parquet file does not call text are checked to be UTF-8 when they
+  are read as text, where DataFusion takes them as they are.
 - Metal on a Mac where it is faster. The first run of a query is on the CPU
   while the device gets ready in the background.
 - Rewrites of joins and aggregates on the CPU everywhere. Subqueries that a
   query repeats are computed once, within `Config::shared_subplan_limit`.
+- Joins with small tables are computed inside the aggregate above them, in one
+  pass over the large table: on the CPU, or on Metal where a cost model expects
+  that to be faster.
+- `ORDER BY` without `LIMIT`, and the sorts of window functions, are a radix
+  sort on all threads, with no merge at the end.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
   DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
   `DECIMAL(38, 0)` for larger totals.

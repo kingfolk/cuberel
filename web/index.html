@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cuberel 浏览器原型</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  textarea { width: 100%; box-sizing: border-box; font: 13px/1.5 ui-monospace, monospace; }
+  button, select, input { font: inherit; margin: .5rem .5rem .5rem 0; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: .2rem .8rem .2rem 0; border-bottom: 1px solid #8884; }
+  .scroll { overflow: auto; max-height: 20rem; margin: 1rem 0; }
+  pre { overflow-x: auto; font-size: 12px; }
+  canvas { width: 100%; aspect-ratio: 5 / 2; }
+</style>
+<h1>cuberel 浏览器原型</h1>
+<p id="status">正在加载…</p>
+<p>
+  <label>表 <code>sales</code> 的行数
+    <select id="rows"><option>100000<option selected>1000000<option>4000000<option>16000000</select></label>
+  <label>示例 <select id="examples"></select></label>
+</p>
+<p>
+  <label>打开 Parquet 文件 <input type="file" id="files" accept=".parquet" multiple></label>
+  <label>或 URL <input type="url" id="url" size="40"></label><button id="load" disabled>打开</button>
+  <label><input type="checkbox" id="keep"> 留在浏览器里，下次打开还在</label>
+</p>
+<ul id="tables"></ul>
+<textarea id="sql" rows="6" spellcheck="false" aria-label="SQL"></textarea>
+<div>
+  <button id="run" disabled>运行并核对</button>
+  <button id="time" disabled>运行 7 次，取中位数</button>
+  <button id="draw" disabled>画图：第一列是 x，第二列是 y</button>
+  <button id="measure" disabled>不经过 SQL 的对比</button>
+  <button id="cancel" disabled>取消</button> <span id="clock"></span>
+</div>
+<div id="summary" role="status"></div>
+<canvas id="plot" width="1600" height="640" hidden></canvas>
+<div id="result" class="scroll"></div>
+<details><summary>物理计划</summary><pre id="plans"></pre></details>
+<script type="module">
+const EXAMPLES = {
+  "过滤并取列": "SELECT id, day, amount - fee AS net, city\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 9000",
+  "过滤后汇总": "SELECT city, count(*) AS n, sum(amount - fee) AS total\nFROM sales\nWHERE day >= 90 AND day < 180 AND amount > 5000\nGROUP BY city\nORDER BY city",
+  "很多分组": "SELECT product, count(*) AS n, sum(amount) AS amount, max(fee) AS fee\nFROM sales\nGROUP BY product\nORDER BY amount DESC, product\nLIMIT 20",
+  "连接后汇总": "SELECT category, count(*) AS n, sum(amount) AS amount, sum(cost) AS cost\nFROM sales JOIN products ON product = product_id\nWHERE day < 90 AND cost > 1000\nGROUP BY category\nORDER BY category",
+  "多个条件": "SELECT count(*) AS n, sum(amount - fee - day) AS a, sum(amount + fee + day) AS b\nFROM sales\nWHERE (day < 100 OR day > 200) AND amount - fee > 100\n  AND amount + fee < 9900 AND fee <> 50",
+  "画图": "SELECT amount, product\nFROM sales\nWHERE product < amount * 2",
+  "64 位整数": "SELECT city, sum(CAST(amount AS BIGINT) * (id - 7)) AS total\nFROM sales\nWHERE amount * fee > 100000\nGROUP BY city\nORDER BY city",
+  "浮点数，留在 CPU": "SELECT city, count(*) AS n, max(price) AS price\nFROM sales\nWHERE price > 200.0\nGROUP BY city\nORDER BY city",
+};
+const $ = (id) => document.getElementById(id);
+const ms = (x) => `${x.toFixed(1)} ms`;
+const median = (xs) => xs.toSorted((a, b) => a - b)[xs.length >> 1];
+let ready = false, gpu = false;
+
+// The database is in the worker; see there for the messages.
+const worker = new Worker("./worker.js", { type: "module" });
+const calls = new Map();
+let calledId = 0;
+worker.onmessage = ({ data: [id, result, error] }) => {
+  const { resolve, reject } = calls.get(id);
+  calls.delete(id);
+  if (error === undefined) resolve(result); else reject(new Error(error));
+};
+worker.onerror = (event) => {
+  for (const { reject } of calls.values()) reject(new Error(event.message ?? "worker 没有加载"));
+  calls.clear();
+};
+const call = (...message) => new Promise((resolve, reject) => {
+  calls.set(++calledId, { resolve, reject });
+  worker.postMessage([calledId, ...message], message.filter((x) => x instanceof OffscreenCanvas));
+});
+
+function table(head, rows) {
+  const element = document.createElement("table");
+  for (const [tag, row] of [["th", head], ...rows.map((r) => ["td", r])]) {
+    const tr = element.insertRow();
+    for (const cell of row) tr.append(Object.assign(document.createElement(tag), { textContent: cell }));
+  }
+  return element;
+}
+
+async function open() {
+  const error = await call("open", $("keep").checked ? "page" : undefined);
+  for (const name of await call("tables")) showTable(name);
+  gpu = error === undefined;
+  if (gpu) await call("setCanvas", $("plot").transferControlToOffscreen());
+  await addSales();
+  ready = true;
+  const info = (await navigator.gpu?.requestAdapter())?.info;
+  $("status").textContent = gpu
+    ? `WebGPU：${info?.vendor} ${info?.architecture}`
+    : `没有 WebGPU，只用 CPU：${error}`;
+}
+
+async function addSales() {
+  await call("addSales", Number($("rows").value));
+  $("summary").textContent = `sales 有 ${$("rows").value} 行`;
+}
+
+/** The table `name` in the list, with a button to remove it. */
+function showTable(name, columns) {
+  document.getElementById(`table-${name}`)?.remove();
+  const item = Object.assign(document.createElement("li"), { id: `table-${name}` });
+  const remove = Object.assign(document.createElement("button"), { textContent: "删除" });
+  remove.onclick = () => guarded(async () => {
+    await call("remove", name);
+    item.remove();
+  });
+  item.append(columns ? `${name}（${columns.join("，")}） ` : `${name} `, remove);
+  $("tables").append(item);
+}
+
+/** A table for each [file name, File or URL]. */
+async function addParquet(sources) {
+  for (const [file, source] of sources) {
+    const name = file.replace(/\.parquet$/i, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^(?=\d|$)/, "t");
+    const columns = await call("addParquet", name, source);
+    showTable(name, columns);
+    $("sql").value = `SELECT * FROM ${name} LIMIT 20`;
+    $("summary").textContent = `${file} 是表 ${name}`;
+  }
+}
+
+const PLACES = { cpu: "CPU", gpu: "GPU（每次上传）", resident: "GPU（数据已在显存）" };
+const WORKLOADS = {
+  Sum: "I32 过滤后求和",
+  Revenue: "F32 三次运算后求和",
+  Polynomial32: "F32 32 次运算后求和",
+  Polynomial120: "F32 120 次运算后求和",
+  Rows: "F32 过滤加投影，读回所有行",
+};
+const megabytes = (x) => `${(x / 1e6).toFixed(1)} MB`;
+
+const actions = {
+  async run() {
+    const answers = await call("everywhere", $("sql").value);
+    const { columns, cells, rows } = answers.cpu;
+    const width = columns.length;
+    $("summary").replaceChildren(
+      `${rows} 行${answers.gpu ? "，各处结果相同" : ""}`,
+      table(["位置", "耗时", "GPU 内核", "上传", "读回"], Object.entries(answers).map(([place, a]) =>
+        [PLACES[place], ms(a.milliseconds), a.kernel_launches, megabytes(a.uploaded_bytes), megabytes(a.read_bytes)])));
+    $("result").replaceChildren(table(columns,
+      Array.from({ length: cells.length / width }, (_, i) => cells.slice(i * width, (i + 1) * width))));
+    $("plans").textContent = Object.entries(answers).map(([place, a]) => `${PLACES[place]}\n${a.plan}`).join("\n");
+  },
+  async time() {
+    const times = {};
+    for (let i = 0; i < 7; i++) {
+      for (const [place, answer] of Object.entries(await call("everywhere", $("sql").value))) {
+        (times[place] ??= []).push(answer.milliseconds);
+      }
+    }
+    $("summary").replaceChildren(table(["位置", "中位数", "最快", "第一次"],
+      Object.entries(times).map(([place, t]) => [PLACES[place], ms(median(t)), ms(Math.min(...t)), ms(t[0])])));
+  },
+  async draw() {
+    const { columns, bounds, rows, milliseconds, direct, read_bytes } = await call("draw", $("sql").value);
+    $("plot").hidden = false;
+    $("result").replaceChildren();
+    $("summary").textContent = `${rows} 个点，${ms(milliseconds)}，${direct ? "结果没有离开显存" : "结果经过了 CPU"}，`
+      + `读回 ${megabytes(read_bytes)}`
+      + (rows ? `。横轴 ${columns[0]}：${bounds[0]} 到 ${bounds[1]}，纵轴 ${columns[1]}：${bounds[2]} 到 ${bounds[3]}` : "");
+  },
+  async measure() {
+    const all = await call("measure", Number($("rows").value), 15);
+    $("summary").replaceChildren(
+      `${all.every((m) => m.equal) ? "结果相同" : "结果不同"}；15 次的中位数，数据已在显存`,
+      table(["计算", "CPU", "GPU", "GPU 第一次", "CPU / GPU", "上传全部列"], all.map((m) =>
+        [WORKLOADS[m.workload], ms(m.cpu), ms(m.gpu), ms(m.gpu_first), (m.cpu / m.gpu).toFixed(2), ms(m.upload)])));
+  },
+};
+
+const CONTROLS = [...Object.keys(actions), "rows", "files", "load"].map($);
+
+async function guarded(work) {
+  for (const control of CONTROLS) control.disabled = true;
+  $("cancel").disabled = false;
+  const start = performance.now();
+  const clock = setInterval(() => { $("clock").textContent = `${((performance.now() - start) / 1e3).toFixed(1)} s`; }, 100);
+  try {
+    await work();
+  } catch (error) {
+    $("summary").textContent = `出错：${error.message ?? error}`;
+  }
+  clearInterval(clock);
+  $("clock").textContent = "";
+  $("cancel").disabled = true;
+  for (const control of CONTROLS) control.disabled = !ready || (["measure", "draw"].includes(control.id) && !gpu);
+}
+
+for (const name of Object.keys(EXAMPLES)) $("examples").append(new Option(name));
+$("examples").onchange = () => { $("sql").value = EXAMPLES[$("examples").value]; };
+$("examples").onchange();
+$("rows").onchange = () => guarded(addSales);
+$("files").onchange = () => {
+  const files = Array.from($("files").files, (f) => [f.name, f]);
+  $("files").value = ""; // Or the same file could not be chosen again.
+  guarded(() => addParquet(files));
+};
+$("load").onclick = () => guarded(async () => {
+  const url = new URL($("url").value, location.href);
+  await addParquet([[url.pathname.split("/").pop(), url.href]]);
+});
+$("keep").checked = new URLSearchParams(location.search).has("keep");
+$("keep").onchange = () => { location.search = $("keep").checked ? "keep" : ""; };
+$("cancel").onclick = () => call("cancel");
+for (const [id, action] of Object.entries(actions)) $(id).onclick = () => guarded(action);
+await guarded(open);
+</script>
+</html>

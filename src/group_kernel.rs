@@ -50,7 +50,7 @@ use cubecl::{
             branch::ReturnOp,
             cmp::{IEqualOp, INotEqualOp, UGreaterThanOp, ULessThanOp},
             general::{BoolAndOp, BoolOrOp, CastOp, ReadScalarOp, ReinterpretCastOp, SelectOp},
-            math::{IAddOp, IMulOp, ISubOp, URemOp},
+            math::{IAddOp, IMulOp, ISubOp, UDivOp, URemOp},
             memory::{LoadOp, StoreOp},
         },
         pliron::{op::Op, operation::verify_operation, value::Value},
@@ -62,6 +62,7 @@ use cubecl::{
     },
     server::Handle,
 };
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -237,11 +238,11 @@ impl GroupInitKernel {
         }
         let client = self.client.clone();
         let blocks = longest.div_ceil(self.settings.cube_dim.x).max(1);
-        guard.0.take().expect("registered launcher").launch(
-            CubeCount::Static(blocks, 1, 1),
-            self,
-            &client,
-        );
+        guard
+            .0
+            .take()
+            .expect("registered launcher")
+            .launch(grid(&client, blocks), self, &client);
     }
 }
 impl KernelMetadata for GroupInitKernel {
@@ -398,6 +399,12 @@ impl FusedSource {
     pub(crate) fn error_words(&self) -> usize {
         self.predicates.len() + 1
     }
+    /// Whether any program can overflow, and so writes to the error words.
+    fn fallible(&self) -> bool {
+        let keys = self.lookups.iter().map(|lookup| &lookup.key);
+        let mut programs = self.predicates.iter().chain([&self.values]).chain(keys);
+        programs.any(KernelProgram::has_integer_arithmetic)
+    }
 }
 
 /// Accumulates one batch: one lane per input row finds or claims the row's
@@ -507,12 +514,7 @@ impl GroupAccumulateKernel {
             }
             GroupSource::Fused(_) => {
                 for scalar in scalars {
-                    match *scalar {
-                        ScalarArgument::U32(v) => launcher.register_scalar(v),
-                        ScalarArgument::F32(v) => launcher.register_scalar(v),
-                        ScalarArgument::I32(v) => launcher.register_scalar(v),
-                        ScalarArgument::I64(v) => launcher.register_scalar(v),
-                    }
+                    scalar.register(launcher, &self.client);
                 }
             }
         }
@@ -578,7 +580,7 @@ impl KernelMetadata for GroupAccumulateKernel {
     }
 }
 
-fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
+pub(crate) fn atomic_add(s: &Scope, buffer: Value, index: Value, value: Value) -> Value {
     let p = ptr(s, buffer, index);
     s.register_with_result(&AtomicIAddOp::new(s.ctx_mut(), p, value))
 }
@@ -607,11 +609,11 @@ fn atomic_store(s: &Scope, buffer: Value, index: Value, value: Value) {
     s.register(&AtomicStoreOp::new(s.ctx_mut(), p, value));
 }
 
-fn add(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn add(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IAddOp::new(s.ctx_mut(), a, b))
 }
 
-fn mul(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn mul(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IMulOp::new(s.ctx_mut(), a, b))
 }
 
@@ -619,7 +621,7 @@ fn eq(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&IEqualOp::new(s.ctx_mut(), a, b))
 }
 
-fn ne(s: &Scope, a: Value, b: Value) -> Value {
+pub(crate) fn ne(s: &Scope, a: Value, b: Value) -> Value {
     s.register_with_result(&INotEqualOp::new(s.ctx_mut(), a, b))
 }
 
@@ -1184,14 +1186,15 @@ impl GroupAccumulateKernel {
         layout: &GroupLayout,
         s: &Scope,
         (states, base): (Value, Value),
-        (local, local_base): (Value, Value),
+        (from, from_base): (Value, Value),
+        read: fn(&Scope, Value, Value) -> Value,
         rows: Value,
     ) {
         atomic_add(s, states, base, rows);
         let word = |s: &Scope, offset: u32| {
             let offset = uint(s, offset);
-            let index = add(s, local_base, offset);
-            atomic_load(s, local, index)
+            let index = add(s, from_base, offset);
+            read(s, from, index)
         };
         let at = |s: &Scope, offset: u32| {
             let offset = uint(s, offset);
@@ -1345,7 +1348,10 @@ impl GroupAccumulateKernel {
                     let index_ty = ElemType::Index.to_type(body.ctx());
                     let index =
                         body.register_with_result(&CastOp::new(body.ctx_mut(), index_ty, row));
-                    let record = |s: &Scope, flag: Value, word: usize| {
+                    let record = |s: &Scope, program: &KernelProgram, flag: Value, word: usize| {
+                        if !program.has_integer_arithmetic() {
+                            return;
+                        }
                         branch(s, flag, |b| {
                             let word = uint(b, word as u32);
                             let p = ptr(b, *errors, word);
@@ -1363,7 +1369,7 @@ impl GroupAccumulateKernel {
                             )),
                             None => emitted.overflow,
                         };
-                        record(body, flag, i);
+                        record(body, predicate, flag, i);
                         let root = predicate.root().index();
                         let accepted = body.register_with_result(&BoolAndOp::new(
                             body.ctx_mut(),
@@ -1384,7 +1390,8 @@ impl GroupAccumulateKernel {
                     };
                     let evaluate = |s: &Scope, word: Option<Value>| {
                         let emitted = emit_scalar(&source.values, declaration, s, index);
-                        record(s, emitted.overflow, source.predicates.len());
+                        let errors = source.predicates.len();
+                        record(s, &source.values, emitted.overflow, errors);
                         let bits =
                             |s: &Scope, root: ExprId| as_bits(s, emitted.values[root.index()]);
                         // The lookups' word is a key column, not a root.
@@ -1425,7 +1432,7 @@ impl GroupAccumulateKernel {
                     let key = |s: &Scope, i: usize| {
                         let program = &source.lookups[i].key;
                         let emitted = emit_scalar(program, declaration, s, index);
-                        record(s, emitted.overflow, source.predicates.len());
+                        record(s, program, emitted.overflow, source.predicates.len());
                         let root = program.root().index();
                         let valid = program.output_nullable();
                         (
@@ -1567,6 +1574,7 @@ impl GroupAccumulateKernel {
                         merge,
                         (tables.states, base),
                         (local_states, local_base),
+                        atomic_load,
                         count,
                     );
                 });
@@ -1679,7 +1687,8 @@ impl GroupAccumulateKernel {
                 builder.buffer(atomic),
                 builder.buffer(atomic),
                 builder.buffer(atomic),
-                builder.buffer(atomic),
+                // WGSL refuses atomics that nothing writes to.
+                builder.buffer(if source.fallible() { atomic } else { ty }),
             );
             (numbers, tables)
         };
@@ -1769,7 +1778,7 @@ fn stored_wide_words(
 
 /// Registers `buffers` (with their IO) and U32 `scalars`, then launches one
 /// lane per item over `items`.
-fn launch_lanes<K: CubeKernel>(
+pub(crate) fn launch_lanes<K: CubeKernel>(
     kernel: K,
     client: &Client,
     settings: &KernelSettings,
@@ -1796,11 +1805,34 @@ fn launch_lanes<K: CubeKernel>(
         launcher.register_scalar(scalar);
     }
     let blocks = items.div_ceil(settings.cube_dim.x).max(1);
-    guard.0.take().expect("registered launcher").launch(
-        CubeCount::Static(blocks, 1, 1),
-        kernel,
-        client,
-    );
+    guard
+        .0
+        .take()
+        .expect("registered launcher")
+        .launch(grid(client, blocks), kernel, client);
+}
+
+/// A grid of at least `blocks` cubes. WebGPU allows 65535 in a row: more of
+/// them take several rows. Only for kernels whose lanes past the end of the
+/// data do nothing, and that know their lane by `AbsolutePos` alone.
+pub(crate) fn grid(client: &Client, blocks: u32) -> CubeCount {
+    let (x, y) = rows_of(blocks, client.properties().hardware.max_cube_count.0);
+    CubeCount::Static(x, y, 1)
+}
+
+/// The shortest rows of at most `limit` that hold `blocks`, and their number.
+fn rows_of(blocks: u32, limit: u32) -> (u32, u32) {
+    let rows = blocks.div_ceil(limit).max(1);
+    (blocks.div_ceil(rows), rows)
+}
+
+#[test]
+fn a_grid_holds_every_block() {
+    assert_eq!(rows_of(1, 65535), (1, 1));
+    assert_eq!(rows_of(65535, 65535), (65535, 1));
+    assert_eq!(rows_of(65536, 65535), (32768, 2));
+    assert_eq!(rows_of(131_073, 65535), (43691, 3));
+    assert_eq!(rows_of(u32::MAX, u32::MAX), (u32::MAX, 1));
 }
 
 /// Device compaction (GB4): one lane per slot (`capacity + 2`). A slot with
@@ -1809,27 +1841,46 @@ fn launch_lanes<K: CubeKernel>(
 ///
 /// ABI: keys, states (read), count (one atomic word, zeroed), rows (write).
 /// Scalars: capacity, row limit (rows past it are counted but not written).
+///
+/// With `ranked`, only the groups that can be among the first ones (see
+/// [`crate::group_top`]); the ABI goes on with ranks and found (read).
 pub(crate) struct GroupCompactKernel {
     pub(crate) layout: GroupLayout,
+    pub(crate) ranked: bool,
     pub(crate) client: Client,
     pub(crate) settings: KernelSettings,
     pub(crate) definitions: Arc<AtomicUsize>,
 }
 impl GroupCompactKernel {
-    pub(crate) fn launch(self, capacity: u32, limit: u32, buffers: [Handle; 4]) {
+    /// `ranks` are the two last buffers of a `ranked` kernel.
+    pub(crate) fn launch(
+        self,
+        capacity: u32,
+        limit: u32,
+        buffers: [Handle; 4],
+        ranks: Option<[Handle; 2]>,
+    ) {
+        assert_eq!(self.ranked, ranks.is_some());
         let client = self.client.clone();
         let settings = self.settings.clone();
         let [keys, states, count, rows] = buffers;
+        let mut buffers = vec![
+            (keys, BufferIOAttr::ReadOnly),
+            (states, BufferIOAttr::ReadOnly),
+            (count, BufferIOAttr::ReadWrite),
+            (rows, BufferIOAttr::WriteOnly),
+        ];
+        buffers.extend(
+            ranks
+                .into_iter()
+                .flatten()
+                .map(|b| (b, BufferIOAttr::ReadOnly)),
+        );
         launch_lanes(
             self,
             &client,
             &settings,
-            &[
-                (keys, BufferIOAttr::ReadOnly),
-                (states, BufferIOAttr::ReadOnly),
-                (count, BufferIOAttr::ReadWrite),
-                (rows, BufferIOAttr::WriteOnly),
-            ],
+            &buffers,
             &[capacity, limit],
             capacity + 2,
         );
@@ -1839,9 +1890,10 @@ impl KernelMetadata for GroupCompactKernel {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .with_info((
-                1u32,
+                2u32,
                 "slot-key-states-rows-v2",
                 self.layout.clone(),
+                self.ranked,
                 self.settings.clone(),
                 self.client.name().to_string(),
                 self.client.properties().checksum(),
@@ -1868,6 +1920,9 @@ impl CubeKernel for GroupCompactKernel {
         let states = builder.buffer(ty);
         let count = builder.buffer(atomic);
         let rows = builder.buffer(ty);
+        let ranks = self
+            .ranked
+            .then(|| (builder.buffer(ty), builder.buffer(ty)));
         let capacity_ordinal = builder.scalar(UIntKind::U32.into());
         let limit_ordinal = builder.scalar(UIntKind::U32.into());
         let s = &builder.scope;
@@ -1882,10 +1937,22 @@ impl CubeKernel for GroupCompactKernel {
         branch(s, inside, |s| {
             let stride_value = uint(s, stride);
             let base = mul(s, slot, stride_value);
-            let n = load(s, states, base);
             let zero = uint(s, 0);
-            let present = ne(s, n, zero);
-            branch(s, present, |s| {
+            let wanted = match ranks {
+                // The rank of a slot without a group is 0, and none is found.
+                Some((ranks, found)) => {
+                    let (rank, lowest) = (load(s, ranks, slot), load(s, found, zero));
+                    let below =
+                        s.register_with_result(&ULessThanOp::new(s.ctx_mut(), rank, lowest));
+                    let no = s.register_with_result(&IEqualOp::new(s.ctx_mut(), rank, zero));
+                    let not = s.register_with_result(&BoolOrOp::new(s.ctx_mut(), below, no));
+                    let one = uint(s, 1);
+                    let kept = s.register_with_result(&SelectOp::new(s.ctx_mut(), not, zero, one));
+                    ne(s, kept, zero)
+                }
+                None => ne(s, load(s, states, base), zero),
+            };
+            branch(s, wanted, |s| {
                 let zero = uint(s, 0);
                 let one = uint(s, 1);
                 let at = atomic_add(s, count, zero, one);
@@ -1935,6 +2002,165 @@ impl CubeKernel for GroupCompactKernel {
         s.register(&ReturnOp::new(s.ctx_mut()));
         verify_operation(s.state().module.get_operation(), s.ctx())
             .expect("invalid group compact IR");
+        builder.build()
+    }
+}
+
+/// What [`GroupSlotsKernel`] writes of each slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SlotPlane {
+    /// 1 when the slot holds a group, else 0. ABI: states (read), flags.
+    Present,
+    /// A column of a one-word key, and its validity: the word, or its digit
+    /// when it is `packed`, plus an I64 base. Digit 0 is NULL. A `wide` column
+    /// has two words, the low one first. ABI: keys, states (read), values,
+    /// validity. Scalars after the capacity: divisor and radix of the digit,
+    /// and the words of the base.
+    Key { packed: bool, wide: bool },
+}
+
+/// A range of the slots of a table with a one-word key as the rows of a batch:
+/// one lane for each slot. The two fixed slots are the last of the table.
+pub(crate) struct GroupSlotsKernel {
+    pub(crate) plane: SlotPlane,
+    pub(crate) stride: u32,
+    pub(crate) client: Client,
+    pub(crate) settings: KernelSettings,
+    pub(crate) definitions: Arc<AtomicUsize>,
+}
+impl GroupSlotsKernel {
+    pub(crate) fn launch(
+        self,
+        capacity: u32,
+        slots: &Range<u32>,
+        read: &[Handle],
+        write: &[Handle],
+        key: [u32; 4],
+    ) {
+        let client = self.client.clone();
+        let settings = self.settings.clone();
+        let read = read.iter().map(|h| (h.clone(), BufferIOAttr::ReadOnly));
+        let write = write.iter().map(|h| (h.clone(), BufferIOAttr::WriteOnly));
+        let buffers: Vec<_> = read.chain(write).collect();
+        let rows = slots.end - slots.start;
+        let mut scalars = vec![slots.start, rows, capacity];
+        if let SlotPlane::Key { .. } = self.plane {
+            scalars.extend(key);
+        }
+        launch_lanes(self, &client, &settings, &buffers, &scalars, rows);
+    }
+}
+impl KernelMetadata for GroupSlotsKernel {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .with_info((
+                1u32,
+                "slots-as-rows-v2",
+                self.plane,
+                self.stride,
+                self.settings.clone(),
+                self.client.name().to_string(),
+                self.client.properties().checksum(),
+            ))
+            .with_settings(&self.settings)
+    }
+    fn address_type(&self) -> ElemType {
+        self.settings.address_type.unsigned_type()
+    }
+}
+impl CubeKernel for GroupSlotsKernel {
+    fn define(&self) -> KernelDefinition {
+        self.definitions.fetch_add(1, Ordering::Relaxed);
+        let mut builder = KernelBuilder::new(
+            self.settings
+                .clone()
+                .kernel_name(self.id().entrypoint_name("cuberel_group_slots")),
+        );
+        builder.runtime_properties(self.client.target_properties().clone());
+        builder.device_properties(self.client.properties_shared());
+        let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
+        let (buffers, scalars) = match self.plane {
+            SlotPlane::Present => (2, 3),
+            SlotPlane::Key { .. } => (4, 7),
+        };
+        let buffers: Vec<Value> = (0..buffers).map(|_| builder.buffer(ty)).collect();
+        let scalars: Vec<_> = (0..scalars)
+            .map(|_| builder.scalar(UIntKind::U32.into()))
+            .collect();
+        let s = &builder.scope;
+        let scalars: Vec<Value> = scalars
+            .into_iter()
+            .map(|ordinal| s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, ordinal)))
+            .collect();
+        let [first, rows, capacity, key @ ..] = &scalars[..] else {
+            unreachable!("three scalars or more");
+        };
+        let (rows, capacity) = (*rows, *capacity);
+        let select = |s: &Scope, condition, a, b| {
+            s.register_with_result(&SelectOp::new(s.ctx_mut(), condition, a, b))
+        };
+        let row = builtin(s, Builtin::AbsolutePos);
+        let inside = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, rows));
+        branch(s, inside, |s| {
+            let slot = add(s, row, *first);
+            let (zero, one) = (uint(s, 0), uint(s, 1));
+            let present = |s: &Scope, states| {
+                let stride = uint(s, self.stride);
+                let count = mul(s, slot, stride);
+                let count = load(s, states, count);
+                ne(s, count, zero)
+            };
+            let (packed, wide) = match self.plane {
+                SlotPlane::Present => {
+                    let present = present(s, buffers[0]);
+                    let flag = select(s, present, one, zero);
+                    store(s, buffers[1], row, flag);
+                    return;
+                }
+                SlotPlane::Key { packed, wide } => (packed, wide),
+            };
+            let mut valid = present(s, buffers[1]);
+            // The fixed slots have no key word: the first is for the word
+            // that marks an empty slot, the second for NULL.
+            let hashed = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), slot, capacity));
+            let at = select(s, hashed, slot, zero);
+            let word = load(s, buffers[0], at);
+            let empty = uint(s, EMPTY);
+            let mut word = select(s, hashed, word, empty);
+            let null = add(s, capacity, one);
+            let known = ne(s, slot, null);
+            valid = s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid, known));
+            if packed {
+                word = s.register_with_result(&UDivOp::new(s.ctx_mut(), word, key[0]));
+                word = s.register_with_result(&URemOp::new(s.ctx_mut(), word, key[1]));
+                let known = ne(s, word, zero);
+                valid = s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid, known));
+            } else {
+                // Unsigned from here on: `launch`'s base makes up for it.
+                let sign = uint(s, SIGN);
+                word = add(s, word, sign);
+            }
+            let low = add(s, word, key[2]);
+            let value = select(s, valid, low, zero);
+            if wide {
+                let carry = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), low, word));
+                let carry = select(s, carry, one, zero);
+                let high = add(s, key[3], carry);
+                let high = select(s, valid, high, zero);
+                let two = uint(s, 2);
+                let at = mul(s, row, two);
+                store(s, buffers[2], at, value);
+                let at = add(s, at, one);
+                store(s, buffers[2], at, high);
+            } else {
+                store(s, buffers[2], row, value);
+            }
+            let valid = select(s, valid, one, zero);
+            store(s, buffers[3], row, valid);
+        });
+        s.register(&ReturnOp::new(s.ctx_mut()));
+        verify_operation(s.state().module.get_operation(), s.ctx())
+            .expect("invalid group slots IR");
         builder.build()
     }
 }
@@ -2002,7 +2228,7 @@ impl CubeKernel for GroupRehashKernel {
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let atomic = AtomicType::get(builder.scope.ctx_mut(), ty).into();
         let old_keys = builder.buffer(ty);
-        let old_states = builder.buffer(atomic);
+        let old_states = builder.buffer(ty);
         let control = builder.buffer(atomic);
         let keys = builder.buffer(atomic);
         let states = builder.buffer(atomic);
@@ -2026,7 +2252,7 @@ impl CubeKernel for GroupRehashKernel {
         branch(s, inside, |s| {
             let stride = uint(s, layout.stride);
             let old_base = mul(s, j, stride);
-            let n = atomic_load(s, old_states, old_base);
+            let n = load(s, old_states, old_base);
             let zero = uint(s, 0);
             let present = ne(s, n, zero);
             branch(s, present, |p| {
@@ -2067,6 +2293,7 @@ impl CubeKernel for GroupRehashKernel {
                         merge,
                         (states, base),
                         (old_states, old_base),
+                        load,
                         n,
                     );
                 });

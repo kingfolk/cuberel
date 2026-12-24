@@ -11,7 +11,7 @@ use cubecl::{
         Builtin, ConstantValue, FloatKind, IntKind, OpInserter, UIntKind,
         attributes::{BoolAttr, FloatAttr},
         dialect::{
-            bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftRightOp},
+            bitwise::{BitwiseAndOp, BitwiseXorOp, ShiftLeftOp, ShiftRightOp},
             branch::{IfOp, ReturnOp},
             cmp::{
                 FEqualOp, FGreaterThanOp, FGreaterThanOrEqualOp, FLessThanOp, FLessThanOrEqualOp,
@@ -40,9 +40,11 @@ use cubecl::{
 use crate::ColumnId;
 use crate::kernel_key::WithSettings;
 use crate::{
-    Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
-    abi::{BindingLayout, InputValidity},
+    Arithmetic, Comparison, DataType, ExprId, KernelProgram, ScalarOp, TypedExpr,
+    abi::{BindingLayout, InputValidity, PhysicalType},
     cubecl_abi::KernelDeclaration,
+    ir_support::{load, uint},
+    wide::{Words, high_signed},
 };
 
 // Change when emitted semantics or instruction policy changes. Programs using
@@ -323,17 +325,110 @@ pub(crate) fn emit_scalar_at(
     let valid_true =
         scope.register_with_result(&ConstantOp::new(scope.ctx_mut(), Box::new(BoolAttr(true))));
     let int_zero = literal(scope, ConstantValue::Int(0), ElemType::Int(IntKind::I32));
-    let long_zero = literal(scope, ConstantValue::Int(0), ElemType::Int(IntKind::I64));
+    let split = declaration.in_words(PhysicalType::I64);
+    let long_zero =
+        (!split).then(|| literal(scope, ConstantValue::Int(0), ElemType::Int(IntKind::I64)));
     let mut overflow_any =
         scope.register_with_result(&ConstantOp::new(scope.ctx_mut(), Box::new(BoolAttr(false))));
     let bool_ty = ElemType::Bool.to_type(body.ctx());
     let mut validities: Vec<Value> = Vec::with_capacity(program.nodes().len());
     let mut values: Vec<Value> = Vec::with_capacity(program.nodes().len());
+    // The I64 values on a device without I64; `values` then has their low word.
+    let mut longs: Vec<Option<Words>> = vec![None; program.nodes().len()];
     // This match runs once while constructing IR, not once per row on a device.
     // Arena order preserves DAG sharing and the original arithmetic grouping.
     for (node_index, node) in program.nodes().iter().enumerate() {
         let mut overflow = None;
+        let long = |a: ExprId| longs[a.index()].expect("a split I64");
+        let mut words = None;
         let value = match node.op() {
+            op if split && node.data_type() == DataType::I64 => {
+                let result = match op {
+                    ScalarOp::Column(id) => {
+                        let buffer = declaration.column(id).expect("prepared column in layout");
+                        let row = to_word(body, index_of(id));
+                        let one = uint(body, 1);
+                        let at =
+                            body.register_with_result(&ShiftLeftOp::new(body.ctx_mut(), row, one));
+                        let low = load(body, buffer, at);
+                        let at = body.register_with_result(&IAddOp::new(body.ctx_mut(), at, one));
+                        let high = load(body, buffer, at);
+                        Words { low, high }
+                    }
+                    ScalarOp::Parameter(id) => declaration
+                        .long_parameter(id)
+                        .expect("prepared parameter in layout"),
+                    ScalarOp::Add(a, b) => Words::add(body, long(a), long(b)),
+                    ScalarOp::Sub(a, b) => Words::sub(body, long(a), long(b)),
+                    ScalarOp::Mul(a, b) => Words::mul(body, long(a), long(b)),
+                    ScalarOp::Cast(a, _) => match program.nodes()[a.index()].data_type() {
+                        DataType::I64 => long(a),
+                        DataType::I32 => {
+                            Words::extend(body, reinterpret(body, values[a.index()], UIntKind::U32))
+                        }
+                        _ => Words {
+                            low: to_word(body, values[a.index()]),
+                            high: uint(body, 0),
+                        },
+                    },
+                    ScalarOp::Select(c, a, b) => {
+                        Words::select(body, values[c.index()], long(a), long(b))
+                    }
+                    ScalarOp::Quotient(a, by) => Words::quotient(body, long(a), by),
+                    _ => unreachable!("prepared I64 operation"),
+                };
+                words = Some(result);
+                result.low
+            }
+            ScalarOp::HighWord(a) if split => reinterpret(body, long(a).high, IntKind::I32),
+            ScalarOp::LowWordBiased(a) if split => {
+                let bias = uint(body, 0x8000_0000);
+                let low = body.register_with_result(&BitwiseXorOp::new(
+                    body.ctx_mut(),
+                    long(a).low,
+                    bias,
+                ));
+                reinterpret(body, low, IntKind::I32)
+            }
+            ScalarOp::Compare(comparison, a, b) if longs[a.index()].is_some() => {
+                let (a, b) = (long(a), long(b));
+                let (value, negate) = match comparison {
+                    Comparison::Equal => (Words::equal(body, a, b), false),
+                    Comparison::NotEqual => (Words::equal(body, a, b), true),
+                    Comparison::LessThan => (Words::less(body, a, b), false),
+                    Comparison::GreaterThanOrEqual => (Words::less(body, a, b), true),
+                    Comparison::GreaterThan => (Words::less(body, b, a), false),
+                    Comparison::LessThanOrEqual => (Words::less(body, b, a), true),
+                };
+                if negate {
+                    body.register_with_result(&BoolNotOp::new(body.ctx_mut(), value))
+                } else {
+                    value
+                }
+            }
+            ScalarOp::Column(id)
+                if node.data_type().is_storage()
+                    && declaration.in_words(PhysicalType::for_numeric(node.data_type())) =>
+            {
+                let buffer = declaration.column(id).expect("prepared column in layout");
+                // The first row of a word is in its low bits.
+                let (shift, bits) = match node.data_type() {
+                    DataType::U8 => (2, 8),
+                    _ => (1, 16),
+                };
+                let row = to_word(body, index_of(id));
+                let shift = uint(body, shift);
+                let at = body.register_with_result(&ShiftRightOp::new(body.ctx_mut(), row, shift));
+                let word = load(body, buffer, at);
+                let first = body.register_with_result(&ShiftLeftOp::new(body.ctx_mut(), at, shift));
+                let place = body.register_with_result(&ISubOp::new(body.ctx_mut(), row, first));
+                let width = uint(body, bits);
+                let place = body.register_with_result(&IMulOp::new(body.ctx_mut(), place, width));
+                let word =
+                    body.register_with_result(&ShiftRightOp::new(body.ctx_mut(), word, place));
+                let mask = uint(body, (1 << bits) - 1);
+                body.register_with_result(&BitwiseAndOp::new(body.ctx_mut(), word, mask))
+            }
             ScalarOp::Column(id) => {
                 let buffer = declaration.column(id).expect("prepared column in layout");
                 let ptr = body.register_with_result(&IndexOp::maybe_checked(
@@ -355,11 +450,12 @@ pub(crate) fn emit_scalar_at(
                 if node.data_type() == DataType::I32 =>
             {
                 let op = match node.op() {
-                    ScalarOp::Add(..) => IntOp::Add,
-                    ScalarOp::Sub(..) => IntOp::Sub,
-                    _ => IntOp::Mul,
+                    ScalarOp::Add(..) => Arithmetic::Add,
+                    ScalarOp::Sub(..) => Arithmetic::Sub,
+                    _ => Arithmetic::Mul,
                 };
-                let (value, flag) = checked_i32(body, values[a.index()], values[b.index()], op);
+                let (a, b) = (values[a.index()], values[b.index()]);
+                let (value, flag) = checked_i32(body, a, b, op, split);
                 overflow = Some(flag);
                 value
             }
@@ -367,11 +463,26 @@ pub(crate) fn emit_scalar_at(
                 if node.data_type() == DataType::I64 =>
             {
                 let op = match node.op() {
-                    ScalarOp::Add(..) => IntOp::Add,
-                    ScalarOp::Sub(..) => IntOp::Sub,
-                    _ => IntOp::Mul,
+                    ScalarOp::Add(..) => Arithmetic::Add,
+                    ScalarOp::Sub(..) => Arithmetic::Sub,
+                    _ => Arithmetic::Mul,
                 };
-                wrapping_i64(body, values[a.index()], values[b.index()], op)
+                let bits = (UIntKind::U64, IntKind::I64);
+                wrapping(body, values[a.index()], values[b.index()], op, bits)
+            }
+            ScalarOp::Wrapping(op, a, b) => {
+                let bits = (UIntKind::U32, IntKind::I32);
+                wrapping(body, values[a.index()], values[b.index()], op, bits)
+            }
+            ScalarOp::Quotient(a, by) => {
+                let (unsigned, signed) = match node.data_type() {
+                    DataType::I64 => (UIntKind::U64, IntKind::I64),
+                    _ => (UIntKind::U32, IntKind::I32),
+                };
+                let value = reinterpret(body, values[a.index()], unsigned);
+                let by = literal(body, ConstantValue::UInt(by.into()), unsigned.into());
+                let value = body.register_with_result(&UDivOp::new(body.ctx_mut(), value, by));
+                reinterpret(body, value, signed)
             }
             ScalarOp::Sub(a, b) => {
                 // fma(-1,b,a) is exactly one rounded subtraction (-1*b is exact).
@@ -568,6 +679,7 @@ pub(crate) fn emit_scalar_at(
             ScalarOp::Add(a, b)
             | ScalarOp::Sub(a, b)
             | ScalarOp::Mul(a, b)
+            | ScalarOp::Wrapping(_, a, b)
             | ScalarOp::Compare(_, a, b)
                 if node.is_nullable() =>
             {
@@ -618,11 +730,15 @@ pub(crate) fn emit_scalar_at(
             | ScalarOp::Cast(a, _)
             | ScalarOp::HighWord(a)
             | ScalarOp::LowWordBiased(a)
+            | ScalarOp::Quotient(a, _)
                 if node.is_nullable() =>
             {
                 validities[a.index()]
             }
-            _ => valid_true,
+            op => {
+                assert!(!node.is_nullable(), "no validity of {op:?}");
+                valid_true
+            }
         };
         // Every payload load is initialized. Canonicalize invalid F32 to +0
         // and invalid Bool to false before consumers use them.
@@ -640,12 +756,24 @@ pub(crate) fn emit_scalar_at(
                     value,
                     int_zero,
                 )),
-                DataType::I64 => body.register_with_result(&SelectOp::new(
-                    body.ctx_mut(),
-                    valid,
-                    value,
-                    long_zero,
-                )),
+                DataType::I64 => match (words, long_zero) {
+                    (Some(known), _) => {
+                        let zero = uint(body, 0);
+                        let zero = Words {
+                            low: zero,
+                            high: zero,
+                        };
+                        let known = Words::select(body, valid, known, zero);
+                        words = Some(known);
+                        known.low
+                    }
+                    (None, zero) => body.register_with_result(&SelectOp::new(
+                        body.ctx_mut(),
+                        valid,
+                        value,
+                        zero.expect("native I64"),
+                    )),
+                },
                 // Read only by a Cast, which canonicalizes.
                 DataType::U8 | DataType::U16 => value,
             }
@@ -661,12 +789,24 @@ pub(crate) fn emit_scalar_at(
         }
         validities.push(valid);
         values.push(value);
+        longs[node_index] = words;
     }
     ScalarEmission {
         values,
         validities,
         overflow: overflow_any,
     }
+}
+
+fn reinterpret(scope: &Scope, value: Value, ty: impl Into<ElemType>) -> Value {
+    let ty = ty.into().to_type(scope.ctx());
+    scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), ty, value))
+}
+
+/// A row number or an unsigned value of at most 32 bits, as U32.
+fn to_word(scope: &Scope, value: Value) -> Value {
+    let ty = ElemType::UInt(UIntKind::U32).to_type(scope.ctx());
+    scope.register_with_result(&CastOp::new(scope.ctx_mut(), ty, value))
 }
 
 fn branch(scope: &Scope, condition: Value, f: impl FnOnce(&Scope)) {
@@ -693,30 +833,26 @@ fn literal(scope: &Scope, value: ConstantValue, ty: ElemType) -> Value {
     ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IntOp {
-    Add,
-    Sub,
-    Mul,
-}
-
-fn unsigned_op(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
+fn unsigned_op(scope: &Scope, a: Value, b: Value, op: Arithmetic) -> Value {
     match op {
-        IntOp::Add => scope.register_with_result(&IAddOp::new(scope.ctx_mut(), a, b)),
-        IntOp::Sub => scope.register_with_result(&ISubOp::new(scope.ctx_mut(), a, b)),
-        IntOp::Mul => scope.register_with_result(&IMulOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Add => scope.register_with_result(&IAddOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Sub => scope.register_with_result(&ISubOp::new(scope.ctx_mut(), a, b)),
+        Arithmetic::Mul => scope.register_with_result(&IMulOp::new(scope.ctx_mut(), a, b)),
     }
 }
 
-// Two's-complement wrapping I64 arithmetic, evaluated on U64 bits so no signed
-// overflow is ever evaluated.
-fn wrapping_i64(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
-    let u64_ty = ElemType::UInt(UIntKind::U64).to_type(scope.ctx());
-    let i64_ty = ElemType::Int(IntKind::I64).to_type(scope.ctx());
-    let ua = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, a));
-    let ub = scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), u64_ty, b));
-    let bits = unsigned_op(scope, ua, ub, op);
-    scope.register_with_result(&ReinterpretCastOp::new(scope.ctx_mut(), i64_ty, bits))
+// Two's-complement wrapping arithmetic on signed values, evaluated on the
+// unsigned bits so no signed overflow is ever evaluated.
+fn wrapping(
+    scope: &Scope,
+    a: Value,
+    b: Value,
+    op: Arithmetic,
+    (unsigned, signed): (UIntKind, IntKind),
+) -> Value {
+    let a = reinterpret(scope, a, unsigned);
+    let b = reinterpret(scope, b, unsigned);
+    reinterpret(scope, unsigned_op(scope, a, b, op), signed)
 }
 
 // All low-word arithmetic is U32 modulo 2^32, so no signed overflow is
@@ -726,8 +862,9 @@ fn wrapping_i64(scope: &Scope, a: Value, b: Value, op: IntOp) -> Value {
 // which the GPU emulates in a long instruction sequence. Addition overflowed
 // when both operands share a sign the result lacks; subtraction when the
 // operands' signs differ and the result's sign differs from the minuend's.
-fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp) -> (Value, Value) {
-    let multiply = op == IntOp::Mul;
+// Without I64 (`split`), CubeCL's signed high half is that of an unsigned product.
+fn checked_i32(scope: &Scope, a: Value, b: Value, op: Arithmetic, split: bool) -> (Value, Value) {
+    let multiply = op == Arithmetic::Mul;
     let u32_ty = ElemType::UInt(UIntKind::U32).to_type(scope.ctx());
     let i32_ty = ElemType::Int(IntKind::I32).to_type(scope.ctx());
     let int_zero = literal(scope, ConstantValue::Int(0), IntKind::I32.into());
@@ -738,7 +875,11 @@ fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp) -> (Value, Value) {
     let negative_result =
         scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), result, int_zero));
     let overflow = if multiply {
-        let high = scope.register_with_result(&SMulHiOp::new(scope.ctx_mut(), a, b));
+        let high = if split {
+            reinterpret(scope, high_signed(scope, ua, ub), IntKind::I32)
+        } else {
+            scope.register_with_result(&SMulHiOp::new(scope.ctx_mut(), a, b))
+        };
         let minus_one = literal(scope, ConstantValue::Int(-1), IntKind::I32.into());
         let extension = scope.register_with_result(&SelectOp::new(
             scope.ctx_mut(),
@@ -751,7 +892,7 @@ fn checked_i32(scope: &Scope, a: Value, b: Value, op: IntOp) -> (Value, Value) {
         let neg_a = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), a, int_zero));
         let neg_b = scope.register_with_result(&SLessThanOp::new(scope.ctx_mut(), b, int_zero));
         let same_sign = bool_equal(scope, neg_a, neg_b);
-        let same_sign = if op == IntOp::Sub {
+        let same_sign = if op == Arithmetic::Sub {
             scope.register_with_result(&BoolNotOp::new(scope.ctx_mut(), same_sign))
         } else {
             same_sign

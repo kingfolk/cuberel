@@ -10,8 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  # One run for each pull request and one for main, always the newest. Several
-  # merges in a row would otherwise queue for macOS runners until GitHub gives up.
+  # One run for each pull request and one for main, always the newest.
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
@@ -56,8 +55,39 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test on CubeCL CPU
         run: cargo test --locked --profile ci --features cpu,cli --lib --bins --tests --no-fail-fast
+      # The build script of tracel-llvm-bundler watches a file that it writes itself
+      # when it installs LLVM. The next step would take that for a change and
+      # compile everything from there up to cuberel again.
+      - name: Make the installed LLVM look old
+        run: touch -d yesterday ~/.local/share/tracel/*/.tracel-llvm-installed
+      - name: Integers on a device with 32-bit ones only
+        run: >-
+          cargo test --locked --profile ci --features cpu,cli --test all --
+          i32:: i64:: narrow_storage:: integer_multirow:: datafusion_checked_integers::
+          datafusion_narrow_columns:: datafusion_global_stored:: datafusion_group_storage::
+        env:
+          CUBEREL_TEST_INPUT_WORDS: "1"
       - name: Documentation examples
         run: cargo test --locked --profile ci --features cpu,cli --doc
+      # After the tests above, which would otherwise prove everything as well.
+      - name: Install Z3
+        run: |
+          name=z3-$VERSION-x64-glibc-2.39
+          curl -fsSL --retry 3 -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$VERSION/$name.zip"
+          echo "$SHA256  z3.zip" | sha256sum --check
+          unzip -q z3.zip "$name/bin/z3"
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: 4.16.0
+          SHA256: 7288c49a5bd6dbafd7b0b0d1f65956b91672da24b08f09242919af159be3418e
+      # One test at a time: each uses all cores, and a question has a time limit.
+      - name: Prove what integer kernels compute
+        run: >-
+          cargo test --locked --profile ci --features cpu,cli --lib --
+          proof:: --test-threads=1
+        env:
+          CUBEREL_REQUIRE_Z3: "1"
 
   # DataFusion's own SQL tests.
   slt:
@@ -102,22 +132,57 @@ jobs:
       - name: Licenses of what a wheel contains
         run: cargo fetch --locked && python scripts/third_party_licenses.py
 
-  # GitHub's macOS runners have a paravirtual GPU without Metal 3, which CubeCL
-  # needs. Run scripts/test_metal.sh on a Mac before merging device changes.
-  metal:
-    runs-on: macos-15
+  # The page in a browser, whose WebGPU computes on the CPU here.
+  web:
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Add the target
+        run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build for Metal
-        run: cargo check --locked --features metal --all-targets
-      # Their GPU is refused, so this also tests the fallback to the CPU.
-      - name: Open a database
-        # A block, since YAML reads a colon at the end of a plain line as a key.
+          # wasm-bindgen, which the next step installs.
+          cache-bin: "true"
+      - name: Find a C compiler for wasm
         run: |
-          cargo test --locked --profile ci --features cli --test all -- database:: storage:: cli::
+          llvm=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
+          echo "CC_wasm32_unknown_unknown=$llvm/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$llvm/llvm-ar" >> "$GITHUB_ENV"
+      - name: Install wasm-bindgen
+        run: |
+          version=$(cargo pkgid --locked wasm-bindgen | sed 's/.*@//')
+          wasm-bindgen --version | grep -Fx "wasm-bindgen $version" ||
+            cargo install wasm-bindgen-cli --version "$version" --locked --force
+      - name: Clippy
+        run: >-
+          cargo clippy --locked --package cuberel-web --target wasm32-unknown-unknown
+          -- -D warnings
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+      - name: Build the page
+        run: web/build.sh
+      - name: The same rows on the CPU and the GPU
+        run: python3 web/test/check.py --software --console
+
+  # Compiles the code for Metal, on Linux: GitHub often has no Mac for hours.
+  # mac.yml tests on one every day. No CI has a GPU that CubeCL can use, so run
+  # scripts/test_metal.sh on a Mac before merging device changes.
+  metal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # A check links nothing, so the C code of dependencies is not compiled.
+      CC_aarch64_apple_darwin: "true"
+      AR_aarch64_apple_darwin: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Add the target
+        run: rustup target add aarch64-apple-darwin
+      - name: Check for Metal
+        run: cargo check --locked --features metal --all-targets --target aarch64-apple-darwin

@@ -1,0 +1,29 @@
+[package]
+name = "cuberel-web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Cuberel in a browser, with operators on WebGPU"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+# Elsewhere the package is empty, so that commands for the whole workspace work.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cuberel = { path = "..", default-features = false, features = ["parquet", "webgpu"] }
+cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["std", "wgpu"] }
+datafusion = { version = "=55.2.0", default-features = false }
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false }
+futures = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+# Where random numbers come from in a browser; each version asks for it in its own way.
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

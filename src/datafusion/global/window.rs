@@ -322,7 +322,7 @@ impl GlobalPlan {
         Ok(result)
     }
 
-    fn run_window(
+    async fn run_window(
         &self,
         engine: &Engine,
         requests: &mut [(Batch, RequestLease)],
@@ -421,18 +421,17 @@ impl GlobalPlan {
         let _complete_trace = crate::trace::scope!("窗口完成与标量回读");
         let _complete = observation.complete_export.timer();
         let values = if pending.iter().all(DevicePipeline::window_readable) {
-            DevicePipeline::materialize_aggregate_window(&pending).map_err(execution)?
+            DevicePipeline::materialize_aggregate_window(&pending)
+                .await
+                .map_err(execution)?
         } else {
-            pending
-                .iter()
-                .enumerate()
-                .map(|(offset, result)| {
-                    result
-                        .materialize()
-                        .map(|r| r.aggregates.into_iter().map(|a| a.value).collect())
-                        .map_err(|e| context(execution(e), offset))
-                })
-                .collect::<Result<Vec<_>>>()?
+            let mut values = Vec::with_capacity(pending.len());
+            for (offset, result) in pending.iter().enumerate() {
+                let result = result.materialize_async().await;
+                let result = result.map_err(|e| context(execution(e), offset))?;
+                values.push(result.aggregates.into_iter().map(|a| a.value).collect());
+            }
+            values
         };
         if let Some(error) = deferred {
             return Err(error);
@@ -582,15 +581,16 @@ pub(super) async fn consume_with_ranges(
                     requests,
                     canceled.clone(),
                     observation.clone(),
-                    move |_, requests| {
-                        worker_plan.run_window(
+                    async move |_, requests| {
+                        let run = worker_plan.run_window(
                             &worker_engine,
                             requests,
                             &worker_observation,
                             &worker_cancel,
                             ordinal,
                             &worker_fragment,
-                        )
+                        );
+                        run.await
                     },
                 )
                 .await?;
@@ -601,7 +601,7 @@ pub(super) async fn consume_with_ranges(
                 )
             });
             let start = (engine.profiling_mode != super::super::ProfilingMode::Off)
-                .then(std::time::Instant::now);
+                .then(cubecl::benchmark::Instant::now);
             for values in batches {
                 merge(&plan.kinds, states, values)?;
             }

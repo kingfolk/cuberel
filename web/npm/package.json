@@ -1,0 +1,24 @@
+{
+  "name": "cuberel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An embedded analytical SQL database for browsers, with operators on WebGPU",
+  "license": "MIT OR Apache-2.0",
+  "repository": "github:kingfolk/cuberel",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": [
+    "cuberel_web.js",
+    "cuberel_web_bg.wasm",
+    "index.d.ts",
+    "index.js",
+    "storage.js",
+    "worker.js"
+  ]
+}

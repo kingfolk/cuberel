@@ -17,6 +17,7 @@ use ::datafusion::{
     prelude::SessionContext,
 };
 use arrow_array::RecordBatch;
+use cubecl::benchmark::Instant;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -26,7 +27,7 @@ use std::{
     io::Write,
     path::Path,
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 type Plan = Arc<dyn ExecutionPlan>;
@@ -363,6 +364,8 @@ impl ProfiledQuery {
                 "clustered_aggregate"
             } else if plan.is::<super::radix::RadixAggregateExec>() {
                 "radix_aggregate"
+            } else if plan.is::<super::sort::RadixSortExec>() {
+                "radix_sort"
             } else if plan.is::<super::fused::FusedAggregateExec>() {
                 "fused_aggregate"
             } else if plan.is::<super::KeyBitmapJoinExec>() || plan.is::<super::KeyFilterExec>() {

@@ -232,7 +232,10 @@ impl StarPlan {
             Arc::new(side.map_err(of)?),
             true,
             Some(engine.dictionaries.as_ref()),
-            Prune::default(),
+            Prune {
+                device: Some(&engine.executor),
+                ..Prune::default()
+            },
         )?;
         let programs = std::mem::take(&mut plan.key_words);
         if programs.len() != star.lookups.len() {
@@ -247,7 +250,10 @@ impl StarPlan {
                 KeyOutput::Int32 | KeyOutput::Date32 => 0,
                 KeyOutput::Narrow { base, .. } => i64::try_from(*base)
                     .map_err(|_| reject("range_unproven", "a join key's offset"))?,
-                KeyOutput::Dictionary(_) | KeyOutput::Wide { .. } => {
+                KeyOutput::Dictionary(_)
+                | KeyOutput::Boolean
+                | KeyOutput::Listed { .. }
+                | KeyOutput::Wide { .. } => {
                     return Err(reject("unsupported_type", "a join key of this type"));
                 }
             };

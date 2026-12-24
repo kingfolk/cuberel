@@ -96,8 +96,10 @@ fn context_with(
         ),
         None => SessionContext::new_with_config(config),
     };
-    ctx.register_table("t", Arc::new(MemTable::try_new(schema(), parts).unwrap()))
-        .unwrap();
+    let batch = parts.iter().flatten().next();
+    let schema = batch.map_or_else(schema, RecordBatch::schema);
+    let table = MemTable::try_new(schema, parts).unwrap();
+    ctx.register_table("t", Arc::new(table)).unwrap();
     ctx
 }
 
@@ -333,14 +335,13 @@ async fn placement(executor: Executor) {
         assert!(find::<CubeGroupAggregateExec>(&plan).is_none(), "{sql}");
         assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
     }
-    // COUNT(DISTINCT) groups twice: the inner two-key aggregate stays on CPU,
-    // and the outer one, bounded by the inner one's input rows (D0), runs on
-    // the device.
+    // COUNT(DISTINCT) groups twice, both on the device: see
+    // `datafusion_nested_groups.rs`.
     let sql = "SELECT k, count(DISTINCT x) FROM t GROUP BY k ORDER BY k";
     let (_, expected) = run(&context(data.clone(), 1, None), sql).await;
     let (plan, actual) = run(&context(data.clone(), 1, Some(executor.clone())), sql).await;
     assert!(find::<CubeGroupAggregateExec>(&plan).is_some(), "{sql}");
-    assert!(find::<AggregateExec>(&plan).is_some(), "{sql}");
+    assert!(find::<AggregateExec>(&plan).is_none(), "{sql}");
     assert_eq!(actual, expected, "{sql}");
     // Opt-in: the default adapter keeps GROUP BY on CPU.
     let ctx = SessionContext::new_with_state(
@@ -370,6 +371,36 @@ async fn placement(executor: Executor) {
     assert!(find::<CubeGroupAggregateExec>(&plan).is_none());
 }
 
+/// Every nullable column takes two buffers of a kernel, and Metal has 30.
+async fn many_inputs(executor: Executor) {
+    let columns = 17;
+    let fields: Vec<_> = (0..columns)
+        .map(|i| Field::new(format!("c{i}"), DataType::Int32, true))
+        .collect();
+    let arrays = (0..columns).map(|i| {
+        let values = (0..600).map(move |row| (row % 7 != i % 7).then_some(row % (i + 3)));
+        Arc::new(Int32Array::from_iter(values)) as _
+    });
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays.collect()).unwrap();
+    let query = |used: i32| {
+        let outputs: Vec<_> = (1..used).map(|i| format!("max(c{i})")).collect();
+        let outputs = outputs.join(", ");
+        format!("SELECT c0, {outputs} FROM t GROUP BY c0 ORDER BY c0")
+    };
+    for used in [4, 13, 14, columns] {
+        let mut results = Vec::new();
+        for device in [None, Some(executor.clone())] {
+            let ctx = context(vec![vec![batch.clone()]], 1, device.clone());
+            let (plan, result) = run(&ctx, &query(used)).await;
+            if used == 4 && device.is_some() {
+                assert!(find::<CubeGroupAggregateExec>(&plan).is_some());
+            }
+            results.push(result);
+        }
+        assert_eq!(results[0], results[1], "{used} columns");
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -392,4 +423,12 @@ macro_rules! backends {
         }
     };
 }
-backends!(semantics, spills, grows, fusion, pipeline, placement);
+backends!(
+    semantics,
+    spills,
+    grows,
+    fusion,
+    pipeline,
+    placement,
+    many_inputs
+);
