@@ -23,6 +23,7 @@
 - [Checked I32 expressions and Milestone 02 scope](design/checked-i32.md)
 - [Compact input validity ABI foundation](design/compact-validity-abi.md)
 - [Compact input validity transport](design/compact-validity-input.md)
+- [核心语义：表达式与关系运算](design/core-semantics.md)
 - [Correlated runtime observation](design/correlated-observation.md)
 - [Device batches and explicit completion](design/device-batch.md)
 - [Resident stage graphs and safe fusion](design/device-pipeline.md)
