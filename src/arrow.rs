@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, error::Error as StdError, fmt, sync::Arc};
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Int32Array,
-    Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
+    Int32Array, Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
     cast::AsArray,
     make_array,
     types::{
@@ -249,6 +249,13 @@ impl<'a> ArrowBatch<'a> {
                     )
                 } else if let Some(values) = long_values(array) {
                     (ColumnData::I64(values.as_ref()), shared(values.inner()))
+                } else if let Some(a) = any.downcast_ref::<Float64Array>() {
+                    narrowed = Narrowed::I64;
+                    let keys = a.values().iter().map(|v| order_key(*v)).collect();
+                    (
+                        ColumnData::I64(&[]),
+                        bytes::Bytes::from_owner(I64Owner(keys)),
+                    )
                 } else if let Some(a) = any.downcast_ref::<BooleanArray>() {
                     narrowed = Narrowed::I32;
                     (
@@ -442,6 +449,15 @@ pub(crate) fn long_values(array: &dyn Array) -> Option<&ScalarBuffer<i64>> {
         },
         _ => return None,
     })
+}
+
+/// An integer for each float, in the order of `f64::total_cmp`, which is that
+/// of Arrow's comparisons: -NaN, -infinity, ..., -0, 0, ..., infinity, NaN.
+/// Different bits stay different.
+pub(crate) fn order_key(value: f64) -> i64 {
+    let bits = value.to_bits() as i64;
+    // The magnitude of a negative one counts downwards.
+    bits ^ ((bits >> 63) as u64 >> 1) as i64
 }
 
 /// 1 for each TRUE, 0 for FALSE and NULL.
@@ -732,15 +748,17 @@ impl NullableI32 {
 }
 
 /// Device payload types: Date32 is I32 days, a timestamp its I64 count and a
-/// Boolean an I32 of 0 or 1; Decimal128 is its unscaled value,
+/// Boolean an I32 of 0 or 1; Float64 is its [`order_key`], to compare only;
+/// Decimal128 is its unscaled value,
 /// narrowed to I64 (a value outside I64 is a [`ArrowAdapterError::ValueRange`]).
 fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapterError> {
     match ty {
         ArrowDataType::Float32 => Ok(DataType::F32),
         ArrowDataType::Int32 | ArrowDataType::Date32 | ArrowDataType::Boolean => Ok(DataType::I32),
-        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) | ArrowDataType::Timestamp(..) => {
-            Ok(DataType::I64)
-        }
+        ArrowDataType::Int64
+        | ArrowDataType::Float64
+        | ArrowDataType::Decimal128(..)
+        | ArrowDataType::Timestamp(..) => Ok(DataType::I64),
         // Narrow storage, read only through a widening cast.
         ArrowDataType::UInt8 => Ok(DataType::U8),
         ArrowDataType::UInt16 => Ok(DataType::U16),
@@ -840,7 +858,7 @@ impl fmt::Display for ArrowAdapterError {
             Self::Execution(error) => error.fmt(f),
             Self::UnsupportedType { name, data_type } => write!(
                 f,
-                "Arrow column {name:?} has unsupported type {data_type}; expected Float32, Int32, Date32, Int64 or Decimal128"
+                "Arrow column {name:?} has unsupported type {data_type}; expected a Boolean, a float, a 32-bit or 64-bit integer, a time or Decimal128"
             ),
             Self::ValueRange { name, index } => write!(
                 f,
