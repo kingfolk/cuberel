@@ -3,6 +3,7 @@
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{
     ArrayRef, Date32Array, Decimal128Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    TimestampMillisecondArray,
 };
 use cuberel::{
     Executor,
@@ -48,8 +49,11 @@ fn table() -> RecordBatch {
         .clone()
         .map(|r| valid(&r).then(|| i128::from(mix(r, 6, 500_000))));
     let price = Decimal128Array::from_iter(price).with_precision_and_scale(12, 2);
+    let time = rows
+        .clone()
+        .map(|r| valid(&r).then(|| 1_700_000_000_000 + mix(r, 8, 1 << 31)));
     let name = rows.map(|r| (r % 11 != 0).then(|| format!("name {}", mix(r, 7, 9000))));
-    let columns: [(&str, ArrayRef); 8] = [
+    let columns: [(&str, ArrayRef); 9] = [
         ("k", Arc::new(Int32Array::from_iter(key))),
         ("g", Arc::new(Int32Array::from_iter_values(small))),
         ("v", Arc::new(Int32Array::from_iter(int))),
@@ -57,6 +61,7 @@ fn table() -> RecordBatch {
         ("w", Arc::new(Int64Array::from_iter(wide))),
         ("d", Arc::new(Date32Array::from_iter(day))),
         ("p", Arc::new(price.unwrap())),
+        ("t", Arc::new(TimestampMillisecondArray::from_iter(time))),
         ("s", Arc::new(StringArray::from_iter(name))),
     ];
     RecordBatch::try_from_iter_with_nullable(columns.into_iter().map(|(n, c)| (n, c, n != "g")))
@@ -165,6 +170,14 @@ const QUERIES: &[(&str, Read)] = &[
     ),
     (
         "k, count(*) AS n FROM t GROUP BY k ORDER BY n, k LIMIT 5",
+        First,
+    ),
+    (
+        "k, min(t) AS m FROM t GROUP BY k ORDER BY m, k LIMIT 5",
+        First,
+    ),
+    (
+        "date_bin(INTERVAL '1 minute', t) AS b, max(t) AS m, count(*) AS n FROM t GROUP BY 1 ORDER BY m DESC NULLS LAST, b LIMIT 5",
         First,
     ),
     // Too many groups have the same value as the last one.

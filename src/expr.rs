@@ -52,6 +52,8 @@ pub enum Arithmetic {
 /// reuse I32 reductions. `Select(c, a, b)` is SQL `CASE WHEN c THEN a ELSE
 /// b END`: `a` where `c` is true, `b` where it is false or NULL. Both branches
 /// are evaluated, so a checked I32 overflow in either one is a row error.
+/// `Quotient(x, by)` divides the bits of `x`, as an unsigned integer, by a
+/// constant, see [`Expr::quotient`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprNode {
     Column(String),
@@ -69,6 +71,7 @@ pub enum ExprNode {
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
     Wrapping(Arithmetic, ExprId, ExprId),
+    Quotient(ExprId, u32),
 }
 
 impl ExprNode {
@@ -89,6 +92,7 @@ impl ExprNode {
             Self::LowWordBiased(a) => Self::LowWordBiased(rebase(a)),
             Self::Select(c, a, b) => Self::Select(rebase(c), rebase(a), rebase(b)),
             Self::Wrapping(op, a, b) => Self::Wrapping(op, rebase(a), rebase(b)),
+            Self::Quotient(a, by) => Self::Quotient(rebase(a), by),
             leaf => leaf,
         }
     }
@@ -158,6 +162,13 @@ impl Expr {
     /// The signed high 32 bits of an I64 (arithmetic shift right by 32).
     pub fn high_word(self) -> Self {
         self.unary(ExprNode::HighWord)
+    }
+    /// The value divided by the constant `by`, without the remainder: an I32
+    /// by less than 2^31, an I64 by less than 2^16 or by a power of two. Two
+    /// in a row divide by the product. A negative value counts as the unsigned
+    /// integer with the same bits, so `-x` of the least `x` is divided right.
+    pub fn quotient(self, by: u32) -> Self {
+        self.unary(|a| ExprNode::Quotient(a, by))
     }
     /// The low 32 bits of an I64 minus 2^31, as I32 (no overflow is possible).
     pub fn low_word_biased(self) -> Self {
@@ -298,6 +309,7 @@ pub enum ScalarOp {
     LowWordBiased(ExprId),
     Select(ExprId, ExprId, ExprId),
     Wrapping(Arithmetic, ExprId, ExprId),
+    Quotient(ExprId, u32),
 }
 
 impl ScalarOp {
@@ -319,7 +331,8 @@ impl ScalarOp {
             | Self::IsNull(a)
             | Self::Cast(a, _)
             | Self::HighWord(a)
-            | Self::LowWordBiased(a) => (Some(a), None),
+            | Self::LowWordBiased(a)
+            | Self::Quotient(a, _) => (Some(a), None),
         };
         [a, b, None].into_iter().flatten()
     }
@@ -339,6 +352,7 @@ impl ScalarOp {
             Self::LowWordBiased(a) => Self::LowWordBiased(f(a)),
             Self::Select(c, a, b) => Self::Select(f(c), f(a), f(b)),
             Self::Wrapping(op, a, b) => Self::Wrapping(op, f(a), f(b)),
+            Self::Quotient(a, by) => Self::Quotient(f(a), by),
             leaf => leaf,
         }
     }
@@ -641,6 +655,34 @@ pub fn prepare_with_limits(
                 validate_operand(&nodes, node_id, *b, ty)?;
                 let depth = depths[c.0].max(depths[a.0]).max(depths[b.0]) + 1;
                 (ScalarOp::Select(*c, *a, *b), depth, ty)
+            }
+            ExprNode::Quotient(a, by) => {
+                let ty = nodes
+                    .get(a.index())
+                    .ok_or(Error::InvalidReference {
+                        node: node_id,
+                        operand: *a,
+                    })?
+                    .data_type;
+                let allowed = match ty {
+                    DataType::I32 => (1..1 << 31).contains(by),
+                    DataType::I64 => (1..1 << 16).contains(by) || by.is_power_of_two(),
+                    actual => {
+                        return Err(Error::OperandTypeMismatch {
+                            node: node_id,
+                            operand: *a,
+                            expected: DataType::I32,
+                            actual,
+                        });
+                    }
+                };
+                if !allowed {
+                    return Err(Error::InvalidDivisor {
+                        node: node_id,
+                        by: *by,
+                    });
+                }
+                (ScalarOp::Quotient(*a, *by), depths[a.0] + 1, ty)
             }
             ExprNode::HighWord(a) | ExprNode::LowWordBiased(a) => {
                 validate_operand(&nodes, node_id, *a, DataType::I64)?;

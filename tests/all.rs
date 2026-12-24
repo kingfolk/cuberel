@@ -66,6 +66,7 @@ mod datafusion_slt;
 mod datafusion_snapshot;
 mod datafusion_stage_capture;
 mod datafusion_strings;
+mod datafusion_times;
 mod datafusion_trace;
 mod datafusion_windowed;
 mod expressions;

@@ -88,6 +88,9 @@ const SPECIAL = [
   "SELECT product, count(*) AS n, sum(amount) AS s FROM sales GROUP BY product ORDER BY s DESC, product LIMIT 10",
   "SELECT product, max(id) AS m FROM sales GROUP BY product ORDER BY m, product LIMIT 7",
   "SELECT id, fee, sum(amount) AS s FROM sales WHERE day < 200 GROUP BY id, fee ORDER BY s, id LIMIT 12 OFFSET 3",
+  "SELECT id % 100 AS r, count(*) AS n, sum(day / 30) AS s FROM sales WHERE id % 7 <> 3 GROUP BY r",
+  "SELECT fee > 50 AS dear, count(*) AS n, sum(amount) AS s FROM sales GROUP BY dear",
+  "SELECT sum((CAST(id AS BIGINT) - 500000) * 1000003 % 86400000) AS a, sum((CAST(id AS BIGINT) - 500000) * 1000003 / 977) AS b FROM sales",
 ];
 
 /** Runs `count` queries, or fewer in `limitMs`. `call` sends the worker a message. */

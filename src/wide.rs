@@ -5,10 +5,10 @@ use cubecl::{
     ir::{
         IntKind, UIntKind,
         dialect::{
-            bitwise::{BitwiseAndOp, ShiftRightOp},
+            bitwise::{BitwiseAndOp, BitwiseOrOp, ShiftLeftOp, ShiftRightOp},
             cmp::{IEqualOp, SLessThanOp, ULessThanOp},
             general::{BoolAndOp, BoolOrOp, CastOp, ReinterpretCastOp, SelectOp},
-            math::{IAddOp, IMulOp, ISubOp},
+            math::{IAddOp, IMulOp, ISubOp, UDivOp},
         },
         pliron::value::Value,
     },
@@ -96,6 +96,40 @@ impl Words {
         Self {
             low: mul(s, a.low, b.low),
             high: add(s, high_unsigned(s, a.low, b.low), cross),
+        }
+    }
+    /// `a`, unsigned, divided by a constant below 2^16 or a power of two.
+    pub(crate) fn quotient(s: &Scope, a: Self, by: u32) -> Self {
+        let right = |v, n| s.register_with_result(&ShiftRightOp::new(s.ctx_mut(), v, uint(s, n)));
+        let left = |v, n| s.register_with_result(&ShiftLeftOp::new(s.ctx_mut(), v, uint(s, n)));
+        let or = |a, b| s.register_with_result(&BitwiseOrOp::new(s.ctx_mut(), a, b));
+        if by == 1 {
+            return a;
+        }
+        if by.is_power_of_two() {
+            let bits = by.trailing_zeros();
+            return Self {
+                low: or(right(a.low, bits), left(a.high, 32 - bits)),
+                high: right(a.high, bits),
+            };
+        }
+        // Long division by a divisor of one digit, with digits of 16 bits.
+        let digit = |v| s.register_with_result(&BitwiseAndOp::new(s.ctx_mut(), v, uint(s, 0xffff)));
+        let mut rest = uint(s, 0);
+        let mut next = |digit| {
+            let value = or(left(rest, 16), digit);
+            let quotient = s.register_with_result(&UDivOp::new(s.ctx_mut(), value, uint(s, by)));
+            rest = sub(s, value, mul(s, quotient, uint(s, by)));
+            quotient
+        };
+        let mut word = |v| {
+            let high = next(right(v, 16));
+            or(left(high, 16), next(digit(v)))
+        };
+        let high = word(a.high);
+        Self {
+            low: word(a.low),
+            high,
         }
     }
     pub(crate) fn select(s: &Scope, condition: Value, a: Self, b: Self) -> Self {
