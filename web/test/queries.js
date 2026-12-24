@@ -75,6 +75,10 @@ const SPECIAL = [
   "SELECT id FROM sales WHERE day < 9 UNION ALL SELECT cost FROM products",
   "SELECT a, count(*) AS n FROM (SELECT fee AS a FROM sales UNION ALL SELECT category FROM products) GROUP BY a",
   "SELECT city, count(DISTINCT product) AS n FROM sales GROUP BY city",
+  "SELECT DISTINCT product, fee FROM sales",
+  "SELECT count(DISTINCT id) AS n FROM sales WHERE day < 200",
+  "SELECT fee, count(DISTINCT id) AS n FROM sales GROUP BY fee",
+  "SELECT count(DISTINCT city) AS n FROM sales",
   "SELECT city, fee, amount, id FROM sales ORDER BY city, fee DESC, amount, id",
 ];
 
