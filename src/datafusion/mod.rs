@@ -36,6 +36,7 @@ mod late_columns;
 pub use key_bitmap::{KeyBitmapJoinExec, KeyFilterExec};
 mod key_filter;
 mod lineage;
+mod lookup;
 mod narrow;
 mod nested;
 mod observation;

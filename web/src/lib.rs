@@ -14,7 +14,7 @@ use cubecl::{
 use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
     datafusion::{
-        AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache,
+        AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache, JoinBuildCache,
         MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, register,
     },
 };
@@ -61,6 +61,8 @@ const FILES: &str = "browser://files/";
 const SHOWN_ROWS: usize = 100;
 /// GPU memory for the columns that stay there.
 const RESIDENT_BYTES: u64 = 512 << 20;
+/// Memory and GPU memory for the tables of joins that later queries use again.
+const JOIN_BYTES: (u64, u64) = (256 << 20, 256 << 20);
 /// Memory for the decoded columns of files. All of wasm has at most 4 GiB.
 const COLUMN_BYTES: u64 = 1 << 30;
 
@@ -229,9 +231,13 @@ impl Database {
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu);
                 let cache = InputCache::new(RESIDENT_BYTES);
+                let joins = JoinBuildCache::new(JOIN_BYTES.0, JOIN_BYTES.1, 16);
                 Ok(Gpu {
                     uploading: session(options.clone(), BATCH_ROWS)?,
-                    resident: session(options.with_input_cache(cache), BATCH_ROWS)?,
+                    resident: session(
+                        options.with_input_cache(cache).with_join_build_cache(joins),
+                        BATCH_ROWS,
+                    )?,
                     executor,
                     setup,
                 })

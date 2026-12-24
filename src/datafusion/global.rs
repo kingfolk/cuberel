@@ -1132,7 +1132,7 @@ fn widen_stored(
 }
 
 /// The unbound node of a bound operation, by schema names.
-fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
+pub(crate) fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
     use crate::ScalarOp as Op;
     let schema = program.schema();
     match op {
@@ -2099,7 +2099,7 @@ impl GlobalPlan {
         // GROUP BY inputs travel in the narrowest exact storage their
         // snapshot range (or dictionary) allows: fewer bytes to copy and
         // for the kernels to read. Programs read them back to their values.
-        // A fused join lookup (`group::lookup_plan`) gathers build-side
+        // A fused join lookup (`lookup::LookupPlan`) gathers build-side
         // columns on the device as 4- or 8-byte payloads: those are not
         // stored as U8 / U16 (the I32 narrowing is unchanged).
         let build_side: BTreeSet<usize> = cursor
@@ -2896,6 +2896,7 @@ pub struct CubeAggregateExec {
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
     nested: Option<Arc<super::nested::NestedPlan>>,
+    lookup: Option<Arc<super::lookup::LookupPlan>>,
     borrowed: super::exec::Borrowed,
     /// The cost model's estimates when it placed this aggregate.
     pub(crate) cost: Option<super::CostEstimate>,
@@ -2946,11 +2947,22 @@ impl CubeAggregateExec {
             device: Some(&engine.executor),
             ..prune
         };
-        let plan = GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
+        let mut plan =
+            GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
         let nested = super::nested::NestedPlan::global(&plan, &engine.executor);
+        let look_up = |plan: &_| super::lookup::LookupPlan::global(plan, &engine);
+        let mut lookup = look_up(&plan);
+        if let Some(root) = super::lookup::pull_filters(&plan, &engine)
+            && let Ok(pulled) =
+                GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)
+            && let Some(over_table) = look_up(&pulled)
+        {
+            (plan, lookup) = (pulled, Some(over_table));
+        }
         Ok(Self {
             plan: Arc::new(plan),
             nested: nested.map(Arc::new),
+            lookup: lookup.map(Arc::new),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
@@ -2985,6 +2997,9 @@ impl DisplayAs for CubeAggregateExec {
         )?;
         if self.nested.is_some() {
             f.write_str(", input=groups_on_device")?;
+        }
+        if self.lookup.is_some() {
+            f.write_str(", join_lookup=fused")?;
         }
         if let Some(cost) = &self.cost {
             write!(f, ", {cost}")?;
@@ -3063,6 +3078,7 @@ impl ExecutionPlan for CubeAggregateExec {
         self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let plan = self.plan.clone();
         let nested = self.nested.clone();
+        let lookup = self.lookup.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let observation = super::observation::Observation::cached(
@@ -3130,6 +3146,21 @@ impl ExecutionPlan for CubeAggregateExec {
                     &mut states,
                 )
                 .await?;
+                let selected = match lookup {
+                    Some(lookup) if !selected => {
+                        super::lookup::aggregate(
+                            (&plan, &lookup),
+                            &engine,
+                            (&mut stream_lease, context.clone()),
+                            cancellation.0.clone(),
+                            stream_observation.clone(),
+                            &mut states,
+                        )
+                        .await?;
+                        true
+                    }
+                    _ => selected,
+                };
                 let mut input = None;
                 let selected = selected
                     || match super::nested::aggregate(
