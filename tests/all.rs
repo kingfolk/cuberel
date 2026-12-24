@@ -14,6 +14,7 @@ mod arrow_bitmap;
 mod backends;
 mod binding_device;
 mod binding_layout;
+mod browser_choice;
 mod budgets;
 mod cli;
 mod database;
