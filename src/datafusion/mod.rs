@@ -61,6 +61,7 @@ mod result_cache;
 mod rewrites;
 mod scan;
 mod snapshot;
+mod sort;
 mod task;
 #[cfg(feature = "parquet")]
 mod text;
@@ -161,6 +162,7 @@ impl AdapterOptions {
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
+            .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
             .with_fused_aggregates(THROUGHPUT_FUSED_AGGREGATE_ROWS)
             .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
@@ -226,6 +228,7 @@ impl AdapterOptions {
     ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
+    /// - sorts without a limit as radix sorts ([`Self::with_radix_sorts`]);
     /// - CPU aggregates with few groups over
     ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
     ///   filters and projections below them
@@ -735,6 +738,18 @@ impl AdapterOptions {
         self.rewrites.radix_aggregates = min_rows;
         self
     }
+    /// Run an ORDER BY without a limit, and the sort below a window function,
+    /// as a radix sort when its input has no proven bound below `min_rows` rows
+    /// (default: 0, never). It uses all threads until the last row, where
+    /// DataFusion merges sorted partitions on one. Rows that do not fit the
+    /// query's memory are handed on to DataFusion's sort, which can spill. The
+    /// first sort expression must be a number, a Boolean, a date, a timestamp
+    /// or a string. Rows that are equal by all of them can come in another
+    /// order than with DataFusion.
+    pub fn with_radix_sorts(mut self, min_rows: u64) -> Self {
+        self.rewrites.radix_sorts = min_rows;
+        self
+    }
     /// Run a CPU partial aggregate together with the filters and projections
     /// below it, one block of rows at a time, when its input may have
     /// `min_rows` rows or more (default: 0, never). It computes COUNT, SUM,
@@ -827,6 +842,10 @@ pub const THROUGHPUT_FILTER_ORDER_ROWS: u64 = 4 << 20;
 /// integer or string keys as a radix aggregate
 /// ([`AdapterOptions::with_radix_aggregates`]).
 pub const THROUGHPUT_RADIX_AGGREGATE_ROWS: u64 = 1 << 20;
+
+/// Input rows from which [`AdapterOptions::throughput`] sorts with a radix
+/// sort ([`AdapterOptions::with_radix_sorts`]).
+pub const THROUGHPUT_RADIX_SORT_ROWS: u64 = 1 << 16;
 
 /// Input rows from which [`AdapterOptions::throughput`] runs a CPU aggregate
 /// with few groups in one pass with what is below it

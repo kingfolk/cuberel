@@ -78,7 +78,8 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
     if let Some(fragment) = plan.downcast_ref::<CubeExec>() {
         return rows_at(&fragment.source_plan(), depth + 1);
     }
-    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
+    let radix = plan.is::<super::sort::RadixSortExec>();
+    if radix || plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
         let limit = plan.fetch().map_or(f64::INFINITY, |n| n as f64);
         return rows_at(plan.children()[0], depth + 1).map(|rows| rows.min(limit));
     }
