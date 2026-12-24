@@ -23,7 +23,7 @@
 
 ### 节点
 
-`ExprNode`（[expr.rs](../../src/expr.rs)）共 15 种。类型不符时 `prepare` 报错，不做隐式转换。表中 `a`、`b` 都不是 NULL；NULL 见下一节。
+`ExprNode`（[expr.rs](../../src/expr.rs)）共 16 种。类型不符时 `prepare` 报错，不做隐式转换。表中 `a`、`b` 都不是 NULL；NULL 见下一节。
 
 |节点|类型|值|
 |---|---|---|
@@ -40,6 +40,7 @@
 |`Cast`|U8、U16 → I32、I64|零扩展|
 |`HighWord`|I64 → I32|高 32 位，即 `floor(x / 2^32)`|
 |`LowWordBiased`|I64 → I32|低 32 位（按无符号）减 2^31|
+|`Quotient(a, n)`|I32，常数 `n` < 2^31；I64，`n` < 2^16 或是 2 的幂|按无符号数算的 `floor(a / n)`|
 |`Select(c, a, b)`|布尔和两个同类型的值|`c` 为 true 取 `a`，否则取 `b`|
 
 `x = HighWord(x) · 2^32 + LowWordBiased(x) + 2^31` 对每个 I64 都成立。
@@ -48,7 +49,7 @@ I32 与 I64 的溢出规则不同，是因为内核没有 I64 的错误平面。
 
 ### NULL
 
-- **算术、比较、`Not`、`Cast`、`HighWord`、`LowWordBiased`**：任一操作数是 NULL，结果就是 NULL。`NULL = NULL` 是 NULL。
+- **算术、比较、`Not`、`Cast`、`HighWord`、`LowWordBiased`、`Quotient`**：任一操作数是 NULL，结果就是 NULL。`NULL = NULL` 是 NULL。
 - **`And`**：任一操作数是 false，结果就是 false；都是 true 才是 true；其余是 NULL。
 - **`Or`**：任一操作数是 true，结果就是 true；都是 false 才是 false；其余是 NULL。
 - **`Select`**：条件是 NULL 时取 `b`。结果是不是 NULL 由取到的那个决定。

@@ -393,6 +393,15 @@ fn single_nodes() -> Vec<Case> {
         }
     }
     for a in ["a", "A"] {
+        for by in [1, 2, 7, 10, 86_400, 1 << 20, i32::MAX as u32] {
+            let inputs = schema(&[(a, I32)], &[]);
+            cases.add(&format!("i32 {a} / {by}"), col(a).quotient(by), &inputs);
+        }
+        // By 65535, the rest needs all of its 16 bits.
+        for by in [1, 2, 7, 60, 1000, 65_535, 1 << 16, 1 << 31] {
+            let inputs = schema(&[(a, I64)], &[]);
+            cases.add(&format!("i64 {a} / {by}"), col(a).quotient(by), &inputs);
+        }
         let mut cast = |from, to| {
             let inputs = schema(&[(a, from)], &[]);
             let name = format!("cast({from} {a}, {to})");
@@ -521,6 +530,10 @@ fn combinations() -> Vec<Case> {
             "not (B < a or D is null) and B <> D",
             (!col("B").lt(col("a")).or(col("D").is_null())).and(col("B").ne_expr(col("D"))),
         ),
+        (
+            "a - a / 7 * p",
+            col("a") - col("a").quotient(7) * param("p"),
+        ),
         ("an unused overflow", {
             let [a, c, sum] = [0, 1, 2].map(ExprId::new);
             let nodes = vec![
@@ -548,6 +561,12 @@ fn combinations() -> Vec<Case> {
     for (name, expr) in [
         ("i64 (a + B) - p", (col("a") + col("B")) - param("p")),
         ("i64 a + c", col("a") + col("c").cast(I64)),
+        ("i64 a / 1000 / 60", col("a").quotient(1000).quotient(60)),
+        ("i64 a / 1000 + p", col("a").quotient(1000) + param("p")),
+        (
+            "i64 (a - p) / 65536",
+            (col("a") - param("p")).quotient(65_536),
+        ),
         (
             "i64 a - p + R + t",
             col("a") - param("p") + param("R") + param("t"),
@@ -684,6 +703,9 @@ fn a_wrong_operation_is_refuted() {
         "i64 Equal(a, b)",
         "i64 LessThan(a, B)",
         "i64 GreaterThanOrEqual(a, b)",
+        "i32 a / 7",
+        "high(i64 a / 60)",
+        "low(i64 a / 65536)",
         "high(cast(i32 a, i64))",
         "cast(u8 a, i32)",
         "low(cast(u16 A, i64))",
@@ -726,7 +748,9 @@ fn a_wrong_operation_is_refuted() {
         for (_, goal) in &goals {
             // The integers prove by saying less than is true. So they must
             // not prove what is false for some values.
-            if solver::has_products(&terms, *goal) && counterexample(&terms, *goal).is_some() {
+            let integers =
+                solver::has_products(&terms, *goal) || solver::has_quotients(&terms, *goal);
+            if integers && counterexample(&terms, *goal).is_some() {
                 let proof = by_integers(&terms, *goal, limit);
                 assert!(proof.is_err(), "{}: a false proof", case.name);
                 return Outcome::Refuted;
