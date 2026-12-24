@@ -23,7 +23,8 @@
 //! undo two preset choices of phase 2 of `docs/experiments/roadmap-2026-12.md`, and
 //! `--no-collected-builds` leaves join modes to DataFusion.
 //! `--no-radix-aggregates` leaves CPU GROUP BYs to DataFusion,
-//! `--no-fused-aggregates` those with few groups or none.
+//! `--no-fused-aggregates` those with few groups or none, `--no-radix-sorts`
+//! the sorts without a limit.
 //! GROUP BY regions and inner hash joins are placed by the preset's cost
 //! model (phase 3); `--no-cost-model` restores the thresholds, under which
 //! `--partitioned-joins` and TPCH_MAX_DEVICE_GROUPS apply to them. `--sequence` removes both untimed warmups and emits one JSON measurement
@@ -133,6 +134,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let late_columns = !args.iter().any(|a| a == "--no-late-columns");
     let filter_order = !args.iter().any(|a| a == "--no-filter-order");
     let radix = !args.iter().any(|a| a == "--no-radix-aggregates");
+    let radix_sorts = !args.iter().any(|a| a == "--no-radix-sorts");
     let fused = !args.iter().any(|a| a == "--no-fused-aggregates");
     let clustered = !args.iter().any(|a| a == "--no-clustered-aggregates");
     let idle_settle = args.iter().any(|arg| arg == "--idle-settle");
@@ -153,7 +155,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "metal")]
         Some("metal") => Device::metal(Default::default())?,
         _ => return Err(
-            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-fused-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-late-columns] [--no-filter-order] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
+            "usage: tpch cpu|metal [scale] [partitions] [queries] [--plans] [--metrics] [--sequence] [--project-inputs] [--profiling-host|--profiling-device] [--cpu-row-fragments] [--partitioned-joins] [--cpu-joins] [--no-semi-pushdown] [--no-clustered-aggregates] [--no-radix-aggregates] [--no-radix-sorts] [--no-fused-aggregates] [--no-key-filtered-builds] [--no-direct-joins] [--no-key-bitmaps] [--no-late-columns] [--no-filter-order] [--no-shared-subplans] [--no-cost-model] [--no-collected-builds] (env TPCH_DEVICE_MIB sets the shared device limit, TPCH_HOST_MIB the shared host limit, TPCH_MAX_STREAMS the shared stream limit, TPCH_MAX_DEVICE_GROUPS the groups bound above which GROUP BY stays on CPU (0: none), TPCH_DEVICE_REQUESTS the concurrent device requests, TPCH_SQL_FILE replaces the SQL, TPCH_SETTLE_S repeats the base query on DataFusion for that many seconds before the first query variant, TPCH_INPUT_CACHE_MIB attaches an input cache, TPCH_BUILD_CACHE_MIB a join build cache, TPCH_RESULT_CACHE_MIB a join result cache, TPCH_COMPACT_RESULTS=1 packs eligible decimals)"
                 .into(),
         ),
     };
@@ -256,6 +258,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_clustered_aggregates(clustered)
         .with_radix_aggregates(if radix {
             cuberel::datafusion::THROUGHPUT_RADIX_AGGREGATE_ROWS
+        } else {
+            0
+        })
+        .with_radix_sorts(if radix_sorts {
+            cuberel::datafusion::THROUGHPUT_RADIX_SORT_ROWS
         } else {
             0
         })
