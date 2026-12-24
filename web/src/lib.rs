@@ -17,7 +17,7 @@ use cuberel::{
     datafusion::{
         AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache, JoinBuildCache,
         MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, query_shape, register,
-        uses_device,
+        uses_device, without_tasks,
     },
 };
 use datafusion::{
@@ -32,11 +32,12 @@ use datafusion::{
         util::display::array_value_to_string,
     },
     catalog::TableProvider,
-    common::TableReference,
+    common::{Result as DataFusionResult, TableReference},
+    dataframe::DataFrame,
     datasource::MemTable,
     execution::{SessionStateBuilder, context::SQLOptions, object_store::ObjectStoreUrl},
     object_store::path::Path,
-    physical_plan::{collect, displayable},
+    physical_plan::{ExecutionPlan, collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use draw::{Plot, Points};
@@ -127,6 +128,12 @@ async fn guarded<T>(work: impl Future<Output = Result<T, JsError>>) -> Result<T,
 
 fn failure(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
+}
+
+/// The plan of a query that a session has read.
+async fn planned(query: DataFusionResult<DataFrame>) -> Result<Arc<dyn ExecutionPlan>, JsError> {
+    let plan = query.map_err(failure)?.create_physical_plan().await;
+    plan.map(without_tasks).map_err(failure)
 }
 
 /// One query on one of the two sessions.
@@ -409,8 +416,7 @@ impl Database {
                 .with_allow_dml(false)
                 .with_allow_statements(false);
             let rows = session.sql_with_options(&sql, only_queries).await;
-            let plan = rows.map_err(failure)?.create_physical_plan().await;
-            let plan = plan.map_err(failure)?;
+            let plan = planned(rows).await?;
             let batches = collect(plan.clone(), session.task_ctx()).await;
             let batches = batches.map_err(failure)?;
             self.ran(shape, &sql, place, start.elapsed());
@@ -433,8 +439,7 @@ impl Database {
             let mut took = None;
             for _ in 0..tries {
                 let start = Instant::now();
-                let plan = gpu.resident.sql(&sql).await.map_err(failure)?;
-                let plan = plan.create_physical_plan().await.map_err(failure)?;
+                let plan = planned(gpu.resident.sql(&sql).await).await?;
                 if !uses_device(&plan) {
                     return Ok(None);
                 }
@@ -508,8 +513,7 @@ impl Database {
         let start = Instant::now();
         let session = &gpu.resident;
         let sql = sql.trim().trim_end_matches(';');
-        let plan = session.sql(sql).await.map_err(failure)?;
-        let plan = plan.create_physical_plan().await.map_err(failure)?;
+        let plan = planned(session.sql(sql).await).await?;
         let schema = plan.schema();
         let numeric = |f: &FieldRef| f.data_type().is_numeric() || f.data_type() == &Date32;
         if schema.fields().len() != 2 || !schema.fields().iter().all(numeric) {
@@ -565,8 +569,7 @@ impl Database {
         let (session, executor) = self.session(place)?;
         let before = executor.map(Executor::stats).unwrap_or_default();
         let start = Instant::now();
-        let plan = session.sql(&sql).await.map_err(failure)?;
-        let plan = plan.create_physical_plan().await.map_err(failure)?;
+        let plan = planned(session.sql(&sql).await).await?;
         let batches = collect(plan.clone(), session.task_ctx())
             .await
             .map_err(failure)?;

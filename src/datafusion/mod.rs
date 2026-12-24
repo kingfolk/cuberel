@@ -66,6 +66,8 @@ mod task;
 mod text;
 mod yields;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
+#[cfg(target_arch = "wasm32")]
+pub use yields::without_tasks;
 mod magic_set;
 mod scalar;
 mod semi_pushdown;

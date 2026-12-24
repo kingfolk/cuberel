@@ -79,6 +79,20 @@ impl PhysicalOptimizerRule for YieldRule {
     }
 }
 
+/// `plan` for a program without a runtime, as in a browser. `EXPLAIN ANALYZE`
+/// runs its query in tasks, and no optimizer rule gets to see more than that
+/// query.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn without_tasks(plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+    match plan.downcast_ref::<AnalyzeExec>() {
+        Some(analyze) => {
+            let verbose = analyze.verbose();
+            YieldExec::above(analyze.input().clone(), Work::Analyze { verbose })
+        }
+        None => plan,
+    }
+}
+
 /// Puts a [`YieldExec`] wherever a browser needs one: see [`Work`].
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Debug)]
@@ -96,12 +110,6 @@ impl PhysicalOptimizerRule for OneThreadRule {
         };
         let parts = |p: &Arc<dyn ExecutionPlan>| p.output_partitioning().partition_count();
         let plan = plan.transform_up(|plan| {
-            if let Some(analyze) = plan.downcast_ref::<AnalyzeExec>() {
-                let verbose = analyze.verbose();
-                let work = Work::Analyze { verbose };
-                let plan = YieldExec::above(analyze.input().clone(), work);
-                return Ok(Transformed::yes(plan));
-            }
             // Operators of the GPU wait for each request, and look at their scan.
             let on_gpu = plan.name().starts_with("Cube");
             let merges = plan.is::<CoalescePartitionsExec>();
@@ -391,6 +399,7 @@ mod tests {
             util::pretty::pretty_format_batches,
         },
         datasource::MemTable,
+        execution::SessionStateBuilder,
         physical_plan::{collect, displayable},
         prelude::{SessionConfig, SessionContext},
     };
@@ -480,7 +489,9 @@ mod tests {
 
     #[test]
     fn explain_analyze_needs_no_tasks() {
-        let ctx = context(3);
+        let state = SessionStateBuilder::new_from_existing(context(3).state());
+        let state = state.with_physical_optimizer_rule(Arc::new(OneThreadRule));
+        let ctx = SessionContext::new_with_state(state.build());
         for (verbose, lines) in [("", 1), ("VERBOSE ", 4)] {
             let sql = format!(
                 "EXPLAIN ANALYZE {verbose}SELECT id FROM t WHERE id >= 0 UNION ALL SELECT id FROM t"
@@ -488,7 +499,7 @@ mod tests {
             let found = block_on(async {
                 let plan = ctx.sql(&sql).await?.create_physical_plan().await?;
                 let schema = plan.schema();
-                let plan = OneThreadRule.optimize(plan, &ConfigOptions::new())?;
+                let plan = without_tasks(plan);
                 assert_eq!(plan.schema(), schema);
                 collect(plan, ctx.task_ctx()).await
             });
