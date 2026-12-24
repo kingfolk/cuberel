@@ -54,14 +54,15 @@ impl NestedPlan {
             // Not a sum or a count: their words are not a plane of one word.
             let output = inner.plan.key_outputs.get(index)?;
             let wide = match plan.device_schema.field(at).data_type() {
-                ArrowType::Int32 | ArrowType::Date32 => false,
-                ArrowType::Int64 => true,
+                ArrowType::Int32 | ArrowType::Date32 | ArrowType::Boolean => false,
+                ArrowType::Int64 | ArrowType::Timestamp(..) => true,
                 _ => return None,
             };
             let own = plan.dictionaries.get(&index);
             let base = match (output, own) {
                 (KeyOutput::Int32 | KeyOutput::Date32, None) => 0,
-                (KeyOutput::Narrow { base, .. }, None) => *base,
+                (KeyOutput::Boolean, None) => 0,
+                (KeyOutput::Narrow { base, step: 1, .. }, None) => *base,
                 (KeyOutput::Dictionary(a), Some(b)) if Arc::ptr_eq(a, b) => 0,
                 _ => return None,
             };

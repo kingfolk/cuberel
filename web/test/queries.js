@@ -85,6 +85,9 @@ const SPECIAL = [
   "SELECT count(*) AS n, sum(amount) AS s, min(cost) AS c FROM sales JOIN products ON product = product_id WHERE category = 3 AND day > 20",
   "SELECT count(*) AS n, sum(amount) AS s FROM sales WHERE EXISTS (SELECT * FROM products WHERE product = product_id AND cost < 900)",
   "SELECT count(*) AS n FROM sales WHERE day > 50 AND NOT EXISTS (SELECT * FROM products WHERE product = product_id AND cost < 900)",
+  "SELECT id % 100 AS r, count(*) AS n, sum(day / 30) AS s FROM sales WHERE id % 7 <> 3 GROUP BY r",
+  "SELECT fee > 50 AS dear, count(*) AS n, sum(amount) AS s FROM sales GROUP BY dear",
+  "SELECT sum((CAST(id AS BIGINT) - 500000) * 1000003 % 86400000) AS a, sum((CAST(id AS BIGINT) - 500000) * 1000003 / 977) AS b FROM sales",
 ];
 
 /** Runs `count` queries, or fewer in `limitMs`. `call` sends the worker a message. */

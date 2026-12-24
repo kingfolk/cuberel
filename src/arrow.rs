@@ -6,8 +6,14 @@ use std::{collections::BTreeMap, error::Error as StdError, fmt, sync::Arc};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Int32Array,
     Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
+    cast::AsArray,
+    make_array,
+    types::{
+        Int64Type, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+        TimestampSecondType,
+    },
 };
-use arrow_buffer::{BooleanBuffer, NullBuffer};
+use arrow_buffer::{BooleanBuffer, NullBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowDataType, Schema as ArrowSchema};
 
 use crate::{
@@ -241,10 +247,13 @@ impl<'a> ArrowBatch<'a> {
                         ColumnData::I32(a.values().as_ref()),
                         shared(a.values().inner()),
                     )
-                } else if let Some(a) = any.downcast_ref::<Int64Array>() {
+                } else if let Some(values) = long_values(array) {
+                    (ColumnData::I64(values.as_ref()), shared(values.inner()))
+                } else if let Some(a) = any.downcast_ref::<BooleanArray>() {
+                    narrowed = Narrowed::I32;
                     (
-                        ColumnData::I64(a.values().as_ref()),
-                        shared(a.values().inner()),
+                        ColumnData::I32(&[]),
+                        bytes::Bytes::from_owner(I32Owner(bits(a).collect())),
                     )
                 } else if let Some(a) = any.downcast_ref::<UInt8Array>() {
                     (
@@ -420,7 +429,44 @@ pub(crate) fn narrow_decimal(
     Ok(())
 }
 
-/// Append an Int64 or Decimal128 (or Int32) array's values narrowed to I32
+/// The values of an Int64 or a timestamp array.
+pub(crate) fn long_values(array: &dyn Array) -> Option<&ScalarBuffer<i64>> {
+    use arrow_schema::TimeUnit;
+    Some(match array.data_type() {
+        ArrowDataType::Int64 => array.as_primitive::<Int64Type>().values(),
+        ArrowDataType::Timestamp(unit, _) => match unit {
+            TimeUnit::Second => array.as_primitive::<TimestampSecondType>().values(),
+            TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().values(),
+            TimeUnit::Microsecond => array.as_primitive::<TimestampMicrosecondType>().values(),
+            TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().values(),
+        },
+        _ => return None,
+    })
+}
+
+/// 1 for each TRUE, 0 for FALSE and NULL.
+pub(crate) fn bits(array: &BooleanArray) -> impl Iterator<Item = i32> + '_ {
+    let nulls = array.nulls().filter(|n| n.null_count() != 0);
+    let known = nulls.map(|n| array.values() & n.inner());
+    let values = known.unwrap_or_else(|| array.values().clone());
+    let mut chunks = values.bit_chunks().iter_padded().collect::<Vec<_>>();
+    chunks.truncate(values.len().div_ceil(64));
+    let bits = chunks
+        .into_iter()
+        .flat_map(|word| (0..64).map(move |i| (word >> i & 1) as i32));
+    bits.take(array.len())
+}
+
+/// `values` as an array of another type of 64-bit integers.
+pub(crate) fn typed(values: Int64Array, ty: &ArrowDataType) -> Result<ArrayRef, String> {
+    if ty == &ArrowDataType::Int64 {
+        return Ok(Arc::new(values));
+    }
+    let data = values.into_data().into_builder().data_type(ty.clone());
+    Ok(make_array(data.build().map_err(|e| e.to_string())?))
+}
+
+/// Append an Int64, timestamp or Decimal128 (or Int32) array's values narrowed to I32
 /// to `out`, NULL payloads canonicalized to zero. `Err(i)`: the first valid
 /// value outside I32, at index `i`; `out` is then unspecified.
 pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), usize> {
@@ -428,8 +474,9 @@ pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), us
     let any = array.as_any();
     // One branch-free pass narrows; only a value that does not round-trip
     // sends us looking for whether it is a valid row.
-    let outside = if let Some(a) = any.downcast_ref::<Int64Array>() {
-        push_narrow(a.values().iter().map(|&v| i128::from(v)), out)
+    let long = long_values(array);
+    let outside = if let Some(values) = long {
+        push_narrow(values.iter().map(|&v| i128::from(v)), out)
     } else if let Some(a) = any.downcast_ref::<Decimal128Array>() {
         push_narrow(a.values().iter().copied(), out)
     } else if let Some(a) = any.downcast_ref::<Int32Array>() {
@@ -440,11 +487,8 @@ pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), us
     };
     let valid = |i: usize| array.nulls().is_none_or(|n| n.is_valid(i));
     if outside {
-        let value = |i: usize| match (
-            any.downcast_ref::<Int64Array>(),
-            any.downcast_ref::<Decimal128Array>(),
-        ) {
-            (Some(a), _) => i128::from(a.value(i)),
+        let value = |i: usize| match (long, any.downcast_ref::<Decimal128Array>()) {
+            (Some(values), _) => i128::from(values[i]),
             (_, Some(a)) => a.value(i),
             _ => 0,
         };
@@ -687,13 +731,16 @@ impl NullableI32 {
     }
 }
 
-/// Device payload types: Date32 is I32 days; Decimal128 is its unscaled value,
+/// Device payload types: Date32 is I32 days, a timestamp its I64 count and a
+/// Boolean an I32 of 0 or 1; Decimal128 is its unscaled value,
 /// narrowed to I64 (a value outside I64 is a [`ArrowAdapterError::ValueRange`]).
 fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapterError> {
     match ty {
         ArrowDataType::Float32 => Ok(DataType::F32),
-        ArrowDataType::Int32 | ArrowDataType::Date32 => Ok(DataType::I32),
-        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) => Ok(DataType::I64),
+        ArrowDataType::Int32 | ArrowDataType::Date32 | ArrowDataType::Boolean => Ok(DataType::I32),
+        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) | ArrowDataType::Timestamp(..) => {
+            Ok(DataType::I64)
+        }
         // Narrow storage, read only through a widening cast.
         ArrowDataType::UInt8 => Ok(DataType::U8),
         ArrowDataType::UInt16 => Ok(DataType::U16),
