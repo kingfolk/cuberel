@@ -2099,7 +2099,7 @@ impl GlobalPlan {
         // GROUP BY inputs travel in the narrowest exact storage their
         // snapshot range (or dictionary) allows: fewer bytes to copy and
         // for the kernels to read. Programs read them back to their values.
-        // A fused join lookup (`group::lookup_plan`) gathers build-side
+        // A fused join lookup (`lookup::LookupPlan`) gathers build-side
         // columns on the device as 4- or 8-byte payloads: those are not
         // stored as U8 / U16 (the I32 narrowing is unchanged).
         let build_side: BTreeSet<usize> = cursor

@@ -275,6 +275,9 @@ impl fmt::Debug for LookupPlan {
     }
 }
 
+/// Of the rows of the probe side, a filter that keeps fewer runs below the join.
+const FEW: f64 = 1.0 / 32.0;
+
 /// `plan` with the filters of its join's probe side above that join, when the
 /// probe rows are those of a table in memory: an aggregate then reads the rows
 /// that the input cache keeps, instead of filtering them, reading them back and
@@ -291,6 +294,10 @@ pub(crate) fn pull_filters(
         JoinType::Inner | JoinType::RightSemi | JoinType::RightAnti
     ) || join.filter().is_some()
     {
+        return None;
+    }
+    // Few rows are fetched sooner than the whole table is looked up.
+    if super::estimate::kept_fraction(join.right()).is_some_and(|kept| kept < FEW) {
         return None;
     }
     // Down to the table: its column for each one of the probe side, and the
