@@ -33,6 +33,8 @@ export class Storage {
   async tables() {
     const tables = [];
     for await (const [name, handle] of this.#directory.entries()) {
+      // A browser that ends during a write can leave its temporary file here.
+      if (!name.endsWith(SUFFIX)) continue;
       const file = await handle.getFile();
       // Empty if the first write did not succeed.
       if (file.size > 0) tables.push([decodeURIComponent(name.slice(0, -SUFFIX.length)), file]);
