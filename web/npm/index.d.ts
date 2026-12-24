@@ -50,7 +50,11 @@ export interface Connection {
 }
 
 export interface QueryOptions {
-  /** Whether the GPU does the operators that it can. By default, if there is one. */
+  /**
+   * Whether the GPU does the operators that it can. By default, a query runs on
+   * the CPU the first time, and later where it is faster. While the connection
+   * has nothing to do, it tries the query on the GPU and gets that ready.
+   */
   gpu?: boolean;
   /** Stops the query, which then fails with the signal's reason. */
   signal?: AbortSignal;

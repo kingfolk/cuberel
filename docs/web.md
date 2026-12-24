@@ -93,7 +93,20 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它在 CPU 上的 `GROUP BY` 会创建任务。页面用 `with_group_aggregate_placement` 和 `with_join_placement` 把分组和连接放到 GPU，并打开那套预设里减少等待和上传的选项：窗口模式的全局汇总（只有它会用显存里留着的列）、一次读回所有汇总、没有 NULL 的列不传有效位。
 - DataFusion 用任务合并多个分区（`UNION ALL`），浏览器里改成一个接一个地读。完整排序前先把小批次拼成约 100 万行一批，否则它按批次累加的内存记账会超出 32 位的 `usize`。两件事都由 `OneThreadRule` 完成（[yields.rs](../src/datafusion/yields.rs)）。
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
-- 内核在第一次用到时才编译，所以一条查询的第一次执行明显更慢。
+- 内核在第一次用到时才编译，所以一条查询在 GPU 上的第一次执行明显更慢。npm 包的 `query` 因此先在 CPU 上执行没见过的查询，空闲时才在 GPU 上准备，见[选 CPU 还是 GPU](#选-cpu-还是-gpu)。
+- `EXPLAIN ANALYZE` 在 DataFusion 里也用任务。它在优化之后才套到查询外面，规则看不到，所以规划完要再调用 `without_tasks`。
+
+## 选 CPU 还是 GPU
+
+`query(sql)` 没有指定 `gpu` 时，由实测决定（[choice.rs](../web/src/choice.rs)）：
+
+1. 没见过的查询在 CPU 上执行。只有常数不同的查询算同一条。
+2. 数据库空闲 30 ms 后，在 GPU 上把它执行三次，结果丢掉。这会编译内核、编码并上传列，最后一次的时间就是以后的时间。
+3. 以后哪边快就用哪边。GPU 连续两次比 CPU 最快的一次慢，就换回 CPU。
+
+新的查询一来，准备工作立即停止，已经编译和上传的部分留着。CPU 上不到 4 ms 的查询不试 GPU，因为一次请求的来回就要这么久。增加、替换或删除表以后，全部重新开始。
+
+原生版的[代价模型](../src/datafusion/cost.rs)靠常数估计，那些常数是在一种机器上测出来的。浏览器里的 GPU 从手机到独立显卡都有，所以不估计，直接测。
 
 ## 文件大小
 
