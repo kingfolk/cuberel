@@ -19,6 +19,17 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 
 然后打开 <http://localhost:8123>。WebGPU 只在安全上下文里可用：`localhost` 或 HTTPS。没有 WebGPU 时页面照常工作，全部在 CPU 上执行。
 
+## 演示页
+
+<http://localhost:8123/demo.html>（[demo.html](../web/demo.html)）是给别人看的页面，首页则用来试验和测时间。
+
+- **联动图表：** 地图、小时、周、车费和区域五张图，选中其中一段，其他图按这个条件重算。每次拖动都重新执行 SQL，没有预先算好的汇总。拖得比算得快时，只算最新的状态。
+- **CPU 和 GPU 可以切换，** 也可以让同样的 SQL 在两边各跑几次，给出中位数。
+- **不用自己写 SQL：** 有分好类的现成问题，每张图也能给出它现在的 SQL。打开自己的 Parquet 文件后，页面按列的类型给出几条查询。
+- 每条查询的结果在 CPU 和 GPU 上核对过才显示。所以现成的问题要让结果确定：排序写全，不对浮点数求和，不用近似函数。
+- 数据是虚构的：[trips.rs](../web/src/trips.rs) 在 wasm 里生成一座城市的出租车行程，每次都一样。
+- 地图用 `Database.draw(sql, bounds)` 画，`bounds` 固定坐标轴的范围，也省掉求最小值和最大值的那次查询。
+
 ## 打开 Parquet 文件
 
 页面可以打开本地的 Parquet 文件，也可以打开 URL。文件名就是表名（小写，其他字符换成 `_`）。代码里是 `Database.add_parquet(name, source)`，`source` 是 `File`、别的 `Blob` 或 URL。
@@ -48,7 +59,7 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 
 - 整条查询是 GPU 上的过滤和投影、两列都是 `Int32` 或 `Float32` 时，结果留在显存里（`CubeExec::collect_on_device`），着色器（[points.wgsl](../web/src/points.wgsl)）直接读那几个缓冲区。CPU 只知道有多少行。
 - 其他查询先在 CPU 上得到结果，转成 F32，再上传一次。页面写明走的是哪条路。
-- 坐标轴的范围要另算一次最小值和最大值。有 NULL 的行不画。
+- 不给出坐标轴的范围时，要另算一次最小值和最大值。有 NULL 的行不画。
 - 两条路画出来的图逐像素相同，在带 NULL 的列、浮点列和空结果上核对过。
 
 ## 当成 npm 包用

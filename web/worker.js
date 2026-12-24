@@ -45,6 +45,7 @@ const methods = {
     return database.gpu_error;
   },
   addSales: (rows) => database.add_sales(rows),
+  addTrips: (rows) => database.add_trips(rows),
   /** `source` is a File, another Blob, or a URL. */
   addParquet(name, source) {
     const add = () => database.add_parquet(name, source);
@@ -62,6 +63,17 @@ const methods = {
   tables: () => database.tables(),
   /** The rows of the query as an Arrow IPC stream. */
   arrow: (sql, gpu) => database.arrow(sql, gpu ? Place.GpuResident : Place.Cpu),
+  /** The table as a Parquet file. */
+  parquet: (name) => database.parquet(name),
+  /** The query in one place: "cpu", or "gpu" with the columns kept there. */
+  async run(sql, place) {
+    const answer = await database.sql(sql, place === "gpu" ? Place.GpuResident : Place.Cpu);
+    try {
+      return plain(answer);
+    } finally {
+      answer.free();
+    }
+  },
   /** The query on the CPU and, if there is one, twice on the GPU. */
   async everywhere(sql) {
     const places = database.gpu_error === undefined
@@ -82,9 +94,9 @@ const methods = {
   },
   /** An OffscreenCanvas, on which `draw` shows its points. */
   setCanvas: (canvas) => database.set_canvas(canvas),
-  /** A point for each row of a query with two numeric columns. */
-  async draw(sql) {
-    const drawing = await database.draw(sql);
+  /** A point for each row of a query with two numeric columns. `ends` are those of the axes. */
+  async draw(sql, ends) {
+    const drawing = await database.draw(sql, ends);
     const { columns, bounds, rows, milliseconds, direct, read_bytes } = drawing;
     drawing.free();
     return { columns, bounds: [...bounds], rows, milliseconds, direct, read_bytes };
