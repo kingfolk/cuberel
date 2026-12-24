@@ -123,7 +123,7 @@ fn one_row(plan: &Arc<dyn ExecutionPlan>) -> bool {
 
 /// Its input, which gives its thread back now and then.
 #[derive(Debug)]
-struct YieldExec {
+pub(super) struct YieldExec {
     input: Arc<dyn ExecutionPlan>,
 }
 
@@ -265,6 +265,21 @@ mod tests {
         let found = collect(yielding, ctx.task_ctx()).await.unwrap();
         let table = |batches: &[RecordBatch]| pretty_format_batches(batches).unwrap().to_string();
         assert_eq!(table(&found), table(&expected));
+    }
+
+    /// Device operators above are compiled again, and prove the same.
+    #[tokio::test]
+    async fn proofs_read_through_it() {
+        use super::super::{global::row_bound, lineage::column_range};
+        let ctx = context(2);
+        let plan = ctx.sql("SELECT id FROM t WHERE id % 3 = 0").await.unwrap();
+        let plan = plan.create_physical_plan().await.unwrap();
+        let yielding = (ScanYieldRule.optimize(plan.clone(), &ConfigOptions::new())).unwrap();
+        assert!(yielding.children()[0].is::<YieldExec>());
+        for plan in [plan, yielding] {
+            assert!(column_range(&plan, 0, 0).is_some_and(|r| r.within(0, 99)));
+            assert_eq!(row_bound(&plan, 0).unwrap(), 200);
+        }
     }
 
     #[tokio::test]
