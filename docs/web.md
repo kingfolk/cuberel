@@ -76,6 +76,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - 表和结果都用 Arrow IPC 格式传递，包本身没有依赖。读结果用 `apache-arrow` 的 `tableFromIPC`。
 - JavaScript 通常把字符串写成字典，加表时换成普通字符串（[interchange.rs](../web/src/interchange.rs)），否则很多算子用不上 GPU。
 - 每条查询默认在 GPU 上执行，用到的列留在显存里；`gpu: false` 只用 CPU。
+- 值用参数传，不要拼进 SQL（[query.rs](../web/src/query.rs)）：`db.query("SELECT * FROM trips WHERE zone = $1", { parameters: [zone] })`，或者用 `$zone` 和 `{ parameters: { zone } }`。没有小数部分的 `number` 和 `bigint` 是 `BIGINT`，其他 `number` 是 `DOUBLE`，`Date` 是 UTC 的时间戳，`Uint8Array` 是 `BINARY`；小数和日期写成字符串。`undefined` 和别的对象会报错。
 - 查询按调用的顺序一条一条执行，用 `AbortSignal` 取消。
 - `connect("名字")` 打开一个留在浏览器里的数据库。`addParquet` 复制文件，`addArrow` 把表写成 Parquet。
 - 本地试用：`npm pack ./web/dist` 得到一个能安装的文件。`package.json` 里有 `private`，发布前要去掉，并附上本项目和所有依赖的许可证。
@@ -112,7 +113,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 
 `query(sql)` 没有指定 `gpu` 时，由实测决定（[choice.rs](../web/src/choice.rs)）：
 
-1. 没见过的查询在 CPU 上执行。只有常数不同的查询算同一条。
+1. 没见过的查询在 CPU 上执行。只有常数或参数的值不同的查询算同一条。
 2. 数据库空闲 30 ms 后，在 GPU 上把它执行三次，结果丢掉。如果它在 CPU 上只执行过一次，先在 CPU 上再执行一次，因为第一次可能包含了读文件。GPU 上的前几次会编译内核、编码并上传列，最后一次的时间就是以后的时间。
 3. 以后哪边快就用哪边。GPU 连续两次比 CPU 最快的一次慢，就换回 CPU。在 GPU 上出错的查询改在 CPU 上重新执行，以后也留在 CPU。
 

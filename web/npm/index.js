@@ -52,13 +52,15 @@ export class Connection {
     return this.#next("remove", name);
   }
 
-  query(sql, { gpu, signal } = {}) {
+  async query(sql, { parameters, gpu, signal } = {}) {
+    // It may have to wait, and the caller may change them.
+    const values = structuredClone(parameters);
     const run = async () => {
       signal?.throwIfAborted();
       const stop = () => this.#call("cancel");
       signal?.addEventListener("abort", stop);
       try {
-        return await this.#call("arrow", sql, gpu);
+        return await this.#call("arrow", sql, gpu, values);
       } catch (error) {
         signal?.throwIfAborted();
         throw error;

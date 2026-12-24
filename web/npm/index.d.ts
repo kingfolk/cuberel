@@ -49,7 +49,19 @@ export interface Connection {
   close(): void;
 }
 
+/**
+ * A value for a parameter of a query. A `number` without a fraction is a
+ * `BIGINT` like a `bigint`, any other a `DOUBLE`. A `Date` is a `TIMESTAMP` in
+ * UTC and a `Uint8Array` a `BINARY`. Give a decimal or a date as a `string`.
+ */
+export type Parameter = null | boolean | number | bigint | string | Date | Uint8Array;
+
 export interface QueryOptions {
+  /**
+   * Values for `$1` and `$2` in an array, or for `$name` and `$other` in an
+   * object. They are never read as SQL.
+   */
+  parameters?: readonly Parameter[] | Readonly<Record<string, Parameter>>;
   /**
    * Whether the GPU does the operators that it can. By default, a query runs on
    * the CPU the first time, and later where it is faster. While the connection

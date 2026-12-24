@@ -71,7 +71,8 @@ const methods = {
   },
   tables: () => database.tables(),
   /** The rows of the query as an Arrow IPC stream. */
-  arrow: (sql, gpu) => database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu),
+  arrow: (sql, gpu, parameters) =>
+    database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu, parameters),
   /** The table as a Parquet file. */
   parquet: (name) => database.parquet(name),
   /** The query in one place: "cpu", or "gpu" with the columns kept there. */
