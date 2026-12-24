@@ -3,7 +3,9 @@
 //!
 //! One side is [`reference`], the other the CubeCL IR that the emitter builds
 //! for a kernel; Z3 shows that they agree. docs/design/expression-proofs.md
-//! says what this covers and what it takes for granted.
+//! says what this covers and what it takes for granted. [`aggregate`] goes on
+//! with the kernels that aggregate the values of expressions.
+mod aggregate;
 mod kernel;
 mod reference;
 mod solver;
@@ -21,11 +23,11 @@ use cubecl::{
     ir::dialect::cmp::UMinOp,
     prelude::{Client, KernelBuilder},
 };
-use kernel::{Kernel, Mutation, POSITION, ROWS, element, places, scalar, translate};
+use kernel::{Kernel, Memory, Mutation, POSITION, ROWS, element, places, scalar, translate};
 use reference::{Inputs, Nullable, meaning};
 use solver::{Verdict, by_integers, counterexample, prove};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Write as _,
     sync::{
         Mutex,
@@ -47,26 +49,30 @@ struct Case {
     words: bool,
 }
 
-/// What the kernel reads, as the values that it stands for.
-fn inputs(terms: &mut Terms, case: &Case, layout: &BindingLayout) -> Inputs {
-    let row = terms.var(POSITION, Sort::Word(32));
-    let schema = case.program.schema();
+/// What a kernel reads for `row`, as the values that it stands for.
+fn row_inputs(
+    terms: &mut Terms,
+    schema: &Schema,
+    layout: &BindingLayout,
+    words: bool,
+    row: Term,
+) -> Inputs {
     let mut validity = HashMap::new();
     let mut columns = HashMap::new();
     for (slot, buffer) in layout.buffers().iter().enumerate() {
-        let at = places(terms, layout, slot, row, case.words);
+        let at = places(terms, layout, slot, row, words);
         let mut var = |place, width| terms.var(&element(slot, place), Sort::Word(width));
         match buffer.source() {
             BufferSource::Column(id) => {
                 let value = match buffer.element_type() {
                     PhysicalType::I32 => var(0, 32),
-                    PhysicalType::I64 if case.words => {
+                    PhysicalType::I64 if words => {
                         let (low, high) = (var(0, 32), var(1, 32));
                         terms.op(Op::Concat, &[high, low])
                     }
                     PhysicalType::I64 => var(0, 64),
                     // Little-endian: the first row of a word is at the bottom.
-                    PhysicalType::U8 | PhysicalType::U16 if case.words => {
+                    PhysicalType::U8 | PhysicalType::U16 if words => {
                         let word = var(0, 32);
                         let bits = 8 * buffer.element_type().size_bytes() as u32;
                         let per_word = terms.word(32, (32 / bits).into());
@@ -110,7 +116,7 @@ fn inputs(terms: &mut Terms, case: &Case, layout: &BindingLayout) -> Inputs {
             ScalarSource::Parameter(id) => {
                 let value = match source.element_type() {
                     PhysicalType::I32 => var(0, 32),
-                    PhysicalType::I64 if case.words => {
+                    PhysicalType::I64 if words => {
                         let (low, high) = (var(0, 32), var(1, 32));
                         terms.op(Op::Concat, &[high, low])
                     }
@@ -144,68 +150,90 @@ fn inputs(terms: &mut Terms, case: &Case, layout: &BindingLayout) -> Inputs {
     }
 }
 
-/// What must always be true for the kernel to be right, by name.
-fn goals(
-    client: &Client,
-    case: &Case,
-    terms: &mut Terms,
-    mutation: Option<Mutation>,
-) -> (Vec<(String, Term)>, Kernel) {
-    let layout = BindingLayout::with_input_validities(&case.program, |_| case.validity);
-    let kernel = translate(terms, client, &case.program, &layout, case.words, mutation);
-    let inputs = inputs(terms, case, &layout);
-    let expected = meaning(terms, &case.expr, &inputs);
-    let t = terms;
-    let position = t.var(POSITION, Sort::Word(32));
-    let rows = t.var(ROWS, Sort::Word(32));
-    // `BindingLayout::extent` keeps the bytes of every buffer within U32.
-    let widest = layout.buffers().iter().map(|b| b.element_type());
-    let widest = widest.map(PhysicalType::size_bytes).max().unwrap().max(4);
-    let most = t.word(32, u64::from(u32::MAX) / widest);
-    let more = t.op(Op::ULess, &[most, rows]);
-    let accepted = t.not(more);
-    let in_range = t.op(Op::ULess, &[position, rows]);
-    let row = t.and(accepted, in_range);
+/// A kernel to prove right.
+trait Subject: Sync {
+    fn name(&self) -> &str;
+    /// What must always be true, by name, and the kernel with this error.
+    fn goals(
+        &self,
+        client: &Client,
+        terms: &mut Terms,
+        mutation: Option<Mutation>,
+    ) -> (Vec<(String, Term)>, Kernel);
+}
 
-    let mut goals = Vec::new();
-    for (name, goal) in &kernel.defined {
-        goals.push((name.clone(), t.implies(accepted, *goal)));
+impl Subject for Case {
+    fn name(&self) -> &str {
+        &self.name
     }
-    let flag = |t: &mut Terms, value| {
-        let (one, zero) = (t.word(32, 1), t.word(32, 0));
-        t.select(value, one, zero)
-    };
-    for buffer in layout.buffers() {
-        let (name, value) = match buffer.source() {
-            BufferSource::Output if t.sort(expected.result.value) == Sort::Bool => {
-                ("the value", flag(t, expected.result.value))
-            }
-            BufferSource::Output => ("the value", expected.result.value),
-            BufferSource::OutputValidity => ("the validity", flag(t, expected.result.valid)),
-            BufferSource::OutputError => ("the overflow flag", flag(t, expected.overflow)),
-            _ => continue,
+
+    fn goals(
+        &self,
+        client: &Client,
+        terms: &mut Terms,
+        mutation: Option<Mutation>,
+    ) -> (Vec<(String, Term)>, Kernel) {
+        let case = self;
+        let layout = BindingLayout::with_input_validities(&case.program, |_| case.validity);
+        let kernel = translate(terms, client, &case.program, &layout, case.words, mutation);
+        let row = terms.var(POSITION, Sort::Word(32));
+        let schema = case.program.schema();
+        let inputs = row_inputs(terms, schema, &layout, case.words, row);
+        let expected = meaning(terms, &case.expr, &inputs);
+        let t = terms;
+        let position = t.var(POSITION, Sort::Word(32));
+        let rows = t.var(ROWS, Sort::Word(32));
+        // `BindingLayout::extent` keeps the bytes of every buffer within U32.
+        let widest = layout.buffers().iter().map(|b| b.element_type());
+        let widest = widest.map(PhysicalType::size_bytes).max().unwrap().max(4);
+        let most = t.word(32, u64::from(u32::MAX) / widest);
+        let more = t.op(Op::ULess, &[most, rows]);
+        let accepted = t.not(more);
+        let in_range = t.op(Op::ULess, &[position, rows]);
+        let row = t.and(accepted, in_range);
+
+        let mut goals = Vec::new();
+        for (name, goal) in &kernel.defined {
+            goals.push((name.clone(), t.implies(accepted, *goal)));
+        }
+        let flag = |t: &mut Terms, value| {
+            let (one, zero) = (t.word(32, 1), t.word(32, 0));
+            t.select(value, one, zero)
         };
-        let stores = kernel.stores.iter();
-        let stores: Vec<_> = stores.filter(|s| s.source == buffer.source()).collect();
-        let [store] = stores.as_slice() else {
-            panic!("{}: one store of {name}, not {}", case.name, stores.len());
-        };
-        let same = t.equal(store.value, value);
-        goals.push((name.into(), t.implies(row, same)));
-        let when = t.equal(store.when, in_range);
-        goals.push((format!("when to store {name}"), t.implies(accepted, when)));
-        let at = t.equal(store.at, position);
-        goals.push((format!("where to store {name}"), t.implies(store.when, at)));
+        for (slot, buffer) in layout.buffers().iter().enumerate() {
+            let (name, value) = match buffer.source() {
+                BufferSource::Output if t.sort(expected.result.value) == Sort::Bool => {
+                    ("the value", flag(t, expected.result.value))
+                }
+                BufferSource::Output => ("the value", expected.result.value),
+                BufferSource::OutputValidity => ("the validity", flag(t, expected.result.valid)),
+                BufferSource::OutputError => ("the overflow flag", flag(t, expected.overflow)),
+                _ => continue,
+            };
+            let stores = kernel.stores.iter();
+            let stores: Vec<_> = stores
+                .filter(|s| s.memory == Memory::Buffer(slot))
+                .collect();
+            let [store] = stores.as_slice() else {
+                panic!("{}: one store of {name}, not {}", case.name, stores.len());
+            };
+            let same = t.equal(store.value, value);
+            goals.push((name.into(), t.implies(row, same)));
+            let when = t.equal(store.when, in_range);
+            goals.push((format!("when to store {name}"), t.implies(accepted, when)));
+            let at = t.equal(store.at, position);
+            goals.push((format!("where to store {name}"), t.implies(store.when, at)));
+        }
+        // Without a plane, nothing may need it.
+        if !case.program.output_nullable() {
+            goals.push(("no validity".into(), t.implies(row, expected.result.valid)));
+        }
+        if !case.program.has_integer_arithmetic() {
+            let fits = t.not(expected.overflow);
+            goals.push(("no overflow flag".into(), t.implies(row, fits)));
+        }
+        (goals, kernel)
     }
-    // Without a plane, nothing may need it.
-    if !case.program.output_nullable() {
-        goals.push(("no validity".into(), t.implies(row, expected.result.valid)));
-    }
-    if !case.program.has_integer_arithmetic() {
-        let fits = t.not(expected.overflow);
-        goals.push(("no overflow flag".into(), t.implies(row, fits)));
-    }
-    (goals, kernel)
 }
 
 /// Runs `f` for every item on all cores.
@@ -617,9 +645,9 @@ fn client() -> Client {
 
 /// Proves every goal of every case, or fails with those it cannot prove.
 /// `CUBEREL_PROOF` leaves only the cases whose name contains it.
-fn check(test: &str, mut cases: Vec<Case>) {
+fn check<S: Subject>(test: &str, mut cases: Vec<S>) {
     if let Ok(part) = std::env::var("CUBEREL_PROOF") {
-        cases.retain(|case| case.name.contains(&part));
+        cases.retain(|case| case.name().contains(&part));
     }
     if !solver_is_there(test) {
         return;
@@ -628,7 +656,7 @@ fn check(test: &str, mut cases: Vec<Case>) {
     let start = std::time::Instant::now();
     let results = each(&cases, |case| {
         let mut terms = Terms::default();
-        let (goals, kernel) = goals(&client, case, &mut terms, None);
+        let (goals, kernel) = case.goals(&client, &mut terms, None);
         let verdicts: Vec<_> = goals
             .into_iter()
             .map(|(name, goal)| {
@@ -647,7 +675,7 @@ fn check(test: &str, mut cases: Vec<Case>) {
             *seen.entry(name).or_default() += count;
         }
         for (goal, verdict, took) in verdicts {
-            let name = format!("{}: {goal}", case.name);
+            let name = format!("{}: {goal}", case.name());
             match verdict {
                 Verdict::Proved(encoding) => *by.entry(encoding).or_default() += 1,
                 Verdict::Refuted(model) => failures.push(format!("FALSE {name}: {model:?}")),
@@ -680,6 +708,88 @@ fn combinations_mean_what_they_should() {
     check("combinations", combinations());
 }
 
+/// What became of the wrong operations.
+struct Outcomes {
+    refuted: usize,
+    /// The kernel is still right, with other goals than before.
+    proved: Vec<String>,
+}
+
+/// Every operation of these kernels, wrong one at a time.
+fn refute<S: Subject>(test: &str, cases: &[S]) -> Outcomes {
+    let client = client();
+    let mut wrong = Vec::new();
+    for case in cases {
+        let (_, kernel) = case.goals(&client, &mut Terms::default(), None);
+        wrong.extend((0..kernel.mutable.len()).map(|at| (case, Mutation { at })));
+    }
+    enum Outcome {
+        /// No output depends on the operation.
+        Unused,
+        Refuted,
+        /// No proof, and no counterexample either.
+        Unproved(String),
+        /// The kernel is still right.
+        Proved(String),
+    }
+    let outcomes = each(&wrong, |&(case, mutation)| {
+        let mut terms = Terms::default();
+        let (right, _) = case.goals(&client, &mut terms, None);
+        let (mut goals, kernel) = case.goals(&client, &mut terms, Some(mutation));
+        // Those that are the same have their proof.
+        goals.retain(|(_, goal)| !right.iter().any(|(_, known)| known == goal));
+        if goals.is_empty() {
+            return Outcome::Unused;
+        }
+        let limit = Duration::from_secs(10);
+        for (_, goal) in &goals {
+            // The integers prove by saying less than is true. So they must
+            // not prove what is false for some values.
+            let integers =
+                solver::has_products(&terms, *goal) || solver::has_quotients(&terms, *goal);
+            if integers && counterexample(&terms, *goal).is_some() {
+                let proof = by_integers(&terms, *goal, limit);
+                assert!(proof.is_err(), "{}: a false proof", case.name());
+                return Outcome::Refuted;
+            }
+        }
+        let operation = &kernel.mutable[mutation.at];
+        let name = format!("{}: {operation} {}", case.name(), mutation.at);
+        let mut proved = true;
+        let changed: BTreeSet<&str> = goals.iter().map(|(name, _)| name.as_str()).collect();
+        let changed = Vec::from_iter(changed).join(", ");
+        for (_, term) in goals {
+            match prove(&terms, term, limit) {
+                Verdict::Refuted(_) => return Outcome::Refuted,
+                Verdict::Proved(_) => {}
+                Verdict::Unknown(_) => proved = false,
+            }
+        }
+        if proved {
+            Outcome::Proved(format!("{name}, in {changed}"))
+        } else {
+            Outcome::Unproved(name)
+        }
+    });
+    let (mut unused, mut refuted) = (0, 0);
+    let (mut unproved, mut proved) = (Vec::new(), Vec::new());
+    for outcome in outcomes {
+        match outcome {
+            Outcome::Unused => unused += 1,
+            Outcome::Refuted => refuted += 1,
+            Outcome::Unproved(name) => unproved.push(name),
+            Outcome::Proved(name) => proved.push(name),
+        }
+    }
+    say(&format!(
+        "{test}: {refuted} refuted, {} not proved {unproved:?}, {} still right, \
+         {unused} without effect on an output",
+        unproved.len(),
+        proved.len()
+    ));
+    Outcomes { refuted, proved }
+}
+
 /// Every operation of some kernels, wrong one at a time, must be found out.
 /// Otherwise the proofs above would not say much.
 #[test]
@@ -687,7 +797,6 @@ fn a_wrong_operation_is_refuted() {
     if !solver_is_there("wrong operations") {
         return;
     }
-    let client = client();
     let chosen = [
         "i32 add(a, B)",
         "i32 sub(A, b)",
@@ -723,80 +832,16 @@ fn a_wrong_operation_is_refuted() {
         .map(|case| case.name.split(" [").next().unwrap())
         .collect();
     assert_eq!(found.len(), chosen.len(), "{found:?}");
-    let mut wrong = Vec::new();
-    for case in &cases {
-        let (_, kernel) = goals(&client, case, &mut Terms::default(), None);
-        wrong.extend((0..kernel.mutable.len()).map(|at| (case, Mutation { at })));
-    }
-    enum Outcome {
-        /// No output depends on the operation.
-        Unused,
-        Refuted,
-        /// No proof, and no counterexample either.
-        Unproved(String),
-        /// The kernel is still right.
-        Proved(String),
-    }
-    let outcomes = each(&wrong, |&(case, mutation)| {
-        let mut terms = Terms::default();
-        let (right, _) = goals(&client, case, &mut terms, None);
-        let (goals, kernel) = goals(&client, case, &mut terms, Some(mutation));
-        if goals == right {
-            return Outcome::Unused;
-        }
-        let limit = Duration::from_secs(10);
-        for (_, goal) in &goals {
-            // The integers prove by saying less than is true. So they must
-            // not prove what is false for some values.
-            let integers =
-                solver::has_products(&terms, *goal) || solver::has_quotients(&terms, *goal);
-            if integers && counterexample(&terms, *goal).is_some() {
-                let proof = by_integers(&terms, *goal, limit);
-                assert!(proof.is_err(), "{}: a false proof", case.name);
-                return Outcome::Refuted;
-            }
-        }
-        let operation = &kernel.mutable[mutation.at];
-        let name = format!("{}: {operation} {}", case.name, mutation.at);
-        let mut proved = true;
-        for (_, term) in goals {
-            match prove(&terms, term, limit) {
-                Verdict::Refuted(_) => return Outcome::Refuted,
-                Verdict::Proved(_) => {}
-                Verdict::Unknown(_) => proved = false,
-            }
-        }
-        if proved {
-            Outcome::Proved(name)
-        } else {
-            Outcome::Unproved(name)
-        }
-    });
-    let (mut unused, mut refuted) = (0, 0);
-    let (mut unproved, mut proved) = (Vec::new(), Vec::new());
-    for outcome in outcomes {
-        match outcome {
-            Outcome::Unused => unused += 1,
-            Outcome::Refuted => refuted += 1,
-            Outcome::Unproved(name) => unproved.push(name),
-            Outcome::Proved(name) => proved.push(name),
-        }
-    }
-    say(&format!(
-        "wrong operations: {refuted} refuted, {} not proved {unproved:?}, {} still right, \
-         {unused} without effect on an output",
-        unproved.len(),
-        proved.len()
-    ));
+    let mut outcomes = refute("wrong operations", &cases);
     // Whether a zero counts as negative makes no difference to the overflow of
     // a sum: with a zero there is none, and the result has the other's sign.
     let harmless = |name: &String| {
         (name.starts_with("i32 add") || name.starts_with("i32 sub"))
             && name.contains(": cmp.s_less_than")
     };
-    proved.retain(|name| !harmless(name));
-    assert!(proved.is_empty(), "{}", proved.join("\n"));
-    assert!(refuted > 500, "only {refuted}");
+    outcomes.proved.retain(|name| !harmless(name));
+    assert!(outcomes.proved.is_empty(), "{}", outcomes.proved.join("\n"));
+    assert!(outcomes.refuted > 500, "only {}", outcomes.refuted);
 }
 
 /// An operation without a meaning here stops the translation.
@@ -810,5 +855,7 @@ fn an_unknown_operation_is_an_error() {
     let program = prepare(&col("a"), &schema(&[("a", I32)], &[])).unwrap();
     let layout = BindingLayout::new(&program);
     let kernel = builder.build();
-    kernel::read(&mut Terms::default(), &kernel, &layout, false, None);
+    let mut terms = Terms::default();
+    let row = terms.var(POSITION, Sort::Word(32));
+    kernel::read(&mut terms, &kernel, Some(&layout), row, false, None);
 }

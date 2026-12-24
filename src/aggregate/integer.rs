@@ -88,6 +88,21 @@ impl StateShape {
     }
 }
 
+/// For the proofs: the kernel of the first level or of the others, and the
+/// places of count, low and high word of each state among its words.
+#[cfg(all(test, feature = "cpu"))]
+pub(super) fn describe(
+    plan: &FusedPlan,
+    executor: &Executor,
+    merge: bool,
+) -> (KernelDefinition, Vec<(usize, Option<usize>, Option<usize>)>) {
+    let shape = plan.multirow.as_ref().expect("multi-row plan");
+    let words = (0..plan.specs.len())
+        .map(|i| (shape.counts[i], shape.lows[i], shape.highs[i]))
+        .collect();
+    (OwnedKernel::new(plan, executor, merge).define(), words)
+}
+
 pub(super) fn submit(
     plan: FusedPlan,
     executor: &Executor,

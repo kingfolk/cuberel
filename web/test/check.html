@@ -28,6 +28,12 @@ try {
   await checkApi();
   const noGpu = await call("open");
   await call("addSales", number("rows"));
+  // The queries of demo.html. This fails if the CPU and the GPU disagree.
+  await call("addTrips", number("rows"));
+  for (const key of ["hour", "week", "fare", "zone"]) {
+    await call("everywhere", `SELECT ${key}, count(*) AS trips FROM trips WHERE x BETWEEN 9000 AND 30000
+      AND y BETWEEN 2000 AND 12000 AND hour < 20 AND zone IN ('老城', '机场') GROUP BY ${key}`);
+  }
   const info = (await navigator.gpu?.requestAdapter())?.info;
   const outcome = await run(call, number("queries"), number("seed"), number("seconds") * 1e3, true);
   await report({ noGpu, adapter: `${info?.vendor} ${info?.architecture}`, ...outcome });

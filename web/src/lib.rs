@@ -43,6 +43,7 @@ use datafusion::{
 use draw::{Plot, Points};
 use files::Blob;
 use futures::future::{AbortHandle, Abortable};
+use query::Query;
 use std::{
     cell::{OnceCell, RefCell},
     sync::Arc,
@@ -56,6 +57,8 @@ mod draw;
 mod files;
 mod interchange;
 mod pace;
+mod query;
+mod trips;
 mod workloads;
 
 /// Rows of a batch of the table, and so of one device request.
@@ -221,7 +224,7 @@ pub struct Database {
     /// The running query.
     running: RefCell<Option<AbortHandle>>,
     /// For [`Place::Best`].
-    choices: RefCell<Choices>,
+    choices: RefCell<Choices<Query>>,
     /// The query that runs to get the GPU ready.
     trying: RefCell<Option<AbortHandle>>,
     plot: RefCell<Option<Plot>>,
@@ -297,6 +300,14 @@ impl Database {
             let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
             self.add(name, Arc::new(table))?;
         }
+        Ok(())
+    }
+
+    /// The table `trips` of made-up taxi trips, for `demo.html`.
+    pub fn add_trips(&self, rows: usize) -> Result<(), JsError> {
+        let batches = trips::trips(rows, BATCH_ROWS).map_err(failure)?;
+        let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
+        self.add("trips", Arc::new(table))?;
         Ok(())
     }
 
@@ -403,12 +414,20 @@ impl Database {
 
     /// One query at a time.
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
-        let run = async |place| self.query(&sql, place).await;
-        self.cancellable(self.placed(&sql, place, run)).await
+        let query = Query::from(sql);
+        let run = async |place| self.query(&query, place).await;
+        self.cancellable(self.placed(&query, place, run)).await
     }
 
-    /// The rows of one query as an Arrow IPC stream.
-    pub async fn arrow(&self, sql: String, place: Place) -> Result<Vec<u8>, JsError> {
+    /// The rows of one query as an Arrow IPC stream. `parameters` is an array
+    /// for `$1` and `$2`, an object for `$name` and `$other`, or undefined.
+    pub async fn arrow(
+        &self,
+        sql: String,
+        place: Place,
+        parameters: JsValue,
+    ) -> Result<Vec<u8>, JsError> {
+        let query = Query::new(sql, &parameters).map_err(failure)?;
         let run = async |place| {
             let (session, _) = self.session(place)?;
             let start = Instant::now();
@@ -417,15 +436,14 @@ impl Database {
                 .with_allow_ddl(false)
                 .with_allow_dml(false)
                 .with_allow_statements(false);
-            let rows = session.sql_with_options(&sql, only_queries).await;
-            let plan = planned(rows).await?;
+            let plan = planned(query.read(session, only_queries).await).await?;
             let batches = collect(plan.clone(), session.task_ctx()).await;
             let batches = batches.map_err(failure)?;
             let took = start.elapsed();
             let bytes = interchange::write(&plan.schema(), &batches).map_err(failure)?;
             Ok((bytes, took))
         };
-        self.cancellable(self.placed(&sql, place, run)).await
+        self.cancellable(self.placed(&query, place, run)).await
     }
 
     /// Get the GPU ready for a query that [`Place::Best`] ran on the CPU, for
@@ -433,26 +451,27 @@ impl Database {
     /// whether there may be more.
     pub async fn prepare(&self) -> bool {
         let next = self.choices.borrow().next();
-        let (Some((shape, sql, again)), Ok(gpu)) = (next, &self.gpu) else {
+        let (Some((shape, query, again)), Ok(gpu)) = (next, &self.gpu) else {
             return false;
         };
         let (handle, registration) = AbortHandle::new_pair();
         self.trying.replace(Some(handle));
         let run = async |session: &SessionContext| {
             let start = Instant::now();
-            let plan = planned(session.sql(&sql).await).await?;
+            let plan = planned(query.read(session, SQLOptions::new()).await).await?;
             let rows = collect(plan, session.task_ctx()).await;
             rows.map(|_| start.elapsed()).map_err(failure)
         };
         let work = guarded(async {
-            let plan = async || planned(gpu.resident.sql(&sql).await).await;
+            let read = async || query.read(&gpu.resident, SQLOptions::new()).await;
+            let plan = async || planned(read().await).await;
             if !uses_device(&plan_in_steps(plan).await?) {
                 return Ok(None);
             }
             if again {
                 // Kept even if the next query stops the rest.
                 let took = run(&self.cpu).await?;
-                self.choices.borrow_mut().ran(shape, &sql, false, took);
+                self.choices.borrow_mut().ran(shape, &query, false, took);
                 if !self.choices.borrow().waits(shape) {
                     return Ok(None);
                 }
@@ -477,25 +496,25 @@ impl Database {
     /// GPU fails.
     async fn placed<T>(
         &self,
-        sql: &str,
+        query: &Query,
         place: Place,
         run: impl AsyncFn(Place) -> Result<(T, Duration), JsError>,
     ) -> Result<T, JsError> {
         let (Place::Best, Ok(_)) = (place, &self.gpu) else {
             return Ok(run(place).await?.0);
         };
-        let Some(shape) = query_shape(sql) else {
+        let Some(shape) = query_shape(&query.sql) else {
             return Ok(run(Place::Cpu).await?.0);
         };
         if self.choices.borrow().on_gpu(shape) {
             if let Ok((result, took)) = guarded(run(Place::GpuResident)).await {
-                self.choices.borrow_mut().ran(shape, sql, true, took);
+                self.choices.borrow_mut().ran(shape, query, true, took);
                 return Ok(result);
             }
             self.choices.borrow_mut().tried(shape, None);
         }
         let (result, took) = run(Place::Cpu).await?;
-        self.choices.borrow_mut().ran(shape, sql, false, took);
+        self.choices.borrow_mut().ran(shape, query, false, took);
         Ok(result)
     }
 
@@ -513,8 +532,10 @@ impl Database {
     }
 
     /// Draw a point for each row of a query with two numeric columns, x and y.
-    pub async fn draw(&self, sql: String) -> Result<Drawing, JsError> {
-        self.cancellable(self.drawing(sql)).await
+    /// `bounds` are the ends of the axes as in [`Drawing::bounds`], by default
+    /// those of the rows.
+    pub async fn draw(&self, sql: String, bounds: Option<Vec<f32>>) -> Result<Drawing, JsError> {
+        self.cancellable(self.drawing(sql, bounds)).await
     }
 
     async fn cancellable<T>(
@@ -529,7 +550,7 @@ impl Database {
         result.unwrap_or_else(|_| Err(JsError::new("the query was cancelled")))
     }
 
-    async fn drawing(&self, sql: String) -> Result<Drawing, JsError> {
+    async fn drawing(&self, sql: String, bounds: Option<Vec<f32>>) -> Result<Drawing, JsError> {
         let gpu = self.gpu.as_ref().map_err(failure)?;
         let before = gpu.executor.stats();
         let start = Instant::now();
@@ -562,12 +583,10 @@ impl Database {
                 vec![Points::of_floats(&gpu.setup.device, &x, &y)]
             }
         };
-        let bounds = format!("SELECT min(x), max(x), min(y), max(y) FROM ({sql}) AS t(x, y)");
-        let bounds = session.sql(&bounds).await.map_err(failure)?;
-        let bounds = bounds.collect().await.map_err(failure)?;
-        let bounds = concat_batches(&bounds[0].schema(), &bounds).map_err(failure)?;
-        let bounds = bounds.columns().iter().map(|c| Ok(floats(c)?[0]));
-        let bounds: Vec<f32> = bounds.collect::<Result<_, ArrowError>>().map_err(failure)?;
+        let bounds = match bounds {
+            Some(bounds) => bounds,
+            None => bounds_of(session, sql).await?,
+        };
         let plot = self.plot.borrow();
         let plot = plot.as_ref().ok_or_else(|| JsError::new("no canvas"))?;
         let points: Vec<_> = points.into_iter().filter(|p| p.rows != 0).collect();
@@ -586,11 +605,11 @@ impl Database {
         })
     }
 
-    async fn query(&self, sql: &str, place: Place) -> Result<(Answer, Duration), JsError> {
+    async fn query(&self, query: &Query, place: Place) -> Result<(Answer, Duration), JsError> {
         let (session, executor) = self.session(place)?;
         let before = executor.map(Executor::stats).unwrap_or_default();
         let start = Instant::now();
-        let plan = planned(session.sql(sql).await).await?;
+        let plan = planned(query.read(session, SQLOptions::new()).await).await?;
         let batches = collect(plan.clone(), session.task_ctx())
             .await
             .map_err(failure)?;
@@ -698,6 +717,16 @@ fn file_of(table: &str) -> String {
         }
     }
     file + ".parquet"
+}
+
+/// The smallest and the largest value of the first column, then of the second.
+async fn bounds_of(session: &SessionContext, sql: &str) -> Result<Vec<f32>, JsError> {
+    let bounds = format!("SELECT min(x), max(x), min(y), max(y) FROM ({sql}) AS t(x, y)");
+    let bounds = session.sql(&bounds).await.map_err(failure)?;
+    let bounds = bounds.collect().await.map_err(failure)?;
+    let bounds = concat_batches(&bounds[0].schema(), &bounds).map_err(failure)?;
+    let bounds = bounds.columns().iter().map(|c| Ok(floats(c)?[0]));
+    bounds.collect::<Result<_, ArrowError>>().map_err(failure)
 }
 
 /// The numbers of a column, NaN for NULL.
