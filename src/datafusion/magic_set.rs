@@ -36,8 +36,10 @@ use ::datafusion::{
         execution_plan::reset_plan_states,
         filter::FilterExec,
         joins::HashJoinExec,
+        limit::GlobalLimitExec,
         projection::ProjectionExec,
         repartition::RepartitionExec,
+        windows::{BoundedWindowAggExec, WindowAggExec},
     },
 };
 use std::sync::Arc;
@@ -176,12 +178,32 @@ pub(super) fn key_source(
     let joined = plan
         .exists(|p| Ok(p.is::<HashJoinExec>() || p.is::<AggregateExec>()))
         .unwrap_or(true);
-    if joined || !filtered(plan) || plan.fetch().is_some() {
+    if joined || !filtered(plan) || !repeatable(plan) {
         return None;
     }
     // The plan runs the subtree where it is as well, and a repartition hands
     // out each of its partitions once.
     Some((reset_plan_states(plan.clone()).ok()?, key))
+}
+
+/// Whether reading `plan` twice gives the same rows. The set is a second
+/// reading: a key that only the first one has would lose its group, and with
+/// it the rows that the join must return. So nothing in it may be volatile,
+/// such as a key made by `random()`, or depend on which rows come first, as a
+/// limit and a window's numbering do.
+fn repeatable(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    let changes = plan.exists(|p| {
+        let mut changes = p.fetch().is_some()
+            || p.is::<GlobalLimitExec>()
+            || p.is::<WindowAggExec>()
+            || p.is::<BoundedWindowAggExec>();
+        p.apply_expressions(&mut |root| {
+            changes |= root.exists(|e| Ok(e.is_volatile_node()))?;
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        Ok(changes)
+    });
+    !changes.unwrap_or(true)
 }
 
 /// Whether `plan` has a filter and none of its filters is a dynamic filter or

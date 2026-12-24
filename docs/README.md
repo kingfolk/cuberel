@@ -9,7 +9,7 @@
 - [内存上限与并发](memory.md)
 - [查询剖析](query-profile.md)：为什么慢，什么放到了 GPU 上
 - [只用 DataFusion 适配器](datafusion-integration.md)
-- [在浏览器里运行（原型）](web.md)
+- [在浏览器里运行（原型）](web.md)、[浏览器 GPU 路线图](roadmap-browser-gpu.md)
 - [变更与兼容承诺](../CHANGELOG.md)、[路线图](roadmap-database.md)、[发布](release.md)
 
 ## 设计
@@ -23,10 +23,12 @@
 - [Checked I32 expressions and Milestone 02 scope](design/checked-i32.md)
 - [Compact input validity ABI foundation](design/compact-validity-abi.md)
 - [Compact input validity transport](design/compact-validity-input.md)
+- [核心语义：表达式与关系运算](design/core-semantics.md)
 - [Correlated runtime observation](design/correlated-observation.md)
 - [Device batches and explicit completion](design/device-batch.md)
 - [Resident stage graphs and safe fusion](design/device-pipeline.md)
 - [SQL execution visualization](design/execution-visualization.md)
+- [设备整数表达式的证明](design/expression-proofs.md)
 - [Single-batch global COUNT / MIN / MAX](design/global-aggregates.md)
 - [Global SUM: F32 and widening I32 -> I64](design/global-sum.md)
 - [设备哈希 GROUP BY（GB1、GB3、GB4、E3、C2）](design/gpu-group-by.md)

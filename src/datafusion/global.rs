@@ -2,7 +2,8 @@
 use super::{
     CubeExec, Unsupported,
     capability::{
-        check_expression_limits, device_type, translate_dictionary_column, translate_with,
+        KeySteps, check_expression_limits, device_type, translate_dictionary_column, translate_key,
+        translate_with,
     },
     checked::{CheckedSum, is_sum, out_of_range},
     cost::Workload,
@@ -13,8 +14,8 @@ use super::{
     range::{Interval, pow10},
 };
 use crate::{
-    Aggregate, AggregateValue, Executor, Expr, ExprId, ExprNode, Field, KernelProgram, Parameters,
-    Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
+    Aggregate, AggregateValue, Arithmetic, Executor, Expr, ExprId, ExprNode, Field, KernelProgram,
+    Parameters, Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
 };
 use ::datafusion::{
     common::{
@@ -48,8 +49,9 @@ use ::datafusion::{
     },
 };
 use arrow_array::{
-    Array, ArrayRef, ArrowPrimitiveType, Date32Array, Decimal128Array, Float64Array, Int32Array,
-    Int64Array, PrimitiveArray, RecordBatch, RecordBatchOptions, UInt8Array, UInt16Array,
+    Array, ArrayRef, ArrowPrimitiveType, BooleanArray, Date32Array, Decimal128Array, Float64Array,
+    Int32Array, Int64Array, PrimitiveArray, RecordBatch, RecordBatchOptions, UInt8Array,
+    UInt16Array,
     types::{Date32Type, Int32Type, Int64Type, UInt8Type, UInt16Type},
 };
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer, NullBufferBuilder};
@@ -79,6 +81,15 @@ pub fn inspect_global_aggregate(
     Ok(GlobalPlan::compile_with(plan, false, None)?.inspection)
 }
 
+/// How a kernel reads an expression.
+enum Reading {
+    Value,
+    /// See [`translate_key`].
+    Key,
+    /// The dictionary codes of a string column.
+    Codes(usize, Arc<Dictionary>),
+}
+
 /// How one GROUP BY output key column is produced from its I32 key words.
 #[derive(Clone, Debug)]
 pub(crate) enum KeyOutput {
@@ -89,11 +100,19 @@ pub(crate) enum KeyOutput {
     Date32,
     /// An I64 payload (Int64, or a decimal's unscaled value) whose proven
     /// range spans less than 2^32, as one order-preserving word:
-    /// `value = word + base`.
+    /// `value = word * step + base`.
     Narrow {
         data_type: ArrowType,
         base: i128,
+        step: i128,
     },
+    /// A number of these I64 payloads.
+    Listed {
+        data_type: ArrowType,
+        values: Arc<[i64]>,
+    },
+    /// 0 or 1.
+    Boolean,
     /// An I64 payload as two words, `HighWord` then `LowWordBiased`:
     /// `value = high * 2^32 + low + 2^31`.
     Wide {
@@ -116,13 +135,15 @@ impl KeyOutput {
         start: usize,
         end: usize,
     ) -> std::result::Result<ArrayRef, String> {
-        use arrow_array::{Decimal128Array, Int64Array};
+        use arrow_array::{BooleanArray, Decimal128Array, Int64Array};
         let first = &words[0][start..end];
         let payload = |values: Vec<Option<i64>>,
                        data_type: &ArrowType|
          -> std::result::Result<ArrayRef, String> {
             Ok(match data_type {
-                ArrowType::Int64 => Arc::new(Int64Array::from(values)),
+                ArrowType::Int64 | ArrowType::Timestamp(..) => {
+                    crate::arrow::typed(Int64Array::from(values), data_type)?
+                }
                 ArrowType::Decimal128(p, s) => Arc::new(
                     Decimal128Array::from_iter(values.into_iter().map(|v| v.map(i128::from)))
                         .with_precision_and_scale(*p, *s)
@@ -140,11 +161,27 @@ impl KeyOutput {
                 primitive::<Date32Type>(first.len(), |r| Ok(first[r]))
                     .map_err(|e| e.to_string())?,
             ),
-            Self::Narrow { data_type, base } => payload(
+            Self::Boolean => {
+                let bits = first.iter().map(|w| w.map(|w| w != 0));
+                Arc::new(bits.collect::<BooleanArray>())
+            }
+            Self::Listed {
+                data_type,
+                values: listed,
+            } => {
+                let value = |w| listed[w as usize];
+                payload(first.iter().map(|w| w.map(value)).collect(), data_type)?
+            }
+            Self::Narrow {
+                data_type,
+                base,
+                step,
+            } => payload(
                 first
                     .iter()
                     .map(|w| {
-                        w.map(|w| i64::try_from(i128::from(w) + base).expect("proven key range"))
+                        let value = |w| i64::try_from(i128::from(w) * step + base);
+                        w.map(|w| value(w).expect("proven key range"))
                     })
                     .collect(),
                 data_type,
@@ -437,7 +474,8 @@ fn validate_shape(agg: &AggregateExec, grouped: bool) -> Placement<()> {
         ));
     }
     if agg.limit_options().is_some()
-        || agg.aggr_expr().is_empty()
+        // GROUP BY alone is DISTINCT.
+        || (agg.aggr_expr().is_empty() && !grouped)
         || agg.aggr_expr().len() > 32
         || agg.filter_expr().len() != agg.aggr_expr().len()
         || agg.aggr_expr().iter().any(|a| {
@@ -598,6 +636,10 @@ fn integers(values: Vec<Option<i128>>, data_type: &ArrowType) -> Result<ArrayRef
                 .map(|v| v.map(narrow).transpose())
                 .collect::<Result<Vec<_>>>()?,
         )),
+        ArrowType::Timestamp(..) => {
+            let values = values.into_iter().map(|v| v.map(|v| v as i64));
+            crate::arrow::typed(values.collect(), data_type).map_err(execution)?
+        }
         // DataFusion's Int64 SUM wraps; the exact sum mod 2^64 is it. A
         // checked one is known to fit.
         ArrowType::Int64 => Arc::new(Int64Array::from(
@@ -902,19 +944,20 @@ fn pack_keys(
         let base = parameter(&mut nodes, format!("__key_pack_{i}_base"), word.base);
         nodes.push(ExprNode::IsNull(*root));
         let null = ExprId::new(nodes.len() - 1);
-        nodes.push(ExprNode::Sub(*root, base));
+        // Exact for every key in its range; a NULL's is not selected.
+        nodes.push(ExprNode::Wrapping(Arithmetic::Sub, *root, base));
         let offset = ExprId::new(nodes.len() - 1);
         nodes.push(ExprNode::Select(null, zero, offset));
         let mut digit = ExprId::new(nodes.len() - 1);
         if multiplier != 1 {
             let scale = parameter(&mut nodes, format!("__key_pack_{i}_scale"), multiplier);
-            nodes.push(ExprNode::Mul(digit, scale));
+            nodes.push(ExprNode::Wrapping(Arithmetic::Mul, digit, scale));
             digit = ExprId::new(nodes.len() - 1);
         }
         packed = Some(match packed {
             None => digit,
             Some(lower) => {
-                nodes.push(ExprNode::Add(digit, lower));
+                nodes.push(ExprNode::Wrapping(Arithmetic::Add, digit, lower));
                 ExprId::new(nodes.len() - 1)
             }
         });
@@ -1081,6 +1124,8 @@ fn widen_stored(
             ExprNode::HighWord(a) => ExprNode::HighWord(at(a)),
             ExprNode::LowWordBiased(a) => ExprNode::LowWordBiased(at(a)),
             ExprNode::Select(c, a, b) => ExprNode::Select(at(c), at(a), at(b)),
+            ExprNode::Wrapping(op, a, b) => ExprNode::Wrapping(op, at(a), at(b)),
+            ExprNode::Quotient(a, by) => ExprNode::Quotient(at(a), by),
             leaf @ (ExprNode::Column(_) | ExprNode::Parameter(_)) => leaf,
         };
         let column = match &node {
@@ -1099,7 +1144,8 @@ fn widen_stored(
                     }
                     let value = last(&nodes);
                     nodes.push(ExprNode::Parameter(parameter));
-                    nodes.push(ExprNode::Add(value, last(&nodes)));
+                    let base = last(&nodes);
+                    nodes.push(ExprNode::Wrapping(Arithmetic::Add, value, base));
                 }
             }
             if wide {
@@ -1128,7 +1174,7 @@ fn widen_stored(
 }
 
 /// The unbound node of a bound operation, by schema names.
-fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
+pub(crate) fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
     use crate::ScalarOp as Op;
     let schema = program.schema();
     match op {
@@ -1146,6 +1192,8 @@ fn node_of(program: &KernelProgram, op: crate::ScalarOp) -> ExprNode {
         Op::HighWord(a) => ExprNode::HighWord(a),
         Op::LowWordBiased(a) => ExprNode::LowWordBiased(a),
         Op::Select(c, a, b) => ExprNode::Select(c, a, b),
+        Op::Wrapping(op, a, b) => ExprNode::Wrapping(op, a, b),
+        Op::Quotient(a, by) => ExprNode::Quotient(a, by),
     }
 }
 
@@ -1188,6 +1236,9 @@ pub(crate) struct GlobalPlan {
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
     pub(crate) filter_programs: Vec<KernelProgram>,
+    /// Counts strings, which only pays (and is only allowed) where they are
+    /// codes already: in the groups of a device aggregate below.
+    pub(crate) needs_groups: bool,
     /// Named device aggregates; `kinds` is parallel to them.
     pub(crate) specs: Vec<(String, Aggregate)>,
     /// SQL aggregate columns in output order, built from device states.
@@ -1528,12 +1579,14 @@ impl GlobalPlan {
                     ArrowType::Int32
                         | ArrowType::Int64
                         | ArrowType::Date32
+                        | ArrowType::Timestamp(..)
+                        | ArrowType::Boolean
                         | ArrowType::Decimal128(..)
                 ) || is_string(&ty))
             {
                 return Err(reject(
                     "unsupported_type",
-                    "GROUP BY key must be Int32, Int64, Date32, decimal or a string column",
+                    "GROUP BY key must be an integer, a time, a Boolean, a decimal or a string column",
                 ));
             }
             if is_string(&ty) && !expr.is::<Column>() {
@@ -1566,13 +1619,10 @@ impl GlobalPlan {
                     let values = arrays.map(|a| a.iter().map(|a| a.len() as u128).sum::<u128>());
                     (1, values.map_or(u128::MAX, |v| v + 1))
                 } else {
-                    translate_with(expr, &source, "key", &ranges, None).map_or(
-                        (1, u128::MAX),
-                        |t| {
-                            let domain = domain(t.range);
-                            (domain, domain)
-                        },
-                    )
+                    translate_key(expr, &source, "key", &ranges, None).map_or((1, u128::MAX), |t| {
+                        let domain = domain(t.range);
+                        (domain, domain)
+                    })
                 };
                 least = least.saturating_mul(low);
                 most = most.saturating_mul(high);
@@ -1613,17 +1663,14 @@ impl GlobalPlan {
             }
         };
         let resolve: &dyn Fn(usize) -> Option<Arc<Dictionary>> = &resolve;
-        let mut translate = |expr: &Arc<dyn PhysicalExpr>,
-                             namespace: String,
-                             dictionary_key: Option<(usize, Arc<Dictionary>)>|
-         -> Placement<(KernelProgram, Option<Interval>)> {
-            let t = match dictionary_key {
-                Some((index, dictionary)) => {
+        let mut read = |expr: &Arc<dyn PhysicalExpr>, namespace: String, reading: Reading| {
+            let strings = strings.map(|_| resolve);
+            let t = match reading {
+                Reading::Codes(index, dictionary) => {
                     translate_dictionary_column(index, &source, dictionary)?
                 }
-                None => {
-                    translate_with(expr, &source, &namespace, &ranges, strings.map(|_| resolve))?
-                }
+                Reading::Key => translate_key(expr, &source, &namespace, &ranges, strings)?,
+                Reading::Value => translate_with(expr, &source, &namespace, &ranges, strings)?,
             };
             for (name, value) in t.literal_bindings() {
                 parameters = parameters
@@ -1634,10 +1681,10 @@ impl GlobalPlan {
             columns.extend(t.input_columns);
             dictionaries.extend(t.dictionaries);
             first_program.get_or_insert_with(|| t.program.clone());
-            Ok((t.program, t.range))
+            Placement::Ok((t.program, t.range, t.steps))
         };
         for (i, p) in predicates.iter().enumerate() {
-            pipeline = pipeline.filter(translate(p, format!("f{i}"), None)?.0);
+            pipeline = pipeline.filter(read(p, format!("f{i}"), Reading::Value)?.0);
         }
         // The grouped keys over the raw rows, SQL fields 0..: I32
         // expressions, plain string columns read as dictionary codes, Date32
@@ -1671,9 +1718,13 @@ impl GlobalPlan {
                 let (program, output, packable) = if field.data_type() == &ArrowType::Int32
                     && ty == ArrowType::Int32
                 {
-                    let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    let (program, range, _) = read(&expr, format!("k{k}"), Reading::Value)?;
                     domains = domains.saturating_mul(domain(range));
                     (program, KeyOutput::Int32, range)
+                } else if ty == ArrowType::Boolean && field.data_type() == &ty {
+                    let (program, range, _) = read(&expr, format!("k{k}"), Reading::Key)?;
+                    domains = domains.saturating_mul(domain(range));
+                    (program, KeyOutput::Boolean, range)
                 } else if is_string(field.data_type()) && &ty == field.data_type() {
                     let index = expr
                         .downcast_ref::<Column>()
@@ -1703,34 +1754,67 @@ impl GlobalPlan {
                         hi: dictionary.len() as i128 - 1,
                     };
                     (
-                        translate(&expr, format!("k{k}"), Some((index, dictionary.clone())))?.0,
+                        read(
+                            &expr,
+                            format!("k{k}"),
+                            Reading::Codes(index, dictionary.clone()),
+                        )?
+                        .0,
                         KeyOutput::Dictionary(dictionary),
                         Some(codes),
                     )
                 } else if &ty == field.data_type()
                     && matches!(
                         ty,
-                        ArrowType::Date32 | ArrowType::Int64 | ArrowType::Decimal128(..)
+                        ArrowType::Date32
+                            | ArrowType::Int64
+                            | ArrowType::Timestamp(..)
+                            | ArrowType::Decimal128(..)
                     )
                 {
-                    let (program, range) = translate(&expr, format!("k{k}"), None)?;
+                    let (program, range, steps) = read(&expr, format!("k{k}"), Reading::Key)?;
                     domains = domains.saturating_mul(domain(range));
-                    if program.output_type() == crate::DataType::I32 {
+                    if let Some(steps) = steps {
+                        let data_type = ty.clone();
+                        let output = match steps {
+                            KeySteps::Every { origin, step } => KeyOutput::Narrow {
+                                data_type,
+                                base: origin,
+                                step,
+                            },
+                            KeySteps::Listed(values) => {
+                                let payload = |v| {
+                                    let outside = |_| reject("range_unproven", "GROUP BY key");
+                                    i64::try_from(v).map_err(outside)
+                                };
+                                let values = values.into_iter().map(payload);
+                                let values = values.collect::<Placement<Vec<_>>>()?.into();
+                                KeyOutput::Listed { data_type, values }
+                            }
+                        };
+                        (program, output, range)
+                    } else if program.output_type() == crate::DataType::I32 {
                         (program, KeyOutput::Date32, range)
                     } else if let Some(lo) = range.filter(|r| r.hi - r.lo < 1 << 32).map(|r| r.lo) {
                         // x in [lo, lo + 2^32): low_word_biased(x - lo)
-                        // = x - lo - 2^31 is exact and order-preserving.
+                        // = x - lo - 2^31 is exact and order-preserving. A
+                        // small span starts at 0 instead, to be packed.
+                        let span = range.map_or(i128::MAX, |r| r.hi - r.lo);
+                        let half: i128 = 1 << 31;
+                        let small = span < half - 1 && i64::try_from(lo - half).is_ok();
+                        let base = if small { lo } else { lo + half };
                         let parameter = format!("k{k}o");
-                        let lo64 = i64::try_from(lo)
+                        let lo64 = i64::try_from(base - half)
                             .map_err(|_| reject("range_unproven", "GROUP BY key offset"))?;
                         offsets.push((parameter.clone(), lo64));
                         (
                             offset_low(&program, &parameter)?,
                             KeyOutput::Narrow {
                                 data_type: ty.clone(),
-                                base: lo + (1 << 31),
+                                base,
+                                step: 1,
                             },
-                            None,
+                            small.then_some(Interval { lo: 0, hi: span }),
                         )
                     } else {
                         let (high, low) = split(&program)?;
@@ -1747,7 +1831,7 @@ impl GlobalPlan {
                 } else {
                     return Err(reject(
                         "unsupported_type",
-                        "GROUP BY key must be Int32, Int64, Date32, decimal or a string column",
+                        "GROUP BY key must be an integer, a time, a Boolean, a decimal or a string column",
                     ));
                 };
                 keys.push(program);
@@ -1773,10 +1857,18 @@ impl GlobalPlan {
             keys = vec![program];
             packed_keys = Some(words);
         }
+        let mut translate = |expr: &Arc<dyn PhysicalExpr>,
+                             namespace: String,
+                             codes: Option<(usize, Arc<Dictionary>)>| {
+            let codes = codes.map(|(index, dictionary)| Reading::Codes(index, dictionary));
+            let (program, range, _) = read(expr, namespace, codes.unwrap_or(Reading::Value))?;
+            Placement::Ok((program, range))
+        };
         let offset = key_outputs.len();
         let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
         let mut specs = Vec::new();
         let mut kinds = Vec::new();
+        let mut needs_groups = false;
         let mut outputs = Vec::new();
         let mut add = |name: String, kind: Kind, aggregate: Aggregate| -> usize {
             kinds.push(kind);
@@ -2030,16 +2122,26 @@ impl GlobalPlan {
                 let arg_type = arg
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
+                // The strings of groups on the device are codes there. The
+                // aggregate below may not have been placed yet.
+                let string = arg.downcast_ref::<Column>().filter(|_| {
+                    let groups = cursor.is::<AggregateExec>()
+                        || cursor.is::<super::CubeGroupAggregateExec>();
+                    matches!(kind, Kind::Count) && is_string(&arg_type) && groups
+                });
+                let string = string.and_then(|c| Some((c.index(), resolve(c.index())?)));
+                needs_groups |= string.is_some();
                 // COUNT counts any device value; MIN/MAX/SUM states are I32.
-                if !(arg_type == ArrowType::Int32
-                    || matches!(kind, Kind::Count) && device_type(&arg_type).is_ok())
+                if string.is_none()
+                    && !(arg_type == ArrowType::Int32
+                        || matches!(kind, Kind::Count) && device_type(&arg_type).is_ok())
                 {
                     return Err(reject(
                         "unsupported_type",
                         "integer aggregate arguments require I32",
                     ));
                 }
-                let (program, _) = translate(&arg, name.clone(), None)?;
+                let (program, _) = translate(&arg, name.clone(), string)?;
                 // An I64 value plane is not exported; its high word has the
                 // same validity, so COUNT reads that instead.
                 let program = if program.output_type() == crate::DataType::I64 {
@@ -2057,6 +2159,10 @@ impl GlobalPlan {
             };
             outputs.push(OutputColumn::Direct(add(name, kind, spec), kind));
         }
+        // A table counts the rows of each group anyway. No output reads it.
+        if original.aggr_expr().is_empty() {
+            add("rows".into(), Kind::Count, Aggregate::CountStar);
+        }
         for (name, value) in offsets {
             parameters = parameters
                 .with(&name, value)
@@ -2071,7 +2177,7 @@ impl GlobalPlan {
         // GROUP BY inputs travel in the narrowest exact storage their
         // snapshot range (or dictionary) allows: fewer bytes to copy and
         // for the kernels to read. Programs read them back to their values.
-        // A fused join lookup (`group::lookup_plan`) gathers build-side
+        // A fused join lookup (`lookup::LookupPlan`) gathers build-side
         // columns on the device as 4- or 8-byte payloads: those are not
         // stored as U8 / U16 (the I32 narrowing is unchanged).
         let build_side: BTreeSet<usize> = cursor
@@ -2084,12 +2190,17 @@ impl GlobalPlan {
                     .filter(|&c| matches!(origins.get(c), Some(super::lineage::Origin::Left(_))))
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // So are the groups of an aggregate below (`nested`).
+                let nested = cursor.is::<super::CubeGroupAggregateExec>();
+                columns.iter().copied().filter(|_| nested).collect()
+            });
         // A global aggregate stores its inputs narrow too when it reads an
         // immutable snapshot: the input cache then keeps whole columns
         // (TPC-H Q6 at SF10 in 458 MiB instead of 1.6 GiB), so a changed
         // literal reuses them instead of uploading a prefiltered range.
-        let stored: BTreeMap<String, Stored> = if grouped || snapshot(&cursor).is_some() {
+        let nested = cursor.is::<super::CubeGroupAggregateExec>();
+        let stored: BTreeMap<String, Stored> = if grouped || nested || snapshot(&cursor).is_some() {
             columns
                 .iter()
                 .filter_map(|&i| {
@@ -2102,7 +2213,10 @@ impl GlobalPlan {
                             false,
                         ),
                         None => match source.field(i).data_type() {
-                            ArrowType::Int64 | ArrowType::Decimal128(..) => (ranges(i)?, true),
+                            ArrowType::Int64
+                            | ArrowType::Timestamp(..)
+                            | ArrowType::Decimal128(..) => (ranges(i)?, true),
+                            ArrowType::Boolean if !nested => (Interval { lo: 0, hi: 1 }, false),
                             ArrowType::Int32 | ArrowType::Date32 => (ranges(i)?, false),
                             _ => return None,
                         },
@@ -2266,6 +2380,7 @@ impl GlobalPlan {
             packed_keys,
             dictionaries,
             filter_programs,
+            needs_groups,
             specs,
             outputs,
             roots,
@@ -2392,7 +2507,7 @@ impl GlobalPlan {
                 } else if device.data_type() == &ArrowType::Int32
                     && matches!(
                         field.data_type(),
-                        ArrowType::Int64 | ArrowType::Decimal128(..)
+                        ArrowType::Int64 | ArrowType::Timestamp(..) | ArrowType::Decimal128(..)
                     )
                 {
                     narrow_concat_i32(field.name(), &parts, rows)
@@ -2582,7 +2697,7 @@ fn gather(
 
 /// Parts of column `name` stored as `storage` (U8 / U16): each valid value
 /// minus the base, NULL rows as 0. Parts are source payloads (Int32, Date32,
-/// Int64, Decimal128 or dictionary codes) or already stored parts of an
+/// Int64, timestamps, Booleans, Decimal128 or dictionary codes) or already stored parts of an
 /// earlier request, copied as they are. A valid value outside the storage is
 /// the adapter's `ValueRange` error, never a truncation.
 fn encode_stored(
@@ -2689,8 +2804,12 @@ fn encode_parts<T: StoredNative>(
             } else if let Some(a) = any.downcast_ref::<Date32Array>() {
                 let outside = push_stored(a.values().iter().map(|&v| i64::from(v)), base, &mut out);
                 (outside, Box::new(move |i| a.value(i).into()))
-            } else if let Some(a) = any.downcast_ref::<Int64Array>() {
-                let outside = push_stored(a.values().iter().copied(), base, &mut out);
+            } else if let Some(values) = crate::arrow::long_values(part.as_ref()) {
+                let outside = push_stored(values.iter().copied(), base, &mut out);
+                (outside, Box::new(move |i| values[i].into()))
+            } else if let Some(a) = any.downcast_ref::<BooleanArray>() {
+                let bits = crate::arrow::bits(a);
+                let outside = push_stored(bits.map(i64::from), base, &mut out);
                 (outside, Box::new(move |i| a.value(i).into()))
             } else if let Some(a) = any.downcast_ref::<Decimal128Array>() {
                 // A value outside I64 is outside every storage: its low
@@ -2861,6 +2980,8 @@ pub struct CubeAggregateExec {
     engine: Arc<Engine>,
     metrics: ExecutionPlanMetricsSet,
     observations: super::observation::ObservationCache,
+    nested: Option<Arc<super::nested::NestedPlan>>,
+    lookup: Option<Arc<super::lookup::LookupPlan>>,
     borrowed: super::exec::Borrowed,
     /// The cost model's estimates when it placed this aggregate.
     pub(crate) cost: Option<super::CostEstimate>,
@@ -2907,16 +3028,26 @@ impl CubeAggregateExec {
         engine: Arc<Engine>,
         prune: Prune<'_>,
     ) -> Placement<Self> {
+        let prune = Prune {
+            device: Some(&engine.executor),
+            ..prune
+        };
+        let mut plan =
+            GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
+        let nested = super::nested::NestedPlan::global(&plan, &engine.executor);
+        let look_up = |plan: &_| super::lookup::LookupPlan::global(plan, &engine);
+        let mut lookup = look_up(&plan);
+        if let Some(root) = super::lookup::pull_filters(&plan, &engine)
+            && let Ok(pulled) =
+                GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)
+            && let Some(over_table) = look_up(&pulled)
+        {
+            (plan, lookup) = (pulled, Some(over_table));
+        }
         Ok(Self {
-            plan: Arc::new(GlobalPlan::compile_for(
-                root,
-                false,
-                Some(engine.dictionaries.as_ref()),
-                Prune {
-                    device: Some(&engine.executor),
-                    ..prune
-                },
-            )?),
+            plan: Arc::new(plan),
+            nested: nested.map(Arc::new),
+            lookup: lookup.map(Arc::new),
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
@@ -2949,6 +3080,12 @@ impl DisplayAs for CubeAggregateExec {
             self.engine.stage_graph_limit,
             self.engine.trace.is_some()
         )?;
+        if self.nested.is_some() {
+            f.write_str(", input=groups_on_device")?;
+        }
+        if self.lookup.is_some() {
+            f.write_str(", join_lookup=fused")?;
+        }
         if let Some(cost) = &self.cost {
             write!(f, ", {cost}")?;
         }
@@ -3003,6 +3140,9 @@ impl ExecutionPlan for CubeAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
+        if self.plan.needs_groups && !children[0].is::<super::CubeGroupAggregateExec>() {
+            return Ok(root);
+        }
         let mut rebuilt =
             Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
@@ -3022,6 +3162,8 @@ impl ExecutionPlan for CubeAggregateExec {
         }
         self.engine.borrow_sources(&self.borrowed, &self.plan.input);
         let plan = self.plan.clone();
+        let nested = self.nested.clone();
+        let lookup = self.lookup.clone();
         let engine = self.engine.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let observation = super::observation::Observation::cached(
@@ -3089,6 +3231,44 @@ impl ExecutionPlan for CubeAggregateExec {
                     &mut states,
                 )
                 .await?;
+                let selected = match lookup {
+                    Some(lookup) if !selected => {
+                        super::lookup::aggregate(
+                            (&plan, &lookup),
+                            &engine,
+                            (&mut stream_lease, context.clone()),
+                            cancellation.0.clone(),
+                            stream_observation.clone(),
+                            &mut states,
+                        )
+                        .await?;
+                        true
+                    }
+                    _ => selected,
+                };
+                let mut input = None;
+                let selected = selected
+                    || match super::nested::aggregate(
+                        (&plan, nested),
+                        &engine,
+                        context.clone(),
+                        cancellation.0.clone(),
+                        stream_observation.clone(),
+                        &mut states,
+                    )
+                    .await?
+                    {
+                        super::nested::Outcome::Done => true,
+                        super::nested::Outcome::Other => false,
+                        super::nested::Outcome::Input(groups) => {
+                            input = Some(groups);
+                            false
+                        }
+                    };
+                let open_input = || match input.take() {
+                    Some(input) => Ok(input),
+                    None => open_input(),
+                };
                 if !selected
                     && engine.aggregate_completion == super::AggregateCompletionMode::Windowed
                     && engine.profiling_mode != super::ProfilingMode::Device

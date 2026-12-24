@@ -69,6 +69,11 @@ pub enum Error {
         node_count: usize,
         limit: usize,
     },
+    /// A constant that [`crate::Expr::quotient`] cannot divide by.
+    InvalidDivisor {
+        node: ExprId,
+        by: u32,
+    },
     ExpressionTooDeep {
         node: ExprId,
         depth: usize,
@@ -148,6 +153,9 @@ impl fmt::Display for Error {
             ),
             Self::ExpressionTooLarge { node_count, limit } => {
                 write!(f, "expression has {node_count} nodes; limit is {limit}")
+            }
+            Self::InvalidDivisor { node, by } => {
+                write!(f, "expression node {} cannot divide by {by}", node.index())
             }
             Self::ExpressionTooDeep { node, depth, limit } => write!(
                 f,

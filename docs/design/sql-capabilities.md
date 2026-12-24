@@ -42,7 +42,7 @@ The renderer reads the contract and lockfile and never changes expectations.
 | Aggregate | COUNT and nullable MIN, MAX, SUM | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeAggregateExec` |
 | Aggregate | Decimal128(15,2) exact SUM | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | Decimal128 AVG | yes | yes | pass | device | `CubeAggregateExec` |
-| Aggregate | COUNT DISTINCT | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeAggregateExec` · `AggregateExec:unsupported_aggregate` |
+| Aggregate | COUNT DISTINCT | yes | yes | pass | mixed | `ProjectionExec:unsupported_type` · `CubeAggregateExec` · `CubeGroupAggregateExec` |
 | Aggregate | Aggregate FILTER | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | Empty filtered input | yes | yes | pass | device | `CubeAggregateExec` |
 | Aggregate | Aggregate FILTER plus WHERE | yes | yes | pass | device | `CubeAggregateExec` |
@@ -95,9 +95,9 @@ The renderer reads the contract and lockfile and never changes expectations.
   have separate type restrictions.
 - [Aggregate FILTER](sql-global-aggregates.md) applies per aggregate. A group
   with no matches survives with a zero count or a NULL sum. MEDIAN remains on
-  CPU. COUNT DISTINCT keeps inner deduplication on CPU and runs the outer
-  count on the device. A NULL-equal join stays on CPU. A sort remains a native
-  DataFusion operator.
+  CPU. COUNT DISTINCT groups twice on the device, and the outer count reads the
+  groups of the inner one [there](sql-group-by.md#对分组再聚合). A NULL-equal
+  join stays on CPU. A sort remains a native DataFusion operator.
 
 <details>
 <summary>SQL for all cases</summary>

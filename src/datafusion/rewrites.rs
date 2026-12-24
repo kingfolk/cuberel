@@ -139,6 +139,11 @@ impl Rewrites {
             let _span = planning_span("direct_joins");
             plan = super::direct_join::rewrite(plan, self.direct_join_density)?;
         }
+        // The rewrites above share equal aggregates, which these are not.
+        if engine.is_some() {
+            let _span = planning_span("first_groups");
+            plan = super::group_top::rewrite(plan)?;
+        }
         Ok(plan)
     }
 }

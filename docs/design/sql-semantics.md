@@ -6,9 +6,9 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 
 | Expression | Device mapping and boundaries |
 |---|---|
-| Int32/Float32/Int64/Date32/Decimal128 column | Physical position → unique `cN`; nullable retained. Date32 is I32 days, Int64 is I64, Decimal128 is its unscaled value as I64 (only with a range proof) |
-| Typed Int32/Float32/Int64/Date32/Decimal128 literal/NULL | Immutable scalar binding, not a kernel constant |
-| Int32/Date32/Int64/Decimal128 comparisons | Six signed comparisons of same-type payloads; NULL propagates |
+| Int32/Float32/Int64/Date32/Timestamp/Boolean/Decimal128 column | Physical position → unique `cN`; nullable retained. Date32 is I32 days, Int64 is I64, Timestamp is I64 in its unit, Boolean is an I32 that is 0 or 1, Decimal128 is its unscaled value as I64 (only with a range proof) |
+| Typed Int32/Float32/Int64/Date32/Timestamp/Boolean/Decimal128 literal/NULL | Immutable scalar binding, not a kernel constant |
+| Int32/Date32/Int64/Timestamp/Decimal128 comparisons | Six signed comparisons of same-type payloads; NULL propagates |
 | AND/OR/NOT, IS NULL/IS NOT NULL | 3VL for pure supported subtrees |
 | Checked Int32 add/subtract/multiply | BinaryExpr configured to fail on overflow, or the `checked_*` functions that registration plans by default |
 | Wrapping Int32 arithmetic | Device only when the snapshot range proves no overflow; otherwise CPU `semantic_mismatch` |
@@ -17,13 +17,18 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 | SUM of Int64 | Exact on the device; the total is checked, or wrapped with `with_checked_integers(false)` |
 | Decimal128 add/subtract/multiply | Arrow's scale rules (sum: rescale to the larger scale; product: scales add); every node must be proven to fit I64, otherwise CPU `range_unproven` |
 | Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager (proven arithmetic has no effect) |
-| Float arithmetic/comparisons | CPU: rounding/total-order/NaN compatibility is unverified |
+| Float64 comparisons (`=`, `<`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`) | Device, as I64: the bits are mapped to an integer with DataFusion's order, where every NaN has its place and -0 equals 0. The column itself is never returned from the device |
+| Float64 in `IN` lists, `NULLIF` and `CASE x WHEN` | CPU: there DataFusion takes -0 for another value than 0 |
+| Float arithmetic, float aggregates and keys, Float32 comparisons | CPU: rounding and the order of additions are unverified |
 | Cast | Identity, Int32→Int64, and exact Int32/Int64/Decimal→Decimal widening proven within the target precision; otherwise `unsupported_cast` / `range_unproven` |
 | Searched and simple CASE | Nested selects, first matching arm wins. Simple CASE compares the base with each WHEN using SQL equality. Missing ELSE yields a typed NULL for supported numeric payloads |
 | COALESCE | First valid argument of a common supported physical type. Later arguments must be safe to evaluate eagerly |
 | NULLIF | Same-type Int32, Int64, Date32 or proven Decimal128 equality. An unknown comparison keeps the first argument |
-| EXTRACT / date_part | Literal YEAR, QUARTER, MONTH or DAY over Date32. Both endpoints must be in Arrow's calendar and the difference between endpoint years must be at most 64 |
-| Boolean inputs/literals, Float64, general string outputs, other functions | CPU for unsupported types and operators. Dictionary-backed predicates have a separate translation path |
+| Integer `/` and `%` | Int32 or Int64 by a positive literal; rounds toward zero as SQL does. `Expr::quotient` divides the magnitude, and the sign is put back unless the range proves that no value is negative. By a column, zero or a negative literal: CPU |
+| EXTRACT / date_part | Literal YEAR, QUARTER, MONTH, DAY, DOY, DOW or ISODOW of a Date32 or Timestamp, HOUR, MINUTE or SECOND of a Timestamp. Both endpoints must be in Arrow's calendar and the difference between endpoint years must be at most 64 |
+| date_trunc, date_bin | Timestamp without a zone or in UTC; literal part, a stride without months, literal origin. The result is an integer number of steps after an origin below the least value, so a key or a sum of it often fits 32 bits. Outside the range that DataFusion counts in nanoseconds: CPU |
+| Casts of times | Timestamp→Date32 without a zone or in UTC (rounds down); Date32→Timestamp without a zone; between the units of Timestamp in one zone |
+| Float64, general string outputs, other functions | CPU for unsupported types and operators. Dictionary-backed predicates have a separate translation path |
 
 A true comparison proves that both operands are valid on that branch. An
 `IS NULL` condition proves that the tested value is valid on the ELSE branch.

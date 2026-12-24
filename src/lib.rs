@@ -75,6 +75,7 @@ mod executor;
 mod expr;
 mod group;
 mod group_kernel;
+mod group_top;
 mod input;
 mod input_bytes;
 mod ir_support;
@@ -83,6 +84,8 @@ mod join_kernel;
 mod kernel_key;
 mod pipeline;
 mod profiling;
+#[cfg(all(test, feature = "cpu"))]
+mod proof;
 mod reduction_kernel;
 mod reduction_mode;
 mod resident;
@@ -102,8 +105,8 @@ pub use emitter::{CODEGEN_VERSION, ExpressionIdentity};
 pub use error::{Error, InputKind};
 pub use executor::{ExecutionError, Executor, NullableBool, NullableF32, NullableI32};
 pub use expr::{
-    Comparison, Expr, ExprId, ExprNode, KernelProgram, PrepareLimits, ScalarOp, TypedExpr, col,
-    param, prepare, prepare_with_limits,
+    Arithmetic, Comparison, Expr, ExprId, ExprNode, KernelProgram, PrepareLimits, ScalarOp,
+    TypedExpr, col, param, prepare, prepare_with_limits,
 };
 pub use group::{
     DeviceGroupTable, GroupTableStats, GroupedResult, MAX_GROUP_INPUT_ROWS, MAX_GROUP_KEYS,

@@ -70,13 +70,35 @@ export function queries(seed, wide = false) {
   };
 }
 
+/** Plans that a browser runs in another way than other systems do. */
+const SPECIAL = [
+  "SELECT id FROM sales WHERE day < 9 UNION ALL SELECT cost FROM products",
+  "SELECT a, count(*) AS n FROM (SELECT fee AS a FROM sales UNION ALL SELECT category FROM products) GROUP BY a",
+  "SELECT city, count(DISTINCT product) AS n FROM sales GROUP BY city",
+  "SELECT DISTINCT product, fee FROM sales",
+  "SELECT count(DISTINCT id) AS n FROM sales WHERE day < 200",
+  "SELECT fee, count(DISTINCT id) AS n FROM sales GROUP BY fee",
+  "SELECT count(DISTINCT city) AS n FROM sales",
+  "SELECT city, fee, amount, id FROM sales ORDER BY city, fee DESC, amount, id",
+  "SELECT a.city, b.city AS other, count(*) AS n, sum(amount) AS s FROM sales a JOIN (SELECT id AS i, city FROM sales WHERE fee < 9) b ON a.product = i GROUP BY a.city, b.city",
+  "SELECT category, count(*) AS n, sum(amount) AS s FROM sales JOIN products ON product = product_id WHERE day >= 40 AND fee > 3 GROUP BY category",
+  "SELECT count(*) AS n, sum(amount) AS s, min(cost) AS c FROM sales JOIN products ON product = product_id WHERE category = 3 AND day > 20",
+  "SELECT count(*) AS n, sum(amount) AS s FROM sales WHERE EXISTS (SELECT * FROM products WHERE product = product_id AND cost < 900)",
+  "SELECT count(*) AS n FROM sales WHERE day > 50 AND NOT EXISTS (SELECT * FROM products WHERE product = product_id AND cost < 900)",
+  "SELECT product, count(*) AS n, sum(amount) AS s FROM sales GROUP BY product ORDER BY s DESC, product LIMIT 10",
+  "SELECT product, max(id) AS m FROM sales GROUP BY product ORDER BY m, product LIMIT 7",
+  "SELECT id, fee, sum(amount) AS s FROM sales WHERE day < 200 GROUP BY id, fee ORDER BY s, id LIMIT 12 OFFSET 3",
+  "SELECT id % 100 AS r, count(*) AS n, sum(day / 30) AS s FROM sales WHERE id % 7 <> 3 GROUP BY r",
+  "SELECT fee > 50 AS dear, count(*) AS n, sum(amount) AS s FROM sales GROUP BY dear",
+  "SELECT sum((CAST(id AS BIGINT) - 500000) * 1000003 % 86400000) AS a, sum((CAST(id AS BIGINT) - 500000) * 1000003 / 977) AS b FROM sales",
+];
+
 /** Runs `count` queries, or fewer in `limitMs`. `call` sends the worker a message. */
 export async function run(call, count, seed, limitMs = 25000, wide = false) {
   const next = queries(seed, wide), start = performance.now();
   const summary = { queries: 0, onGpu: 0, operators: {}, overflow: 0, differ: [], failed: {} };
   while (summary.queries < count && performance.now() - start < limitMs) {
-    const sql = next();
-    summary.queries++;
+    const sql = SPECIAL[summary.queries++] ?? next();
     try {
       const { gpu, resident } = await call("everywhere", sql);
       if (gpu.kernel_launches && resident.kernel_launches) summary.onGpu++;

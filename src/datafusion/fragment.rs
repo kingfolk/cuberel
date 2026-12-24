@@ -375,12 +375,12 @@ impl Fragment {
                 // Projections export only these Arrow types. Any other output
                 // must be a plain input column: the device selects the rows,
                 // the host takes them (G1 in docs/experiments/tpch-status.md).
-                if !matches!(
-                    field.data_type(),
-                    arrow_schema::DataType::Int32
-                        | arrow_schema::DataType::Float32
-                        | arrow_schema::DataType::Boolean
-                ) {
+                let taken = expr.is::<Column>() && filter_count > 0;
+                if match field.data_type() {
+                    arrow_schema::DataType::Int32 | arrow_schema::DataType::Float32 => false,
+                    arrow_schema::DataType::Boolean => taken,
+                    _ => true,
+                } {
                     let column = expr.downcast_ref::<Column>().filter(|_| filter_count > 0);
                     let Some(column) = column else {
                         return Err(reject(

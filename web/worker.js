@@ -31,8 +31,17 @@ async function download(url) {
 
 /** `answer` as a plain object, which can be sent. */
 function plain(answer) {
-  const { columns, cells, rows, milliseconds, plan, kernel_launches, uploaded_bytes, read_bytes } = answer;
-  return { columns, cells, rows, milliseconds, plan, kernel_launches, uploaded_bytes, read_bytes };
+  const { columns, cells, rows, milliseconds, plan, gpu, kernel_launches, uploaded_bytes, read_bytes } = answer;
+  return { columns, cells, rows, milliseconds, plan, gpu, kernel_launches, uploaded_bytes, read_bytes };
+}
+
+async function answered(sql, place) {
+  const answer = await database.sql(sql, place);
+  try {
+    return plain(answer);
+  } finally {
+    answer.free();
+  }
 }
 
 const methods = {
@@ -62,18 +71,13 @@ const methods = {
   },
   tables: () => database.tables(),
   /** The rows of the query as an Arrow IPC stream. */
-  arrow: (sql, gpu) => database.arrow(sql, gpu ? Place.GpuResident : Place.Cpu),
+  arrow: (sql, gpu) => database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu),
   /** The table as a Parquet file. */
   parquet: (name) => database.parquet(name),
   /** The query in one place: "cpu", or "gpu" with the columns kept there. */
-  async run(sql, place) {
-    const answer = await database.sql(sql, place === "gpu" ? Place.GpuResident : Place.Cpu);
-    try {
-      return plain(answer);
-    } finally {
-      answer.free();
-    }
-  },
+  run: (sql, place) => answered(sql, place === "gpu" ? Place.GpuResident : Place.Cpu),
+  /** The query where earlier runs of it were faster. */
+  best: (sql) => answered(sql, Place.Best),
   /** The query on the CPU and, if there is one, twice on the GPU. */
   async everywhere(sql) {
     const places = database.gpu_error === undefined
@@ -105,11 +109,31 @@ const methods = {
   cancel: () => database.cancel(),
 };
 
+/** Methods that run. Without any for so many ms, the GPU gets ready for the next. */
+let busy = 0;
+const IDLE = 30;
+let idle;
+let preparing = false;
+
+async function prepare() {
+  if (preparing) return;
+  preparing = true;
+  try {
+    while (!busy && await database?.prepare());
+  } catch (error) {
+    console.warn(error);
+  }
+  preparing = false;
+}
+
 onmessage = async ({ data: [id, method, ...rest] }) => {
+  busy++;
+  clearTimeout(idle);
   try {
     const result = await methods[method](...rest);
     postMessage([id, result], result instanceof Uint8Array ? [result.buffer] : []);
   } catch (error) {
     postMessage([id, undefined, error.message ?? String(error)]);
   }
+  if (--busy === 0) idle = setTimeout(prepare, IDLE);
 };

@@ -29,7 +29,7 @@ String	SUBSTRING output	ProjectionExec:unsupported_type	SELECT SUBSTRING(s FROM 
 Aggregate	COUNT and nullable MIN, MAX, SUM	ProjectionExec:unsupported_type CubeAggregateExec	SELECT COUNT(*) AS n, COUNT(x) AS valid, MIN(x) AS lo, MAX(x) AS hi, SUM(x) AS total FROM t
 Aggregate	Decimal128(15,2) exact SUM	CubeAggregateExec	SELECT SUM(amount) FROM t
 Aggregate	Decimal128 AVG	CubeAggregateExec	SELECT AVG(amount) FROM t
-Aggregate	COUNT DISTINCT	ProjectionExec:unsupported_type CubeAggregateExec AggregateExec:unsupported_aggregate	SELECT COUNT(DISTINCT x) FROM t
+Aggregate	COUNT DISTINCT	ProjectionExec:unsupported_type CubeAggregateExec CubeGroupAggregateExec	SELECT COUNT(DISTINCT x) FROM t
 Aggregate	Aggregate FILTER	CubeAggregateExec	SELECT MIN(x) FILTER (WHERE x > 0) FROM t
 Aggregate	Empty filtered input	CubeAggregateExec	SELECT COUNT(x), SUM(x) FROM t WHERE x > 100
 Aggregate	Aggregate FILTER plus WHERE	CubeAggregateExec	SELECT MIN(x) FILTER (WHERE x > 0) FROM t WHERE x < 3

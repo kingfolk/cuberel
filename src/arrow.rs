@@ -4,10 +4,16 @@
 use std::{collections::BTreeMap, error::Error as StdError, fmt, sync::Arc};
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Int32Array,
-    Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
+    Int32Array, Int64Array, RecordBatch, UInt8Array, UInt16Array, UInt64Array,
+    cast::AsArray,
+    make_array,
+    types::{
+        Int64Type, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+        TimestampSecondType,
+    },
 };
-use arrow_buffer::{BooleanBuffer, NullBuffer};
+use arrow_buffer::{BooleanBuffer, NullBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowDataType, Schema as ArrowSchema};
 
 use crate::{
@@ -51,6 +57,19 @@ enum Narrowed {
     No,
     I64,
     I32,
+}
+
+/// Which arrays a program column may be bound to besides those of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    Exact,
+    /// An Int64 or Decimal128 array for an I32 column, narrowed with a checked
+    /// conversion.
+    Narrowed,
+    /// The same, for the SQL planner, which declares a column I32 only where
+    /// its range is proven. And a Float64 array for an I64 column, as its
+    /// [`order_key`]s: the planner knows that they are for comparisons only.
+    Planned,
 }
 
 /// Native-endian I32 payloads owned as upload bytes.
@@ -99,23 +118,26 @@ impl<'a> ArrowBatch<'a> {
         program: &KernelProgram,
         input: &'a RecordBatch,
     ) -> Result<Self, ArrowAdapterError> {
-        Self::select(program, input, crate::InputValidityMode::Dense, false)
+        Self::select(
+            program,
+            input,
+            crate::InputValidityMode::Dense,
+            Binding::Exact,
+        )
     }
-    /// Internal binding: an I32 program column may also be bound to an
-    /// Int64 or Decimal128 array, narrowed with a checked conversion (the
-    /// SQL planner declares a column I32 only where its range is proven).
+    /// The binding of [`Binding::Planned`].
     pub(crate) fn try_new_with_mode(
         program: &KernelProgram,
         input: &'a RecordBatch,
         mode: crate::InputValidityMode,
     ) -> Result<Self, ArrowAdapterError> {
-        Self::select(program, input, mode, true)
+        Self::select(program, input, mode, Binding::Planned)
     }
     fn select(
         program: &KernelProgram,
         input: &'a RecordBatch,
         mode: crate::InputValidityMode,
-        narrow: bool,
+        binding: Binding,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         layout.extent(input.num_rows() as u64)?;
@@ -132,7 +154,7 @@ impl<'a> ArrowBatch<'a> {
                 columns.push((slot.name(), array.as_ref()));
             }
         }
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false, narrow)
+        Self::from_columns_mode(program, input.num_rows(), &columns, mode, false, binding)
     }
 
     /// Like [`Self::try_new_with_mode`], but binds only the program columns
@@ -149,7 +171,14 @@ impl<'a> ArrowBatch<'a> {
             .zip(input.columns())
             .map(|(f, a)| (f.name().as_str(), a.as_ref()))
             .collect();
-        Self::from_columns_mode(program, input.num_rows(), &columns, mode, true, true)
+        Self::from_columns_mode(
+            program,
+            input.num_rows(),
+            &columns,
+            mode,
+            true,
+            Binding::Planned,
+        )
     }
 
     /// Bind named Float32/Int32 arrays directly. All supplied arrays must match the
@@ -165,7 +194,7 @@ impl<'a> ArrowBatch<'a> {
             columns,
             crate::InputValidityMode::Dense,
             false,
-            false,
+            Binding::Exact,
         )
     }
     fn from_columns_mode(
@@ -174,7 +203,7 @@ impl<'a> ArrowBatch<'a> {
         columns: &[(&str, &'a dyn Array)],
         mode: crate::InputValidityMode,
         partial: bool,
-        narrow: bool,
+        binding: Binding,
     ) -> Result<Self, ArrowAdapterError> {
         let layout = BindingLayout::new(program);
         // Enforce the existing byte/row ABI limits before expanding any bitmap.
@@ -199,9 +228,14 @@ impl<'a> ArrowBatch<'a> {
                     None if partial => continue,
                     None => return Err(missing(slot.name()).into()),
                 };
-                let actual = numeric_type(slot.name(), array.data_type())?;
+                let actual = match array.data_type() {
+                    ArrowDataType::Float64 if binding == Binding::Planned => DataType::I64,
+                    ty => numeric_type(slot.name(), ty)?,
+                };
                 let expected = program.schema().columns()[id.index()].data_type();
-                let narrow32 = narrow && actual == DataType::I64 && expected == DataType::I32;
+                let narrow32 = binding != Binding::Exact
+                    && actual == DataType::I64
+                    && expected == DataType::I32;
                 if actual != expected && !narrow32 {
                     return Err(ArrowAdapterError::TypeMismatch {
                         name: slot.name().into(),
@@ -241,10 +275,20 @@ impl<'a> ArrowBatch<'a> {
                         ColumnData::I32(a.values().as_ref()),
                         shared(a.values().inner()),
                     )
-                } else if let Some(a) = any.downcast_ref::<Int64Array>() {
+                } else if let Some(values) = long_values(array) {
+                    (ColumnData::I64(values.as_ref()), shared(values.inner()))
+                } else if let Some(a) = any.downcast_ref::<Float64Array>() {
+                    narrowed = Narrowed::I64;
+                    let keys = a.values().iter().map(|v| order_key(*v)).collect();
                     (
-                        ColumnData::I64(a.values().as_ref()),
-                        shared(a.values().inner()),
+                        ColumnData::I64(&[]),
+                        bytes::Bytes::from_owner(I64Owner(keys)),
+                    )
+                } else if let Some(a) = any.downcast_ref::<BooleanArray>() {
+                    narrowed = Narrowed::I32;
+                    (
+                        ColumnData::I32(&[]),
+                        bytes::Bytes::from_owner(I32Owner(bits(a).collect())),
                     )
                 } else if let Some(a) = any.downcast_ref::<UInt8Array>() {
                     (
@@ -420,7 +464,55 @@ pub(crate) fn narrow_decimal(
     Ok(())
 }
 
-/// Append an Int64 or Decimal128 (or Int32) array's values narrowed to I32
+/// The values of an Int64 or a timestamp array.
+pub(crate) fn long_values(array: &dyn Array) -> Option<&ScalarBuffer<i64>> {
+    use arrow_schema::TimeUnit;
+    Some(match array.data_type() {
+        ArrowDataType::Int64 => array.as_primitive::<Int64Type>().values(),
+        ArrowDataType::Timestamp(unit, _) => match unit {
+            TimeUnit::Second => array.as_primitive::<TimestampSecondType>().values(),
+            TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().values(),
+            TimeUnit::Microsecond => array.as_primitive::<TimestampMicrosecondType>().values(),
+            TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().values(),
+        },
+        _ => return None,
+    })
+}
+
+/// An integer for each float, in the order of SQL comparisons in DataFusion:
+/// `f64::total_cmp` (-NaN, -infinity, ..., infinity, NaN), but -0 is 0.
+pub(crate) fn order_key(value: f64) -> i64 {
+    let bits = value.to_bits() as i64;
+    if value == 0.0 {
+        return 0;
+    }
+    // The magnitude of a negative one counts downwards.
+    bits ^ ((bits >> 63) as u64 >> 1) as i64
+}
+
+/// 1 for each TRUE, 0 for FALSE and NULL.
+pub(crate) fn bits(array: &BooleanArray) -> impl Iterator<Item = i32> + '_ {
+    let nulls = array.nulls().filter(|n| n.null_count() != 0);
+    let known = nulls.map(|n| array.values() & n.inner());
+    let values = known.unwrap_or_else(|| array.values().clone());
+    let mut chunks = values.bit_chunks().iter_padded().collect::<Vec<_>>();
+    chunks.truncate(values.len().div_ceil(64));
+    let bits = chunks
+        .into_iter()
+        .flat_map(|word| (0..64).map(move |i| (word >> i & 1) as i32));
+    bits.take(array.len())
+}
+
+/// `values` as an array of another type of 64-bit integers.
+pub(crate) fn typed(values: Int64Array, ty: &ArrowDataType) -> Result<ArrayRef, String> {
+    if ty == &ArrowDataType::Int64 {
+        return Ok(Arc::new(values));
+    }
+    let data = values.into_data().into_builder().data_type(ty.clone());
+    Ok(make_array(data.build().map_err(|e| e.to_string())?))
+}
+
+/// Append an Int64, timestamp or Decimal128 (or Int32) array's values narrowed to I32
 /// to `out`, NULL payloads canonicalized to zero. `Err(i)`: the first valid
 /// value outside I32, at index `i`; `out` is then unspecified.
 pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), usize> {
@@ -428,8 +520,9 @@ pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), us
     let any = array.as_any();
     // One branch-free pass narrows; only a value that does not round-trip
     // sends us looking for whether it is a valid row.
-    let outside = if let Some(a) = any.downcast_ref::<Int64Array>() {
-        push_narrow(a.values().iter().map(|&v| i128::from(v)), out)
+    let long = long_values(array);
+    let outside = if let Some(values) = long {
+        push_narrow(values.iter().map(|&v| i128::from(v)), out)
     } else if let Some(a) = any.downcast_ref::<Decimal128Array>() {
         push_narrow(a.values().iter().copied(), out)
     } else if let Some(a) = any.downcast_ref::<Int32Array>() {
@@ -440,11 +533,8 @@ pub(crate) fn narrow_i32(array: &dyn Array, out: &mut Vec<i32>) -> Result<(), us
     };
     let valid = |i: usize| array.nulls().is_none_or(|n| n.is_valid(i));
     if outside {
-        let value = |i: usize| match (
-            any.downcast_ref::<Int64Array>(),
-            any.downcast_ref::<Decimal128Array>(),
-        ) {
-            (Some(a), _) => i128::from(a.value(i)),
+        let value = |i: usize| match (long, any.downcast_ref::<Decimal128Array>()) {
+            (Some(values), _) => i128::from(values[i]),
             (_, Some(a)) => a.value(i),
             _ => 0,
         };
@@ -491,7 +581,8 @@ impl Executor {
         input: &RecordBatch,
         parameters: &Parameters,
     ) -> Result<ArrayRef, ArrowAdapterError> {
-        let input = ArrowBatch::try_new_with_mode(program, input, self.input_validity_mode())?;
+        let mode = self.input_validity_mode();
+        let input = ArrowBatch::select(program, input, mode, Binding::Narrowed)?;
         let batch = input.as_batch()?;
         match program.output_type() {
             DataType::F32 => Ok(Arc::new(
@@ -531,7 +622,8 @@ impl Executor {
             }
             .into());
         }
-        let input = ArrowBatch::try_new_with_mode(program, input, self.input_validity_mode())?;
+        let mode = self.input_validity_mode();
+        let input = ArrowBatch::select(program, input, mode, Binding::Narrowed)?;
         let batch = input.as_batch()?;
         let values = self.execute_mask(program, &batch, parameters)?;
         Ok(BooleanArray::new(
@@ -687,13 +779,16 @@ impl NullableI32 {
     }
 }
 
-/// Device payload types: Date32 is I32 days; Decimal128 is its unscaled value,
+/// Device payload types: Date32 is I32 days, a timestamp its I64 count and a
+/// Boolean an I32 of 0 or 1; Decimal128 is its unscaled value,
 /// narrowed to I64 (a value outside I64 is a [`ArrowAdapterError::ValueRange`]).
 fn numeric_type(name: &str, ty: &ArrowDataType) -> Result<DataType, ArrowAdapterError> {
     match ty {
         ArrowDataType::Float32 => Ok(DataType::F32),
-        ArrowDataType::Int32 | ArrowDataType::Date32 => Ok(DataType::I32),
-        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) => Ok(DataType::I64),
+        ArrowDataType::Int32 | ArrowDataType::Date32 | ArrowDataType::Boolean => Ok(DataType::I32),
+        ArrowDataType::Int64 | ArrowDataType::Decimal128(..) | ArrowDataType::Timestamp(..) => {
+            Ok(DataType::I64)
+        }
         // Narrow storage, read only through a widening cast.
         ArrowDataType::UInt8 => Ok(DataType::U8),
         ArrowDataType::UInt16 => Ok(DataType::U16),
@@ -793,7 +888,7 @@ impl fmt::Display for ArrowAdapterError {
             Self::Execution(error) => error.fmt(f),
             Self::UnsupportedType { name, data_type } => write!(
                 f,
-                "Arrow column {name:?} has unsupported type {data_type}; expected Float32, Int32, Date32, Int64 or Decimal128"
+                "Arrow column {name:?} has unsupported type {data_type}; expected Boolean, Float32, Int32, Date32, Int64, Timestamp or Decimal128"
             ),
             Self::ValueRange { name, index } => write!(
                 f,

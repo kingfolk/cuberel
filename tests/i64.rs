@@ -43,11 +43,26 @@ fn i64_typing_casts_and_word_splits() {
         col("i").cast(DataType::F32),
         col("i").high_word(),
         col("f").low_word_biased(),
+        col("f").quotient(2),
     ] {
         assert!(matches!(
             prepare(&invalid, &schema),
             Err(Error::OperandTypeMismatch { .. })
         ));
+    }
+    // Long division has digits of 16 bits.
+    for (value, by, valid) in [
+        ("i", 0, false),
+        ("i", (1 << 31) - 1, true),
+        ("i", 1 << 31, false),
+        ("a", 0, false),
+        ("a", (1 << 16) - 1, true),
+        ("a", (1 << 16) + 1, false),
+        ("a", 1 << 31, true),
+    ] {
+        let result = prepare(&col(value).quotient(by), &schema);
+        let refused = matches!(result, Err(Error::InvalidDivisor { .. }));
+        assert_eq!(refused, !valid, "{value} by {by}");
     }
 }
 
@@ -232,6 +247,32 @@ mod runtime {
             ),
             widened
         );
+        // Division of the bits by a constant, also twice.
+        for by in [1, 2, 3, 7, 10, 1000, 4096, 65_535, 65_536, 1 << 31] {
+            assert_eq!(
+                eval(&executor, col("a").quotient(by), &parameters),
+                all(&|r| (A[r] as u64 / u64::from(by)) as i64),
+                "by {by}"
+            );
+        }
+        assert_eq!(
+            eval(
+                &executor,
+                col("b").quotient(60_000).quotient(1_440),
+                &parameters
+            ),
+            all(&|r| (B[r] as u64 / 86_400_000) as i64)
+        );
+        for by in [1, 2, 9, 65_537, i32::MAX as u32] {
+            let program = prepare(&col("i").quotient(by), &schema()).unwrap();
+            let out = executor
+                .execute_nullable_i32(&program, &batch(), &Parameters::new())
+                .unwrap();
+            let expected: Vec<_> = (0..A.len())
+                .map(|r| (VALID[r] == 1).then(|| (I[r] as u32 / by) as i32))
+                .collect();
+            assert_eq!(out.iter().collect::<Vec<_>>(), expected, "by {by}");
+        }
         // Signed I64 comparisons.
         let schema = schema();
         let batch = batch();

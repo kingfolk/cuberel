@@ -1,7 +1,8 @@
 //! Prototype of cuberel in a browser. SQL runs on one thread, best that of a
-//! worker; filters, aggregates and joins of 32-bit integers run on WebGPU.
+//! worker; filters, aggregates and joins of integers run on WebGPU.
 #![cfg(target_arch = "wasm32")]
 
+use choice::{Choices, TRIES};
 use cubecl::{
     Device,
     benchmark::Instant,
@@ -14,8 +15,9 @@ use cubecl::{
 use cuberel::{
     AggregateReadbackMode, AggregateReductionMode, Executor, InputValidityMode,
     datafusion::{
-        AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache,
-        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, register,
+        AdapterOptions, AggregateCompletionMode, ColumnCache, CubeExec, InputCache, JoinBuildCache,
+        MAX_WINDOW_REQUESTS, ParquetTable, Placement::Device as OnGpu, plan_in_steps, query_shape,
+        register, uses_device, without_tasks,
     },
 };
 use datafusion::{
@@ -30,11 +32,12 @@ use datafusion::{
         util::display::array_value_to_string,
     },
     catalog::TableProvider,
-    common::TableReference,
+    common::{Result as DataFusionResult, TableReference},
+    dataframe::DataFrame,
     datasource::MemTable,
     execution::{SessionStateBuilder, context::SQLOptions, object_store::ObjectStoreUrl},
     object_store::path::Path,
-    physical_plan::{collect, displayable},
+    physical_plan::{ExecutionPlan, collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use draw::{Plot, Points};
@@ -43,10 +46,12 @@ use futures::future::{AbortHandle, Abortable};
 use std::{
     cell::{OnceCell, RefCell},
     sync::Arc,
+    time::Duration,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use workloads::{Columns, DeviceWorkload, Workload, median};
 
+mod choice;
 mod draw;
 mod files;
 mod interchange;
@@ -62,6 +67,8 @@ const FILES: &str = "browser://files/";
 const SHOWN_ROWS: usize = 100;
 /// GPU memory for the columns that stay there.
 const RESIDENT_BYTES: u64 = 512 << 20;
+/// Memory and GPU memory for the tables of joins that later queries use again.
+const JOIN_BYTES: (u64, u64) = (256 << 20, 256 << 20);
 /// Memory for the decoded columns of files. All of wasm has at most 4 GiB.
 const COLUMN_BYTES: u64 = 1 << 30;
 
@@ -77,6 +84,8 @@ pub enum Place {
     Gpu,
     /// On the GPU, where the columns of earlier queries are still in memory.
     GpuResident,
+    /// On the CPU, or like [`Place::GpuResident`]: where earlier runs were faster.
+    Best,
 }
 
 #[wasm_bindgen]
@@ -122,6 +131,12 @@ fn failure(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
 }
 
+/// The plan of a query that a session has read.
+async fn planned(query: DataFusionResult<DataFrame>) -> Result<Arc<dyn ExecutionPlan>, JsError> {
+    let plan = query.map_err(failure)?.create_physical_plan().await;
+    plan.map(without_tasks).map_err(failure)
+}
+
 /// One query on one of the two sessions.
 #[wasm_bindgen(getter_with_clone)]
 pub struct Answer {
@@ -131,6 +146,8 @@ pub struct Answer {
     pub rows: usize,
     pub milliseconds: f64,
     pub plan: String,
+    /// Whether it ran in one of the sessions with a GPU.
+    pub gpu: bool,
     pub kernel_launches: u32,
     pub uploaded_bytes: f64,
     pub read_bytes: f64,
@@ -204,6 +221,10 @@ pub struct Database {
     columns: ColumnCache,
     /// The running query.
     running: RefCell<Option<AbortHandle>>,
+    /// For [`Place::Best`].
+    choices: RefCell<Choices>,
+    /// The query that runs to get the GPU ready.
+    trying: RefCell<Option<AbortHandle>>,
     plot: RefCell<Option<Plot>>,
 }
 
@@ -230,9 +251,13 @@ impl Database {
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu);
                 let cache = InputCache::new(RESIDENT_BYTES);
+                let joins = JoinBuildCache::new(JOIN_BYTES.0, JOIN_BYTES.1, 16);
                 Ok(Gpu {
                     uploading: session(options.clone(), BATCH_ROWS)?,
-                    resident: session(options.with_input_cache(cache), BATCH_ROWS)?,
+                    resident: session(
+                        options.with_input_cache(cache).with_join_build_cache(joins),
+                        BATCH_ROWS,
+                    )?,
                     executor,
                     setup,
                 })
@@ -244,6 +269,8 @@ impl Database {
             gpu,
             columns: ColumnCache::new(COLUMN_BYTES).with_array_rows(BATCH_ROWS),
             running: RefCell::default(),
+            choices: RefCell::default(),
+            trying: RefCell::default(),
             plot: RefCell::default(),
         })
     }
@@ -256,9 +283,9 @@ impl Database {
     /// The session for `place`, and its device.
     fn session(&self, place: Place) -> Result<(&SessionContext, Option<&Executor>), JsError> {
         match (place, &self.gpu) {
-            (Place::Cpu, _) => Ok((&self.cpu, None)),
+            (Place::Cpu, _) | (Place::Best, Err(_)) => Ok((&self.cpu, None)),
             (Place::Gpu, Ok(gpu)) => Ok((&gpu.uploading, Some(&gpu.executor))),
-            (Place::GpuResident, Ok(gpu)) => Ok((&gpu.resident, Some(&gpu.executor))),
+            (Place::GpuResident | Place::Best, Ok(gpu)) => Ok((&gpu.resident, Some(&gpu.executor))),
             (_, Err(error)) => Err(failure(error)),
         }
     }
@@ -344,6 +371,8 @@ impl Database {
     }
 
     fn deregister(&self, name: &str) -> Result<(), JsError> {
+        self.stop_trying();
+        self.choices.borrow_mut().forget();
         for session in self.sessions() {
             let name = TableReference::bare(name);
             session.deregister_table(name).map_err(failure)?;
@@ -381,25 +410,106 @@ impl Database {
 
     /// One query at a time.
     pub async fn sql(&self, sql: String, place: Place) -> Result<Answer, JsError> {
-        self.cancellable(self.query(sql, place)).await
+        let run = async |place| self.query(&sql, place).await;
+        self.cancellable(self.placed(&sql, place, run)).await
     }
 
     /// The rows of one query as an Arrow IPC stream.
     pub async fn arrow(&self, sql: String, place: Place) -> Result<Vec<u8>, JsError> {
-        let work = async {
+        let run = async |place| {
             let (session, _) = self.session(place)?;
+            let start = Instant::now();
             // A table that a statement creates would be in one session only.
             let only_queries = SQLOptions::new()
                 .with_allow_ddl(false)
                 .with_allow_dml(false)
                 .with_allow_statements(false);
             let rows = session.sql_with_options(&sql, only_queries).await;
-            let plan = rows.map_err(failure)?.create_physical_plan().await;
-            let plan = plan.map_err(failure)?;
+            let plan = planned(rows).await?;
             let batches = collect(plan.clone(), session.task_ctx()).await;
-            interchange::write(&plan.schema(), &batches.map_err(failure)?).map_err(failure)
+            let batches = batches.map_err(failure)?;
+            let took = start.elapsed();
+            let bytes = interchange::write(&plan.schema(), &batches).map_err(failure)?;
+            Ok((bytes, took))
         };
-        self.cancellable(work).await
+        self.cancellable(self.placed(&sql, place, run)).await
+    }
+
+    /// Get the GPU ready for a query that [`Place::Best`] ran on the CPU, for
+    /// when nothing else is to be done: the next query stops it. Returns
+    /// whether there may be more.
+    pub async fn prepare(&self) -> bool {
+        let next = self.choices.borrow().next();
+        let (Some((shape, sql, again)), Ok(gpu)) = (next, &self.gpu) else {
+            return false;
+        };
+        let (handle, registration) = AbortHandle::new_pair();
+        self.trying.replace(Some(handle));
+        let run = async |session: &SessionContext| {
+            let start = Instant::now();
+            let plan = planned(session.sql(&sql).await).await?;
+            let rows = collect(plan, session.task_ctx()).await;
+            rows.map(|_| start.elapsed()).map_err(failure)
+        };
+        let work = guarded(async {
+            let plan = async || planned(gpu.resident.sql(&sql).await).await;
+            if !uses_device(&plan_in_steps(plan).await?) {
+                return Ok(None);
+            }
+            if again {
+                // Kept even if the next query stops the rest.
+                let took = run(&self.cpu).await?;
+                self.choices.borrow_mut().ran(shape, &sql, false, took);
+                if !self.choices.borrow().waits(shape) {
+                    return Ok(None);
+                }
+            }
+            let mut took = None;
+            for _ in 0..TRIES {
+                self.choices.borrow_mut().starts(shape);
+                took = Some(run(&gpu.resident).await?);
+            }
+            Ok(took)
+        });
+        let tried = Abortable::new(pace::paced(work), registration).await;
+        self.trying.replace(None);
+        if let Ok(took) = tried {
+            self.choices.borrow_mut().tried(shape, took.unwrap_or(None));
+        }
+        self.choices.borrow().next().is_some()
+    }
+
+    /// What `run` returns at `place`, besides how long it took there. For
+    /// [`Place::Best`], that is where the query was faster, and the CPU if the
+    /// GPU fails.
+    async fn placed<T>(
+        &self,
+        sql: &str,
+        place: Place,
+        run: impl AsyncFn(Place) -> Result<(T, Duration), JsError>,
+    ) -> Result<T, JsError> {
+        let (Place::Best, Ok(_)) = (place, &self.gpu) else {
+            return Ok(run(place).await?.0);
+        };
+        let Some(shape) = query_shape(sql) else {
+            return Ok(run(Place::Cpu).await?.0);
+        };
+        if self.choices.borrow().on_gpu(shape) {
+            if let Ok((result, took)) = guarded(run(Place::GpuResident)).await {
+                self.choices.borrow_mut().ran(shape, sql, true, took);
+                return Ok(result);
+            }
+            self.choices.borrow_mut().tried(shape, None);
+        }
+        let (result, took) = run(Place::Cpu).await?;
+        self.choices.borrow_mut().ran(shape, sql, false, took);
+        Ok(result)
+    }
+
+    fn stop_trying(&self) {
+        if let Some(trying) = self.trying.borrow_mut().take() {
+            trying.abort();
+        }
     }
 
     /// The canvas for [`Self::draw`], instead of an earlier one.
@@ -420,6 +530,7 @@ impl Database {
         &self,
         work: impl Future<Output = Result<T, JsError>>,
     ) -> Result<T, JsError> {
+        self.stop_trying();
         let (handle, registration) = AbortHandle::new_pair();
         self.running.replace(Some(handle));
         let result = Abortable::new(pace::paced(guarded(work)), registration).await;
@@ -433,8 +544,7 @@ impl Database {
         let start = Instant::now();
         let session = &gpu.resident;
         let sql = sql.trim().trim_end_matches(';');
-        let plan = session.sql(sql).await.map_err(failure)?;
-        let plan = plan.create_physical_plan().await.map_err(failure)?;
+        let plan = planned(session.sql(sql).await).await?;
         let schema = plan.schema();
         let numeric = |f: &FieldRef| f.data_type().is_numeric() || f.data_type() == &Date32;
         if schema.fields().len() != 2 || !schema.fields().iter().all(numeric) {
@@ -483,16 +593,16 @@ impl Database {
         })
     }
 
-    async fn query(&self, sql: String, place: Place) -> Result<Answer, JsError> {
+    async fn query(&self, sql: &str, place: Place) -> Result<(Answer, Duration), JsError> {
         let (session, executor) = self.session(place)?;
         let before = executor.map(Executor::stats).unwrap_or_default();
         let start = Instant::now();
-        let plan = session.sql(&sql).await.map_err(failure)?;
-        let plan = plan.create_physical_plan().await.map_err(failure)?;
+        let plan = planned(session.sql(sql).await).await?;
         let batches = collect(plan.clone(), session.task_ctx())
             .await
             .map_err(failure)?;
-        let milliseconds = start.elapsed().as_secs_f64() * 1e3;
+        let took = start.elapsed();
+        let milliseconds = took.as_secs_f64() * 1e3;
         let after = executor.map(Executor::stats).unwrap_or_default();
 
         let batch = concat_batches(&plan.schema(), &batches).map_err(failure)?;
@@ -502,7 +612,7 @@ impl Database {
                 cells.push(array_value_to_string(column, row).map_err(failure)?);
             }
         }
-        Ok(Answer {
+        let answer = Answer {
             columns: plan
                 .schema()
                 .fields()
@@ -513,11 +623,13 @@ impl Database {
             rows: batch.num_rows(),
             milliseconds,
             plan: displayable(plan.as_ref()).indent(true).to_string(),
+            gpu: executor.is_some(),
             kernel_launches: (after.kernel_launches - before.kernel_launches) as u32,
             uploaded_bytes: (after.upload_bytes - before.upload_bytes) as f64,
             read_bytes: (after.readback_bytes - before.readback_bytes) as f64,
             batch,
-        })
+        };
+        Ok((answer, took))
     }
 
     /// Every [`Workload`] on `rows` rows, `runs` times.

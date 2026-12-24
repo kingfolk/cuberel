@@ -1,5 +1,6 @@
 use cuberel::{
-    Batch, ColumnData, DataType, Error, Expr, ExprId, ExprNode, Field, Parameters, Schema,
+    Arithmetic, Batch, ColumnData, DataType, Error, Expr, ExprId, ExprNode, Field, Parameters,
+    Schema,
     abi::{
         BindingError, BindingLayout, BufferDescriptor, BufferSource, PhysicalType, ScalarArgument,
     },
@@ -239,6 +240,40 @@ fn error_plane_tracks_root_dependencies_not_unused_arena_nodes() {
     );
 }
 
+#[test]
+fn wrapping_arithmetic_is_i32_only_and_has_no_error_plane() {
+    let schema = Schema::from_fields(
+        &[
+            field("i", DataType::I32, true),
+            field("l", DataType::I64, false),
+            field("f", DataType::F32, false),
+        ],
+        &[],
+    )
+    .unwrap();
+    for op in [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul] {
+        let program = prepare(&col("i").wrapping(op, col("i")), &schema).unwrap();
+        assert_eq!(program.output_type(), DataType::I32);
+        assert!(program.output_nullable());
+        assert!(!program.has_integer_arithmetic());
+        assert!(
+            !BindingLayout::new(&program)
+                .buffers()
+                .iter()
+                .any(|s| s.source() == BufferSource::OutputError)
+        );
+        for other in ["l", "f"] {
+            assert!(matches!(
+                prepare(&col(other).wrapping(op, col(other)), &schema),
+                Err(Error::OperandTypeMismatch { .. })
+            ));
+        }
+        // One checked operation is enough for the plane.
+        let mixed = col("i").wrapping(op, col("i")) + col("i");
+        assert!(prepare(&mixed, &schema).unwrap().has_integer_arithmetic());
+    }
+}
+
 #[cfg(feature = "arrow")]
 #[test]
 fn arrow_schema_maps_int32_and_rejects_numeric_type_mismatch() {
@@ -269,8 +304,8 @@ fn arrow_schema_maps_int32_and_rejects_numeric_type_mismatch() {
 mod runtime {
     use cubecl::Device;
     use cuberel::{
-        Batch, ColumnData, DataType, ExecutionError, Executor, Expr, ExprId, ExprNode, Parameters,
-        Schema,
+        Arithmetic, Batch, ColumnData, DataType, ExecutionError, Executor, Expr, ExprId, ExprNode,
+        Parameters, Schema,
         abi::{BindingError, BindingLayout, PhysicalType},
         col,
         cubecl_abi::DeviceBuffer,
@@ -358,6 +393,26 @@ mod runtime {
                     .unwrap(),
                 expected
             );
+        }
+        // Every pair wraps, and only the results come back.
+        let every: Vec<(i32, i32)> = boundary
+            .iter()
+            .flat_map(|&a| boundary.iter().map(move |&b| (a, b)))
+            .collect();
+        let (a, b): (Vec<_>, Vec<_>) = every.iter().copied().unzip();
+        let wrap = |op, a: i32, b: i32| match op {
+            Arithmetic::Add => a.wrapping_add(b),
+            Arithmetic::Sub => a.wrapping_sub(b),
+            Arithmetic::Mul => a.wrapping_mul(b),
+        };
+        for op in [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul] {
+            let program = prepare(&col("a").wrapping(op, col("b")), &schema).unwrap();
+            let before = executor.stats().readback_bytes;
+            let actual = executor.execute_i32(&program, &pair(&a, &b), &Parameters::new());
+            let expected: Vec<_> = every.iter().map(|&(a, b)| wrap(op, a, b)).collect();
+            assert_eq!(actual.unwrap(), expected, "{op:?}");
+            let read = executor.stats().readback_bytes - before;
+            assert_eq!(read, every.len() as u64 * 4);
         }
         for (expr, expected) in [
             (col("a").eq_expr(col("b")), [0, 0, 1, 0, 0]),

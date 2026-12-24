@@ -45,11 +45,16 @@ pub(crate) fn probes_on(executor: &Executor, keys: usize, others: usize) -> bool
     keys.saturating_mul(2).saturating_add(3 + others) <= executor.max_buffers()
 }
 
-/// Whether a device lookup over `keys` can gather `columns` payload columns.
+/// Whether a device lookup over `keys` key columns can run.
 #[cfg(feature = "datafusion")]
-pub(crate) fn gathers_on(executor: &Executor, keys: usize, columns: usize) -> bool {
-    // First matches and two match flags; values and validity on both sides.
-    probes_on(executor, keys, 1) && 3 + 4 * columns <= executor.max_buffers()
+pub(crate) fn looks_up_on(executor: &Executor, keys: usize) -> bool {
+    probes_on(executor, keys, 1) && gathered_at_once(executor) > 0
+}
+
+/// Payload planes that one kernel can gather: it binds the first matches and
+/// the match flags, and every plane on both sides.
+fn gathered_at_once(executor: &Executor) -> usize {
+    executor.max_buffers().saturating_sub(2) / 2
 }
 
 /// Probe rows a unique table sees before [`DeviceJoinTable::probe`] judges
@@ -160,22 +165,33 @@ pub struct JoinMatches {
 pub(crate) struct PayloadColumn {
     pub(crate) values: cubecl::bytes::Bytes,
     pub(crate) width: u32,
-    pub(crate) valid: Vec<u32>,
+    /// One word a row, unless none is NULL.
+    pub(crate) valid: Option<Vec<u32>>,
+}
+
+/// Probe-side keys resident on the device.
+#[derive(Clone)]
+pub(crate) struct ProbeKeys {
+    /// One plane a key column, of `widths` words a row.
+    pub(crate) columns: Vec<Handle>,
+    pub(crate) widths: Vec<u32>,
+    /// One word a row, see [`JoinKeys::valid`].
+    pub(crate) valid: Option<Handle>,
 }
 
 /// Build-side payload columns resident on the device.
 pub(crate) struct BuildPayload {
-    columns: Vec<(Handle, Handle)>,
-    widths: Vec<u32>,
+    /// Values, words a row and validity of each column.
+    columns: Vec<(Handle, u32, Option<Handle>)>,
 }
 
 /// Device planes of one lookup, aligned with the probe rows: the match flag
 /// (1 or 0) and each payload column's gathered values and validity.
 pub(crate) struct Lookup {
     pub(crate) flag: Handle,
-    /// The same flags in a second plane, for use as the flag's validity.
-    pub(crate) flag_valid: Handle,
-    pub(crate) columns: Vec<(Handle, Handle)>,
+    /// No validity where the payload has none: it then says nothing about the
+    /// rows without a match.
+    pub(crate) columns: Vec<(Handle, Option<Handle>)>,
 }
 
 /// One device word per build row: whether some probe row matched it
@@ -428,6 +444,30 @@ impl Executor {
         self.upload_owned_bytes(input_bytes::copy(padded(bytes)))
     }
 
+    /// Upload the key planes and the validity plane of `keys`.
+    fn upload_keys(&self, keys: &JoinKeys<'_>) -> (Vec<Handle>, Option<Handle>) {
+        let columns = (0..keys.columns.len()).map(|i| self.upload_key(keys, i));
+        let valid = keys
+            .valid
+            .map(|v| self.upload_owned_bytes(input_bytes::words(nonempty(v))));
+        (columns.collect(), valid)
+    }
+
+    /// Upload the keys of probe rows, for [`DeviceJoinTable::lookup`].
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn upload_probe_keys(
+        &self,
+        keys: &JoinKeys<'_>,
+    ) -> Result<ProbeKeys, ExecutionError> {
+        keys.rows()?;
+        let (columns, valid) = self.upload_keys(keys);
+        Ok(ProbeKeys {
+            columns,
+            widths: keys.layout().widths,
+            valid,
+        })
+    }
+
     pub(crate) fn join_kernel(
         &self,
         stage: JoinStage,
@@ -501,20 +541,8 @@ impl DeviceJoinTable {
     /// Upload `probe`'s keys; the buffers in kernel order (build keys,
     /// slots, next, probe keys, probe valid).
     fn probe_inputs(&self, probe: &JoinKeys<'_>) -> Vec<(Handle, BufferIOAttr)> {
-        let (keys, valid) = self.upload_probe(probe);
+        let (keys, valid) = self.executor.upload_keys(probe);
         self.bind(keys.into_iter().chain(valid))
-    }
-
-    /// Upload `probe`'s key planes and validity plane.
-    fn upload_probe(&self, probe: &JoinKeys<'_>) -> (Vec<Handle>, Option<Handle>) {
-        let e = &self.executor;
-        let keys = (0..probe.columns.len())
-            .map(|i| e.upload_key(probe, i))
-            .collect();
-        let valid = probe
-            .valid
-            .map(|v| e.upload_owned_bytes(input_bytes::words(nonempty(v))));
-        (keys, valid)
     }
 
     /// The table's planes followed by `probe`'s, read-only, in kernel ABI order.
@@ -713,7 +741,7 @@ impl DeviceJoinTable {
         let e = &self.executor;
         let bytes: u64 = columns
             .iter()
-            .map(|c| c.values.len() as u64 + c.valid.len() as u64 * 4)
+            .map(|c| c.values.len() as u64 + c.valid.as_ref().map_or(0, Vec::len) as u64 * 4)
             .sum();
         e.enforce(ResourceEstimate {
             partial_bytes: bytes,
@@ -723,22 +751,21 @@ impl DeviceJoinTable {
             ..ResourceEstimate::default()
         })?;
         let mut planes = Vec::with_capacity(columns.len());
-        let mut widths = Vec::with_capacity(columns.len());
         for c in columns {
-            if c.valid.len() != self.rows as usize
+            if c.valid
+                .as_ref()
+                .is_some_and(|v| v.len() != self.rows as usize)
                 || c.values.len() != self.rows as usize * c.width as usize * 4
             {
                 return Err(invalid("payload column length differs from the build rows"));
             }
             let values = e.upload_owned_bytes(input_bytes::copy(padded(&c.values)));
-            let valid = e.upload_owned_bytes(input_bytes::words(nonempty(&c.valid)));
-            planes.push((values, valid));
-            widths.push(c.width);
+            let valid = c
+                .valid
+                .map(|v| e.upload_owned_bytes(input_bytes::words(nonempty(&v))));
+            planes.push((values, c.width, valid));
         }
-        Ok(BuildPayload {
-            columns: planes,
-            widths,
-        })
+        Ok(BuildPayload { columns: planes })
     }
 
     /// Probe a unique table and gather `payload` for every probe row, all on
@@ -746,20 +773,27 @@ impl DeviceJoinTable {
     /// payload words and validity 0.
     pub(crate) fn lookup(
         &self,
-        probe: &JoinKeys<'_>,
+        rows: usize,
+        probe: &ProbeKeys,
         payload: &BuildPayload,
     ) -> Result<Lookup, ExecutionError> {
-        if !self.unique() && !payload.widths.is_empty() {
+        if !self.unique() && !payload.columns.is_empty() {
             return Err(invalid("device lookup needs unique build keys"));
         }
-        let rows = self.check(probe)?;
+        if probe.widths != self.layout.widths {
+            return Err(invalid("probe key types differ from the build key types"));
+        }
         let e = &self.executor;
-        let words: u64 = payload
-            .widths
+        // The planes to gather: the values, then the validity of each column.
+        let inputs: Vec<(Handle, u32)> = payload
+            .columns
             .iter()
-            .map(|&w| u64::from(w) + 1)
-            .sum::<u64>()
-            + 3;
+            .flat_map(|(values, width, valid)| {
+                let valid = valid.iter().map(|v| (v.clone(), 1));
+                std::iter::once((values.clone(), *width)).chain(valid)
+            })
+            .collect();
+        let words = inputs.iter().map(|&(_, w)| u64::from(w)).sum::<u64>() + 2;
         e.enforce(ResourceEstimate {
             partial_bytes: rows as u64 * 4 * words,
             device_bytes: rows as u64 * 4 * words,
@@ -770,48 +804,49 @@ impl DeviceJoinTable {
         let alloc = |words: usize| e.allocate(words.max(1) * 4);
         let first = alloc(rows);
         let flag = alloc(rows);
-        let flag_valid = alloc(rows);
-        let columns: Vec<(Handle, Handle)> = payload
-            .widths
+        let outputs: Vec<Handle> = inputs
             .iter()
-            .map(|&w| (alloc(rows * w as usize), alloc(rows)))
+            .map(|&(_, w)| alloc(rows * w as usize))
+            .collect();
+        let mut planes = outputs.iter().cloned();
+        let mut plane = || planes.next().expect("a plane for each input");
+        let columns = payload
+            .columns
+            .iter()
+            .map(|(_, _, valid)| (plane(), valid.as_ref().map(|_| plane())))
             .collect();
         if rows == 0 {
-            return Ok(Lookup {
-                flag,
-                flag_valid,
-                columns,
-            });
+            return Ok(Lookup { flag, columns });
         }
-        let mut buffers = self.probe_inputs(probe);
+        let mut buffers = self.bind(probe.columns.iter().chain(&probe.valid).cloned());
         buffers.push((first.clone(), BufferIOAttr::WriteOnly));
         e.join_kernel(JoinStage::Probe, &self.layout, probe.valid.is_some())
             .launch(&buffers, rows as u32, self.capacity);
-        let mut buffers = vec![(first, BufferIOAttr::ReadOnly)];
-        for (values, valid) in &payload.columns {
-            buffers.push((values.clone(), BufferIOAttr::ReadOnly));
-            buffers.push((valid.clone(), BufferIOAttr::ReadOnly));
+        // Every gather writes the flags, one without columns too.
+        let at_once = gathered_at_once(e).max(1);
+        let gathers = inputs.len().div_ceil(at_once).max(1);
+        for gather in 0..gathers {
+            let range = gather * at_once..((gather + 1) * at_once).min(inputs.len());
+            let (from, to) = (&inputs[range.clone()], &outputs[range]);
+            let mut buffers = vec![(first.clone(), BufferIOAttr::ReadOnly)];
+            buffers.extend(
+                from.iter()
+                    .map(|(h, _)| (h.clone(), BufferIOAttr::ReadOnly)),
+            );
+            buffers.push((flag.clone(), BufferIOAttr::WriteOnly));
+            buffers.extend(to.iter().map(|h| (h.clone(), BufferIOAttr::WriteOnly)));
+            let layout = JoinKeyLayout {
+                widths: from.iter().map(|&(_, w)| w).collect(),
+            };
+            e.join_kernel(JoinStage::Gather, &layout, false).launch(
+                &buffers,
+                rows as u32,
+                self.capacity,
+            );
         }
-        buffers.push((flag.clone(), BufferIOAttr::WriteOnly));
-        buffers.push((flag_valid.clone(), BufferIOAttr::WriteOnly));
-        for (values, valid) in &columns {
-            buffers.push((values.clone(), BufferIOAttr::WriteOnly));
-            buffers.push((valid.clone(), BufferIOAttr::WriteOnly));
-        }
-        let layout = JoinKeyLayout {
-            widths: payload.widths.clone(),
-        };
-        e.join_kernel(JoinStage::Gather, &layout, false).launch(
-            &buffers,
-            rows as u32,
-            self.capacity,
-        );
-        e.counters.launches.fetch_add(2, Ordering::Relaxed);
-        Ok(Lookup {
-            flag,
-            flag_valid,
-            columns,
-        })
+        let launches = 1 + gathers as u64;
+        e.counters.launches.fetch_add(launches, Ordering::Relaxed);
+        Ok(Lookup { flag, columns })
     }
 
     /// A zeroed device plane with one word per build row, for
@@ -1008,7 +1043,7 @@ impl DeviceJoinTable {
         }
         // Upload the probe keys once for both passes; the expand pass binds
         // no validity plane (its rows all have matches).
-        let (keys, valid) = self.upload_probe(probe);
+        let (keys, valid) = self.executor.upload_keys(probe);
         let entries = self
             .compact(
                 &self.bind(keys.iter().cloned().chain(valid)),

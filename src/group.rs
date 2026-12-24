@@ -5,7 +5,7 @@
 //! nothing is read back until [`DeviceGroupTable::materialize`]. See
 //! [`crate::group_kernel`] for the table layout and `docs/design/gpu-group-by.md` for
 //! the contract.
-use crate::completion::{ExitContext, Overflows, synchronized};
+use crate::completion::{ExitContext, Overflows, synchronized_with};
 use crate::{
     Aggregate, AggregateValue, DataType, DeviceBatch, DeviceProjection, DeviceSelection,
     ExecutionError, Executor, KernelProgram, Parameters, ResourceEstimate,
@@ -15,13 +15,16 @@ use crate::{
     group_kernel::{
         CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedSource, GroupAccumulateKernel,
         GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
-        GroupRehashKernel, GroupSource, KeyLayout, LocalPlan, SIGN, compact_row_words,
+        GroupRehashKernel, GroupSlotsKernel, GroupSource, KeyLayout, LocalPlan, SIGN, SlotPlane,
+        compact_row_words,
     },
-    resident::ExecutionCounters,
+    group_top::{GroupRankKernel, GroupThresholdKernel, RANKS, TopGroups},
+    resident::{ExecutionCounters, Plane},
 };
-use cubecl::{future::block_on, prelude::Client, server::Handle};
+use cubecl::{bytes::Bytes, future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
     sync::atomic::Ordering,
 };
@@ -37,6 +40,13 @@ pub const MAX_GROUP_INPUT_ROWS: u64 = u32::MAX as u64;
 
 /// Most key columns of one table (each NULL takes one bit of a mask word).
 pub const MAX_GROUP_KEYS: usize = 16;
+
+/// Rows to make room for when it is not known how many will be read: some
+/// kilobytes more take no longer to read.
+const FEW_ROWS: u32 = 4096;
+/// Tables for more groups than this have most likely grown for them, so that a
+/// look for a few is in vain.
+const GUESS_GROUPS: u32 = 1 << 18;
 
 /// Largest fused program (key, arguments and predicates, in expression
 /// nodes). On M1 a depth-112 chain (449 nodes, 224 parameters) fused ran in
@@ -161,8 +171,8 @@ pub struct GroupTableStats {
 }
 
 /// How one aggregate decodes from its slot words.
-#[derive(Clone, Copy, Debug)]
-enum Decode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Decode {
     /// COUNT(*) and COUNT(x) read one count word (0 is the row count).
     Count {
         count: u32,
@@ -1082,14 +1092,26 @@ impl DeviceGroupTable {
         if self.poisoned {
             return Err(POISONED);
         }
-        let result = self.complete_impl().await;
+        self.complete_with(Vec::new()).await.map(|_| ())
+    }
+
+    /// [`Self::complete_async`] that also reads `more`, which nothing else has
+    /// to be known for, in the same round trip.
+    async fn complete_with(
+        &mut self,
+        more: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
+        let result = self.complete_impl(more).await;
         if result.is_err() {
             self.poisoned = true;
         }
         result
     }
 
-    async fn complete_impl(&mut self) -> Result<(), ExecutionError> {
+    async fn complete_impl(
+        &mut self,
+        more: Vec<(Handle, usize)>,
+    ) -> Result<Vec<Bytes>, ExecutionError> {
         let mut handles = self.table_handles();
         handles.extend(self.retained.iter().cloned());
         handles.extend(
@@ -1097,7 +1119,6 @@ impl DeviceGroupTable {
                 .iter()
                 .flat_map(|(_, h)| h.iter().cloned()),
         );
-        synchronized(&self.client, &handles).await?;
         // One read for the control words and every fused batch's error words.
         let mut planes = vec![(self.control.clone(), CONTROL_WORDS * 4)];
         for batch in &self.pending {
@@ -1107,10 +1128,11 @@ impl DeviceGroupTable {
                 }
             }
         }
-        let planes = self
-            .counters
-            .read_planes_async(&self.client, planes)
-            .await?;
+        let own = planes.len();
+        planes.extend(more);
+        let read = self.counters.read_planes_async(&self.client, planes);
+        let mut planes = synchronized_with(&self.client, &handles, read).await?;
+        let more = planes.split_off(own);
         let to_words = |bytes: &[u8]| -> Vec<u32> {
             bytes
                 .as_chunks::<4>()
@@ -1159,7 +1181,77 @@ impl DeviceGroupTable {
         self.pending.clear();
         self.retained.clear();
         self.fused_inputs.clear();
-        Ok(())
+        Ok(more)
+    }
+
+    /// A batch with a row for each slot of a range below `capacity + 2`, for
+    /// another aggregate over the groups: `columns` of the key, and the column
+    /// `present`, which is NULL where the slot holds no group. Only for a
+    /// completed table with a one-word key: a longer one can hold a group
+    /// twice.
+    pub(crate) fn slots(
+        &self,
+        slots: &Range<u32>,
+        present: &str,
+        columns: &[SlotColumn],
+    ) -> Result<DeviceBatch, ExecutionError> {
+        if self.layout.keys.wide() || !self.pending.is_empty() || slots.end > self.capacity + 2 {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "the groups are not exact on the device",
+            });
+        }
+        let executor = &self.executor;
+        let rows = slots.end - slots.start;
+        let plane = |words: usize| executor.allocate(rows as usize * 4 * words);
+        let kernel = |plane| GroupSlotsKernel {
+            plane,
+            stride: self.layout.stride,
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        };
+        let flag = plane(1);
+        kernel(SlotPlane::Present).launch(
+            self.capacity,
+            slots,
+            std::slice::from_ref(&self.states),
+            std::slice::from_ref(&flag),
+            [0; 4],
+        );
+        let mut planes = vec![Plane {
+            name: present.into(),
+            ty: DataType::I32,
+            nullable: true,
+            values: flag.clone(),
+            valid: Some(flag),
+        }];
+        for column in columns {
+            let wide = column.wide;
+            let (values, valid) = (plane(1 + usize::from(wide)), plane(1));
+            let (divisor, radix) = column.digit.unwrap_or((1, 1));
+            let packed = column.digit.is_some();
+            // The kernel reads a word that is not packed as if it were unsigned.
+            let base = column.base.wrapping_sub(if packed { 0 } else { 1 << 31 });
+            kernel(SlotPlane::Key { packed, wide }).launch(
+                self.capacity,
+                slots,
+                &[self.keys.clone(), self.states.clone()],
+                &[values.clone(), valid.clone()],
+                [divisor, radix, base as u32, (base >> 32) as u32],
+            );
+            planes.push(Plane {
+                name: column.name.clone(),
+                ty: if wide { DataType::I64 } else { DataType::I32 },
+                nullable: column.nullable,
+                values,
+                valid: Some(valid),
+            });
+        }
+        let launches = planes.len() as u64;
+        self.counters
+            .launches
+            .fetch_add(launches, Ordering::Relaxed);
+        DeviceBatch::of_planes(self.client.clone(), rows, planes)
     }
 
     /// Complete, then compact the present groups on the device (one small
@@ -1169,45 +1261,26 @@ impl DeviceGroupTable {
     }
     /// [`Self::materialize`] without blocking the thread.
     pub(crate) async fn materialize_async(&mut self) -> Result<GroupedResult, ExecutionError> {
-        self.complete_async().await?;
-        let capacity = self.capacity as usize;
-        let width = compact_row_words(&self.layout) as usize;
+        // How many groups there are is only known when the work is done. Often
+        // they are few: then this is the only round trip.
+        if !self.poisoned && !self.pending.is_empty() && self.max_groups <= GUESS_GROUPS {
+            let limit = self.max_groups.min(FEW_ROWS - 2) + 2;
+            let planes = self.compact(limit, None);
+            let planes = self.complete_with(planes).await?;
+            let present = first_word(&planes[0]);
+            if present <= limit.min(self.max_groups) {
+                return Ok(self.decode(present as usize, &planes[1]));
+            }
+        }
+        self.groups_upper_bound_async().await?;
         // Claimed hash slots plus the fixed slots bound the present groups.
         let bound = self.claimed + 2;
-        let executor = &self.executor;
-        let count = executor.allocate(4);
-        let rows = executor.allocate(bound as usize * width * 4);
-        GroupInitKernel::new(
-            vec![vec![0]],
-            self.client.clone(),
-            executor.settings(),
-            executor.define_count.clone(),
-        )
-        .launch(&[(count.clone(), 1)]);
-        GroupCompactKernel {
-            layout: self.layout.clone(),
-            client: self.client.clone(),
-            settings: executor.settings(),
-            definitions: executor.define_count.clone(),
-        }
-        .launch(
-            self.capacity,
-            bound,
-            [
-                self.keys.clone(),
-                self.states.clone(),
-                count.clone(),
-                rows.clone(),
-            ],
-        );
-        self.counters.launches.fetch_add(2, Ordering::Relaxed);
-        let planes = vec![(count, 4), (rows, bound as usize * width * 4)];
+        let planes = self.compact(bound, None);
         let planes = self
             .counters
             .read_planes_async(&self.client, planes)
             .await?;
-        let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
-        let present = u32::from_ne_bytes(planes[0][..4].try_into().expect("count word"));
+        let present = first_word(&planes[0]);
         if present > bound {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "group compaction found more groups than claimed",
@@ -1218,11 +1291,123 @@ impl DeviceGroupTable {
                 max_groups: self.max_groups,
             });
         }
-        let data: &[u8] = &planes[1];
+        Ok(self.decode(present as usize, &planes[1]))
+    }
+
+    /// The groups that can be among the first of `top`, in no order and with
+    /// others, up to all of them. `None` when the table has to read all of
+    /// them: few groups, or too many that are close to the last one needed.
+    pub(crate) async fn materialize_top_async(
+        &mut self,
+        top: &TopGroups,
+    ) -> Result<Option<GroupedResult>, ExecutionError> {
+        self.groups_upper_bound_async().await?;
+        let limit = top.groups.saturating_mul(4).max(FEW_ROWS);
+        // A longer key can have two slots, each with some of its rows.
+        if self.layout.keys.wide() || self.claimed / 4 < limit {
+            return Ok(None);
+        }
+        let ranks = self.rank(top);
+        let mut planes = self.compact(limit, Some(ranks.clone()));
+        planes.push((ranks[1].clone(), 8));
+        let planes = self
+            .counters
+            .read_planes_async(&self.client, planes)
+            .await?;
+        let groups = u32::from_ne_bytes(planes[2][4..8].try_into().expect("group count"));
+        if groups > self.max_groups {
+            return Err(ExecutionError::GroupLimitExceeded {
+                max_groups: self.max_groups,
+            });
+        }
+        let present = first_word(&planes[0]);
+        Ok((present <= limit).then(|| self.decode(present as usize, &planes[1])))
+    }
+
+    /// The rank of every slot, and the lowest one that `top` needs: the two
+    /// last buffers of a ranked [`GroupCompactKernel`].
+    fn rank(&self, top: &TopGroups) -> [Handle; 2] {
+        let executor = &self.executor;
+        let slots = self.capacity as usize + 2;
+        let ranks = executor.allocate(slots * 4);
+        let counts = executor.allocate(RANKS as usize * 4);
+        let found = executor.allocate(8);
+        GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            executor.settings(),
+            executor.define_count.clone(),
+        )
+        .launch(&[(counts.clone(), RANKS)]);
+        GroupRankKernel {
+            stride: self.layout.stride,
+            order: self.entries[top.aggregate].decode,
+            descending: top.descending,
+            nulls_first: top.nulls_first,
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(
+            self.capacity,
+            top.base,
+            [self.states.clone(), ranks.clone(), counts.clone()],
+        );
+        GroupThresholdKernel {
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(top.groups, counts, found.clone());
+        self.counters.launches.fetch_add(3, Ordering::Relaxed);
+        [ranks, found]
+    }
+
+    /// Writes the present groups, or the ones of `ranks`, next to each other:
+    /// their number, and up to `limit` rows of [`compact_row_words`].
+    fn compact(&self, limit: u32, ranks: Option<[Handle; 2]>) -> Vec<(Handle, usize)> {
+        let executor = &self.executor;
+        let bytes = limit as usize * compact_row_words(&self.layout) as usize * 4;
+        let count = executor.allocate(4);
+        let rows = executor.allocate(bytes);
+        GroupInitKernel::new(
+            vec![vec![0]],
+            self.client.clone(),
+            executor.settings(),
+            executor.define_count.clone(),
+        )
+        .launch(&[(count.clone(), 1)]);
+        GroupCompactKernel {
+            layout: self.layout.clone(),
+            ranked: ranks.is_some(),
+            client: self.client.clone(),
+            settings: executor.settings(),
+            definitions: executor.define_count.clone(),
+        }
+        .launch(
+            self.capacity,
+            limit,
+            [
+                self.keys.clone(),
+                self.states.clone(),
+                count.clone(),
+                rows.clone(),
+            ],
+            ranks,
+        );
+        self.counters.launches.fetch_add(2, Ordering::Relaxed);
+        vec![(count, 4), (rows, bytes)]
+    }
+
+    /// `present` rows that [`Self::compact`] wrote.
+    fn decode(&self, present: usize, data: &[u8]) -> GroupedResult {
+        let _decode = crate::profiling::scope!(crate::profiling::Metric::ScalarDecodeNs);
+        let capacity = self.capacity as usize;
+        let width = compact_row_words(&self.layout) as usize;
         let word = |index: usize| {
             u32::from_ne_bytes(data[index * 4..index * 4 + 4].try_into().expect("word"))
         };
-        let slots = 0..present as usize;
+        let slots = 0..present;
         let key_columns = self.layout.keys.columns();
         let key_words = self.layout.keys.words() as usize;
         let mut out_keys: Vec<Vec<Option<i32>>> = (0..key_columns)
@@ -1277,12 +1462,30 @@ impl DeviceGroupTable {
             .zip(columns)
             .collect();
         let mut out_keys = out_keys.into_iter();
-        Ok(GroupedResult {
+        GroupedResult {
             keys: out_keys.next().expect("one key column"),
             extra_keys: out_keys.collect(),
             columns,
-        })
+        }
     }
+}
+
+fn first_word(bytes: &[u8]) -> u32 {
+    u32::from_ne_bytes(bytes[..4].try_into().expect("one word"))
+}
+
+/// A column of [`DeviceGroupTable::slots`].
+#[derive(Clone, Debug)]
+pub(crate) struct SlotColumn {
+    pub(crate) name: String,
+    /// The divisor and radix of its digit, when the key word packs several
+    /// columns. Digit 0 is NULL.
+    pub(crate) digit: Option<(u32, u32)>,
+    /// What to add to the word or the digit.
+    pub(crate) base: i64,
+    /// An I64 column, else I32.
+    pub(crate) wide: bool,
+    pub(crate) nullable: bool,
 }
 
 /// Folds rows of a repeated wide key into the first one (see the

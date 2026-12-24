@@ -1700,13 +1700,14 @@ impl ExecutionPlan for CubeHashJoinExec {
     }
 }
 
-/// One build-side column as device payload words (I32/Date32/F32: one word,
-/// Int64 and Decimal128 narrowed to I64: two) and dense validity.
+/// One build-side column as device payload words (I32/Date32/Boolean/F32: one
+/// word, Int64, timestamp and Decimal128 narrowed to I64: two) and dense validity.
 pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadColumn> {
-    use ::datafusion::arrow::datatypes::Float32Type;
-    let valid: Vec<u32> = (0..array.len())
-        .map(|i| u32::from(array.is_valid(i)))
-        .collect();
+    use ::datafusion::arrow::datatypes::{Float32Type, Float64Type};
+    let valid = (array.null_count() > 0).then(|| {
+        let valid = (0..array.len()).map(|i| u32::from(array.is_valid(i)));
+        valid.collect()
+    });
     let (values, width) = match array.data_type() {
         DataType::Int32 => (
             crate::input_bytes::copy(
@@ -1738,16 +1739,21 @@ pub(crate) fn payload_column(array: &ArrayRef) -> Result<crate::join::PayloadCol
             ),
             1,
         ),
-        DataType::Int64 => (
-            crate::input_bytes::copy(
-                array
-                    .as_primitive::<Int64Type>()
-                    .values()
-                    .inner()
-                    .as_slice(),
-            ),
-            2,
-        ),
+        DataType::Int64 | DataType::Timestamp(..) => {
+            let values = crate::arrow::long_values(array).expect("64-bit integers");
+            (crate::input_bytes::copy(values.inner().as_slice()), 2)
+        }
+        DataType::Float64 => {
+            let values = array.as_primitive::<Float64Type>().values().iter();
+            let keys: Vec<_> = values.map(|v| crate::arrow::order_key(*v)).collect();
+            let keys = arrow_buffer::ScalarBuffer::from(keys);
+            (crate::input_bytes::copy(keys.inner().as_slice()), 2)
+        }
+        DataType::Boolean => {
+            let bits: Vec<i32> = crate::arrow::bits(array.as_boolean()).collect();
+            let bits = arrow_buffer::ScalarBuffer::from(bits);
+            (crate::input_bytes::copy(bits.inner().as_slice()), 1)
+        }
         DataType::Decimal128(..) => {
             let KeyData::I64(v) = key_data(array)? else {
                 unreachable!("decimal narrows to I64")

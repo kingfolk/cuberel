@@ -115,6 +115,7 @@ impl Observation {
             "group_fused_batches",
             "group_deferred_completions",
             "output_groups",
+            "first_groups_read",
             "dictionary_misses",
             // Source rows whose pass-through columns skipped concatenation.
             "segmented_gather_rows",
@@ -130,6 +131,7 @@ impl Observation {
             "selected_join_requests",
             "selected_join_aggregate_requests",
             "join_lookups",
+            "nested_groups",
             // Join phases in nanoseconds (G8): building collects the build
             // side, concatenates it (prepare) and builds the device table;
             // each probe batch is read (input), matched on the device and
