@@ -36,6 +36,8 @@ const PLACES: usize = 64;
 const MOST_STRINGS: usize = 1 << 12;
 /// Strings that take no more than this are not worth to be numbered.
 const FEW_BITS: u32 = 16;
+/// Rows whose strings are read ahead of time.
+const AHEAD: usize = 64;
 /// Rows hashed at a time.
 const HASHED: usize = 1 << 12;
 
@@ -691,6 +693,8 @@ impl Layout {
     /// The same without numbers, from only [`Self::columns`].
     pub(super) fn encode<K: Key>(&self, columns: &[Column], chunk: usize) -> Vec<K> {
         let mut keys = vec![K::default(); columns[0].array.len()];
+        // Rows that are equal by another layout were in many places before.
+        let scattered = self.start != Start::default();
         for (field, column) in self.fields.iter().zip(columns) {
             let nulls = column.nulls.as_ref();
             if let Encoding::Ranks(ranks) = &field.encoding {
@@ -709,7 +713,7 @@ impl Layout {
             } else if let Values::Empty = column.values {
                 field.push(&mut keys, nulls, std::iter::repeat(K::default()));
             } else {
-                read(&column.array, Write(&mut keys, field, nulls));
+                read(&column.array, Write(&mut keys, field, nulls, scattered));
             }
         }
         keys
@@ -801,13 +805,14 @@ impl Field {
     }
 }
 
-/// Puts the values of a column behind the bits of the integers.
-struct Write<'a, K>(&'a mut [K], &'a Field, Option<&'a NullBuffer>);
+/// Puts the values of a column behind the bits of the integers. The last one
+/// says whether its strings lie in no order, so that each has to be waited for.
+struct Write<'a, K>(&'a mut [K], &'a Field, Option<&'a NullBuffer>, bool);
 
 impl<K: Key> Reader for Write<'_, K> {
     type Out = ();
     fn words<T: Copy>(self, values: &[T], word: impl Fn(T) -> u64 + Copy) {
-        let Self(keys, field, nulls) = self;
+        let Self(keys, field, nulls, _) = self;
         let values = values.iter().copied();
         match field.encoding {
             Encoding::Words { from, cut } if field.descending => {
@@ -823,7 +828,7 @@ impl<K: Key> Reader for Write<'_, K> {
         }
     }
     fn wide(self, values: &[i128]) {
-        let Self(keys, field, nulls) = self;
+        let Self(keys, field, nulls, _) = self;
         let (from, cut) = match field.encoding {
             Encoding::Wide { from, cut } => (from, cut),
             _ => return field.push(keys, nulls, values.iter().map(|_| K::default())),
@@ -838,11 +843,17 @@ impl<K: Key> Reader for Write<'_, K> {
         field.push(keys, nulls, values.iter().map(value));
     }
     fn text<'a>(self, string: impl Fn(usize) -> &'a [u8]) {
-        let Self(keys, field, nulls) = self;
+        let Self(keys, field, nulls, scattered) = self;
         let Encoding::Places(words) = &field.encoding else {
             return field.push(keys, nulls, std::iter::repeat(K::default()));
         };
+        let (last, first) = (keys.len(), words.first().map_or(0, |word| word.at));
         let value = |row| {
+            if scattered && row % AHEAD == 0 {
+                let rows = row..last.min(row + AHEAD);
+                let read = rows.map(|row| string(row).get(first).copied().unwrap_or(0));
+                std::hint::black_box(read.fold(0, |all, byte| all ^ byte));
+            }
             if nulls.is_some_and(|n| n.is_null(row)) {
                 return K::default();
             }
@@ -855,7 +866,7 @@ impl<K: Key> Reader for Write<'_, K> {
         field.push(keys, nulls, rows.map(value));
     }
     fn other(self) {
-        let Self(keys, field, nulls) = self;
+        let Self(keys, field, nulls, _) = self;
         field.push(keys, nulls, std::iter::repeat(K::default()));
     }
 }
