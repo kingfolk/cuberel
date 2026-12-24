@@ -275,6 +275,7 @@ fn queries() -> Vec<String> {
         "i / 100000000",
         "CAST(us AS DATE)",
         "date_part('hour', ns)",
+        "date_part('\"Month\"', us)",
         "date_trunc('month', ns) = TIMESTAMP '2025-03-01'",
     ] {
         queries.push(by(key));
@@ -366,6 +367,17 @@ async fn differences(
     let kept = options.with_input_cache(InputCache::new(1 << 28));
     let kept = context(Some(kept), batches);
     let mut wrong = Vec::new();
+    // One pair of quotes around a part is taken off, but not a second one.
+    for part in ["\"''year''\"", "''''hour''''", "''day", "year ", "decades"] {
+        let sql = format!("SELECT date_part('{part}', us) FROM t WHERE x < 40");
+        for ctx in [&cpu, &device] {
+            if let Ok(rows) = ctx.sql(&sql).await
+                && rows.collect().await.is_ok()
+            {
+                wrong.push(format!("no error: {sql}"));
+            }
+        }
+    }
     for sql in queries {
         let (_, expected) = run(&cpu, sql).await;
         for ctx in [&device, &kept, &kept] {
