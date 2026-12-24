@@ -15,6 +15,9 @@ const rows = tableFromIPC(await db.query("SELECT zone, count(*) AS n FROM trips 
 
 - **Queries** run in a worker, one after the other. `query(sql, { signal })`
   stops with an `AbortSignal`.
+- **Parameters:** `query("SELECT * FROM trips WHERE zone = $1", { parameters: [zone] })`,
+  or `$zone` with `{ parameters: { zone } }`. Values are never read as SQL, so
+  use them for whatever comes from a user.
 - **Files** are not read as a whole: a query reads the columns it needs, from a
   URL with range requests. Another site must allow them (CORS).
 - **Tables that stay:** `connect("name")` opens a database whose tables are kept

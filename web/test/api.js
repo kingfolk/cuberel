@@ -54,6 +54,7 @@ export async function checkApi() {
   await fails(slow, "stopped");
   check(same(await db.query(sql), cpu), "another result after a stopped query");
 
+  await checkParameters(db, sql, cpu);
   await db.remove("t");
   await fails(db.query("SELECT * FROM t"), "t' not found");
   await checkDoubles(db);
@@ -62,6 +63,67 @@ export async function checkApi() {
   await fails(last, "closed");
   await fails(db.query("SELECT 1"), "closed");
   await checkStorage(rows);
+}
+
+/** `sql` reads `t` and has the rows `expected`. */
+async function checkParameters(db, sql, expected) {
+  const gpu = db.gpuError === undefined;
+  const is = async (parameters, query, literal) => {
+    const [given, meant] = [await db.query(query, { parameters }), await db.query(literal)];
+    check(same(given, meant), `${query} is not ${literal}`);
+  };
+  const types = "SELECT $1 AS v, arrow_typeof($1) AS t";
+  const day = new Date("2024-02-29T12:34:56.789Z");
+  for (const [value, literal] of [
+    [null, "NULL"],
+    [true, "true"],
+    [7, "CAST(7 AS BIGINT)"],
+    [-7n, "CAST(-7 AS BIGINT)"],
+    [2 ** 53 - 1, "CAST(9007199254740991 AS BIGINT)"],
+    [2n ** 64n - 1n, "CAST(18446744073709551615 AS BIGINT UNSIGNED)"],
+    [0.5, "CAST(0.5 AS DOUBLE)"],
+    [-0, "CAST('-0' AS DOUBLE)"],
+    [1e300, "CAST('1e300' AS DOUBLE)"],
+    [NaN, "CAST('NaN' AS DOUBLE)"],
+    ["it's; DROP TABLE t; -- $2", "'it''s; DROP TABLE t; -- $2'"],
+    [day, "arrow_cast('2024-02-29T12:34:56.789', 'Timestamp(Millisecond, Some(\"UTC\"))')"],
+    [new Uint8Array([0, 255]), "arrow_cast(X'00FF', 'Binary')"],
+  ]) {
+    await is([value], types, types.replaceAll("$1", () => literal));
+  }
+  await is({ low: 10, name: "name 1" }, "SELECT * FROM t WHERE name = $name AND id > $low AND id < $low * 9",
+    "SELECT * FROM t WHERE name = 'name 1' AND id > 10 AND id < 90");
+  await is([2, 3], "SELECT $2 - $1 AS n", "SELECT CAST(3 AS BIGINT) - CAST(2 AS BIGINT) AS n");
+
+  // The same plan as with a constant, and the same choice of where to run.
+  const query = sql.replace("100", "$1");
+  const plan = await db.query(`EXPLAIN ${query}`, { gpu, parameters: [100] });
+  check(!gpu || new TextDecoder().decode(plan).includes("CubeGroupAggregateExec"), "a parameter keeps a query from the GPU");
+  for (const options of [{ gpu: false }, { gpu }, {}, {}, {}]) {
+    check(same(await db.query(query, { ...options, parameters: [100] }), expected), "another result with a parameter");
+    await new Promise((done) => setTimeout(done, options.gpu === undefined ? 400 : 0));
+  }
+  check(!same(await db.query(query, { parameters: [40000] }), expected), "the parameter of an earlier query");
+
+  // Those at the time of the call.
+  const changing = [1];
+  const first = db.query("SELECT $1 AS n", { parameters: changing });
+  changing[0] = 2;
+  check(same(await first, await db.query("SELECT $1 AS n", { parameters: [1] })), "a parameter changed after the call");
+
+  for (const [parameters, message] of [
+    [undefined, "$1"],
+    [[], "$1"],
+    [{ other: 1 }, "$1"],
+    [[undefined], "$1 cannot be undefined"],
+    [[[1]], "$1 cannot be Array"],
+    [[2n ** 64n], "$1 does not fit into 64 bits"],
+    [[new Date(NaN)], "$1 is an invalid Date"],
+    ["7", "an array or an object"],
+    [[() => 7], "could not be cloned"],
+  ]) {
+    await fails(db.query("SELECT $1 AS n", { parameters }), message);
+  }
 }
 
 /** WebGPU has no 64-bit floats: it compares integers of the same order. */

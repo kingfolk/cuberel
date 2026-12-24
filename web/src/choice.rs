@@ -13,7 +13,8 @@
 //! time for this: each stops it. But what it has made ready stays. So after
 //! some starts, the next query goes to the GPU and tells the time itself.
 //!
-//! Queries are the same if they differ only in constants.
+//! Queries are the same if they differ only in constants or in the values of
+//! their parameters.
 use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
@@ -46,14 +47,23 @@ enum Gpu {
     Slower,
 }
 
-/// What is known of the queries over the tables there are.
-#[derive(Default)]
-pub struct Choices {
+/// What is known of the queries over the tables there are. A `Q` is a query
+/// with the values of its parameters.
+pub struct Choices<Q> {
     known: HashMap<u64, Known>,
-    waiting: VecDeque<(u64, String)>,
+    waiting: VecDeque<(u64, Q)>,
 }
 
-impl Choices {
+impl<Q> Default for Choices<Q> {
+    fn default() -> Self {
+        Self {
+            known: HashMap::new(),
+            waiting: VecDeque::new(),
+        }
+    }
+}
+
+impl<Q: Clone> Choices<Q> {
     /// Whether the query `shape` is to run on the GPU.
     pub fn on_gpu(&self, shape: u64) -> bool {
         self.known.get(&shape).is_some_and(|known| match known.gpu {
@@ -63,8 +73,8 @@ impl Choices {
         })
     }
 
-    /// The query `sql` took so long, on the GPU or the CPU.
-    pub fn ran(&mut self, shape: u64, sql: &str, on_gpu: bool, took: Duration) {
+    /// `query` took so long, on the GPU or the CPU.
+    pub fn ran(&mut self, shape: u64, query: &Q, on_gpu: bool, took: Duration) {
         if self.known.len() >= KNOWN && !self.known.contains_key(&shape) {
             self.forget();
         }
@@ -99,7 +109,7 @@ impl Choices {
             known.gpu = Gpu::Slower;
             self.waiting.retain(|(other, _)| *other != shape);
         } else if !self.waits(shape) {
-            self.waiting.push_back((shape, sql.to_string()));
+            self.waiting.push_back((shape, query.clone()));
             if self.waiting.len() > WAITING {
                 self.waiting.pop_front();
             }
@@ -108,10 +118,10 @@ impl Choices {
 
     /// A query to try, and whether it has to run on the CPU again first, for
     /// [`Self::ran`]. It waits until [`Self::tried`].
-    pub fn next(&self) -> Option<(u64, String, bool)> {
-        let (shape, sql) = self.waiting.front()?;
+    pub fn next(&self) -> Option<(u64, Q, bool)> {
+        let (shape, query) = self.waiting.front()?;
         let again = self.known.get(shape).is_some_and(|known| !known.twice);
-        Some((*shape, sql.clone(), again))
+        Some((*shape, query.clone(), again))
     }
 
     /// Whether the query is still to be tried.

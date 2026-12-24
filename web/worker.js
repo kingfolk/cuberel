@@ -61,7 +61,8 @@ const methods = {
   },
   tables: () => database.tables(),
   /** The rows of the query as an Arrow IPC stream. */
-  arrow: (sql, gpu) => database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu),
+  arrow: (sql, gpu, parameters) =>
+    database.arrow(sql, gpu === undefined ? Place.Best : gpu ? Place.GpuResident : Place.Cpu, parameters),
   /** The query where earlier runs of it were faster. */
   async best(sql) {
     const answer = await database.sql(sql, Place.Best);
