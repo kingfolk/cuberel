@@ -17,7 +17,9 @@ original DataFusion plan and semantics. No session arithmetic option is changed.
 | SUM of Int64 | Exact on the device; the total is checked, or wrapped with `with_checked_integers(false)` |
 | Decimal128 add/subtract/multiply | Arrow's scale rules (sum: rescale to the larger scale; product: scales add); every node must be proven to fit I64, otherwise CPU `range_unproven` |
 | Checked operations under AND/OR | CPU: DataFusion short-circuits and the DSL is eager (proven arithmetic has no effect) |
-| Float arithmetic/comparisons | CPU: rounding/total-order/NaN compatibility is unverified |
+| Float64 comparisons (`=`, `<`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`) | Device, as I64: the bits are mapped to an integer with DataFusion's order, where every NaN has its place and -0 equals 0. The column itself is never returned from the device |
+| Float64 in `IN` lists, `NULLIF` and `CASE x WHEN` | CPU: there DataFusion takes -0 for another value than 0 |
+| Float arithmetic, float aggregates and keys, Float32 comparisons | CPU: rounding and the order of additions are unverified |
 | Cast | Identity, Int32→Int64, and exact Int32/Int64/Decimal→Decimal widening proven within the target precision; otherwise `unsupported_cast` / `range_unproven` |
 | Searched and simple CASE | Nested selects, first matching arm wins. Simple CASE compares the base with each WHEN using SQL equality. Missing ELSE yields a typed NULL for supported numeric payloads |
 | COALESCE | First valid argument of a common supported physical type. Later arguments must be safe to evaluate eagerly |
