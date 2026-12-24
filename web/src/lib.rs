@@ -56,6 +56,7 @@ mod draw;
 mod files;
 mod interchange;
 mod pace;
+mod trips;
 mod workloads;
 
 /// Rows of a batch of the table, and so of one device request.
@@ -298,6 +299,14 @@ impl Database {
         Ok(())
     }
 
+    /// The table `trips` of made-up taxi trips, for `demo.html`.
+    pub fn add_trips(&self, rows: usize) -> Result<(), JsError> {
+        let batches = trips::trips(rows, BATCH_ROWS).map_err(failure)?;
+        let table = MemTable::try_new(batches[0].schema(), vec![batches]).map_err(failure)?;
+        self.add("trips", Arc::new(table))?;
+        Ok(())
+    }
+
     /// A Parquet file as table `name`: a `File`, another `Blob`, or a URL.
     /// Queries read only the columns they need, and keep them. Returns the
     /// names and types of the file's columns.
@@ -511,8 +520,10 @@ impl Database {
     }
 
     /// Draw a point for each row of a query with two numeric columns, x and y.
-    pub async fn draw(&self, sql: String) -> Result<Drawing, JsError> {
-        self.cancellable(self.drawing(sql)).await
+    /// `bounds` are the ends of the axes as in [`Drawing::bounds`], by default
+    /// those of the rows.
+    pub async fn draw(&self, sql: String, bounds: Option<Vec<f32>>) -> Result<Drawing, JsError> {
+        self.cancellable(self.drawing(sql, bounds)).await
     }
 
     async fn cancellable<T>(
@@ -527,7 +538,7 @@ impl Database {
         result.unwrap_or_else(|_| Err(JsError::new("the query was cancelled")))
     }
 
-    async fn drawing(&self, sql: String) -> Result<Drawing, JsError> {
+    async fn drawing(&self, sql: String, bounds: Option<Vec<f32>>) -> Result<Drawing, JsError> {
         let gpu = self.gpu.as_ref().map_err(failure)?;
         let before = gpu.executor.stats();
         let start = Instant::now();
@@ -560,12 +571,10 @@ impl Database {
                 vec![Points::of_floats(&gpu.setup.device, &x, &y)]
             }
         };
-        let bounds = format!("SELECT min(x), max(x), min(y), max(y) FROM ({sql}) AS t(x, y)");
-        let bounds = session.sql(&bounds).await.map_err(failure)?;
-        let bounds = bounds.collect().await.map_err(failure)?;
-        let bounds = concat_batches(&bounds[0].schema(), &bounds).map_err(failure)?;
-        let bounds = bounds.columns().iter().map(|c| Ok(floats(c)?[0]));
-        let bounds: Vec<f32> = bounds.collect::<Result<_, ArrowError>>().map_err(failure)?;
+        let bounds = match bounds {
+            Some(bounds) => bounds,
+            None => bounds_of(session, sql).await?,
+        };
         let plot = self.plot.borrow();
         let plot = plot.as_ref().ok_or_else(|| JsError::new("no canvas"))?;
         let points: Vec<_> = points.into_iter().filter(|p| p.rows != 0).collect();
@@ -696,6 +705,16 @@ fn file_of(table: &str) -> String {
         }
     }
     file + ".parquet"
+}
+
+/// The smallest and the largest value of the first column, then of the second.
+async fn bounds_of(session: &SessionContext, sql: &str) -> Result<Vec<f32>, JsError> {
+    let bounds = format!("SELECT min(x), max(x), min(y), max(y) FROM ({sql}) AS t(x, y)");
+    let bounds = session.sql(&bounds).await.map_err(failure)?;
+    let bounds = bounds.collect().await.map_err(failure)?;
+    let bounds = concat_batches(&bounds[0].schema(), &bounds).map_err(failure)?;
+    let bounds = bounds.columns().iter().map(|c| Ok(floats(c)?[0]));
+    bounds.collect::<Result<_, ArrowError>>().map_err(failure)
 }
 
 /// The numbers of a column, NaN for NULL.
