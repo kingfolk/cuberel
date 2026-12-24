@@ -31,6 +31,7 @@ fn table() -> MemTable {
             let values = rows.clone().map(|r| (r % null != 0).then_some(value(r)));
             Arc::new(Int64Array::from_iter(values))
         };
+        let ids = rows.clone().map(|r| r as i32 / 3 + 5);
         let days = rows
             .clone()
             .map(|r| (r % 17 != 0).then_some((r % 40) as i32));
@@ -39,6 +40,7 @@ fn table() -> MemTable {
             .map(|r| (r % 13 != 0).then(|| format!("name {}", r % 7)));
         let columns: Vec<(&str, ArrayRef)> = vec![
             ("k", int(11, |r| (r % 6) as i32 - 3)),
+            ("id", Arc::new(Int32Array::from_iter_values(ids))),
             ("u", int(19, |r| (r * 7919 % 1500) as i32)),
             // The words that mark an empty slot and the ends of the range.
             (
@@ -53,8 +55,10 @@ fn table() -> MemTable {
             ("d", Arc::new(Date32Array::from_iter(days))),
             ("s", Arc::new(StringArray::from_iter(names))),
         ];
-        RecordBatch::try_from_iter_with_nullable(columns.into_iter().map(|(n, c)| (n, c, true)))
-            .unwrap()
+        RecordBatch::try_from_iter_with_nullable(
+            columns.into_iter().map(|(n, c)| (n, c, n != "id")),
+        )
+        .unwrap()
     };
     let batches: Vec<_> = (0..3).map(batch).collect();
     MemTable::try_new(batches[0].schema(), vec![batches]).unwrap()
@@ -117,6 +121,17 @@ const QUERIES: &[(&str, usize, usize)] = &[
     ("SELECT count(DISTINCT d) FROM t WHERE k = 1", 2, 1),
     ("SELECT count(DISTINCT s) FROM t", 2, 1),
     ("SELECT count(DISTINCT u) FROM t WHERE u > 100000", 2, 1),
+    ("SELECT count(DISTINCT id) FROM t", 2, 1),
+    (
+        "SELECT s, count(DISTINCT id), min(id) FROM t GROUP BY s",
+        2,
+        0,
+    ),
+    (
+        "SELECT d, count(DISTINCT id) FROM t WHERE id > 100 GROUP BY d",
+        2,
+        1,
+    ),
     ("SELECT k, count(DISTINCT u) FROM t GROUP BY k", 2, 1),
     ("SELECT d, count(DISTINCT u) FROM t GROUP BY d", 2, 1),
     ("SELECT d, count(DISTINCT v) FROM t GROUP BY d", 2, 1),
@@ -220,15 +235,58 @@ async fn check(executor: Executor) {
     }
 }
 
+/// More slots than one request reads.
+async fn check_many(executor: Executor) {
+    let options = AdapterOptions::with_executor(executor).with_group_aggregate_placement(Device);
+    let ctx = context(Some(options));
+    let rows = 0..2_200_000;
+    let columns: [(&str, ArrayRef); 2] = [
+        (
+            "k",
+            Arc::new(Int32Array::from_iter_values(rows.clone().map(|r| r % 5))),
+        ),
+        ("u", Arc::new(Int32Array::from_iter_values(rows))),
+    ];
+    let batch = RecordBatch::try_from_iter(columns).unwrap();
+    let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
+    ctx.register_table("many", Arc::new(table)).unwrap();
+    let count =
+        |values: &[&str]| -> Vec<String> { values.iter().map(|v| format!("| {v} |")).collect() };
+    for (sql, expected) in [
+        (
+            "SELECT count(DISTINCT u) AS n FROM many",
+            count(&["2200000"]),
+        ),
+        (
+            "SELECT k, count(DISTINCT u) AS n FROM many GROUP BY k",
+            count(&[
+                "0 | 440000",
+                "1 | 440000",
+                "2 | 440000",
+                "3 | 440000",
+                "4 | 440000",
+            ]),
+        ),
+    ] {
+        let (plan, rows) = run(&ctx, sql).await;
+        assert!(plan.contains("input=groups_on_device"), "{plan}");
+        let is_value = |row: &&String| row.contains("000");
+        let rows: Vec<_> = rows.iter().filter(is_value).cloned().collect();
+        assert_eq!(rows, expected, "{sql}");
+    }
+}
+
 #[cfg(feature = "cpu")]
 #[tokio::test]
 async fn groups_of_groups_cpu() {
-    check(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap()).await;
+    let executor = Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
+    tokio::join!(check(executor.clone()), check_many(executor));
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[tokio::test]
 async fn groups_of_groups_metal() {
     let device = cubecl::Device::metal(Default::default()).unwrap();
-    check(Executor::new(device.client()).unwrap()).await;
+    let executor = Executor::new(device.client()).unwrap();
+    tokio::join!(check(executor.clone()), check_many(executor));
 }

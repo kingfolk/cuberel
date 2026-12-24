@@ -9,9 +9,8 @@
 use super::{
     exec::{Engine, execution},
     global::{GlobalPlan, KeyOutput, merge},
-    group::{CubeGroupAggregateExec, Filled},
+    group::{CubeGroupAggregateExec, Filled, Slots},
     observation::Observation,
-    resources::DeviceHold,
 };
 use crate::{
     AggregateValue, DeviceBatch, Executor, KernelProgram, Pipeline, group::SlotColumn,
@@ -24,8 +23,13 @@ use ::datafusion::{
 };
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType as ArrowType, Schema};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    ops::Range,
+    sync::{Arc, atomic::AtomicBool},
+};
 
+/// Rows of a request of a global aggregate, at most.
+const MAX_ROWS: u64 = (1 << 21) + 2;
 /// The column that is NULL in the row of an empty slot.
 const PRESENT: &str = "__cuberel_group_present";
 
@@ -72,6 +76,7 @@ impl NestedPlan {
                 digit,
                 base: i64::try_from(base + first).ok()?,
                 wide,
+                nullable: plan.input_schema.field(at).is_nullable(),
             });
         }
         let schema = crate::Schema::from_fields(
@@ -87,6 +92,11 @@ impl NestedPlan {
         })
     }
 
+    /// The slots of `range` as the rows of the outer aggregate.
+    pub(crate) async fn rows(&self, table: &Slots, range: &Range<u32>) -> Result<DeviceBatch> {
+        table.rows(range, PRESENT, &self.columns).await
+    }
+
     fn inner(input: &Arc<dyn ExecutionPlan>) -> Option<&CubeGroupAggregateExec> {
         input.downcast_ref()
     }
@@ -96,12 +106,9 @@ impl NestedPlan {
         &self,
         context: Arc<TaskContext>,
         canceled: Arc<AtomicBool>,
-    ) -> Result<Groups<'_>> {
+    ) -> Result<Filled> {
         let inner = Self::inner(&self.input).expect("checked when planned");
-        Ok(Groups {
-            plan: self,
-            filled: inner.fill(context, canceled).await?,
-        })
+        inner.fill(context, canceled).await
     }
 
     /// [`Self::new`] for a global aggregate, when the device can run it.
@@ -118,24 +125,6 @@ impl NestedPlan {
     }
 }
 
-/// The groups of the inner aggregate, still on the device.
-pub(crate) struct Groups<'a> {
-    plan: &'a NestedPlan,
-    filled: Filled,
-}
-
-impl Groups<'_> {
-    /// `None` when some groups are on the host already, or for more slots than
-    /// `rows`.
-    pub(crate) async fn on_device(&self, rows: u64) -> Result<Option<(DeviceBatch, DeviceHold)>> {
-        self.filled.slots(PRESENT, &self.plan.columns, rows).await
-    }
-    /// The groups as the inner aggregate hands them to any other operator.
-    pub(crate) async fn read(self) -> Result<SendableRecordBatchStream> {
-        self.filled.read().await
-    }
-}
-
 /// What [`aggregate`] did.
 pub(crate) enum Outcome {
     /// Not an aggregate over groups that are on the device.
@@ -148,7 +137,7 @@ pub(crate) enum Outcome {
 
 /// A global aggregate over the groups of its input.
 pub(crate) async fn aggregate(
-    (plan, nested): (&GlobalPlan, Option<&NestedPlan>),
+    (plan, nested): (&GlobalPlan, Option<Arc<NestedPlan>>),
     engine: &Arc<Engine>,
     context: Arc<TaskContext>,
     canceled: Arc<AtomicBool>,
@@ -158,43 +147,55 @@ pub(crate) async fn aggregate(
     let Some(nested) = nested else {
         return Ok(Outcome::Other);
     };
-    let pipeline = nested.pipeline(plan);
     let groups = nested.open(context, canceled.clone()).await?;
-    let limit = engine.executor.max_pipeline_rows();
-    let Some((batch, _hold)) = groups.on_device(limit).await? else {
+    // Room for the two fixed slots in the last range.
+    let limit = engine.executor.max_pipeline_rows().min(MAX_ROWS) - 2;
+    let table = groups.slots().await?.and_then(|table| {
+        let plan = (plan, nested.predicates.len());
+        let rows = table.request_rows(engine, plan, 1 << limit.ilog2(), 0)?;
+        Some((Arc::new(table), rows))
+    });
+    let Some((table, rows)) = table else {
         return Ok(Outcome::Input(groups.read().await?));
     };
-    let parameters = plan.parameters.clone();
-    let observed = observation.clone();
-    let empty = RecordBatch::new_empty(Arc::new(Schema::empty()));
-    let values = engine
-        .run_observed(
-            empty,
-            0,
-            canceled,
-            Some(observation.clone()),
-            async move |executor, _, lease| {
-                let cache = PipelineCache::default();
-                let prepared = executor
-                    .prepare_pipeline_resident(&pipeline, &batch, &parameters, &cache)
-                    .map_err(execution)?;
-                let estimate = prepared.estimate();
-                observed.estimate(&estimate);
-                executor.budget().check(&estimate).map_err(execution)?;
-                lease.device(estimate.device_bytes)?;
-                let _execute = observed.execute_export.timer();
-                let staged = executor
-                    .stage_prepared_resident(batch.clone(), prepared)
-                    .map_err(execution)?;
-                let running = executor
-                    .submit_staged_pipeline(&pipeline, staged, &parameters)
-                    .map_err(execution)?;
-                let results = running.materialize_async().await.map_err(execution)?;
-                Ok(results.aggregates.into_iter().map(|r| r.value).collect())
-            },
-        )
-        .await?;
+    let cache = Arc::new(PipelineCache::default());
+    let pipeline = Arc::new(nested.pipeline(plan));
+    for range in table.ranges(rows) {
+        let (nested, table) = (nested.clone(), table.clone());
+        let (pipeline, cache) = (pipeline.clone(), cache.clone());
+        let parameters = plan.parameters.clone();
+        let observed = observation.clone();
+        let empty = RecordBatch::new_empty(Arc::new(Schema::empty()));
+        let values = engine
+            .run_observed(
+                empty,
+                0,
+                canceled.clone(),
+                Some(observation.clone()),
+                async move |executor, _, lease| {
+                    let batch = nested.rows(&table, &range).await?;
+                    let prepared = executor
+                        .prepare_pipeline_resident(&pipeline, &batch, &parameters, &cache)
+                        .map_err(execution)?;
+                    let estimate = prepared.estimate();
+                    observed.estimate(&estimate);
+                    executor.budget().check(&estimate).map_err(execution)?;
+                    lease.device(estimate.device_bytes)?;
+                    let _execute = observed.execute_export.timer();
+                    let staged = executor
+                        .stage_prepared_resident(batch, prepared)
+                        .map_err(execution)?;
+                    let running = executor
+                        .submit_staged_pipeline(&pipeline, staged, &parameters)
+                        .map_err(execution)?;
+                    let results = running.materialize_async().await.map_err(execution)?;
+                    Ok(results.aggregates.into_iter().map(|r| r.value).collect())
+                },
+            )
+            .await?;
+        merge(&plan.kinds, states, values)?;
+    }
+    groups.finish();
     observation.add("nested_groups", 1);
-    merge(&plan.kinds, states, values)?;
     Ok(Outcome::Done)
 }

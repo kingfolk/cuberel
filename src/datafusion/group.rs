@@ -35,6 +35,7 @@ use futures::TryStreamExt;
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
+    ops::Range,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
@@ -63,6 +64,11 @@ const MAX_DEFERRED: usize = 64;
 /// Uploads a stream may keep on the device while their work runs (see
 /// [`CubeGroupAggregateExec::accumulate`]); the oldest is retired first.
 const MAX_DEFERRED_UPLOADS: usize = 8;
+/// Slots of the aggregate below that one request reads, at most.
+const SLOT_ROWS: u32 = 1 << 20;
+/// Fewer are not worth a request when more slots are left: the groups then go
+/// through the host.
+const MIN_SLOT_ROWS: u32 = 1 << 16;
 
 /// An uploaded request left uncompleted: the table retains its inputs until
 /// it is retired.
@@ -86,6 +92,13 @@ fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
         .collect();
     crate::group::group_table_bytes(&plan.keys, &aggregates, max_groups)
         .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
+}
+
+/// Conservative device bytes of a request: every input column and evaluated
+/// program as two 4-byte planes per row (values and validity).
+fn request_bytes(plan: &GlobalPlan, predicates: usize, rows: u64) -> u64 {
+    let programs = predicates + plan.specs.len() + 1;
+    rows * 12 * (plan.columns.len() + programs) as u64 + 4096
 }
 
 /// Whether the device can accumulate the plan's rows that pass `predicates`.
@@ -219,9 +232,62 @@ enum Source {
         snapshot: Arc<Snapshot>,
         start: usize,
     },
-    /// The slots of the aggregate below, see [`NestedPlan`]. They cannot be
+    /// Slots of the aggregate below, see [`NestedPlan`]. They cannot be
     /// split: the table has room for all of their groups.
-    Slots(DeviceBatch, Arc<NestedPlan>),
+    Slots {
+        table: Arc<Slots>,
+        range: Range<u32>,
+        nested: Arc<NestedPlan>,
+    },
+}
+
+/// The table of an aggregate that has read its input, for another one that
+/// reads the groups there.
+pub(crate) struct Slots {
+    state: Arc<StateLock>,
+    count: u32,
+}
+impl Slots {
+    /// The slots, `most` at once or fewer, that a request of `plan` reads when
+    /// it leaves `reserve` of the free device memory. `None` without room.
+    pub(crate) fn request_rows(
+        &self,
+        engine: &Engine,
+        (plan, predicates): (&GlobalPlan, usize),
+        most: u32,
+        reserve: u64,
+    ) -> Option<u32> {
+        let free = engine.resources.headroom().device_bytes;
+        let free = free.min(engine.executor.budget().max_device_bytes);
+        let free = free.saturating_sub(reserve);
+        let slots = (self.count - 2).next_power_of_two();
+        let mut rows = most.min(slots);
+        while request_bytes(plan, predicates, u64::from(rows) + 2) > free {
+            rows /= 2;
+            if rows < MIN_SLOT_ROWS {
+                return None;
+            }
+        }
+        Some(rows)
+    }
+    /// All slots, in ranges of `rows` but for the last one.
+    pub(crate) fn ranges(&self, rows: u32) -> impl Iterator<Item = Range<u32>> + use<> {
+        // The last range takes the two fixed slots as well.
+        let count = self.count;
+        let last = (count.saturating_sub(3)) / rows;
+        (0..=last).map(move |i| i * rows..if i == last { count } else { (i + 1) * rows })
+    }
+    /// The slots of `range` as rows, see [`DeviceGroupTable::slots`].
+    pub(crate) async fn rows(
+        &self,
+        range: &Range<u32>,
+        present: &str,
+        columns: &[crate::group::SlotColumn],
+    ) -> Result<DeviceBatch> {
+        let state = self.state.lock().await;
+        let table = state.table.as_ref().ok_or_else(|| execution("no slots"))?;
+        table.slots(range, present, columns).map_err(execution)
+    }
 }
 
 /// The first `len` rows of `parts`, slicing (not copying) the batch that
@@ -644,20 +710,16 @@ impl CubeGroupAggregateExec {
             table.set_fusion(fusion);
             state.table = Some(table);
         }
-        // Conservative: every input column and evaluated program as two
-        // 4-byte planes per row (values and validity). Pieces run one after
-        // another, each within this estimate.
+        // Pieces run one after another, each within this estimate.
         let total = batch.num_rows();
-        let programs = plan.filter_programs.len() + plan.specs.len() + 1;
         // A fused lookup also holds its payload, the probe keys, the first
         // match plane and the gathered planes (at most three words per row
         // and column, plus the flag).
         let lookup_bytes = runtime.map_or(0, |r| {
             r.payload_bytes + total as u64 * 4 * (3 * r.plan.build.len() as u64 + 6)
         });
-        lease.device(
-            total as u64 * 12 * (plan.columns.len() + programs) as u64 + 4096 + lookup_bytes,
-        )?;
+        let predicates = plan.filter_programs.len();
+        lease.device(request_bytes(plan, predicates, total as u64) + lookup_bytes)?;
         let mut cap = u64::from(max_groups);
         // Slots claimed after a piece of `len` rows when at most `held` are:
         // at most one more per row, and never more than the claim bound.
@@ -745,19 +807,23 @@ impl CubeGroupAggregateExec {
                     )
                     .await?
                 }
-                (None, Source::Slots(device, nested)) if whole => {
-                    Self::accumulate_resident(
-                        (plan, &nested.predicates),
-                        table,
-                        executor,
-                        device,
-                        total,
-                        fits,
-                        observation,
-                    )
-                    .await?
+                (
+                    None,
+                    Source::Slots {
+                        table: below,
+                        range,
+                        nested,
+                    },
+                ) if whole => {
+                    let submit = observation.upload_submit.timer();
+                    let device = nested.rows(below, range).await?;
+                    let fused = table.stats().fused_batches;
+                    let predicates = &nested.predicates;
+                    Self::submit((plan, predicates), table, &device, observation)?;
+                    drop(submit);
+                    Self::defer(state, executor, &device, (fits, fused), observation).await?;
                 }
-                (None, Source::Slots(..)) => return Err(execution("split groups")),
+                (None, Source::Slots { .. }) => return Err(execution("split groups")),
                 (
                     None,
                     Source::Resident {
@@ -844,6 +910,21 @@ impl CubeGroupAggregateExec {
         if let Some(window) = device_window {
             window.finish();
         }
+        Self::defer(state, executor, &resident, (defer, fused), observation).await?;
+        Ok(resident)
+    }
+
+    /// Completes the submission of `resident`, or leaves it uncompleted when
+    /// `defer` allows it; see [`Self::accumulate`]. The table had `fused`
+    /// batches before it.
+    async fn defer(
+        state: &mut State,
+        executor: &Executor,
+        resident: &DeviceBatch,
+        (defer, fused): (bool, u64),
+        observation: &super::observation::Observation,
+    ) -> Result<()> {
+        let table = state.table.as_mut().expect("table");
         let through = table.stats().fused_batches;
         if defer
             && through > fused
@@ -864,7 +945,7 @@ impl CubeGroupAggregateExec {
                         state.deferred.len(),
                         state.deferred.iter().map(|u| u.hold.bytes()).sum(),
                     );
-                    return Ok(resident);
+                    return Ok(());
                 }
                 let _complete = observation.complete_export.timer();
                 if !state.retire_oldest().await? {
@@ -872,8 +953,7 @@ impl CubeGroupAggregateExec {
                 }
             }
         }
-        Self::complete(state.table.as_mut().expect("table"), observation).await?;
-        Ok(resident)
+        Self::complete(state.table.as_mut().expect("table"), observation).await
     }
 
     /// [`Self::accumulate`] of a whole request whose input is already
@@ -1200,6 +1280,9 @@ impl ExecutionPlan for CubeGroupAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
+        if self.plan.needs_groups && !children[0].is::<Self>() {
+            return Ok(root);
+        }
         let mut rebuilt =
             Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
@@ -1389,16 +1472,23 @@ impl Filling {
             (Some(input), ..) => (input, None),
             (None, None, Some(nested)) => {
                 let groups = nested.open(task.clone(), canceled.clone()).await?;
-                // Room for every group: the slots are one request.
+                // Room for every group: the slots cannot be split.
                 let bound = exec.plan.claim_bound().max(1).next_power_of_two();
                 let bound = bound.clamp(1, u64::from(exec.max_groups)) as u32;
                 let bound = bound.max(initial_groups);
                 let bytes = table_bytes(&exec.plan, bound).map_err(execution)?;
-                if hold.reserve(bytes).is_ok()
-                    && let Some(device) = groups.on_device(u64::MAX).await?
+                let more = bytes.saturating_sub(hold.bytes());
+                let predicates = exec.plan.filter_programs.len();
+                let table = groups.slots().await?.and_then(|table| {
+                    let plan = (&*exec.plan, predicates);
+                    let rows = table.request_rows(&engine, plan, SLOT_ROWS, more)?;
+                    Some((Arc::new(table), rows))
+                });
+                if let Some((table, rows)) = table
+                    && hold.reserve(bytes).is_ok()
                 {
                     initial_groups = bound;
-                    slots = Some((device, nested.clone()));
+                    slots = Some((groups, table, rows, nested.clone()));
                     let empty = RecordBatch::new_empty(exec.plan.input.schema());
                     let none = futures::stream::iter([Ok(empty)]);
                     let schema = exec.plan.input.schema();
@@ -1483,6 +1573,12 @@ impl Filling {
             }
         };
         let spawn = |part: RecordBatch, source: Source, len: usize| -> Result<_> {
+            // Slots never are on the host.
+            let len = if exec.nested.is_some() && part.num_columns() == 0 {
+                0
+            } else {
+                len
+            };
             let scratch = super::resources::aggregate_workspace(
                 len,
                 exec.plan.columns.len(),
@@ -1524,19 +1620,26 @@ impl Filling {
                     .await
             }))
         };
-        if let Some(((device, hold), nested)) = slots {
-            let rows = device.row_count() as usize;
+        if let Some((groups, table, rows, nested)) = slots {
             stream_observation.add("nested_groups", 1);
-            let empty = RecordBatch::try_new_with_options(
-                Arc::new(ArrowSchema::empty()),
-                vec![],
-                &RecordBatchOptions::new().with_row_count(Some(rows)),
-            )
-            .map_err(execution)?;
-            spawn(empty, Source::Slots(device, nested), rows)?
-                .outcome()
-                .await?;
-            drop(hold);
+            for range in table.ranges(rows) {
+                let rows = range.len();
+                let empty = RecordBatch::try_new_with_options(
+                    Arc::new(ArrowSchema::empty()),
+                    vec![],
+                    &RecordBatchOptions::new().with_row_count(Some(rows)),
+                )
+                .map_err(execution)?;
+                let source = Source::Slots {
+                    table: table.clone(),
+                    range,
+                    nested: nested.clone(),
+                };
+                inflight.wait().await?;
+                inflight.0 = Some(spawn(empty, source, rows)?);
+            }
+            inflight.wait().await?;
+            groups.finish();
         } else if let (Some(stream), Some(snapshot)) = (&stream_key, &exec.plan.snapshot) {
             // The input is not polled: every request is a range of
             // the snapshot it would stream, read only on a miss.
@@ -1709,19 +1812,12 @@ impl Filled {
             .add("dictionary_misses", misses.saturating_sub(self.misses));
     }
 
-    /// The slots of the table as a batch on the device, and its bytes. `None`
-    /// when groups have spilled, there are more slots than `limit`, or the
-    /// device has no room.
-    pub(crate) async fn slots(
-        &self,
-        present: &'static str,
-        columns: &[crate::group::SlotColumn],
-        limit: u64,
-    ) -> Result<Option<(DeviceBatch, super::resources::DeviceHold)>> {
-        let columns = columns.to_vec();
+    /// The completed table, `None` when some groups are on the host already.
+    pub(crate) async fn slots(&self) -> Result<Option<Slots>> {
         let state = self.state.clone();
         let empty = RecordBatch::new_empty(self.exec.plan.input_schema.clone());
-        let slots = self
+        let observed = self.observation.clone();
+        let count = self
             .exec
             .engine
             .run_observed(
@@ -1731,26 +1827,27 @@ impl Filled {
                 Some(self.observation.clone()),
                 async move |_, _, _| {
                     let mut state = state.lock().await;
-                    let state = &mut *state;
-                    let mut hold = state.hold.sibling();
-                    let Some(table) = state.table.as_mut().filter(|_| state.spills == 0) else {
+                    let spilled = state.spills != 0;
+                    let Some(table) = state.table.as_mut().filter(|_| !spilled) else {
                         return Ok(None);
                     };
-                    let rows = u64::from(table.stats().capacity) + 2;
-                    let words: u64 = columns.iter().map(|c| 2 + u64::from(c.wide)).sum();
-                    let bytes = rows * 4 * (words + 1);
-                    if rows > limit || hold.reserve(bytes).is_err() {
-                        return Ok(None);
-                    }
-                    let batch = table.slots(present, &columns).await.map_err(execution)?;
-                    Ok(Some((batch, hold)))
+                    CubeGroupAggregateExec::complete(table, &observed).await?;
+                    state.deferred.clear();
+                    let table = state.table.as_ref().expect("completed");
+                    Ok(Some(table.stats().capacity + 2))
                 },
             )
             .await?;
-        if slots.is_some() {
-            self.commit();
-        }
-        Ok(slots)
+        Ok(count.map(|count| Slots {
+            state: self.state.clone(),
+            count,
+        }))
+    }
+
+    /// The end of an execution whose groups were read from [`Self::slots`].
+    pub(crate) fn finish(mut self) {
+        self.commit();
+        self.lease.finish(false);
     }
 
     /// The groups, as a stream that owns what is left of the execution.

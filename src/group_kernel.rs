@@ -62,6 +62,7 @@ use cubecl::{
     },
     server::Handle,
 };
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -1858,8 +1859,8 @@ pub(crate) enum SlotPlane {
     Key { packed: bool, wide: bool },
 }
 
-/// The slots of a table with a one-word key as the rows of a batch: one lane
-/// for each slot, the two fixed ones last.
+/// A range of the slots of a table with a one-word key as the rows of a batch:
+/// one lane for each slot. The two fixed slots are the last of the table.
 pub(crate) struct GroupSlotsKernel {
     pub(crate) plane: SlotPlane,
     pub(crate) stride: u32,
@@ -1868,17 +1869,25 @@ pub(crate) struct GroupSlotsKernel {
     pub(crate) definitions: Arc<AtomicUsize>,
 }
 impl GroupSlotsKernel {
-    pub(crate) fn launch(self, capacity: u32, read: &[Handle], write: &[Handle], key: [u32; 4]) {
+    pub(crate) fn launch(
+        self,
+        capacity: u32,
+        slots: &Range<u32>,
+        read: &[Handle],
+        write: &[Handle],
+        key: [u32; 4],
+    ) {
         let client = self.client.clone();
         let settings = self.settings.clone();
         let read = read.iter().map(|h| (h.clone(), BufferIOAttr::ReadOnly));
         let write = write.iter().map(|h| (h.clone(), BufferIOAttr::WriteOnly));
         let buffers: Vec<_> = read.chain(write).collect();
-        let mut scalars = vec![capacity];
+        let rows = slots.end - slots.start;
+        let mut scalars = vec![slots.start, rows, capacity];
         if let SlotPlane::Key { .. } = self.plane {
             scalars.extend(key);
         }
-        launch_lanes(self, &client, &settings, &buffers, &scalars, capacity + 2);
+        launch_lanes(self, &client, &settings, &buffers, &scalars, rows);
     }
 }
 impl KernelMetadata for GroupSlotsKernel {
@@ -1886,7 +1895,7 @@ impl KernelMetadata for GroupSlotsKernel {
         KernelId::new::<Self>()
             .with_info((
                 1u32,
-                "slots-as-rows-v1",
+                "slots-as-rows-v2",
                 self.plane,
                 self.stride,
                 self.settings.clone(),
@@ -1911,8 +1920,8 @@ impl CubeKernel for GroupSlotsKernel {
         builder.device_properties(self.client.properties_shared());
         let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
         let (buffers, scalars) = match self.plane {
-            SlotPlane::Present => (2, 1),
-            SlotPlane::Key { .. } => (4, 5),
+            SlotPlane::Present => (2, 3),
+            SlotPlane::Key { .. } => (4, 7),
         };
         let buffers: Vec<Value> = (0..buffers).map(|_| builder.buffer(ty)).collect();
         let scalars: Vec<_> = (0..scalars)
@@ -1923,15 +1932,17 @@ impl CubeKernel for GroupSlotsKernel {
             .into_iter()
             .map(|ordinal| s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, ordinal)))
             .collect();
-        let capacity = scalars[0];
+        let [first, rows, capacity, key @ ..] = &scalars[..] else {
+            unreachable!("three scalars or more");
+        };
+        let (rows, capacity) = (*rows, *capacity);
         let select = |s: &Scope, condition, a, b| {
             s.register_with_result(&SelectOp::new(s.ctx_mut(), condition, a, b))
         };
-        let slot = builtin(s, Builtin::AbsolutePos);
-        let two = uint(s, 2);
-        let slots = add(s, capacity, two);
-        let inside = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), slot, slots));
+        let row = builtin(s, Builtin::AbsolutePos);
+        let inside = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), row, rows));
         branch(s, inside, |s| {
+            let slot = add(s, row, *first);
             let (zero, one) = (uint(s, 0), uint(s, 1));
             let present = |s: &Scope, states| {
                 let stride = uint(s, self.stride);
@@ -1943,7 +1954,7 @@ impl CubeKernel for GroupSlotsKernel {
                 SlotPlane::Present => {
                     let present = present(s, buffers[0]);
                     let flag = select(s, present, one, zero);
-                    store(s, buffers[1], slot, flag);
+                    store(s, buffers[1], row, flag);
                     return;
                 }
                 SlotPlane::Key { packed, wide } => (packed, wide),
@@ -1960,8 +1971,8 @@ impl CubeKernel for GroupSlotsKernel {
             let known = ne(s, slot, null);
             valid = s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid, known));
             if packed {
-                word = s.register_with_result(&UDivOp::new(s.ctx_mut(), word, scalars[1]));
-                word = s.register_with_result(&URemOp::new(s.ctx_mut(), word, scalars[2]));
+                word = s.register_with_result(&UDivOp::new(s.ctx_mut(), word, key[0]));
+                word = s.register_with_result(&URemOp::new(s.ctx_mut(), word, key[1]));
                 let known = ne(s, word, zero);
                 valid = s.register_with_result(&BoolAndOp::new(s.ctx_mut(), valid, known));
             } else {
@@ -1969,22 +1980,23 @@ impl CubeKernel for GroupSlotsKernel {
                 let sign = uint(s, SIGN);
                 word = add(s, word, sign);
             }
-            let low = add(s, word, scalars[3]);
+            let low = add(s, word, key[2]);
             let value = select(s, valid, low, zero);
             if wide {
                 let carry = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), low, word));
                 let carry = select(s, carry, one, zero);
-                let high = add(s, scalars[4], carry);
+                let high = add(s, key[3], carry);
                 let high = select(s, valid, high, zero);
-                let at = mul(s, slot, two);
+                let two = uint(s, 2);
+                let at = mul(s, row, two);
                 store(s, buffers[2], at, value);
                 let at = add(s, at, one);
                 store(s, buffers[2], at, high);
             } else {
-                store(s, buffers[2], slot, value);
+                store(s, buffers[2], row, value);
             }
             let valid = select(s, valid, one, zero);
-            store(s, buffers[3], slot, valid);
+            store(s, buffers[3], row, valid);
         });
         s.register(&ReturnOp::new(s.ctx_mut()));
         verify_operation(s.state().module.get_operation(), s.ctx())

@@ -23,6 +23,7 @@ use crate::{
 use cubecl::{future::block_on, prelude::Client, server::Handle};
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
     sync::atomic::Ordering,
 };
@@ -1163,23 +1164,24 @@ impl DeviceGroupTable {
         Ok(())
     }
 
-    /// Complete, then a batch with a row for each slot, for another aggregate
-    /// over the groups: `columns` of the key, and the column `present`, which
-    /// is NULL where the slot holds no group. Nothing but the completion is
-    /// read back. Only for a one-word key: a longer one can hold a group twice.
-    pub(crate) async fn slots(
-        &mut self,
+    /// A batch with a row for each slot of a range below `capacity + 2`, for
+    /// another aggregate over the groups: `columns` of the key, and the column
+    /// `present`, which is NULL where the slot holds no group. Only for a
+    /// completed table with a one-word key: a longer one can hold a group
+    /// twice.
+    pub(crate) fn slots(
+        &self,
+        slots: &Range<u32>,
         present: &str,
         columns: &[SlotColumn],
     ) -> Result<DeviceBatch, ExecutionError> {
-        self.complete_async().await?;
-        if self.layout.keys.wide() {
+        if self.layout.keys.wide() || !self.pending.is_empty() || slots.end > self.capacity + 2 {
             return Err(ExecutionError::InvalidAggregation {
-                reason: "groups of a long key are not exact on the device",
+                reason: "the groups are not exact on the device",
             });
         }
         let executor = &self.executor;
-        let rows = self.capacity + 2;
+        let rows = slots.end - slots.start;
         let plane = |words: usize| executor.allocate(rows as usize * 4 * words);
         let kernel = |plane| GroupSlotsKernel {
             plane,
@@ -1191,6 +1193,7 @@ impl DeviceGroupTable {
         let flag = plane(1);
         kernel(SlotPlane::Present).launch(
             self.capacity,
+            slots,
             std::slice::from_ref(&self.states),
             std::slice::from_ref(&flag),
             [0; 4],
@@ -1206,12 +1209,13 @@ impl DeviceGroupTable {
             let base = column.base.wrapping_sub(if packed { 0 } else { 1 << 31 });
             kernel(SlotPlane::Key { packed, wide }).launch(
                 self.capacity,
+                slots,
                 &[self.keys.clone(), self.states.clone()],
                 &[values.clone(), valid.clone()],
                 [divisor, radix, base as u32, (base >> 32) as u32],
             );
             let ty = if wide { DataType::I64 } else { DataType::I32 };
-            planes.push((column.name.clone(), ty, true, values, valid));
+            planes.push((column.name.clone(), ty, column.nullable, values, valid));
         }
         let launches = planes.len() as u64;
         self.counters
@@ -1354,6 +1358,7 @@ pub(crate) struct SlotColumn {
     pub(crate) base: i64,
     /// An I64 column, else I32.
     pub(crate) wide: bool,
+    pub(crate) nullable: bool,
 }
 
 /// Folds rows of a repeated wide key into the first one (see the

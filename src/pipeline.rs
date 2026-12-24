@@ -435,14 +435,14 @@ impl Executor {
             rows: descriptor.row_count(),
         })
     }
-    /// Validate the cached upload against the current pipeline and parameters.
-    /// Repeat budget checks even though the original host arrays are not needed.
-    #[cfg(feature = "datafusion")]
     /// The most rows of a batch that a pipeline can read: one row of cubes.
     pub(crate) fn max_pipeline_rows(&self) -> u64 {
         let cubes = self.client.properties().hardware.max_cube_count.0;
         u64::from(cubes) * u64::from(self.cube_size())
     }
+    /// Validate the cached upload against the current pipeline and parameters.
+    /// Repeat budget checks even though the original host arrays are not needed.
+    #[cfg(feature = "datafusion")]
     pub(crate) fn prepare_pipeline_resident(
         &self,
         pipeline: &Pipeline,

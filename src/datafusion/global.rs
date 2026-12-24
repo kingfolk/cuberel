@@ -1193,6 +1193,9 @@ pub(crate) struct GlobalPlan {
     pub(crate) dictionaries: BTreeMap<usize, Arc<Dictionary>>,
     /// Filter programs in application order.
     pub(crate) filter_programs: Vec<KernelProgram>,
+    /// Counts strings, which only pays (and is only allowed) where they are
+    /// codes already: in the groups of a device aggregate below.
+    pub(crate) needs_groups: bool,
     /// Named device aggregates; `kinds` is parallel to them.
     pub(crate) specs: Vec<(String, Aggregate)>,
     /// SQL aggregate columns in output order, built from device states.
@@ -1787,6 +1790,7 @@ impl GlobalPlan {
         let filter_programs: Vec<KernelProgram> = pipeline.filter_programs();
         let mut specs = Vec::new();
         let mut kinds = Vec::new();
+        let mut needs_groups = false;
         let mut outputs = Vec::new();
         let mut add = |name: String, kind: Kind, aggregate: Aggregate| -> usize {
             kinds.push(kind);
@@ -2040,13 +2044,15 @@ impl GlobalPlan {
                 let arg_type = arg
                     .data_type(&source)
                     .map_err(|e| reject("binding", e.to_string()))?;
-                // The strings below an aggregate have codes, or will have.
+                // The strings of groups on the device are codes there. The
+                // aggregate below may not have been placed yet.
                 let string = arg.downcast_ref::<Column>().filter(|_| {
                     let groups = cursor.is::<AggregateExec>()
                         || cursor.is::<super::CubeGroupAggregateExec>();
                     matches!(kind, Kind::Count) && is_string(&arg_type) && groups
                 });
                 let string = string.and_then(|c| Some((c.index(), resolve(c.index())?)));
+                needs_groups |= string.is_some();
                 // COUNT counts any device value; MIN/MAX/SUM states are I32.
                 if string.is_none()
                     && !(arg_type == ArrowType::Int32
@@ -2293,6 +2299,7 @@ impl GlobalPlan {
             packed_keys,
             dictionaries,
             filter_programs,
+            needs_groups,
             specs,
             outputs,
             roots,
@@ -3033,6 +3040,9 @@ impl ExecutionPlan for CubeAggregateExec {
                 ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
             )?;
         }
+        if self.plan.needs_groups && !children[0].is::<super::CubeGroupAggregateExec>() {
+            return Ok(root);
+        }
         let mut rebuilt =
             Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
         rebuilt.id = self.id.clone();
@@ -3123,7 +3133,7 @@ impl ExecutionPlan for CubeAggregateExec {
                 let mut input = None;
                 let selected = selected
                     || match super::nested::aggregate(
-                        (&plan, nested.as_deref()),
+                        (&plan, nested),
                         &engine,
                         context.clone(),
                         cancellation.0.clone(),
