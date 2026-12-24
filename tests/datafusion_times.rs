@@ -166,6 +166,22 @@ fn batches() -> Vec<RecordBatch> {
         .collect()
 }
 
+/// A table to join on `x`, with some of its values.
+fn joined() -> RecordBatch {
+    let rows = 0..900;
+    let at = |r: i32| (r % 6 != 0).then(|| (NOVEMBER + i64::from(r) * 100_003) * 1_000_000 + 7);
+    let known = |r: i32| (r % 4 != 0).then_some(r % 3 == 0);
+    let k: Int32Array = rows.clone().map(|r| Some(r + 50)).collect();
+    let at: TimestampMicrosecondArray = rows.clone().map(at).collect();
+    let good: BooleanArray = rows.map(known).collect();
+    let columns: [(&str, ArrayRef, bool); 3] = [
+        ("k", Arc::new(k), false),
+        ("at", Arc::new(at), true),
+        ("good", Arc::new(good), true),
+    ];
+    RecordBatch::try_from_iter_with_nullable(columns).unwrap()
+}
+
 fn context(options: Option<AdapterOptions>, batches: &[RecordBatch]) -> SessionContext {
     let config = SessionConfig::new().with_target_partitions(1);
     let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
@@ -175,6 +191,9 @@ fn context(options: Option<AdapterOptions>, batches: &[RecordBatch]) -> SessionC
     let ctx = SessionContext::new_with_state(builder.build());
     let table = MemTable::try_new(batches[0].schema(), vec![batches.to_vec()]).unwrap();
     ctx.register_table("t", Arc::new(table)).unwrap();
+    let ids = joined();
+    let table = MemTable::try_new(ids.schema(), vec![vec![ids]]).unwrap();
+    ctx.register_table("u", Arc::new(table)).unwrap();
     ctx
 }
 
@@ -291,6 +310,23 @@ fn queries() -> Vec<String> {
             "SELECT count(*) AS n, sum(x) AS s, count(b) AS b FROM t WHERE {test}"
         ));
     }
+    for (values, rest) in [
+        (
+            "date_trunc('month', at) AS a, good, count(*) AS n, sum(x) AS s",
+            "GROUP BY 1, 2 ORDER BY 1, 2",
+        ),
+        (
+            "good, c, date_part('hour', ns) AS h, count(at) AS n",
+            "WHERE us < at GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+        ),
+        (
+            "count(*) AS n, sum(x % 7) AS s, count(good) AS g",
+            "WHERE good AND ns >= TIMESTAMP '2025-02-01'",
+        ),
+        ("at, good, b, x", "WHERE x < 80 AND b"),
+    ] {
+        queries.push(format!("SELECT {values} FROM t JOIN u ON x = k {rest}"));
+    }
     queries.push("SELECT x, b, us, date_part('hour', us) AS h, c AND b AS e, i % 10 AS r FROM t WHERE x < 40 AND c".into());
     queries.push("SELECT c, min(s) AS s1, max(s) AS s2, count(us) AS n, count(b) AS k FROM t GROUP BY c ORDER BY c".into());
     queries
@@ -323,8 +359,9 @@ async fn differences(
     queries: impl Iterator<Item = &String>,
 ) -> Vec<String> {
     let cpu = context(None, batches);
-    let options =
-        AdapterOptions::with_executor(executor).with_group_aggregate_placement(Placement::Device);
+    let options = AdapterOptions::with_executor(executor)
+        .with_group_aggregate_placement(Placement::Device)
+        .with_join_placement(Placement::Device);
     let device = context(Some(options.clone()), batches);
     let kept = options.with_input_cache(InputCache::new(1 << 28));
     let kept = context(Some(kept), batches);
