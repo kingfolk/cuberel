@@ -39,9 +39,10 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 
 页面上的“画图”把查询结果画成散点。结果要有两列数值：x 和 y。代码里是 `Database.set_canvas(canvas)` 和 `Database.draw(sql)`，`canvas` 是一个 `OffscreenCanvas`。
 
-- 整条查询是 GPU 上的过滤和投影、两列都是 `Int32` 时，结果留在显存里（`CubeExec::collect_on_device`），着色器（[points.wgsl](../web/src/points.wgsl)）直接读那几个缓冲区。CPU 只知道有多少行。
+- 整条查询是 GPU 上的过滤和投影、两列都是 `Int32` 或 `Float32` 时，结果留在显存里（`CubeExec::collect_on_device`），着色器（[points.wgsl](../web/src/points.wgsl)）直接读那几个缓冲区。CPU 只知道有多少行。
 - 其他查询先在 CPU 上得到结果，转成 F32，再上传一次。页面写明走的是哪条路。
-- 坐标轴的范围要另算一次最小值和最大值；有 NULL 的行不画。
+- 坐标轴的范围要另算一次最小值和最大值。有 NULL 的行不画。
+- 两条路画出来的图逐像素相同，在带 NULL 的列、浮点列和空结果上核对过。
 
 ## 哪些在 GPU 上
 

@@ -176,7 +176,7 @@ pub struct Drawing {
     /// The smallest and the largest value of x, then of y.
     pub bounds: Vec<f32>,
     pub rows: f64,
-    /// Until the page can show the picture.
+    /// Until the GPU has all it needs to draw.
     pub milliseconds: f64,
     /// Whether the rows stayed in GPU memory.
     pub direct: bool,
