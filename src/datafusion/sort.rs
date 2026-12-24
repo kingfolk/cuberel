@@ -37,12 +37,13 @@ use ::datafusion::{
         SendableRecordBatchStream, TaskContext,
         memory_pool::{MemoryConsumer, MemoryReservation},
     },
-    physical_expr::{LexOrdering, PhysicalExpr},
+    physical_expr::{LexOrdering, PhysicalExpr, PhysicalSortExpr, expressions::Column as ByColumn},
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions,
         execution_plan::CardinalityEffect,
         metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, Time},
+        projection::ProjectionExec,
         sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
         statistics::{ChildStats, StatisticsArgs},
         stream::RecordBatchStreamAdapter,
@@ -517,6 +518,7 @@ impl Run {
             more,
             sort: self.sort.clone(),
             batch_rows: self.context.session_config().batch_size(),
+            scratch: Mutex::default(),
             _held: held,
         };
         let time = self.time.clone();
@@ -778,6 +780,15 @@ impl<K: Key> Scattered<K> {
     }
 }
 
+/// Memory for one bucket after the other. New memory for each would cost more
+/// than the sort.
+#[derive(Default)]
+struct Scratch<K> {
+    keys: Vec<K>,
+    other: Vec<K>,
+    rows: Vec<(usize, usize)>,
+}
+
 struct Buckets<K> {
     parts: Vec<Scattered<K>>,
     chunks: Arc<Vec<Chunk>>,
@@ -786,6 +797,7 @@ struct Buckets<K> {
     more: Vec<Layout>,
     sort: Arc<RadixSortExec>,
     batch_rows: usize,
+    scratch: Mutex<Vec<Scratch<K>>>,
     _held: Vec<MemoryReservation>,
 }
 
@@ -796,14 +808,17 @@ impl<K: Key> Buckets<K> {
             let ends = (part.starts[bucket], part.starts[bucket + 1]);
             &part.keys[ends.0 as usize..ends.1 as usize]
         });
-        let mut keys = sorted(
-            parts.collect::<Vec<_>>().concat(),
-            self.layout.number_bits(),
-        );
+        let unused = self.scratch.lock().unwrap().pop();
+        let mut scratch = unused.unwrap_or_default();
+        let Scratch { keys, other, rows } = &mut scratch;
+        keys.clear();
+        parts.for_each(|part| keys.extend_from_slice(part));
+        sort(keys, other, self.layout.number_bits());
         if self.layout.tied.is_some() {
-            self.settle(&mut keys)?;
+            self.settle(keys, other)?;
         }
-        let rows: Vec<_> = keys.into_iter().map(|key| self.layout.row(key)).collect();
+        rows.clear();
+        rows.extend(keys.iter().map(|&key| self.layout.row(key)));
         let schema = self.sort.schema();
         let columns: Vec<Vec<&dyn Array>> = (0..schema.fields().len())
             .map(|at| {
@@ -823,14 +838,17 @@ impl<K: Key> Buckets<K> {
                 &options,
             )?)
         });
-        batches.collect()
+        let batches = batches.collect();
+        self.scratch.lock().unwrap().push(scratch);
+        batches
     }
 
     /// Order the rows whose integers differ only by their numbers.
-    fn settle(&self, keys: &mut [K]) -> Result<()> {
+    fn settle(&self, keys: &mut [K], before: &mut Vec<K>) -> Result<()> {
         let low = self.layout.number_bits();
         let mut ties = vec![0..keys.len()];
         ties = still_tied(ties, |a, b| keys[a] >> low == keys[b] >> low);
+        let mut order: Vec<(u128, usize)> = vec![];
         for layout in &self.more {
             let columns = self.tied(keys, &ties, layout.columns())?;
             if columns.is_empty() {
@@ -842,15 +860,20 @@ impl<K: Key> Buckets<K> {
             let mut found = vec![0; keys.len()];
             let mut start = 0;
             for tie in &ties {
-                let more = &more[start..];
-                let mut order: Vec<_> = (0..tie.len()).map(|at| (more[at], at as u32)).collect();
+                order.clear();
+                order.extend(
+                    (start..)
+                        .zip(&more[start..start + tie.len()])
+                        .map(|(at, &m)| (m, at)),
+                );
                 order.sort_unstable();
                 reorder(
                     &mut keys[tie.clone()],
-                    order.iter().map(|&(_, at)| at as usize),
+                    before,
+                    order.iter().map(|&(_, at)| at - start),
                 );
-                for (to, (_, at)) in found[tie.clone()].iter_mut().zip(order) {
-                    *to = start + at as usize;
+                for (to, &(_, at)) in found[tie.clone()].iter_mut().zip(&order) {
+                    *to = at;
                 }
                 start += tie.len();
             }
@@ -871,14 +894,13 @@ impl<K: Key> Buckets<K> {
         let converter = RowConverter::new(fields.collect::<Result<_>>()?)?;
         let rows = converter.convert_columns(&columns)?;
         let mut start = 0;
+        let mut order: Vec<usize> = vec![];
         for tie in ties {
-            let mut order: Vec<_> = (start..start + tie.len()).collect();
+            order.clear();
+            order.extend(start..start + tie.len());
             order.sort_by(|&a, &b| rows.row(a).cmp(&rows.row(b)));
-            reorder(
-                &mut keys[tie.clone()],
-                order.into_iter().map(|at| at - start),
-            );
-            start += tie.len();
+            reorder(&mut keys[tie], before, order.iter().map(|at| at - start));
+            start += order.len();
         }
         Ok(())
     }
@@ -916,18 +938,19 @@ fn still_tied(ties: Vec<Range<usize>>, equal: impl Fn(usize, usize) -> bool) -> 
 }
 
 /// `keys` as `order` says where each one was.
-fn reorder<K: Key>(keys: &mut [K], order: impl Iterator<Item = usize>) {
-    let before = keys.to_vec();
+fn reorder<K: Key>(keys: &mut [K], before: &mut Vec<K>, order: impl Iterator<Item = usize>) {
+    before.clear();
+    before.extend_from_slice(keys);
     for (to, from) in keys.iter_mut().zip(order) {
         *to = before[from];
     }
 }
 
-/// `keys` in their order. Their lowest `low` bits are in order already for
-/// those that are otherwise equal.
-fn sorted<K: Key>(mut keys: Vec<K>, low: u32) -> Vec<K> {
+/// Sort `keys`. Their lowest `low` bits are in order already for those that are
+/// otherwise equal. `other` is memory to use.
+fn sort<K: Key>(keys: &mut Vec<K>, other: &mut Vec<K>, low: u32) {
     let Some(&first) = keys.first() else {
-        return keys;
+        return;
     };
     let differ = keys
         .iter()
@@ -942,30 +965,62 @@ fn sorted<K: Key>(mut keys: Vec<K>, low: u32) -> Vec<K> {
     // A pass writes and reads a table, too.
     if digits.len() > MOST_PASSES || keys.len() < digits.len() << (DIGIT - 3) {
         keys.sort_unstable();
-        return keys;
+        return;
     }
     let mask = (1 << DIGIT) - 1;
     let digit = |key: K, from| (key >> from).low() as usize & mask;
     let mut places = vec![[0_u32; 1 << DIGIT]; digits.len()];
-    for &key in &keys {
+    for &key in &*keys {
         for (&from, counts) in digits.iter().zip(&mut places) {
             counts[digit(key, from)] += 1;
         }
     }
-    let mut other = vec![K::default(); keys.len()];
+    other.resize(keys.len(), K::default());
     for (from, places) in digits.into_iter().zip(&mut places) {
         let mut next = 0;
         for place in places.iter_mut() {
             next += std::mem::replace(place, next);
         }
-        for &key in &keys {
+        for &key in &*keys {
             let place = &mut places[digit(key, from)];
             other[*place as usize] = key;
             *place += 1;
         }
-        std::mem::swap(&mut keys, &mut other);
+        std::mem::swap(keys, other);
     }
-    keys
+}
+
+/// `plan` with the projection between a sort and the merge above it moved above
+/// both, if there is one and it only selects columns. It would keep the two
+/// apart.
+fn projected_last(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+    let merge = plan.downcast_ref::<SortPreservingMergeExec>()?;
+    let projection = merge.input().downcast_ref::<ProjectionExec>()?;
+    let sort = projection.input().downcast_ref::<SortExec>()?;
+    let columns = projection.expr();
+    if merge.fetch().is_some() || !columns.iter().all(|c| c.expr.is::<ByColumn>()) {
+        return None;
+    }
+    let below = |expr: Arc<dyn PhysicalExpr>| {
+        Ok(match expr.downcast_ref::<ByColumn>() {
+            Some(column) => Transformed::yes(columns[column.index()].expr.clone()),
+            None => Transformed::no(expr),
+        })
+    };
+    let same = |(above, by): (&PhysicalSortExpr, &PhysicalSortExpr)| {
+        let expr = above.expr.clone().transform_up(below);
+        above.options == by.options && expr.is_ok_and(|e| e.data.eq(&by.expr))
+    };
+    let by = sort.expr();
+    if merge.expr().len() != by.len() || !merge.expr().iter().zip(by.iter()).all(same) {
+        return None;
+    }
+    let merged = SortPreservingMergeExec::new(by.clone(), projection.input().clone());
+    let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+    let projection = merge.input().clone();
+    projection
+        .replace_children(vec![Arc::new(merged)], options)
+        .ok()
 }
 
 /// Replace every sort without a limit that this module can do.
@@ -974,6 +1029,9 @@ pub(super) fn rewrite(
     min_rows: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let sorted = plan.transform_down(|plan| {
+        if let Some(plan) = projected_last(&plan) {
+            return Ok(Transformed::yes(plan));
+        }
         Ok(match RadixSortExec::try_new(&plan, min_rows) {
             Some(exec) => Transformed::yes(Arc::new(exec) as Arc<dyn ExecutionPlan>),
             None => Transformed::no(plan),
@@ -988,8 +1046,8 @@ mod tests {
     use ::datafusion::{
         datasource::memory::MemorySourceConfig,
         execution::{memory_pool::FairSpillPool, runtime_env::RuntimeEnvBuilder},
-        physical_expr::{PhysicalSortExpr, expressions::col},
-        physical_plan::collect,
+        physical_expr::expressions::col,
+        physical_plan::{collect, projection::ProjectionExpr},
         prelude::SessionConfig,
     };
     use arrow_array::{
@@ -1203,6 +1261,38 @@ mod tests {
         }
     }
 
+    /// Like `SELECT row, day, price, 1 ... ORDER BY price DESC, row`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_projection_does_not_keep_the_merge() {
+        let rows = rows(70_000);
+        let schema = rows.schema();
+        let descending = SortOptions::new(true, false);
+        let order = vec![("price", descending), ("row", SortOptions::default())];
+        let sort = Arc::new(sort_by(order, input(&rows, 3)).with_preserve_partitioning(true));
+        let columns = ["row", "day", "price"].iter().map(|name| ProjectionExpr {
+            expr: col(name, &schema).unwrap(),
+            alias: format!("the {name}"),
+        });
+        let columns = ProjectionExec::try_new(columns.collect::<Vec<_>>(), sort.clone());
+        let columns: Arc<dyn ExecutionPlan> = Arc::new(columns.unwrap());
+        let by = [
+            ("the price", descending),
+            ("the row", SortOptions::default()),
+        ];
+        let by = by.map(|(name, options)| PhysicalSortExpr {
+            expr: col(name, &columns.schema()).unwrap(),
+            options,
+        });
+        let by = LexOrdering::new(by).unwrap();
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(SortPreservingMergeExec::new(by, columns));
+        let radix = rewrite(plan.clone(), 1).unwrap();
+        assert!(radix.is::<ProjectionExec>());
+        assert!(radix.children()[0].is::<RadixSortExec>());
+        assert_eq!(radix.schema(), plan.schema());
+        let expected = run(plan, None).await.unwrap();
+        assert_eq!(run(radix, None).await.unwrap(), expected);
+    }
+
     /// Whenever DataFusion can sort with little memory, this can.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rows_without_memory_go_to_datafusion() {
@@ -1264,15 +1354,17 @@ mod tests {
         let mut state = 7;
         for count in [0, 1, 2, 100, 5000] {
             for shift in [0, 20, 40, 63] {
-                let keys: Vec<u64> = (0..count)
+                let mut keys: Vec<u64> = (0..count)
                     .map(|_| random(&mut state) >> shift << 5)
                     .collect();
                 let wide = keys
                     .iter()
                     .map(|&k| u128::from(k) << 60 | u128::from(k % 99));
                 let mut wide: Vec<u128> = wide.collect();
-                assert!(sorted(keys, 5).is_sorted());
-                let found = sorted(wide.clone(), 0);
+                sort(&mut keys, &mut vec![], 5);
+                assert!(keys.is_sorted());
+                let mut found = wide.clone();
+                sort(&mut found, &mut vec![0; 3000], 0);
                 wide.sort();
                 assert_eq!(found, wide);
             }

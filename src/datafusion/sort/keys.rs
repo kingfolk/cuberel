@@ -446,9 +446,92 @@ enum Encoding {
         from: i128,
         cut: u32,
     },
-    /// Of each place, its distance from a byte and the bits it takes.
-    Places(Vec<(usize, u8, u32)>),
+    Places(Vec<Word>),
     Ranks(Ranks),
+}
+
+/// Eight places of a string, as one integer.
+#[derive(Debug)]
+struct Word {
+    /// The first of them.
+    at: usize,
+    /// What their distances are measured from. No byte is on the other side of
+    /// it, so that one subtraction does for all.
+    from: u64,
+    /// The bits that the distances take.
+    mask: u64,
+    /// The bits to move by 1, 2, 4, ... places, which brings all together.
+    moves: [u64; 6],
+    bits: u32,
+}
+
+impl Word {
+    /// For the places from `at`, without any bits yet.
+    fn new(at: usize, text: &Text, descending: bool) -> Self {
+        // Nothing is known about the places behind the last one.
+        let (ends, other) = match descending {
+            true => (&text.largest, u8::MAX),
+            false => (&text.least, 0),
+        };
+        let from = |k| ends.get(at + k).copied().unwrap_or(other);
+        Self {
+            at,
+            from: u64::from_be_bytes(std::array::from_fn(from)),
+            mask: 0,
+            moves: [0; 6],
+            bits: 0,
+        }
+    }
+
+    /// Take `bits` of `place`, too.
+    fn add(&mut self, place: usize, bits: u32) {
+        self.mask |= ((1 << bits) - 1) << (56 - 8 * (place - self.at));
+        self.bits += bits;
+    }
+
+    /// Find the moves. From Hacker's Delight, 7-4.
+    fn finish(&mut self) {
+        let mut mask = self.mask;
+        let mut right = !mask << 1;
+        for (by, moves) in self.moves.iter_mut().enumerate() {
+            let odd = (0..6).fold(right, |odd, k| odd ^ odd << (1 << k));
+            *moves = odd & mask;
+            mask = (mask ^ *moves) | *moves >> (1 << by);
+            right &= !odd;
+        }
+    }
+
+    #[inline(always)]
+    fn of(&self, string: &[u8], descending: bool) -> u64 {
+        let word = eight(string, self.at);
+        let distances = match descending {
+            true => self.from.wrapping_sub(word),
+            false => word.wrapping_sub(self.from),
+        };
+        let mut bits = distances & self.mask;
+        for (by, moves) in self.moves.iter().enumerate() {
+            let moved = bits & moves;
+            bits = (bits ^ moved) | moved >> (1 << by);
+        }
+        bits
+    }
+}
+
+/// The bytes of `string` from `at`, the first one highest. 0 behind the end.
+#[inline(always)]
+fn eight(string: &[u8], at: usize) -> u64 {
+    if let Some(all) = string.get(at..).and_then(<[u8]>::first_chunk) {
+        return u64::from_be_bytes(*all);
+    }
+    let left = string.len().saturating_sub(at) as u32;
+    match string.last_chunk() {
+        _ if left == 0 => 0,
+        Some(last) => u64::from_be_bytes(*last) << (64 - 8 * left),
+        None => {
+            let bytes = string[at..].iter().zip((0..8).rev());
+            bytes.fold(0, |word, (&byte, k)| word | u64::from(byte) << (8 * k))
+        }
+    }
 }
 
 /// The bits of one sort expression.
@@ -670,7 +753,7 @@ fn encoding(
             let ends = text.least.iter().zip(&text.largest).enumerate().skip(place);
             // Behind the last place, nothing is known.
             let (mut used, mut rest) = (0, text.unclear.then_some(PLACES));
-            let mut places = vec![];
+            let mut words: Vec<Word> = vec![];
             for (place, (&least, &largest)) in ends.filter(|(_, (a, b))| a != b) {
                 let bits = bits((largest - least).into());
                 if used + bits > room {
@@ -678,9 +761,13 @@ fn encoding(
                     break;
                 }
                 used += bits;
-                places.push((place, if descending { largest } else { least }, bits));
+                if words.last().is_none_or(|word| place - word.at >= 8) {
+                    words.push(Word::new(place, &text, descending));
+                }
+                words.last_mut().unwrap().add(place, bits);
             }
-            (Encoding::Places(places), used, rest)
+            words.iter_mut().for_each(Word::finish);
+            (Encoding::Places(words), used, rest)
         }
     }
 }
@@ -752,7 +839,7 @@ impl<K: Key> Reader for Write<'_, K> {
     }
     fn text<'a>(self, string: impl Fn(usize) -> &'a [u8]) {
         let Self(keys, field, nulls) = self;
-        let Encoding::Places(places) = &field.encoding else {
+        let Encoding::Places(words) = &field.encoding else {
             return field.push(keys, nulls, std::iter::repeat(K::default()));
         };
         let value = |row| {
@@ -760,12 +847,9 @@ impl<K: Key> Reader for Write<'_, K> {
                 return K::default();
             }
             let string = string(row);
-            places
-                .iter()
-                .fold(K::default(), |value, &(place, from, bits)| {
-                    let byte = string.get(place).copied().unwrap_or(0);
-                    value << bits | K::new(byte.abs_diff(from).into())
-                })
+            words.iter().fold(K::default(), |value, word| {
+                value << word.bits | K::new(word.of(string, field.descending))
+            })
         };
         let rows = 0..keys.len();
         field.push(keys, nulls, rows.map(value));
