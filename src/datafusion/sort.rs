@@ -481,7 +481,9 @@ impl Run {
             let (chunks, layout, time) = (chunks.clone(), layout.clone(), self.time.clone());
             move |chunk| {
                 let _timer = time.timer();
-                Ok(layout.numbered::<K>(&chunks[chunk].by, chunk))
+                let mut keys = layout.numbered::<K>(&chunks[chunk].by, chunk);
+                turn(&mut keys, layout.number_bits());
+                Ok(keys)
             }
         });
         let encoded: Vec<Vec<K>> = encoded.try_collect().await?;
@@ -686,6 +688,19 @@ fn joined_views<T: ByteViewType>(arrays: &[&dyn Array], rows: usize) -> ArrayRef
     })
 }
 
+/// Rows often have the opposite order, such as by time with the latest first.
+/// Put their integers in order then. Equal ones, besides their lowest `low`
+/// bits, stay as they are.
+fn turn<K: Key>(keys: &mut [K], low: u32) {
+    if !keys.is_sorted_by(|&a, &b| a >> low >= b >> low) {
+        return;
+    }
+    keys.reverse();
+    for equal in keys.chunk_by_mut(|&a, &b| a >> low == b >> low) {
+        equal.reverse();
+    }
+}
+
 /// What separates the buckets.
 struct Bounds<K> {
     /// Sorted, and as many as a full binary tree has.
@@ -760,6 +775,15 @@ impl<K: Key> Scattered<K> {
         let mut starts = vec![0; bounds.count + 1];
         if bounds.count == 1 {
             starts[1] = keys.len() as u32;
+            return Self { keys, starts };
+        }
+        if keys.is_sorted() {
+            let below = |bucket| match bucket {
+                0 => 0,
+                _ if bucket == bounds.count => keys.len(),
+                _ => keys.partition_point(|&key| key < bounds.bounds[bucket - 1]),
+            };
+            starts = (0..=bounds.count).map(|b| below(b) as u32).collect();
             return Self { keys, starts };
         }
         let buckets: Vec<u16> = keys.iter().map(|&key| bounds.bucket(key) as u16).collect();
@@ -952,6 +976,9 @@ fn sort<K: Key>(keys: &mut Vec<K>, other: &mut Vec<K>, low: u32) {
     let Some(&first) = keys.first() else {
         return;
     };
+    if keys.is_sorted() {
+        return;
+    }
     let differ = keys
         .iter()
         .fold(K::default(), |all, &key| all | (key ^ first));
@@ -1106,6 +1133,13 @@ mod tests {
                 "row",
                 Arc::new(UInt32Array::from_iter_values(0..count as u32)),
             ),
+            // In order, with some that are equal.
+            (
+                "steps",
+                Arc::new(Int32Array::from_iter_values(
+                    (0..count as i32).map(|row| row / 3),
+                )),
+            ),
             ("i8", column!(Int8Array, few, |v| v as i8 - 3)),
             ("i16", column!(Int16Array, days, |v| v as i16)),
             ("i32", column!(Int32Array, ints, |v| v as i32)),
@@ -1137,7 +1171,8 @@ mod tests {
             ),
         ];
         let columns = columns.into_iter();
-        let columns = columns.map(|(name, column)| (name, column, name != "row"));
+        let columns =
+            columns.map(|(name, column)| (name, column, name != "row" && name != "steps"));
         RecordBatch::try_from_iter_with_nullable(columns).unwrap()
     }
 
@@ -1256,6 +1291,10 @@ mod tests {
         }
         // More than one bucket.
         let rows = rows(200_000);
+        for options in 0..4 {
+            check(&rows, &["steps"], options, 1).await;
+            check(&rows, &["steps", "u8"], options, 4).await;
+        }
         for (at, by) in ORDERS.iter().enumerate() {
             check(&rows, by, at % 4, 1 + 3 * (at / 4 % 2)).await;
         }
@@ -1296,7 +1335,7 @@ mod tests {
     /// Whenever DataFusion can sort with little memory, this can.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rows_without_memory_go_to_datafusion() {
-        let rows = rows(60_000).project(&[0, 4, 11, 15]).unwrap();
+        let rows = rows(60_000).project(&[0, 5, 12, 16]).unwrap();
         let order = || {
             vec![
                 ("i64", SortOptions::default()),
@@ -1369,6 +1408,19 @@ mod tests {
                 assert_eq!(found, wide);
             }
         }
+    }
+
+    #[test]
+    fn integers_in_the_opposite_order_are_turned() {
+        let keys = |by: &dyn Fn(u64) -> u64| (0..99).map(|row| by(row) << 7 | row).collect();
+        for by in [&|row: u64| 50 - row / 2, &|_| 5, &|row| row] as [&dyn Fn(u64) -> u64; 3] {
+            let mut keys: Vec<u64> = keys(by);
+            turn(&mut keys, 7);
+            assert!(keys.is_sorted());
+        }
+        let mut mixed: Vec<u64> = keys(&|row| row % 10);
+        turn(&mut mixed, 7);
+        assert_eq!(mixed, keys(&|row| row % 10) as Vec<u64>);
     }
 
     #[test]
