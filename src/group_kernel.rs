@@ -354,6 +354,29 @@ pub(crate) enum GroupSource {
     Fused(Arc<FusedSource>),
 }
 
+/// A map from a row's key to a number, which [`FusedSource`] looks up: 0
+/// drops the row, and any other less one is a digit of the word that is then
+/// the row's first key column.
+#[derive(Clone)]
+pub(crate) struct FusedLookup {
+    /// An I32 program.
+    pub(crate) key: KernelProgram,
+    /// Whether the numbers take 8 bits rather than 16.
+    pub(crate) bytes: bool,
+}
+
+/// The values of one [`FusedLookup`] that may differ between two launches of
+/// a kernel.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LookupScalars {
+    /// The key whose number is the map's first.
+    pub(crate) low: i32,
+    /// The place of the number of every key that has none of its own.
+    pub(crate) last: u32,
+    /// What the digit is multiplied by.
+    pub(crate) weight: u32,
+}
+
 /// Programs of a fused accumulate kernel, all bound to `layout`'s schema.
 pub(crate) struct FusedSource {
     /// Input ABI of the union of every program (columns and parameters).
@@ -365,6 +388,9 @@ pub(crate) struct FusedSource {
     pub(crate) roots: Vec<ExprId>,
     /// Conjuncts in order. A row is accumulated when each is TRUE (not NULL).
     pub(crate) predicates: Vec<KernelProgram>,
+    /// Looked up in order, for the rows the predicates and the ones before
+    /// leave.
+    pub(crate) lookups: Vec<FusedLookup>,
 }
 impl FusedSource {
     /// Error words: one per predicate, then one for the key and arguments.
@@ -383,8 +409,9 @@ impl FusedSource {
 /// then per argument its values (if read) and validity (if read). Scalars:
 /// logical input rows, capacity.
 ///
-/// Fused ABI: the union layout's read-only inputs, then control, keys,
-/// states and the error words. Scalars: the layout's scalars, then capacity.
+/// Fused ABI: the union layout's read-only inputs and the maps of its lookups,
+/// then control, keys, states and the error words. Scalars: the layout's
+/// scalars, then capacity, then those of every lookup.
 pub(crate) struct GroupAccumulateKernel {
     layout: GroupLayout,
     source: GroupSource,
@@ -426,20 +453,21 @@ impl GroupAccumulateKernel {
                     .iter()
                     .filter(|s| s.access() == BufferAccess::ReadOnly)
                     .count();
-                let mut io = vec![BufferIOAttr::ReadOnly; inputs];
+                let mut io = vec![BufferIOAttr::ReadOnly; inputs + fused.lookups.len()];
                 io.extend([BufferIOAttr::ReadWrite; 4]);
                 io
             }
         }
     }
     /// Launch over `rows` logical rows. `scalars` are the fused layout's
-    /// bound scalars (empty for planes).
+    /// bound scalars and `lookups` those of its lookups (empty for planes).
     pub(crate) fn launch(
         self,
         rows: u32,
         capacity: u32,
         buffers: &[Handle],
         scalars: &[ScalarArgument],
+        lookups: &[LookupScalars],
     ) {
         let io = self.io();
         assert_eq!(buffers.len(), io.len());
@@ -489,6 +517,11 @@ impl GroupAccumulateKernel {
             }
         }
         launcher.register_scalar(capacity);
+        for lookup in lookups {
+            launcher.register_scalar(lookup.low as u32);
+            launcher.register_scalar(lookup.last);
+            launcher.register_scalar(lookup.weight);
+        }
         let client = self.client.clone();
         let blocks = rows.div_ceil(per_cube);
         guard.0.take().expect("registered launcher").launch(
@@ -515,11 +548,14 @@ impl KernelMetadata for GroupAccumulateKernel {
                 (
                     None,
                     Some((
-                        "fused-v2",
+                        "fused-v3",
                         fused.layout.clone(),
                         identity(&fused.values),
                         fused.roots.clone(),
                         fused.predicates.iter().map(identity).collect::<Vec<_>>(),
+                        (fused.lookups.iter())
+                            .map(|l| (identity(&l.key), l.bytes))
+                            .collect::<Vec<_>>(),
                     )),
                 )
             }
@@ -1018,8 +1054,54 @@ enum Env<'a> {
     Fused {
         declaration: &'a KernelDeclaration,
         source: &'a FusedSource,
+        maps: Vec<Map>,
         errors: Value,
     },
+}
+
+/// A [`FusedLookup`]'s buffer and scalars.
+#[derive(Clone, Copy)]
+struct Map {
+    numbers: Value,
+    low: Value,
+    last: Value,
+    weight: Value,
+}
+
+/// Runs `f` where the row has a number other than 0 in each of `maps`, with
+/// the word their digits make up. `key_of` gives the bits of a lookup's key and
+/// whether it is valid (Bool), if it may be NULL.
+fn look_up(
+    s: &Scope,
+    maps: &[Map],
+    first: usize,
+    word: Option<Value>,
+    key_of: &dyn Fn(&Scope, usize) -> (Value, Option<Value>),
+    f: Box<dyn FnOnce(&Scope, Option<Value>) + '_>,
+) {
+    let Some(map) = maps.get(first) else {
+        return f(s, word);
+    };
+    let (key, valid) = key_of(s, first);
+    let place = s.register_with_result(&ISubOp::new(s.ctx_mut(), key, map.low));
+    let inside = s.register_with_result(&ULessThanOp::new(s.ctx_mut(), place, map.last));
+    let inside = match valid {
+        Some(valid) => s.register_with_result(&BoolAndOp::new(s.ctx_mut(), inside, valid)),
+        None => inside,
+    };
+    let place = s.register_with_result(&SelectOp::new(s.ctx_mut(), inside, place, map.last));
+    let number = load(s, map.numbers, place);
+    let ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
+    let number = s.register_with_result(&CastOp::new(s.ctx_mut(), ty, number));
+    let zero = uint(s, 0);
+    let found = ne(s, number, zero);
+    branch(s, found, |s| {
+        let one = uint(s, 1);
+        let digit = s.register_with_result(&ISubOp::new(s.ctx_mut(), number, one));
+        let digit = mul(s, digit, map.weight);
+        let word = word.map_or(digit, |word| add(s, word, digit));
+        look_up(s, maps, first + 1, Some(word), key_of, f);
+    });
 }
 
 impl GroupAccumulateKernel {
@@ -1253,6 +1335,7 @@ impl GroupAccumulateKernel {
             Env::Fused {
                 declaration,
                 source,
+                maps,
                 errors,
             } => {
                 let rows = declaration.row_count_raw();
@@ -1296,27 +1379,31 @@ impl GroupAccumulateKernel {
                             None => accepted,
                         });
                     }
-                    let evaluate = |s: &Scope| {
+                    let as_bits = |s: &Scope, value: Value| {
+                        s.register_with_result(&ReinterpretCastOp::new(s.ctx_mut(), u32_ty, value))
+                    };
+                    let evaluate = |s: &Scope, word: Option<Value>| {
                         let emitted = emit_scalar(&source.values, declaration, s, index);
                         record(s, emitted.overflow, source.predicates.len());
-                        let bits = |s: &Scope, root: ExprId| {
-                            s.register_with_result(&ReinterpretCastOp::new(
-                                s.ctx_mut(),
-                                u32_ty,
-                                emitted.values[root.index()],
-                            ))
-                        };
-                        let key_columns = self.layout.keys.columns();
+                        let bits =
+                            |s: &Scope, root: ExprId| as_bits(s, emitted.values[root.index()]);
+                        // The lookups' word is a key column, not a root.
+                        let found = usize::from(word.is_some());
+                        let key_columns = self.layout.keys.columns() - found;
+                        let roots = source.roots[..key_columns]
+                            .iter()
+                            .zip(&self.layout.keys.nullable[found..])
+                            .map(|(&root, &nullable)| {
+                                (
+                                    bits(s, root),
+                                    nullable.then(|| emitted.validities[root.index()]),
+                                )
+                            });
                         let values = RowValues {
-                            keys: source.roots[..key_columns]
-                                .iter()
-                                .zip(&self.layout.keys.nullable)
-                                .map(|(&root, &nullable)| {
-                                    (
-                                        bits(s, root),
-                                        nullable.then(|| emitted.validities[root.index()]),
-                                    )
-                                })
+                            keys: word
+                                .map(|word| (word, None))
+                                .into_iter()
+                                .chain(roots)
                                 .collect(),
                             arguments: self
                                 .layout
@@ -1335,9 +1422,21 @@ impl GroupAccumulateKernel {
                         };
                         f(s, &values);
                     };
+                    let key = |s: &Scope, i: usize| {
+                        let program = &source.lookups[i].key;
+                        let emitted = emit_scalar(program, declaration, s, index);
+                        record(s, emitted.overflow, source.predicates.len());
+                        let root = program.root().index();
+                        let valid = program.output_nullable();
+                        (
+                            as_bits(s, emitted.values[root]),
+                            valid.then(|| emitted.validities[root]),
+                        )
+                    };
+                    let looked_up = |s: &Scope| look_up(s, maps, 0, None, &key, Box::new(evaluate));
                     match active {
-                        Some(active) => branch(body, active, evaluate),
-                        None => evaluate(body),
+                        Some(active) => branch(body, active, looked_up),
+                        None => looked_up(body),
                     }
                 });
             }
@@ -1561,19 +1660,34 @@ impl GroupAccumulateKernel {
                     .kernel_name(self.id().entrypoint_name("cuberel_group_fused")),
             )
             .expect("trusted fused group layout");
-        let (control, keys, states, errors) = {
+        let (numbers, (control, keys, states, errors)) = {
             let builder = declaration.builder_mut();
+            let numbers: Vec<Value> = (source.lookups.iter())
+                .map(|lookup| {
+                    let kind = match lookup.bytes {
+                        true => UIntKind::U8,
+                        false => UIntKind::U16,
+                    };
+                    let ty = ElemType::UInt(kind).to_type(builder.scope.ctx());
+                    builder.buffer(ty)
+                })
+                .collect();
             let ty = ElemType::UInt(UIntKind::U32).to_type(builder.scope.ctx());
             let atomic: cubecl::ir::pliron::r#type::TypeHandle =
                 AtomicType::get(builder.scope.ctx_mut(), ty).into();
-            (
+            let tables = (
                 builder.buffer(atomic),
                 builder.buffer(atomic),
                 builder.buffer(atomic),
                 builder.buffer(atomic),
-            )
+            );
+            (numbers, tables)
         };
-        let capacity_ordinal = declaration.builder_mut().scalar(UIntKind::U32.into());
+        let mut ordinal = || declaration.builder_mut().scalar(UIntKind::U32.into());
+        let capacity_ordinal = ordinal();
+        let ordinals: Vec<_> = (numbers.iter())
+            .map(|_| [ordinal(), ordinal(), ordinal()])
+            .collect();
         let s = declaration.scope();
         s.state_mut().modes.fp_math_mode = Default::default();
         let ty = ElemType::UInt(UIntKind::U32).to_type(s.ctx());
@@ -1588,9 +1702,19 @@ impl GroupAccumulateKernel {
         let slot_var = s.create_local_mut(ty, None);
         let none = uint(s, EMPTY);
         s.register(&StoreOp::new(s.ctx_mut(), slot_var, none));
+        let scalar = |id| s.register_with_result(&ReadScalarOp::new(s.ctx_mut(), ty, id));
+        let maps = (numbers.into_iter().zip(ordinals))
+            .map(|(numbers, [low, last, weight])| Map {
+                numbers,
+                low: scalar(low),
+                last: scalar(last),
+                weight: scalar(weight),
+            })
+            .collect();
         let env = Env::Fused {
             declaration: &declaration,
             source,
+            maps,
             errors,
         };
         self.body(s, tables, &env, slot_var);

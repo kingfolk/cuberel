@@ -12,19 +12,24 @@ it. `fit` refits saved samples.
 
 Each side is fitted as milliseconds = fixed + Σ coefficient × feature / 1e6,
 minimizing relative error (small cases decide the fixed costs as much as
-large ones decide the per-row ones): inner joins, and semi and anti joins,
-once per mode over probe rows, build rows after the build side's filter and
+large ones decide the per-row ones): inner joins, outer ones, and semi and anti
+joins, once per mode over probe rows, build rows after the build side's filter and
 output rows; GROUP BY once per calibrated groups count over input rows and
 input rows times aggregates; global aggregates the same, and over a table
 snapshot also over input rows times columns read (device) or times
-comparisons and arithmetic operations (CPU). The device sides use the
+comparisons and arithmetic operations (CPU); aggregates over joins with small
+tables over the keys looked up, the rows left times aggregates and the rows
+times columns read (device) or the rows that a filter of the large table tests (CPU). The device sides use the
 device aggregates, the CPU side the SQL ones; aggregates over a snapshot have
-a third side whose input is already resident on the device. A
+a third side whose input is already resident on the device, and a fourth, the
+CPU's over columns kept in fewer bytes than their types take (`narrow`; where
+there are no samples of it, the CPU side's). A
 negative coefficient is dropped and the rest refitted. `--rust` writes the
 coefficients as the `CostModel` expression `src/datafusion/cost.rs` includes.
 """
 import argparse
 import json
+import math
 import platform
 import subprocess
 import sys
@@ -41,6 +46,11 @@ JOINS = {
                           ['probe', 'kept_build', 'out']),
     'partitioned_join': (lambda s: s['op'] == 'join' and s['mode'] == 'partitioned',
                          ['probe', 'kept_build', 'out']),
+    # It outputs its probe rows and few others, so `out` tells nothing new.
+    'collect_left_outer_join': (lambda s: s['op'] == 'outer' and s['mode'] == 'collect_left',
+                                ['probe', 'kept_build', 'far']),
+    'partitioned_outer_join': (lambda s: s['op'] == 'outer' and s['mode'] == 'partitioned',
+                               ['probe', 'kept_build', 'out']),
     'collect_left_semi_join': (lambda s: s['op'] == 'semi' and s['mode'] == 'collect_left',
                                ['probe', 'kept_build', 'out']),
     # `Partitioned` LeftSemi and LeftAnti joins are not covered (see
@@ -51,16 +61,33 @@ JOINS = {
     'streamed_global': (lambda s: s['op'] == 'global', ['rows', 'rows_x_aggregates']),
     'snapshot_global': (lambda s: s['op'] == 'snapshot',
                         ['rows', 'rows_x_aggregates', 'rows_x_third']),
+    'star': (lambda s: s['op'] == 'star', ['looked', 'kept_x_aggregates', 'rows_read']),
 }
-# Classes with a `resident` side (`ScanSides` in src/datafusion/cost.rs).
-SCANS = {'snapshot_global'}
+# DataFusion's outer joins of these sizes are rarely partitioned: with fewer
+# samples than MIN_SAMPLES, a class takes the coefficients of another.
+MIN_SAMPLES = 8
+LIKE = {'partitioned_outer_join': 'partitioned_join'}
+# Classes with the sides of `ScanSides` in src/datafusion/cost.rs.
+SCANS = {'snapshot_global', 'star'}
+SIDES = ('device', 'resident', 'cpu', 'narrow')
+CPU = ('cpu', 'narrow')
+
+
+# `NEAR_ROWS` in src/datafusion/cost.rs.
+NEAR_ROWS = 1 << 18
 
 
 def feature(s, name, side):
+    if name == 'far':
+        return s['probe'] * max(0.0, math.log2(max(1, s['kept_build']) / NEAR_ROWS))
     if name == 'rows_x_aggregates':
-        return s['rows'] * s['aggregates' if side == 'cpu' else 'device_aggregates']
+        return s['rows'] * s['aggregates' if side in CPU else 'device_aggregates']
     if name == 'rows_x_third':
-        return s['rows'] * s['operations' if side == 'cpu' else 'columns']
+        return s['rows'] * s['operations' if side in CPU else 'columns']
+    if name == 'rows_read':
+        return s['rows'] * s['filtered' if side in CPU else 'columns']
+    if name == 'kept_x_aggregates':
+        return s['kept'] * s['aggregates' if side in CPU else 'device_aggregates']
     return s[name]
 
 
@@ -110,6 +137,13 @@ def side(x, y, features):
                 mean_relative_error=round(sum(err) / len(err), 3))
 
 
+def measured(samples, name):
+    """The side to fit for `name`, and its samples."""
+    if name == 'narrow' and not any('narrow_ms' in s for s in samples):
+        name = 'cpu'
+    return name, [s for s in samples if f'{name}_ms' in s]
+
+
 def fit_all(samples):
     """GROUP BY per-row cost depends on the groups far from linearly: one
     fit per calibrated groups count (the model interpolates in log2 groups)
@@ -119,11 +153,12 @@ def fit_all(samples):
     for g in groups:
         chosen = [s for s in samples if s['op'] == 'group' and s['groups'] == g]
         point = dict(groups=g, samples=len(chosen))
-        for name in ('device', 'resident', 'cpu'):
-            x = [[1.0] + [feature(s, f, name) / 1e6 for f in ('rows', 'rows_x_aggregates')]
-                 for s in chosen]
-            y = [s[f'{name}_ms'] for s in chosen]
-            if len({s['rows'] for s in chosen}) == 1:
+        for name in SIDES:
+            side_of, own = measured(chosen, name)
+            x = [[1.0] + [feature(s, f, side_of) / 1e6 for f in ('rows', 'rows_x_aggregates')]
+                 for s in own]
+            y = [s[f'{side_of}_ms'] for s in own]
+            if len({s['rows'] for s in own}) == 1:
                 # One size only: no fixed part to separate.
                 x1 = [[xi[1], xi[2]] for xi in x]
                 coef = fit(x1, y)
@@ -134,12 +169,16 @@ def fit_all(samples):
         model['group'].append(point)
     for name, (keep, features) in JOINS.items():
         chosen = [s for s in samples if keep(s)]
+        if len(chosen) < MIN_SAMPLES and name in LIKE:
+            model[name] = dict(model[LIKE[name]], samples=len(chosen), like=LIKE[name])
+            continue
         if not chosen:
             sys.exit(f'no samples for {name}')
         model[name] = dict(features=features, samples=len(chosen))
-        for n in ('device', 'resident', 'cpu') if name in SCANS else ('device', 'cpu'):
-            x = [[1.0] + [feature(s, f, n) / 1e6 for f in features] for s in chosen]
-            model[name][n] = side(x, [s[f'{n}_ms'] for s in chosen], len(features))
+        for n in SIDES if name in SCANS else ('device', 'cpu'):
+            side_of, own = measured(chosen, n)
+            x = [[1.0] + [feature(s, f, side_of) / 1e6 for f in features] for s in own]
+            model[name][n] = side(x, [s[f'{side_of}_ms'] for s in own], len(features))
     return model
 
 
@@ -151,13 +190,13 @@ def rust(model, partitions):
            '    group: vec![']
     for p in model['group']:
         out.append(f"        GroupPoint {{ groups: {p['groups']}, sides: ScanSides {{")
-        for n in ('device', 'resident', 'cpu'):
+        for n in SIDES:
             out.append(f"            {n}: {linear(p[n])},")
         out.append('        } },')
     out.append('    ],')
     for name in JOINS:
         out.append(f"    {name}: {'ScanSides' if name in SCANS else 'Sides'} {{")
-        for n in ('device', 'resident', 'cpu') if name in SCANS else ('device', 'cpu'):
+        for n in SIDES if name in SCANS else ('device', 'cpu'):
             out.append(f"        {n}: {linear(model[name][n])},")
         out.append('    },')
     out.append(f"    device_margin: {MARGIN},")
@@ -174,7 +213,7 @@ def main():
     r.add_argument('out')
     r.add_argument('--partitions', type=int, default=8)
     r.add_argument('--samples', type=int, default=5)
-    r.add_argument('--ops', default='group,join,semi,global,snapshot')
+    r.add_argument('--ops', default='group,join,outer,semi,global,snapshot,star')
     r.add_argument('--rust')
     f = sub.add_parser('fit')
     f.add_argument('out')

@@ -91,9 +91,11 @@ fn adapter(
     config: SessionConfig,
     set: impl Fn(AdapterOptions) -> AdapterOptions,
 ) -> SessionContext {
+    // An aggregate would take the joins below it into its own operator.
     let options =
         AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
-            .with_cost_model(None);
+            .with_cost_model(None)
+            .with_fused_aggregates(0);
     SessionContext::new_with_state(
         register(
             SessionStateBuilder::new_with_default_features().with_config(config),
@@ -312,7 +314,7 @@ async fn direct_builds(executor: &Executor) {
                         .build_arc()
                         .unwrap(),
                 ),
-            AdapterOptions::throughput(executor.clone()),
+            AdapterOptions::throughput(executor.clone()).with_fused_aggregates(0),
         )
         .build(),
     );

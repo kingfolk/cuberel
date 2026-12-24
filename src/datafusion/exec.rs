@@ -81,6 +81,9 @@ pub(crate) struct Engine {
     pub(crate) cost_model: Option<super::CostModel>,
     /// CPU filter staging threshold used by the alternative aggregate cost.
     pub(crate) filter_order_rows: u64,
+    /// Rows of a table from which an aggregate over its joins with small ones
+    /// is one node, on the device or the CPU; 0: never.
+    pub(crate) star_rows: u64,
     /// Evaluate chains of device joins as row IDs, materializing columns
     /// only for the rows the top emits (`docs/experiments/tpch-g9-join-chains.md`).
     pub(crate) join_chains: bool,
@@ -159,6 +162,7 @@ impl Engine {
             scan_semi_joins: true,
             cost_model: None,
             filter_order_rows: 0,
+            star_rows: 0,
             join_chains: true,
             gate: resources.gate(),
             lanes: resources.lanes(),
@@ -970,6 +974,30 @@ fn rewrite_at(
     let aggregate = plan.downcast_ref::<AggregateExec>();
     let grouped = aggregate.is_some_and(|agg| !agg.group_expr().is_true_no_grouping());
     let mut candidate = super::profile::Candidate::new(capture, id, plan.name(), budget);
+    if engine.star_rows > 0
+        && engine.group_aggregates != super::Placement::Cpu
+        && let Some(region) = super::star::Region::new(&plan, engine.star_rows)
+    {
+        let root = region.root.clone();
+        if let Ok(mut exec) = region.place(engine).inspect_err(|e| candidate.reject(e))
+            && candidate.rows(
+                Some(exec.plan.inspection.input_upper_bound),
+                if engine.cost_model.is_some() {
+                    0
+                } else {
+                    engine.min_device_rows
+                },
+            )
+            && candidate.cost(exec.cost)
+            && candidate.admit(exec.admission())
+        {
+            exec.id = id.into();
+            let placed = rewrite_children(Arc::new(exec), engine, cache, id, budget, capture)?;
+            return keep_hash_partitioning(&plan, placed);
+        }
+        // One node on the CPU too, which its joins are part of.
+        return rewrite_children(root, engine, cache, id, budget, capture);
+    }
     if grouped
         && candidate.enabled(engine.group_aggregates)
         && let Ok(mut exec) = super::group::CubeGroupAggregateExec::try_new(
@@ -1157,6 +1185,18 @@ fn rewrite_at(
             )
         };
     }
+    rewrite_children(plan, engine, cache, id, budget, capture)
+}
+
+/// `plan` with [`rewrite_at`] of each of its inputs.
+fn rewrite_children(
+    plan: Arc<dyn ExecutionPlan>,
+    engine: &Arc<Engine>,
+    cache: Option<&super::JoinResultCache>,
+    id: &str,
+    budget: &Budget,
+    capture: &mut super::profile::Capture,
+) -> Result<Arc<dyn ExecutionPlan>> {
     let mut index = 0;
     let phases = budget.phases(&plan);
     let plan = plan
@@ -1327,14 +1367,14 @@ pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
             ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
         );
     }
-    let region = plan
-        .downcast_ref::<super::global::CubeAggregateExec>()
-        .map(|exec| &exec.plan)
-        .or_else(|| {
-            plan.downcast_ref::<super::group::CubeGroupAggregateExec>()
-                .map(|exec| &exec.plan)
-        });
-    if let Some(region) = region {
+    if let Some(group) = plan.downcast_ref::<super::group::CubeGroupAggregateExec>() {
+        let inputs = (group.children().into_iter())
+            .map(|child| restore_cpu(child.clone()))
+            .collect::<Result<_>>()?;
+        return group.source_over(inputs);
+    }
+    if let Some(exec) = plan.downcast_ref::<super::global::CubeAggregateExec>() {
+        let region = &exec.plan;
         let mut root = restore_cpu(region.input.clone())?;
         for node in region.nodes.iter().rev() {
             root = node.clone().replace_children(

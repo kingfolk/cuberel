@@ -21,7 +21,7 @@ use super::{CubeExec, fragment::reject, join::CubeHashJoinExec, range::Interval}
 use ::datafusion::{
     arrow::row::{RowConverter, SortField},
     common::{JoinType, NullEquality},
-    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    datasource::source::DataSourceExec,
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
         ExecutionPlan, ExecutionPlanProperties,
@@ -34,9 +34,9 @@ use ::datafusion::{
     },
 };
 use arrow_array::{
-    Array, ArrayRef, RecordBatch,
+    Array, ArrayRef,
     cast::AsArray,
-    types::{Date32Type, Int32Type, Int64Type},
+    types::{Date32Type, Int8Type, Int16Type, Int32Type, Int64Type},
 };
 use arrow_schema::DataType;
 use std::{
@@ -111,22 +111,16 @@ fn columns(exprs: impl IntoIterator<Item = Arc<dyn PhysicalExpr>>) -> Option<Vec
         .collect()
 }
 
+/// The columns of a batch of a snapshot, as they are stored.
+type Stored<'a> = &'a [ArrayRef];
+
 /// The memory snapshot behind `plan`, and the source column of each output
 /// column.
-fn memory(plan: &Arc<dyn ExecutionPlan>) -> Option<(Vec<&RecordBatch>, Vec<usize>)> {
-    let memory = plan
-        .downcast_ref::<DataSourceExec>()?
-        .data_source()
-        .downcast_ref::<MemorySourceConfig>()?;
-    let original = memory.original_schema().fields().len();
-    let columns: Vec<usize> = match memory.projection() {
-        Some(p) => p.clone(),
-        None => (0..original).collect(),
-    };
-    if columns.len() != plan.schema().fields().len() || columns.iter().any(|&c| c >= original) {
-        return None;
-    }
-    Some((memory.partitions().iter().flatten().collect(), columns))
+fn memory(plan: &Arc<dyn ExecutionPlan>) -> Option<(Vec<Stored<'_>>, Vec<usize>)> {
+    let (batches, columns) = super::narrow::stored(plan.downcast_ref::<DataSourceExec>()?)?;
+    let width = plan.schema().fields().len();
+    let known = |b: &Stored| columns.iter().all(|&c| c < b.len());
+    (columns.len() == width && batches.iter().all(known)).then_some((batches, columns))
 }
 
 /// The plan a device node replaced, which produces the same rows: lineage
@@ -210,7 +204,11 @@ pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize
     }
     if let Some((batches, columns)) = memory(plan) {
         let source: Vec<usize> = cols.iter().map(|&c| columns[c]).collect();
-        return snapshot_unique(&batches, &source);
+        let schema = plan.schema();
+        let types: Vec<_> = (cols.iter())
+            .map(|&c| schema.field(c).data_type().clone())
+            .collect();
+        return snapshot_unique(&batches, &source, &types);
     }
     if passthrough(plan) {
         return unique(plan.children()[0], cols, depth + 1);
@@ -302,12 +300,12 @@ static RANGE_CACHE: Mutex<Option<RangeCache>> = Mutex::new(None);
 const RANGE_CACHE_ENTRIES: usize = 256;
 
 /// [`super::range::column_range`] of column `c` of `batches`, cached.
-fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
+fn snapshot_range(batches: &[Stored], c: usize) -> Option<Interval> {
     // The batches keep the source arrays alive during lookup. Pin them
     // only when inserting a new proof, not on every placement attempt.
     let key: Vec<usize> = batches
         .iter()
-        .map(|b| Arc::as_ptr(b.column(c)) as *const () as usize)
+        .map(|b| Arc::as_ptr(&b[c]) as *const () as usize)
         .collect();
     if let Some((range, _)) = RANGE_CACHE
         .lock()
@@ -317,7 +315,7 @@ fn snapshot_range(batches: &[&RecordBatch], c: usize) -> Option<Interval> {
     {
         return *range;
     }
-    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b.column(c).clone()).collect();
+    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b[c].clone()).collect();
     let _span = super::profile::planning_span("snapshot_range");
     let range = super::range::column_range(&arrays);
     let mut cache = RANGE_CACHE.lock().unwrap();
@@ -337,13 +335,14 @@ type UniqueCache = HashMap<Vec<usize>, (bool, Vec<ArrayRef>)>;
 static UNIQUE_CACHE: Mutex<Option<UniqueCache>> = Mutex::new(None);
 const UNIQUE_CACHE_ENTRIES: usize = 256;
 
-/// Scan `cols` of `batches` for two valid rows with equal values.
-fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+/// Scan `cols` of `batches`, which have `types`, for two valid rows with equal
+/// values.
+fn snapshot_unique(batches: &[Stored], cols: &[usize], types: &[DataType]) -> bool {
     let key: Vec<usize> = batches
         .iter()
         .flat_map(|b| {
             cols.iter()
-                .map(|&c| Arc::as_ptr(b.column(c)) as *const () as usize)
+                .map(|&c| Arc::as_ptr(&b[c]) as *const () as usize)
         })
         .chain([cols.len()])
         .collect();
@@ -357,11 +356,11 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
     }
     let unique = {
         let _span = super::profile::planning_span("snapshot_unique");
-        scan_unique(batches, cols)
+        scan_unique(batches, cols, types)
     };
     let arrays: Vec<ArrayRef> = batches
         .iter()
-        .flat_map(|b| cols.iter().map(|&c| b.column(c).clone()))
+        .flat_map(|b| cols.iter().map(|&c| b[c].clone()))
         .collect();
     let mut cache = UNIQUE_CACHE.lock().unwrap();
     let cache = cache.get_or_insert_with(HashMap::new);
@@ -378,18 +377,12 @@ fn snapshot_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
 /// individually ordered batches in arbitrary order. Visit them by their
 /// first valid primary key; overlapping or disordered batches still give
 /// no proof and send the entire input to the general check.
-fn ordered_unique(batches: &[&RecordBatch], primary: usize, secondary: usize) -> Option<bool> {
+fn ordered_unique(batches: &[Stored], primary: usize, secondary: usize) -> Option<bool> {
     use arrow_array::Int64Array;
     let mut ordered = Vec::with_capacity(batches.len());
     for batch in batches {
-        let keys = batch
-            .column(primary)
-            .as_any()
-            .downcast_ref::<Int64Array>()?;
-        let values = batch
-            .column(secondary)
-            .as_any()
-            .downcast_ref::<Int64Array>()?;
+        let keys = batch[primary].as_any().downcast_ref::<Int64Array>()?;
+        let values = batch[secondary].as_any().downcast_ref::<Int64Array>()?;
         if let Some(first) = keys
             .iter()
             .enumerate()
@@ -429,12 +422,12 @@ fn ordered_unique(batches: &[&RecordBatch], primary: usize, secondary: usize) ->
 /// Whether an Int64 column has no repeated value, proven on every core when
 /// it increases: within each batch, then across the batches' ends. Disorder
 /// gives no proof, as in [`ordered_unique`].
-fn increasing(batches: &[&RecordBatch], column: usize) -> Option<bool> {
+fn increasing(batches: &[Stored], column: usize) -> Option<bool> {
     use arrow_array::Int64Array;
     use std::sync::atomic::{AtomicBool, Ordering};
     let keys: Vec<&Int64Array> = batches
         .iter()
-        .map(|b| b.column(column).as_primitive_opt::<Int64Type>())
+        .map(|b| b[column].as_primitive_opt::<Int64Type>())
         .collect::<Option<_>>()?;
     let mut ends: Vec<Option<(i64, i64)>> = vec![None; keys.len()];
     let (unordered, repeated) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -484,20 +477,30 @@ fn increasing(batches: &[&RecordBatch], column: usize) -> Option<bool> {
 /// whole column would cost more than finding that out.
 const UNIQUE_SET_ROWS: usize = 1 << 16;
 
-fn scan_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+fn scan_unique(batches: &[Stored], cols: &[usize], types: &[DataType]) -> bool {
     let ordered = match cols {
         [c] => increasing(batches, *c),
         [a, b] => ordered_unique(batches, *a, *b).or_else(|| ordered_unique(batches, *b, *a)),
         _ => None,
     };
-    ordered.unwrap_or_else(|| hash_unique(batches, cols))
+    ordered.unwrap_or_else(|| hash_unique(batches, cols, types))
 }
 
-fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
+fn hash_unique(batches: &[Stored], cols: &[usize], types: &[DataType]) -> bool {
     if let [c] = cols {
-        let integral = |b: &RecordBatch| -> Option<Vec<Option<i64>>> {
-            let a = b.column(*c);
+        let integral = |b: &Stored| -> Option<Vec<Option<i64>>> {
+            let a = &b[*c];
             Some(match a.data_type() {
+                DataType::Int8 => a
+                    .as_primitive::<Int8Type>()
+                    .iter()
+                    .map(|v| v.map(i64::from))
+                    .collect(),
+                DataType::Int16 => a
+                    .as_primitive::<Int16Type>()
+                    .iter()
+                    .map(|v| v.map(i64::from))
+                    .collect(),
                 DataType::Int32 => a
                     .as_primitive::<Int32Type>()
                     .iter()
@@ -514,8 +517,12 @@ fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
         };
         if batches.iter().all(|b| {
             matches!(
-                b.column(*c).data_type(),
-                DataType::Int32 | DataType::Date32 | DataType::Int64
+                b[*c].data_type(),
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Date32
+                    | DataType::Int64
             )
         }) {
             let mut seen = HashSet::with_capacity(UNIQUE_SET_ROWS);
@@ -529,19 +536,24 @@ fn hash_unique(batches: &[&RecordBatch], cols: &[usize]) -> bool {
             return true;
         }
     }
-    let Some(first) = batches.first() else {
+    if batches.is_empty() {
         return true;
-    };
-    let fields: Vec<SortField> = cols
-        .iter()
-        .map(|&c| SortField::new(first.schema().field(c).data_type().clone()))
-        .collect();
+    }
+    let fields: Vec<SortField> = types.iter().cloned().map(SortField::new).collect();
     let Ok(converter) = RowConverter::new(fields) else {
         return false;
     };
     let mut seen = HashSet::with_capacity(UNIQUE_SET_ROWS);
     for b in batches {
-        let arrays: Vec<ArrayRef> = cols.iter().map(|&c| b.column(c).clone()).collect();
+        let wide = |(&c, t): (&usize, &DataType)| super::narrow::widen(&b[c], t);
+        let Ok(arrays) = cols
+            .iter()
+            .zip(types)
+            .map(wide)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
         let Ok(converted) = converter.convert_columns(&arrays) else {
             return false;
         };
@@ -648,8 +660,11 @@ pub(crate) fn aggregate_bound(
 #[cfg(test)]
 mod tests {
     use super::{hash_unique, increasing, ordered_unique, scan_unique};
-    use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+    use arrow_array::{ArrayRef, Decimal128Array, Int64Array, RecordBatch};
+    use arrow_schema::DataType;
     use std::sync::Arc;
+
+    const TYPES: [DataType; 2] = [DataType::Int64, DataType::Int64];
 
     fn batch(a: Vec<Option<i64>>, b: Vec<Option<i64>>) -> RecordBatch {
         RecordBatch::try_from_iter([
@@ -674,11 +689,11 @@ mod tests {
                 (0..4).map(|_| next()).collect(),
             );
             let pieces = [input.slice(0, 2), input.slice(2, 0), input.slice(2, 2)];
-            let refs = pieces.each_ref();
+            let refs = pieces.each_ref().map(RecordBatch::columns);
             for cols in [&[0][..], &[0, 1], &[1, 0]] {
                 assert_eq!(
-                    scan_unique(&refs, cols),
-                    hash_unique(&refs, cols),
+                    scan_unique(&refs, cols, &TYPES[..cols.len()]),
+                    hash_unique(&refs, cols, &TYPES[..cols.len()]),
                     "{input:?} {cols:?}"
                 );
             }
@@ -689,22 +704,22 @@ mod tests {
     fn long_runs_and_disorder_fall_back_without_losing_prior_keys() {
         let a = batch(vec![Some(3); 32], (0..32).rev().map(Some).collect());
         let b = batch(vec![Some(3)], vec![Some(31)]);
-        assert_eq!(ordered_unique(&[&a], 0, 1), None);
-        assert!(scan_unique(&[&a], &[0, 1]));
-        assert!(!scan_unique(&[&a, &b], &[0, 1]));
+        assert_eq!(ordered_unique(&[a.columns()], 0, 1), None);
+        assert!(scan_unique(&[a.columns()], &[0, 1], &TYPES));
+        assert!(!scan_unique(&[a.columns(), b.columns()], &[0, 1], &TYPES));
         let c = batch(
             vec![Some(2), Some(1), Some(2)],
             vec![Some(7), Some(9), Some(7)],
         );
-        assert_eq!(increasing(&[&c], 0), None);
-        assert!(!scan_unique(&[&c], &[0]));
-        assert!(!scan_unique(&[&c], &[0, 1]));
+        assert_eq!(increasing(&[c.columns()], 0), None);
+        assert!(!scan_unique(&[c.columns()], &[0], &TYPES[..1]));
+        assert!(!scan_unique(&[c.columns()], &[0, 1], &TYPES));
         let d = batch(
             vec![Some(2), Some(1), Some(2)],
             vec![Some(7), Some(7), Some(8)],
         );
-        assert_eq!(ordered_unique(&[&d], 1, 0), Some(true));
-        assert!(scan_unique(&[&d], &[0, 1]));
+        assert_eq!(ordered_unique(&[d.columns()], 1, 0), Some(true));
+        assert!(scan_unique(&[d.columns()], &[0, 1], &TYPES));
     }
 
     #[test]
@@ -712,14 +727,36 @@ mod tests {
         let first = batch(vec![Some(1), Some(2)], vec![Some(10), Some(11)]);
         let middle = batch(vec![Some(3), Some(4)], vec![Some(10), Some(11)]);
         let last = batch(vec![Some(5), Some(6)], vec![Some(10), Some(11)]);
-        let interleaved = [&last, &first, &middle];
+        let interleaved = [&last, &first, &middle].map(RecordBatch::columns);
         assert_eq!(increasing(&interleaved, 0), Some(true));
         assert_eq!(ordered_unique(&interleaved, 0, 1), Some(true));
 
         // A duplicate split across batches still cannot be proven unique.
         let duplicate = batch(vec![Some(2), Some(3)], vec![Some(11), Some(12)]);
-        let interleaved = [&last, &duplicate, &first];
-        assert!(!scan_unique(&interleaved, &[0]));
-        assert!(!scan_unique(&interleaved, &[0, 1]));
+        let interleaved = [&last, &duplicate, &first].map(RecordBatch::columns);
+        assert!(!scan_unique(&interleaved, &[0], &TYPES[..1]));
+        assert!(!scan_unique(&interleaved, &[0, 1], &TYPES));
+    }
+
+    #[test]
+    fn columns_stored_narrow_keep_their_proofs() {
+        let decimal = DataType::Decimal128(15, 2);
+        let column = |values: Vec<Option<i128>>| -> ArrayRef {
+            let wide = Decimal128Array::from(values).with_data_type(decimal.clone());
+            super::super::narrow::narrow(&(Arc::new(wide) as ArrayRef))
+        };
+        // Stored as Int8, Int16 and as it is: the same value is the same key.
+        let small = [column(vec![Some(1), None, Some(2)])];
+        let medium = [column(vec![Some(1000), None])];
+        let wide = [column(vec![Some(1 << 80), Some(3)])];
+        let again = [column(vec![Some(1 << 90), Some(2)])];
+        let types = [decimal.clone()];
+        let distinct = [&small[..], &medium, &wide];
+        assert!(scan_unique(&distinct, &[0], &types));
+        assert!(!scan_unique(&[&small, &medium, &again], &[0], &types));
+        assert!(scan_unique(&distinct[..2], &[0], &types));
+        assert!(!scan_unique(&[&small, &medium, &medium], &[0], &types));
+        let range = super::snapshot_range(&distinct, 0).unwrap();
+        assert_eq!((range.lo, range.hi), (1, 1 << 80));
     }
 }

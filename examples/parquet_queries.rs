@@ -16,7 +16,8 @@
 //! not reading them from a cold disk. `--reasons` lists the CPU time of every
 //! operator of the last run and why it stayed on the CPU. `host` has no device, only the rewrites and operators on the CPU; it
 //! needs no CubeCL runtime. `none` is DataFusion alone. `--cpu-placement` keeps
-//! every operator on the CPU, `--device-groups` lets the cost model place GROUP BY on the device.
+//! every operator on the CPU, `--device-groups` lets the cost model place GROUP BY on the device,
+//! and `--device-aggregates` puts every aggregate there that the device supports.
 //! `--memory-mib` runs Cuberel under a `QueryPool` of that size. With
 //! `--sessions`, so many sessions each run every query once, starting at
 //! different ones. With `--timeout-ms` every query is stopped after that time
@@ -30,8 +31,9 @@
 #[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
 use cuberel::Executor;
 use cuberel::datafusion::{
-    AdapterOptions, AdmissionExec, ColumnCache, InputCache, Placement, PlacementDecision,
-    ProfiledQuery, ProfilingMode, QueryPool, enable_parquet, placement_report, register,
+    AdapterOptions, AdmissionExec, ColumnCache, CostModel, InputCache, Placement,
+    PlacementDecision, ProfiledQuery, ProfilingMode, QueryPool, enable_parquet, placement_report,
+    register,
 };
 use datafusion::{
     arrow::{
@@ -299,6 +301,14 @@ async fn main() -> Result<()> {
             options = options
                 .with_min_device_rows(0)
                 .with_group_aggregate_placement(Placement::Device);
+        } else if args.iter().any(|a| a == "--device-aggregates") {
+            let mut model = CostModel::default();
+            let groups = model.group.iter_mut().map(|point| &mut point.sides);
+            for sides in groups.chain([&mut model.snapshot_global, &mut model.star]) {
+                sides.cpu.fixed_ms = 1e9;
+                sides.narrow.fixed_ms = 1e9;
+            }
+            options = options.with_cost_model(Some(model));
         }
         let mut builder = builder();
         if let Some(pool) = &pool {

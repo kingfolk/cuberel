@@ -1,15 +1,21 @@
 //! What a fused aggregate computes: a partial aggregate and the filters and
 //! projections below it, as expressions over their input's columns.
-use super::{groups, kernel::Comparison};
+use super::{
+    groups,
+    kernel::Comparison,
+    lookup::{self, Lookup},
+};
 use crate::datafusion::{
     checked::{CheckedSum, arithmetic_of, is_sum},
     filter_order::safe,
+    lineage::{Origin, join_origins},
 };
 use ::datafusion::{
     common::{
         ScalarValue,
         tree_node::{Transformed, TransformedResult, TreeNode},
     },
+    datasource::source::DataSourceExec,
     functions_aggregate::{
         average::Avg,
         count::Count,
@@ -17,14 +23,15 @@ use ::datafusion::{
     },
     logical_expr::Operator,
     physical_expr::{
-        PhysicalExpr,
+        AcrossPartitions, PhysicalExpr,
         expressions::{BinaryExpr, CastExpr, Column, Literal},
         utils::{conjunction, split_conjunction},
     },
     physical_plan::{
-        ExecutionPlan, InputOrderMode,
+        ExecutionPlan, ExecutionPlanProperties, InputOrderMode,
         aggregates::{AggregateExec, AggregateMode},
         filter::FilterExec,
+        joins::HashJoinExec,
         projection::ProjectionExec,
     },
 };
@@ -35,6 +42,8 @@ use std::{collections::HashMap, sync::Arc};
 const MAX_NODES: usize = 48;
 /// Expressions grow where a projection's output is read many times.
 const MAX_DEPTH: usize = 32;
+/// Column `c` of lookup `l` is column `(l + 1) * JOINED + c`.
+const JOINED: usize = 1 << 32;
 
 /// How one lane of a block is computed. Operands come before it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,12 +70,31 @@ pub(super) enum Test {
     Unequal(usize, i128),
     /// Two integer columns of one type.
     Compared(usize, Comparison, usize),
+    /// One of [`Program::lookups`] has a row for a key column.
+    Found(usize, usize),
     /// Any other, evaluated by DataFusion over a batch of these columns.
     Other {
         expr: Arc<dyn PhysicalExpr>,
         columns: Vec<usize>,
         schema: SchemaRef,
     },
+}
+
+/// Where a key comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Key {
+    /// An input column.
+    Column(usize),
+    /// A lookup and the position of the column among its own.
+    Joined(usize, usize),
+}
+
+/// What tells the values of one or more keys apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Column(usize),
+    /// All keys that come from a lookup.
+    Lookup(usize),
 }
 
 /// A lane to aggregate over the rows whose `valid` columns are not NULL.
@@ -94,10 +122,16 @@ pub(super) struct Program {
     pub(super) schema: SchemaRef,
     pub(super) nodes: Vec<Node>,
     pub(super) tests: Vec<Test>,
-    /// All tests as DataFusion's own.
+    /// All tests but [`Test::Found`] as DataFusion's own.
     pub(super) predicate: Option<Arc<dyn PhysicalExpr>>,
-    /// Input columns.
-    pub(super) keys: Vec<usize>,
+    pub(super) keys: Vec<Key>,
+    /// Of the keys, with the part each key belongs to.
+    pub(super) parts: Vec<Part>,
+    pub(super) part_of: Vec<usize>,
+    /// The joins, each of which drops the rows it finds no match for.
+    pub(super) lookups: Vec<Lookup>,
+    /// The argument of each aggregate.
+    pub(super) args: Vec<Arc<dyn PhysicalExpr>>,
     pub(super) sums: Vec<Argument>,
     /// With whether it is the smallest rather than the largest.
     pub(super) extremes: Vec<(Argument, bool)>,
@@ -171,10 +205,14 @@ struct Region {
     args: Vec<Arc<dyn PhysicalExpr>>,
     /// Conjuncts, those of the lowest filter first.
     tests: Vec<Arc<dyn PhysicalExpr>>,
+    /// The other inputs of joins, each with its key column and the key of a
+    /// row that looks it up.
+    lookups: Vec<(Arc<dyn ExecutionPlan>, usize, Arc<dyn PhysicalExpr>)>,
 }
 
 impl Region {
-    fn new(aggregate: &AggregateExec) -> Option<Self> {
+    /// With `joins`, the ones that can be looked up belong to it.
+    fn new(aggregate: &AggregateExec, joins: bool) -> Option<Self> {
         let mut args = vec![];
         for a in aggregate.aggr_expr() {
             let [arg] = &a.expressions()[..] else {
@@ -188,6 +226,7 @@ impl Region {
             keys: keys.iter().map(|(key, _)| key.clone()).collect(),
             args,
             tests: vec![],
+            lookups: vec![],
         };
         for _ in 0..MAX_DEPTH {
             let plan = region.input.clone();
@@ -210,6 +249,26 @@ impl Region {
                 let exprs = projection.expr();
                 region.map(|c| Some(exprs.get(c)?.expr.clone()))?;
                 region.input = projection.input().clone();
+            } else if joins
+                && let Some(join) = plan.downcast_ref::<HashJoinExec>()
+                && let Some(key) = lookup::supported(join)
+            {
+                let lookup = (region.lookups.len() + 1) * JOINED;
+                let origins = join_origins(join);
+                let schemas = [join.left().schema(), join.right().schema()];
+                region.map(|c| {
+                    let (schema, c, at) = match *origins.get(c)? {
+                        Origin::Left(c) => (&schemas[0], c, lookup + c),
+                        Origin::Right(c) => (&schemas[1], c, c),
+                        Origin::Mark => return None,
+                    };
+                    Some(Arc::new(Column::new(schema.field(c).name(), at)))
+                })?;
+                let probe = lookup::probe_key(join);
+                region
+                    .lookups
+                    .push((lookup::build(join).clone(), key, probe));
+                region.input = join.right().clone();
             } else {
                 return Some(region);
             }
@@ -221,11 +280,33 @@ impl Region {
         for expr in (self.keys.iter_mut())
             .chain(&mut self.args)
             .chain(&mut self.tests)
+            .chain(self.lookups.iter_mut().map(|(_, _, key)| key))
         {
-            *expr = substitute(expr, &by)?;
+            *expr = substitute(expr, &|c| match c {
+                0..JOINED => by(c),
+                // The name does not matter: the position tells them apart.
+                _ => Some(Arc::new(Column::new("", c))),
+            })?;
         }
         Some(())
     }
+}
+
+/// Whether the plan above may count on the order that the rows' groups come
+/// in. That a key has a single value is no such order.
+fn ordered(aggregate: &AggregateExec) -> bool {
+    let keys = aggregate.group_expr().expr();
+    let sorted = match aggregate.input_order_mode() {
+        InputOrderMode::Linear => return false,
+        InputOrderMode::PartiallySorted(sorted) => sorted.clone(),
+        InputOrderMode::Sorted => (0..keys.len()).collect(),
+    };
+    let input = aggregate.input().equivalence_properties();
+    let single = |&key: &usize| {
+        let constant = input.is_expr_constant(&keys[key].0);
+        matches!(constant, Some(AcrossPartitions::Uniform(_)))
+    };
+    !sorted.iter().all(single)
 }
 
 struct Compiler<'a> {
@@ -437,10 +518,27 @@ impl Program {
     /// `plan`, a partial aggregate, and what lies below it; `None` when some
     /// part is not supported.
     pub(super) fn compile(plan: &Arc<dyn ExecutionPlan>) -> Option<(Self, Arc<dyn ExecutionPlan>)> {
+        // Of a join of other joins' rows, the ones below decide what the scans
+        // may drop: only all of them together are better off here.
+        let joined = Self::compile_with(plan, true);
+        match joined {
+            Some((program, input))
+                if program.lookups.is_empty() || input.is::<DataSourceExec>() =>
+            {
+                Some((program, input))
+            }
+            _ => Self::compile_with(plan, false),
+        }
+    }
+
+    fn compile_with(
+        plan: &Arc<dyn ExecutionPlan>,
+        joins: bool,
+    ) -> Option<(Self, Arc<dyn ExecutionPlan>)> {
         let aggregate = plan.downcast_ref::<AggregateExec>()?;
         let group = aggregate.group_expr();
         if *aggregate.mode() != AggregateMode::Partial
-            || *aggregate.input_order_mode() != InputOrderMode::Linear
+            || ordered(aggregate)
             || !group.null_expr().is_empty()
             || group.groups().len() > 1
             || group.expr().len() > groups::MAX_KEYS
@@ -451,8 +549,28 @@ impl Program {
         {
             return None;
         }
-        let region = Region::new(aggregate)?;
+        let region = Region::new(aggregate, joins)?;
         let input_schema = region.input.schema();
+        // Of the lookups' columns, only keys are read.
+        if (region.args.iter().chain(&region.tests))
+            .chain(region.lookups.iter().map(|(_, _, key)| key))
+            .any(|expr| super::columns(expr).iter().any(|&c| c >= JOINED))
+        {
+            return None;
+        }
+        let mut lookups = vec![];
+        for (build, build_key, key) in &region.lookups {
+            let key = column(key)?;
+            if !integer(input_schema.field(key).data_type()) {
+                return None;
+            }
+            lookups.push(Lookup {
+                key,
+                build: build.clone(),
+                build_key: *build_key,
+                columns: vec![],
+            });
+        }
         let schema = plan.schema();
         let mut compiler = Compiler {
             schema: &input_schema,
@@ -462,12 +580,36 @@ impl Program {
         };
         let mut keys = vec![];
         for (i, key) in region.keys.iter().enumerate() {
-            let key = column(key)?;
-            let data_type = input_schema.field(key).data_type();
-            if !groups::supported(data_type) || schema.field(i).data_type() != data_type {
+            let c = column(key)?;
+            let (data_type, key) = match c / JOINED {
+                0 => (input_schema.field(c).data_type().clone(), Key::Column(c)),
+                l => {
+                    let (lookup, c) = (&mut lookups[l - 1], c % JOINED);
+                    let data_type = lookup.build.schema().field(c).data_type().clone();
+                    let known = lookup.columns.iter().position(|&known| known == c);
+                    let at = known.unwrap_or_else(|| {
+                        lookup.columns.push(c);
+                        lookup.columns.len() - 1
+                    });
+                    (data_type, Key::Joined(l - 1, at))
+                }
+            };
+            if !groups::supported(&data_type) || schema.field(i).data_type() != &data_type {
                 return None;
             }
             keys.push(key);
+        }
+        let (mut parts, mut part_of) = (vec![], vec![]);
+        for key in &keys {
+            let part = match *key {
+                Key::Column(c) => Part::Column(c),
+                Key::Joined(lookup, _) => Part::Lookup(lookup),
+            };
+            let known = parts.iter().position(|&known| known == part);
+            part_of.push(known.unwrap_or_else(|| {
+                parts.push(part);
+                parts.len() - 1
+            }));
         }
         let (mut sums, mut extremes, mut states) = (vec![], vec![], vec![]);
         for (aggregate, arg) in aggregate.aggr_expr().iter().zip(&region.args) {
@@ -566,9 +708,14 @@ impl Program {
             }
             tests.push(test);
         }
+        tests.extend((lookups.iter().enumerate()).map(|(l, lookup)| Test::Found(l, lookup.key)));
         let (nodes, valid) = (compiler.nodes, compiler.valid);
         let predicate = (!region.tests.is_empty()).then(|| conjunction(region.tests));
-        let mut columns = keys.clone();
+        let mut columns: Vec<usize> = lookups.iter().map(|l| l.key).collect();
+        columns.extend(keys.iter().filter_map(|key| match key {
+            Key::Column(c) => Some(*c),
+            Key::Joined(..) => None,
+        }));
         columns.extend(nodes.iter().filter_map(|n| match n {
             Node::Column(c) => Some(*c),
             _ => None,
@@ -585,6 +732,10 @@ impl Program {
                 tests,
                 predicate,
                 keys,
+                parts,
+                part_of,
+                lookups,
+                args: region.args,
                 sums,
                 extremes,
                 valid,

@@ -4,6 +4,7 @@ use super::{GlobalPlan, merge};
 use crate::datafusion::{
     exec::{Engine, execution},
     input_cache::{InputCache, Key, Pinned, StreamKey, WindowCache},
+    narrow::widen,
     observation::Observation,
     resources::RequestLease,
 };
@@ -12,7 +13,8 @@ use crate::{
     pipeline::StagedPipeline,
 };
 use ::datafusion::{common::Result, physical_plan::SendableRecordBatchStream};
-use arrow_array::RecordBatch;
+use arrow_array::{Array, RecordBatch};
+use arrow_schema::DataType;
 use futures::TryStreamExt;
 use std::sync::{
     Arc,
@@ -126,11 +128,11 @@ impl GlobalPlan {
             .step_by((snapshot.batches.len() / 8).max(1))
             .take(8)
         {
-            let dates = batch
-                .column(snapshot.columns[col])
-                .as_any()
-                .downcast_ref::<arrow_array::Date32Array>()?;
-            for date in dates.iter().take(1024) {
+            let dates = batch.columns.get(snapshot.columns[col])?;
+            let dates = dates.slice(0, dates.len().min(1024));
+            let dates = widen(&dates, &DataType::Date32).ok()?;
+            let dates = dates.as_any().downcast_ref::<arrow_array::Date32Array>()?;
+            for date in dates {
                 count += 1;
                 kept += usize::from(date.is_some_and(|v| (lo..hi).contains(&v)));
             }

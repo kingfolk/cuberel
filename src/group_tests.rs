@@ -933,6 +933,85 @@ fn multi_keys(device: Device, plan: Plan) {
     }
 }
 
+/// Rows grouped by the numbers two maps give their keys: NULL and any key the
+/// maps have no row for drop out, also one a whole turn of the words away.
+fn star(device: Device, plan: Plan) {
+    use crate::group::{Numbers, StarMap};
+    let e = Executor::new(device.client()).unwrap();
+    let schema = wide_schema();
+    let mut rng = Rng(0x57a2);
+    let key = |name| prepare(&col(name), &schema).unwrap();
+    let parameters = Parameters::new().with("limit", -5).unwrap();
+    let predicate = prepare(&col("x").ge(param("limit")), &schema).unwrap();
+    let special = [None, Some(i32::MIN), Some(i32::MAX), Some(-41), Some(1000)];
+    let mut key_of = |low: i32, places: u64| match rng.below(8) {
+        0 => special[rng.below(5) as usize],
+        _ => Some(low + rng.below(places) as i32),
+    };
+    let rows: Vec<WideRow> = (0..5000)
+        .map(|i| {
+            let x = (i % 11 != 0).then_some(i % 40 - 20);
+            ([key_of(-40, 60), Some(0), key_of(100, 900)], x)
+        })
+        .collect();
+    // 7 numbers from -40, and 500 from 100, some keys without a row.
+    let small: Vec<u8> = (0..50).map(|i| (i * 3 % 8) as u8).chain([0]).collect();
+    let large: Vec<u16> = (0..900_u32)
+        .map(|i| (i * 7 % 501) as u16)
+        .chain([0])
+        .collect();
+    let number = |key: Option<i32>, low: i32, numbers: &[u16]| {
+        let place = i64::from(key?) - i64::from(low);
+        let number = *numbers.get(usize::try_from(place).ok()?)?;
+        (number != 0).then(|| i32::from(number) - 1)
+    };
+    let bytes: Vec<u16> = small.iter().map(|&n| u16::from(n)).collect();
+    let mut expected = vec![];
+    for &([a, _, c], x) in rows.iter().filter(|r| r.1.is_some_and(|x| x >= -5)) {
+        if let (Some(a), Some(c)) = (number(a, -40, &bytes), number(c, 100, &large)) {
+            expected.push((Some(a + 7 * c), x));
+        }
+    }
+    let map = |name, numbers, low, weight| StarMap {
+        key: key(name),
+        numbers,
+        low,
+        weight,
+    };
+    // Either may be looked up first.
+    for swap in [false, true] {
+        let mut maps = vec![
+            map("a", Numbers::Bytes(small.clone()), -40, 1),
+            map("c", Numbers::Words(large.clone()), 100, 7),
+        ];
+        if swap {
+            maps.reverse();
+        }
+        let mut table = e.star_table(maps, &aggregates(&schema), 16).unwrap();
+        match plan {
+            Plan::Auto => {}
+            Plan::Global => table.set_local_plan(0, 0),
+            Plan::Local(slots, tiles) => table.set_local_plan(slots, tiles),
+        }
+        for rows in rows.chunks(700) {
+            let bound = table.groups_upper_bound().unwrap() + rows.len() as u64;
+            if bound > u64::from(table.stats().max_groups) {
+                table.grow(bound.next_power_of_two() as u32).unwrap();
+            }
+            let columns = WideColumns::new(rows);
+            let batch = e.upload(&columns.batch()).unwrap();
+            table
+                .accumulate_filtered(&batch, std::slice::from_ref(&predicate), &parameters)
+                .unwrap();
+        }
+        let expected = oracle(&expected);
+        let result = table.materialize().unwrap().sorted();
+        let words: Vec<_> = expected.iter().map(|(k, _)| *k).collect();
+        assert_eq!(result.keys, words);
+        assert_eq!(result.columns, expected_columns(&expected));
+    }
+}
+
 /// Wide tables grow on the device, keep their groups, and report a full
 /// table as a group limit error.
 fn multi_key_grow(device: Device, plan: Plan) {
@@ -1059,6 +1138,7 @@ backends!(
     separately_prepared,
     multi_keys,
     multi_key_grow,
+    star,
     stalled_claims
 );
 

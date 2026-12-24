@@ -68,6 +68,7 @@
 - [CPU 融合聚合：Q1、Q6（2026-12-22）](experiments/cpu-fused-aggregate-2026-12-22.md)
 - [CPU 窄列存储（2026-12-23）](experiments/cpu-narrow-columns-2026-12-23.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
+- [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
 - [GPU 引擎对比方法](experiments/benchmark-method.md)
 - [Build baseline: milestone 01, work item 1](experiments/build-baseline.md)

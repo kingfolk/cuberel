@@ -9,6 +9,8 @@ use super::{
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
     exec::{CancelOnDrop, Engine, execution},
     fragment::reject,
+    fused::FusedAggregateExec,
+    narrow::{Chunk, NarrowSource, widen},
     range::SourceRanges,
     range::{Interval, pow10},
 };
@@ -21,7 +23,7 @@ use ::datafusion::{
         Result, ScalarValue, exec_datafusion_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
-    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    datasource::source::DataSourceExec,
     execution::TaskContext,
     functions_aggregate::{
         average::Avg,
@@ -176,12 +178,16 @@ pub(crate) enum Kind {
 /// The rows of an immutable memory snapshot an aggregate input streams: its
 /// batches (partitions in order) and the source column of each input column.
 /// Streaming may interleave partitions, but an aggregate depends only on the
-/// multiset of rows, which these are.
+/// multiset of rows, which these are. A column may be stored in fewer bytes
+/// than its type takes ([`super::narrow`]): [`GlobalPlan::input_arrays`] reads
+/// it either way.
 #[derive(Debug)]
 pub(crate) struct Snapshot {
-    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) batches: Vec<Chunk>,
     pub(crate) columns: Vec<usize>,
     pub(crate) rows: usize,
+    /// Whether some columns are, which the CPU reads faster too.
+    pub(crate) narrow: bool,
 }
 
 impl Snapshot {
@@ -191,13 +197,13 @@ impl Snapshot {
         let mut out = Vec::new();
         let (mut at, end) = (0, start + len);
         for batch in &self.batches {
-            let rows = batch.num_rows();
+            let rows = batch.rows;
             let (lo, hi) = (start.max(at), end.min(at + rows));
             if lo < hi {
                 let columns = self
                     .columns
                     .iter()
-                    .map(|&c| batch.column(c).slice(lo - at, hi - lo))
+                    .map(|&c| batch.columns[c].slice(lo - at, hi - lo))
                     .collect();
                 out.push((hi - lo, columns));
             }
@@ -239,7 +245,8 @@ impl<'a> Prune<'a> {
         maps: &[Arc<dyn ExecutionPlan>],
     ) -> CostGate<'a> {
         let covered = !grouped || !input.is::<super::join::CubeHashJoinExec>();
-        let snapshot = snapshot(input).is_some();
+        let read = snapshot(input);
+        let snapshot = read.is_some();
         // Device aggregates per SQL one: an exact SUM or AVG takes up to
         // three (two halves and a count), depending on its value range.
         let exprs = aggregate.aggr_expr();
@@ -260,6 +267,7 @@ impl<'a> Prune<'a> {
                 columns: input.schema().fields().len(),
                 operations,
                 resident: f64::from(u8::from(snapshot && self.cached)),
+                narrow: read.is_some_and(|read| read.narrow),
                 staged_filter: if snapshot && !grouped && self.cost.is_some() {
                     staged_filter_work(maps, operations, self.filter_order_rows)
                 } else {
@@ -320,28 +328,23 @@ pub(crate) fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Snapshot> {
             return None;
         }
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-            let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
-            if plan.fetch().is_some() {
-                return None;
-            }
-            if let Some(projection) = memory.projection() {
-                columns = columns
-                    .iter()
-                    .map(|&c| projection.get(c).copied())
-                    .collect::<Option<_>>()?;
-            }
-            let batches: Vec<RecordBatch> = memory.partitions().iter().flatten().cloned().collect();
+            let (batches, projection) = super::narrow::chunks(source)?;
+            columns = columns
+                .iter()
+                .map(|&c| projection.get(c).copied())
+                .collect::<Option<_>>()?;
             if batches
                 .iter()
-                .any(|b| columns.iter().any(|&c| c >= b.num_columns()))
+                .any(|b| columns.iter().any(|&c| c >= b.columns.len()))
             {
                 return None;
             }
-            let rows = batches.iter().map(RecordBatch::num_rows).sum();
+            let rows = batches.iter().map(|b| b.rows).sum();
             return Some(Snapshot {
                 batches,
                 columns,
                 rows,
+                narrow: NarrowSource::of(&plan).is_some(),
             });
         }
         if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
@@ -1179,6 +1182,8 @@ pub(crate) struct GlobalPlan {
     pub(crate) input_program: KernelProgram,
     /// GROUP BY key column programs (grouped plans only), in SQL order.
     pub(crate) keys: Vec<KernelProgram>,
+    /// The same before [`Self::packed_keys`].
+    pub(crate) key_words: Vec<KernelProgram>,
     /// How each key column is output, one per SQL key.
     pub(crate) key_outputs: Vec<KeyOutput>,
     /// The key words packed into `keys[0]`, when they are.
@@ -1279,6 +1284,7 @@ impl GlobalPlan {
             columns: self.columns.len(),
             operations: self.operations,
             resident,
+            narrow: self.snapshot.as_ref().is_some_and(|s| s.narrow),
             staged_filter: None,
         }
     }
@@ -1401,6 +1407,11 @@ impl GlobalPlan {
                     } else {
                         break;
                     }
+                }
+                // One that is already fused on the CPU can still be placed: the
+                // cost model compares the two.
+                if let Some(fused) = raw.downcast_ref::<FusedAggregateExec>() {
+                    raw = fused.source_plan();
                 }
                 let partial = raw
                     .downcast_ref::<AggregateExec>()
@@ -1759,6 +1770,7 @@ impl GlobalPlan {
         // have 4 x 3 packed values.
         let mut key_constants = Vec::new();
         let mut packed_keys = None;
+        let key_words = keys.clone();
         if keys.len() > 1
             && let Some(ranges) = key_ranges.iter().copied().collect::<Option<Vec<_>>>()
             && let Some((program, words)) = pack_keys(&keys, &ranges, &mut key_constants)?
@@ -2119,10 +2131,11 @@ impl GlobalPlan {
                     .map_err(|e| reject("binding", e.to_string()))?;
             }
         }
-        let keys = keys
-            .iter()
-            .map(|p| widen_stored(p, &stored))
-            .collect::<Placement<Vec<_>>>()?;
+        let widened = |keys: &[KernelProgram]| {
+            let keys = keys.iter().map(|p| widen_stored(p, &stored));
+            keys.collect::<Placement<Vec<_>>>()
+        };
+        let (keys, key_words) = (widened(&keys)?, widened(&key_words)?);
         let filter_programs = filter_programs
             .iter()
             .map(|p| widen_stored(p, &stored))
@@ -2251,6 +2264,7 @@ impl GlobalPlan {
             stored,
             input_program,
             keys,
+            key_words,
             key_outputs,
             packed_keys,
             dictionaries,
@@ -2278,16 +2292,18 @@ impl GlobalPlan {
         self.input_arrays(batch.columns(), batch.num_rows())
     }
 
-    /// [`Self::input_batch`] of `rows` rows whose input columns are `columns`.
+    /// [`Self::input_batch`] of `rows` rows whose input columns are `columns`,
+    /// some of which may be stored narrow.
     pub(crate) fn input_arrays(&self, columns: &[ArrayRef], rows: usize) -> Result<RecordBatch> {
         let arrays = self
             .columns
             .iter()
-            .map(|&i| {
+            .enumerate()
+            .map(|(at, &i)| {
                 let column = &columns[i];
                 match self.dictionaries.get(&i) {
                     Some(dictionary) => dictionary.encode(column).map_err(execution),
-                    None => Ok(column.clone()),
+                    None => widen(column, self.input_schema.field(at).data_type()),
                 }
             })
             .collect::<Result<Vec<_>>>()?;

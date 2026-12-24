@@ -130,6 +130,7 @@ fn flat(device_ms: f64, cpu_ms: f64) -> CostModel {
     let scan = ScanSides {
         device: sides.device,
         resident: sides.device,
+        narrow: sides.cpu,
         cpu: sides.cpu,
     };
     CostModel {
@@ -139,10 +140,13 @@ fn flat(device_ms: f64, cpu_ms: f64) -> CostModel {
         }],
         collect_left_join: sides,
         partitioned_join: sides,
+        collect_left_outer_join: sides,
+        partitioned_outer_join: sides,
         collect_left_semi_join: sides,
         partitioned_semi_join: sides,
         streamed_global: sides,
         snapshot_global: scan,
+        star: scan,
         device_margin: 1.0,
         partitions: 1,
     }
@@ -169,6 +173,9 @@ const FILTERED_SEMI: &str = "SELECT f.v FROM f \
      WHERE EXISTS (SELECT 1 FROM d WHERE d.k = f.k AND d.x < 10 AND d.w > f.v)";
 const FILTERED_ANTI: &str = "SELECT f.v FROM f \
      WHERE NOT EXISTS (SELECT 1 FROM d WHERE d.k = f.k AND d.x < 10 AND d.w > f.v)";
+/// Outer joins that keep the probe's rows and the build's.
+const RIGHT: &str = "SELECT f.v, d.w FROM f LEFT JOIN d ON f.k = d.k AND d.x < 10";
+const LEFT: &str = "SELECT d.w, f.v FROM d LEFT JOIN f ON d.k = f.k AND f.v < 50";
 /// A global aggregate over a join's rows: streamed, not a table snapshot.
 const STREAMED: &str = "SELECT sum(f.v), count(*) FROM f JOIN d ON f.k = d.k WHERE d.x < 10";
 /// A global aggregate over a table snapshot.
@@ -199,6 +206,8 @@ async fn semantics(executor: Executor) {
                 (GROUP, "CubeGroupAggregateExec"),
                 (SEMI, "CubeHashJoinExec"),
                 (ANTI, "CubeHashJoinExec"),
+                (RIGHT, "CubeHashJoinExec"),
+                (LEFT, "CubeHashJoinExec"),
                 (STREAMED, "CubeAggregateExec"),
                 (SNAPSHOT, "CubeAggregateExec"),
                 (FILTERED_SEMI, "CubeHashJoinExec"),
@@ -250,6 +259,68 @@ async fn semantics(executor: Executor) {
                 }
             }
         }
+    }
+}
+
+/// The rows of files are known without reading them, so a join of files is
+/// weighed like any other.
+#[cfg(feature = "parquet")]
+async fn files(executor: Executor, name: &str) {
+    use datafusion::parquet::arrow::ArrowWriter;
+    let memory = SessionContext::new_with_config(config(4, true));
+    register_tables(&memory, 4);
+    let name = format!("cuberel-cost-files-{name}-{}", std::process::id());
+    let directory = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    for table in ["f", "d"] {
+        let batches = memory.table(table).await.unwrap().collect().await.unwrap();
+        let file = std::fs::File::create(directory.join(format!("{table}.parquet"))).unwrap();
+        let mut writer = ArrowWriter::try_new(file, batches[0].schema(), None).unwrap();
+        for batch in &batches {
+            writer.write(batch).unwrap();
+        }
+        writer.close().unwrap();
+    }
+    for (device, model) in [(true, flat(1.0, 2.0)), (false, flat(2.0, 1.0))] {
+        let options = options(&executor, model);
+        let state = SessionStateBuilder::new_with_default_features().with_config(config(4, true));
+        let ctx = SessionContext::new_with_state(register(state, options).build());
+        for table in ["f", "d"] {
+            let path = directory.join(format!("{table}.parquet"));
+            let path = path.to_str().unwrap();
+            let read = datafusion::prelude::ParquetReadOptions::default();
+            ctx.register_parquet(table, path, read).await.unwrap();
+        }
+        let (plan, got) = run(&ctx, JOIN).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert!(shown.contains("file_groups"), "{shown}");
+        assert_eq!(shown.contains("CubeHashJoinExec"), device, "{shown}");
+        assert_eq!(got, run(&memory, JOIN).await.1);
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A device join that is slower on its own gets its rows from a filter that
+/// keeps the CPU busy: it is done by then.
+async fn overlap(executor: Executor) {
+    let options = options(&executor, flat(10.5, 10.0));
+    let ctx = SessionContext::new_with_state(
+        register(
+            SessionStateBuilder::new_with_default_features().with_config(config(4, false)),
+            options,
+        )
+        .build(),
+    );
+    register_tables(&ctx, 4);
+    let like = "cast(f.v * 1000003 AS VARCHAR) LIKE '%1%2%'";
+    for (filter, device) in [("f.v < 50", false), (like, true)] {
+        let sql = format!("SELECT f.v, d.w FROM f JOIN d ON f.k = d.k WHERE {filter}");
+        let (plan, got) = run(&ctx, &sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(shown.contains("CubeHashJoinExec"), device, "{shown}");
+        let cpu = SessionContext::new_with_config(config(4, false));
+        register_tables(&cpu, 4);
+        assert_eq!(got, run(&cpu, &sql).await.1);
     }
 }
 
@@ -313,7 +384,10 @@ async fn residency(executor: Executor) {
 async fn cost_model_cpu() {
     let executor = Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
     semantics(executor.clone()).await;
-    residency(executor).await;
+    overlap(executor.clone()).await;
+    residency(executor.clone()).await;
+    #[cfg(feature = "parquet")]
+    files(executor, "cpu").await;
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -322,5 +396,8 @@ async fn cost_model_metal() {
     let device = cubecl::Device::metal(Default::default()).unwrap();
     let executor = Executor::new(device.client()).unwrap();
     semantics(executor.clone()).await;
-    residency(executor).await;
+    overlap(executor.clone()).await;
+    residency(executor.clone()).await;
+    #[cfg(feature = "parquet")]
+    files(executor, "metal").await;
 }

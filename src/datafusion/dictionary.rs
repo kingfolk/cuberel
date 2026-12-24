@@ -18,7 +18,7 @@
 //! the same buffers at the same position. Anything else is encoded by value
 //! (binary search in the dictionary), so a lookup never guesses.
 use super::Unsupported;
-use ::datafusion::datasource::{memory::MemorySourceConfig, source::DataSourceExec};
+use ::datafusion::datasource::source::DataSourceExec;
 use ::datafusion::{
     arrow::compute::concat,
     common::tree_node::{Transformed, TreeNode},
@@ -30,7 +30,7 @@ use ::datafusion::{
 };
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Int32Array, LargeStringArray, RecordBatch, StringArray,
-    StringViewArray, cast::AsArray, new_null_array,
+    StringViewArray, UInt8Array, cast::AsArray, new_null_array, types::UInt8Type,
 };
 use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType as ArrowType, Field, Schema};
@@ -65,12 +65,27 @@ pub(crate) fn is_string(ty: &ArrowType) -> bool {
     )
 }
 
+/// Whether an array of the type `stored` holds strings of `data_type`: as they
+/// are, or as the codes of [`super::narrow`].
+fn holds(stored: &ArrowType, data_type: &ArrowType) -> bool {
+    match stored {
+        ArrowType::Dictionary(codes, values) => {
+            **codes == ArrowType::UInt8
+                && **values == ArrowType::Utf8View
+                && *values.as_ref() == *data_type
+        }
+        stored => stored == data_type,
+    }
+}
+
 /// Borrowed string array of one of the accepted types.
 #[derive(Clone, Copy)]
 enum Strings<'a> {
     Utf8(&'a StringArray),
     Large(&'a LargeStringArray),
     View(&'a StringViewArray),
+    /// Codes and what they stand for ([`super::narrow`]).
+    Coded(&'a UInt8Array, &'a StringViewArray),
 }
 impl<'a> Strings<'a> {
     fn new(array: &'a dyn Array) -> Option<Self> {
@@ -78,6 +93,10 @@ impl<'a> Strings<'a> {
             ArrowType::Utf8 => Self::Utf8(array.as_string::<i32>()),
             ArrowType::LargeUtf8 => Self::Large(array.as_string::<i64>()),
             ArrowType::Utf8View => Self::View(array.as_string_view()),
+            stored if holds(stored, &ArrowType::Utf8View) => {
+                let array = array.as_dictionary::<UInt8Type>();
+                Self::Coded(array.keys(), array.values().as_string_view())
+            }
             _ => return None,
         })
     }
@@ -86,10 +105,11 @@ impl<'a> Strings<'a> {
             Self::Utf8(a) => a.value(row).as_bytes(),
             Self::Large(a) => a.value(row).as_bytes(),
             Self::View(a) => a.value(row).as_bytes(),
+            Self::Coded(codes, values) => values.value(codes.value(row).into()).as_bytes(),
         }
     }
-    /// Address and element size of the per-row buffer (offsets or views),
-    /// at this array's first row.
+    /// Address and element size of the per-row buffer (offsets, views or
+    /// codes), at this array's first row.
     fn rows_buffer(self) -> (usize, usize) {
         fn at<T: arrow_buffer::ArrowNativeType>(b: &ScalarBuffer<T>) -> (usize, usize) {
             (b.as_ptr() as usize, std::mem::size_of::<T>())
@@ -98,9 +118,10 @@ impl<'a> Strings<'a> {
             Self::Utf8(a) => at(a.offsets().inner()),
             Self::Large(a) => at(a.offsets().inner()),
             Self::View(a) => at(a.views()),
+            Self::Coded(codes, _) => at(codes.values()),
         }
     }
-    /// Addresses of the value bytes buffers.
+    /// Addresses of the value bytes buffers, or of what codes stand for.
     fn value_buffers(self) -> Vec<usize> {
         match self {
             Self::Utf8(a) => vec![a.values().as_ptr() as usize],
@@ -110,6 +131,7 @@ impl<'a> Strings<'a> {
                 .iter()
                 .map(|b| b.as_ptr() as usize)
                 .collect(),
+            Self::Coded(_, values) => vec![values.views().as_ptr() as usize],
         }
     }
 }
@@ -274,6 +296,24 @@ impl<'a> Front<'a> {
         ids: &mut [i32],
     ) {
         let valid = |row| nulls.is_none_or(|n| n.is_valid(row));
+        if let Strings::Coded(codes, values) = strings {
+            // Each value once: at most 256 of them.
+            let mut known = [-1; 256];
+            let codes = &codes.values()[start..start + ids.len()];
+            for ((row, &code), id) in (start..).zip(codes).zip(ids) {
+                *id = if valid(row) {
+                    let known = &mut known[usize::from(code)];
+                    if *known < 0 {
+                        *known =
+                            interner.id(&mut self.values, values.value(code.into()).as_bytes());
+                    }
+                    *known
+                } else {
+                    -1
+                };
+            }
+            return;
+        }
         if let Strings::View(array) = strings {
             let views = &array.views()[start..start + ids.len()];
             for ((row, view), id) in (start..).zip(views).zip(ids) {
@@ -317,7 +357,7 @@ impl Dictionary {
         let all: Vec<Strings> = arrays
             .iter()
             .map(|a| {
-                (a.data_type() == &data_type)
+                holds(a.data_type(), &data_type)
                     .then(|| Strings::new(a.as_ref()))
                     .flatten()
                     .ok_or_else(|| reject("unsupported_type", "string snapshot types differ"))
@@ -485,7 +525,7 @@ impl Dictionary {
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
         let strings = Strings::new(array.as_ref())
-            .filter(|_| array.data_type() == &self.data_type)
+            .filter(|_| holds(array.data_type(), &self.data_type))
             .ok_or_else(|| "string column type differs from its dictionary".to_string())?;
         let dictionary = Strings::new(self.values.as_ref()).expect("string dictionary");
         let codes = (0..array.len())
@@ -637,7 +677,7 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 /// The arrays of the immutable memory snapshot column that column `index` of
-/// `plan` carries: through repartitions and coalesces that pass batches
+/// `plan` carries, as they are stored ([`super::narrow`]): through repartitions and coalesces that pass batches
 /// unchanged, and through the operators of [`pass_through`].
 pub(crate) fn snapshot_arrays(
     plan: &Arc<dyn ExecutionPlan>,
@@ -646,17 +686,9 @@ pub(crate) fn snapshot_arrays(
     let mut plan = plan.clone();
     for _ in 0..64 {
         if let Some(source) = plan.downcast_ref::<DataSourceExec>() {
-            let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
-            let column = match memory.projection() {
-                Some(projection) => *projection.get(index)?,
-                None => index,
-            };
-            return memory
-                .partitions()
-                .iter()
-                .flatten()
-                .map(|batch| (column < batch.num_columns()).then(|| batch.column(column).clone()))
-                .collect();
+            let (batches, columns) = super::narrow::stored(source)?;
+            let column = *columns.get(index)?;
+            return batches.iter().map(|b| b.get(column).cloned()).collect();
         }
         if plan.is::<RepartitionExec>()
             || plan.is::<CoalescePartitionsExec>()
@@ -817,7 +849,7 @@ impl DictionaryCache {
     ) -> Result<Arc<Dictionary>, Unsupported> {
         let key = arrays
             .iter()
-            .map(|a| ArrayKey::new(a.as_ref()).filter(|k| &k.data_type == data_type))
+            .map(|a| ArrayKey::new(a.as_ref()).filter(|k| holds(&k.data_type, data_type)))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| reject("unsupported_type", "not a string snapshot column"))?;
         let key = (data_type.clone(), key);
@@ -954,6 +986,7 @@ mod tests {
             device: flat(device),
             resident: flat(device),
             cpu: flat(10.0),
+            narrow: flat(10.0),
         };
         let point = |groups, device| GroupPoint {
             groups,

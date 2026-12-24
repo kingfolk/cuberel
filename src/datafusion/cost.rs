@@ -51,12 +51,24 @@ pub struct Sides {
 
 /// The cost of an aggregate that may read a table snapshot, whose uploads the
 /// input cache keeps across queries: `device` uploads its input, `resident`
-/// finds it on the device.
+/// finds it on the device. `narrow` is the CPU's over a snapshot whose columns
+/// are kept in fewer bytes than their types take, for this aggregate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanSides {
     pub device: Linear,
     pub resident: Linear,
     pub cpu: Linear,
+    pub narrow: Linear,
+}
+
+impl ScanSides {
+    /// The CPU's cost over a snapshot kept `narrow` or not.
+    fn on_cpu(&self, narrow: bool) -> &Linear {
+        match narrow {
+            true => &self.narrow,
+            false => &self.cpu,
+        }
+    }
 }
 
 /// GROUP BY cost at one calibrated groups count.
@@ -83,8 +95,31 @@ pub(crate) struct Workload {
     /// or without a cache. The first query over a snapshot uploads it all the
     /// same; placing by the steady state is what lets it become resident.
     pub(crate) resident: f64,
+    /// Whether the input's columns are stored in fewer bytes than their types
+    /// take ([`super::narrow`]).
+    pub(crate) narrow: bool,
     /// The alternative CPU filter plan when the throughput preset stages it.
     pub(crate) staged_filter: Option<StagedFilterWork>,
+}
+
+/// What a star aggregate ([`super::star`]) computes and reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StarWork {
+    /// Rows of the large table.
+    pub(crate) rows: f64,
+    /// Keys looked up: a row that the filter or one small table drops is not
+    /// looked up in the next.
+    pub(crate) looked: f64,
+    /// Rows left to aggregate.
+    pub(crate) kept: f64,
+    /// Whether a filter tests the rows of the large table first.
+    pub(crate) filtered: bool,
+    /// As in [`Workload`].
+    pub(crate) columns: usize,
+    pub(crate) sql_aggregates: usize,
+    pub(crate) device_aggregates: usize,
+    pub(crate) resident: f64,
+    pub(crate) narrow: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,16 +140,26 @@ pub(crate) struct StagedFilterWork {
 ///   aggregates on the device, SQL ones on the CPU), and an estimate
 ///   interpolates the two points around its groups in log2 groups (the
 ///   outermost points apply beyond).
-/// - `collect_left_join` and `partitioned_join` (inner joins), and
-///   `collect_left_semi_join` and `partitioned_semi_join` (semi and anti
-///   joins): probe rows, build rows (after the build side's filters),
-///   output rows. Joins [`covers_join`] excludes keep the thresholds.
+/// - `collect_left_join` and `partitioned_join` (inner joins),
+///   `collect_left_outer_join` and `partitioned_outer_join` (left and right
+///   ones), and `collect_left_semi_join` and `partitioned_semi_join` (semi and
+///   anti joins): probe rows, build rows (after the build side's filters),
+///   output rows. For `collect_left_outer_join` the last are probe rows times
+///   how often the build rows double beyond 2^18, where their table leaves
+///   the caches. A device join runs while the CPU filters its probe rows: the
+///   time of that, as a sample tells, is taken off its estimate. Joins
+///   [`covers_join`] excludes keep the thresholds.
 /// - `streamed_global`: a global aggregate whose input is not a table
 ///   snapshot (see [`super::global::GlobalPlan::snapshot`]), over input rows
 ///   and input rows times aggregates.
 /// - `snapshot_global`: one that reads a table snapshot, over the same and
 ///   input rows times columns read (device) or times comparisons and
 ///   arithmetic operations (CPU): these do most of the work.
+/// - `star`: an aggregate over the joins of a table snapshot with small tables
+///   ([`super::star`]): the keys looked up, the rows left times aggregates, and
+///   input rows times columns read (device) or the input rows that a filter
+///   tests first (CPU), whose time depends little on how many comparisons it
+///   has. Reading the small tables, which both sides do alike, is left out.
 ///
 /// An aggregate over a table snapshot is estimated between uploading its
 /// input and finding it resident, by how much of it the input cache holds.
@@ -128,10 +173,13 @@ pub struct CostModel {
     pub group: Vec<GroupPoint>,
     pub collect_left_join: Sides,
     pub partitioned_join: Sides,
+    pub collect_left_outer_join: Sides,
+    pub partitioned_outer_join: Sides,
     pub collect_left_semi_join: Sides,
     pub partitioned_semi_join: Sides,
     pub streamed_global: Sides,
     pub snapshot_global: ScanSides,
+    pub star: ScanSides,
     pub device_margin: f64,
     /// Input partitions of the calibration. DataFusion runs an operator's
     /// partitions in parallel: one with fewer input partitions has its CPU
@@ -195,23 +243,40 @@ fn round(ms: f64) -> f64 {
 
 const GROUP_FEATURES: [&str; 3] = ["rows", "resident_percent", "groups"];
 const JOIN_FEATURES: [&str; 3] = ["probe_rows", "build_rows", "output_rows"];
+const OUTER_FEATURES: [&str; 3] = ["probe_rows", "build_rows", "far_rows"];
+/// Build rows whose table still fits the caches.
+const NEAR_ROWS: f64 = (1 << 18) as f64;
+/// The part of a device join's time that it needs the CPU for: 51 of 121 ms
+/// in TPC-H Q13 at scale factor 10.
+const JOIN_ON_CPU: f64 = 0.4;
 const GLOBAL_FEATURES: [&str; 3] = ["rows", "resident_percent", ""];
+const STAR_FEATURES: [&str; 3] = ["looked_up", "resident_percent", "kept_rows"];
 
-/// The cost functions that cover `join` (see [`CostModel`]), by whether it
-/// is a semi or anti join; `None` when the model does not cover it.
+/// The kinds of joins with cost functions of their own (see [`CostModel`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum JoinKind {
+    Inner,
+    Outer,
+    /// A semi or anti join.
+    Semi,
+}
+
+/// The kind of `join`; `None` when the model does not cover it.
 ///
 /// A join filter is evaluated per candidate pair on either side, which the
 /// estimate leaves out.
 ///
-/// Not covered: `Partitioned` semi and anti joins with a join filter, and
+/// Not covered: full and mark joins, `Partitioned` semi and anti joins with a
+/// join filter, and
 /// those that output build rows (`LeftSemi`, `LeftAnti`). For the latter the
 /// calibration puts the CPU ahead at TPC-H Q22's size (420K build, 15M
 /// probe rows), but in Q22 the device join takes about 13 ms less per run
 /// (`docs/experiments/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
 /// the thresholds.
-pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
+pub(crate) fn covers_join(join: &HashJoinExec) -> Option<JoinKind> {
     match join.join_type() {
-        JoinType::Inner => Some(false),
+        JoinType::Inner => Some(JoinKind::Inner),
+        JoinType::Left | JoinType::Right => Some(JoinKind::Outer),
         JoinType::LeftSemi | JoinType::LeftAnti
             if join.partition_mode() == &PartitionMode::Partitioned =>
         {
@@ -221,7 +286,7 @@ pub(crate) fn covers_join(join: &HashJoinExec) -> Option<bool> {
             None
         }
         JoinType::LeftSemi | JoinType::RightSemi | JoinType::LeftAnti | JoinType::RightAnti => {
-            Some(true)
+            Some(JoinKind::Semi)
         }
         _ => None,
     }
@@ -288,7 +353,7 @@ impl CostModel {
         let (upload, resident) = (sides.device.ms(device), sides.resident.ms(device));
         (
             upload + work.resident * (resident - upload),
-            sides.cpu.ms(cpu),
+            sides.on_cpu(work.narrow).ms(cpu),
         )
     }
 
@@ -335,7 +400,8 @@ impl CostModel {
             device_ms: a.0 + t * (b.0 - a.0),
             cpu_ms: a.1 + t * (b.1 - a.1),
         };
-        let (low, high) = (low.sides.cpu.fixed_ms, high.sides.cpu.fixed_ms);
+        let fixed = |point: &GroupPoint| point.sides.on_cpu(work.narrow).fixed_ms;
+        let (low, high) = (fixed(low), fixed(high));
         Some(self.serial(cost, low + t * (high - low), input))
     }
 
@@ -403,19 +469,39 @@ impl CostModel {
     /// ([`covers_join`]).
     pub(crate) fn join(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<CostEstimate> {
         let join = plan.downcast_ref::<HashJoinExec>()?;
-        let semi = covers_join(join)?;
-        let sides = match (join.partition_mode(), semi) {
-            (PartitionMode::CollectLeft, false) => &self.collect_left_join,
-            (PartitionMode::Partitioned, false) => &self.partitioned_join,
-            (PartitionMode::CollectLeft, true) => &self.collect_left_semi_join,
-            (PartitionMode::Partitioned, true) => &self.partitioned_semi_join,
-            (PartitionMode::Auto, _) => return None,
+        let (collect_left, partitioned) = match covers_join(join)? {
+            JoinKind::Inner => (&self.collect_left_join, &self.partitioned_join),
+            JoinKind::Outer => (&self.collect_left_outer_join, &self.partitioned_outer_join),
+            JoinKind::Semi => (&self.collect_left_semi_join, &self.partitioned_semi_join),
+        };
+        let sides = match join.partition_mode() {
+            PartitionMode::CollectLeft => collect_left,
+            PartitionMode::Partitioned => partitioned,
+            PartitionMode::Auto => return None,
         };
         let build = estimate::rows(join.left())?;
         let probe = estimate::rows(join.right())?;
         let out = estimate::rows(plan).or_else(|| row_bound(plan, 0).ok().map(|b| b as f64))?;
-        let cost = self.estimate(sides, JOIN_FEATURES, [probe, build, out]);
-        Some(self.serial(cost, sides.cpu.fixed_ms, join.right()))
+        let (names, last) = if std::ptr::eq(sides, &self.collect_left_outer_join) {
+            // It outputs its probe rows and few others. What its time also
+            // depends on is how far beyond the caches they look.
+            let far = (build / NEAR_ROWS).log2().max(0.0);
+            (OUTER_FEATURES, probe * far)
+        } else {
+            (JOIN_FEATURES, out)
+        };
+        let cost = self.estimate(sides, names, [probe, build, last]);
+        let mut cost = self.serial(cost, sides.cpu.fixed_ms, join.right());
+        // The calibration joins rows that cost nothing to read. While the CPU
+        // filters them, the device joins those before, where a join on the
+        // CPU has to wait for its turn. Timing the filters takes time too, so
+        // only if it can change the outcome.
+        let least = cost.device_ms * JOIN_ON_CPU;
+        if !cost.device() && least * cost.device_margin <= cost.cpu_ms {
+            let filters = estimate::filters_ms(join.right()) / self.partitions.max(1) as f64;
+            cost.device_ms = (cost.device_ms - filters).max(least);
+        }
+        Some(cost)
     }
 
     /// A global aggregate over `input`, a table `snapshot` or a streamed one.
@@ -439,6 +525,7 @@ impl CostModel {
             device: self.streamed_global.device,
             resident: self.streamed_global.device,
             cpu: self.streamed_global.cpu,
+            narrow: self.streamed_global.cpu,
         };
         let sides = if snapshot {
             &self.snapshot_global
@@ -467,7 +554,32 @@ impl CostModel {
             device_ms,
             cpu_ms,
         };
-        self.serial(cost, sides.cpu.fixed_ms, input)
+        self.serial(cost, sides.on_cpu(work.narrow).fixed_ms, input)
+    }
+
+    /// A star aggregate whose large table is `input`.
+    pub(crate) fn star(&self, input: &Arc<dyn ExecutionPlan>, work: &StarWork) -> CostEstimate {
+        let sides = &self.star;
+        let device = [
+            work.looked,
+            work.kept * work.device_aggregates as f64,
+            work.rows * work.columns as f64,
+        ];
+        let cpu = [
+            work.looked,
+            work.kept * work.sql_aggregates as f64,
+            work.rows * f64::from(u8::from(work.filtered)),
+        ];
+        let (upload, resident) = (sides.device.ms(device), sides.resident.ms(device));
+        let on_cpu = sides.on_cpu(work.narrow);
+        let cost = CostEstimate {
+            device_margin: self.device_margin,
+            names: STAR_FEATURES,
+            features: [work.looked, work.resident * 100.0, work.kept],
+            device_ms: upload + work.resident * (resident - upload),
+            cpu_ms: on_cpu.ms(cpu),
+        };
+        self.serial(cost, on_cpu.fixed_ms, input)
     }
 
     /// [`Self::group_on_cpu`] for [`Self::global`].
@@ -495,16 +607,19 @@ mod tests {
         use ::datafusion::physical_plan::empty::EmptyExec;
         let input: Arc<dyn ExecutionPlan> =
             Arc::new(EmptyExec::new(Arc::new(arrow_schema::Schema::empty())));
-        let model = CostModel {
+        let mut model = CostModel {
             partitions: 1,
             ..CostModel::default()
         };
+        // The device wins against a CPU that computes everything on every row.
+        model.snapshot_global.cpu.per_million = [0.1, 0.2, 0.5];
         let dense = Workload {
             sql_aggregates: 1,
             device_aggregates: 2,
             columns: 4,
             operations: 6,
             resident: 1.0,
+            narrow: false,
             staged_filter: None,
         };
         let staged = Workload {
@@ -555,6 +670,7 @@ mod tests {
                             columns: 3,
                             operations: 2,
                             resident,
+                            narrow: false,
                             staged_filter: None,
                         };
                         let early = model.group_on_cpu(
@@ -596,6 +712,7 @@ mod tests {
             columns: 1,
             operations: 2,
             resident: 0.0,
+            narrow: false,
             staged_filter: None,
         };
         let global = model.global_on_cpu(&input, false, 1e6, 1..=3, work);

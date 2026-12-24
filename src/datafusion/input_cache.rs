@@ -257,7 +257,7 @@ impl StreamKey {
         let mut arrays = Vec::with_capacity(snapshot.batches.len() * plan.columns.len());
         for batch in &snapshot.batches {
             for &i in &plan.columns {
-                arrays.push(Arc::as_ptr(batch.column(snapshot.columns[i])) as *const () as usize);
+                arrays.push(Arc::as_ptr(&batch.columns[snapshot.columns[i]]) as *const () as usize);
             }
         }
         let mut hasher = DefaultHasher::new();

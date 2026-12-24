@@ -13,9 +13,10 @@ use crate::{
     executor::SubmittedExpression,
     expr::merge_programs,
     group_kernel::{
-        CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedSource, GroupAccumulateKernel,
-        GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout, GroupOp,
-        GroupRehashKernel, GroupSource, KeyLayout, LocalPlan, SIGN, compact_row_words,
+        CONTROL_GROUPS, CONTROL_OVERFLOW, CONTROL_WORDS, EMPTY, FusedLookup, FusedSource,
+        GroupAccumulateKernel, GroupArgument, GroupCompactKernel, GroupInitKernel, GroupLayout,
+        GroupOp, GroupRehashKernel, GroupSource, KeyLayout, LocalPlan, LookupScalars, SIGN,
+        compact_row_words,
     },
     resident::ExecutionCounters,
 };
@@ -207,8 +208,10 @@ pub struct DeviceGroupTable {
     executor: Executor,
     client: Client,
     counters: Arc<ExecutionCounters>,
-    /// Key column programs, in key order.
+    /// Key column programs, in key order: none with `maps`.
     keys_programs: Vec<KernelProgram>,
+    /// Of a [star table](Executor::star_table).
+    maps: Vec<ResidentMap>,
     /// Distinct argument programs, parallel to `layout.arguments`.
     arguments: Vec<KernelProgram>,
     layout: GroupLayout,
@@ -244,6 +247,71 @@ struct FusedPrograms {
     values: KernelProgram,
     roots: Vec<crate::ExprId>,
     predicates: Vec<KernelProgram>,
+    lookups: Vec<FusedLookup>,
+}
+
+/// A small table that every row is looked up in ([`Executor::star_table`]).
+pub(crate) struct StarMap {
+    /// The row's key, an I32 expression.
+    pub(crate) key: KernelProgram,
+    /// By `key - low`, a number from 1, or 0 where a key has no row. The last
+    /// place, always 0, is that of all other keys and NULL.
+    pub(crate) numbers: Numbers,
+    pub(crate) low: i32,
+    /// What the number less one is multiplied by in the row's group.
+    pub(crate) weight: u32,
+}
+
+/// Unsigned integers in 8 or 16 bits each.
+#[derive(Clone)]
+pub(crate) enum Numbers {
+    Bytes(Vec<u8>),
+    Words(Vec<u16>),
+}
+
+impl Numbers {
+    /// Whole device words.
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = match self {
+            Self::Bytes(numbers) => numbers.clone(),
+            Self::Words(numbers) => numbers.iter().flat_map(|n| n.to_ne_bytes()).collect(),
+        };
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Bytes(numbers) => numbers.len(),
+            Self::Words(numbers) => numbers.len(),
+        }
+    }
+}
+
+/// A [`StarMap`] on the device.
+struct ResidentMap {
+    lookup: FusedLookup,
+    numbers: Handle,
+    scalars: LookupScalars,
+}
+
+/// Whether a star table can evaluate all of these over a batch with
+/// `columns` input columns, whatever the batch: it has no path but the fused
+/// kernel.
+pub(crate) fn star_fits(
+    executor: &Executor,
+    keys: &[KernelProgram],
+    predicates: &[KernelProgram],
+    aggregates: &[(&str, Aggregate)],
+    columns: usize,
+) -> bool {
+    let arguments = aggregates.iter().filter_map(|(_, a)| a.program());
+    let nodes = keys.iter().chain(predicates).chain(arguments);
+    let nodes: usize = nodes.map(|p| p.nodes().len()).sum();
+    // Values and validity of each, the maps, and the table with its errors.
+    let bindings = 2 * columns + keys.len() + 4;
+    let most = executor.client.properties().hardware.max_bindings as usize;
+    nodes <= MAX_FUSED_NODES && bindings < most
 }
 
 struct FusedCache {
@@ -256,12 +324,8 @@ const POISONED: ExecutionError = ExecutionError::InvalidAggregation {
     reason: "group table already failed",
 };
 
-/// Validate named aggregates and lay out their slot words: distinct argument
-/// programs, the state layout, and how each aggregate decodes.
-fn group_layout(
-    keys: &[KernelProgram],
-    aggregates: &[(&str, Aggregate)],
-) -> Result<(Vec<KernelProgram>, GroupLayout, Vec<Entry>), ExecutionError> {
+/// Validate key columns and lay out a slot's key.
+fn key_layout(keys: &[KernelProgram]) -> Result<KeyLayout, ExecutionError> {
     if keys.is_empty() || keys.len() > MAX_GROUP_KEYS {
         return Err(ExecutionError::InvalidAggregation {
             reason: "a group table needs 1 to MAX_GROUP_KEYS key columns",
@@ -272,6 +336,18 @@ fn group_layout(
             reason: "group key must be an I32 expression",
         });
     }
+    Ok(KeyLayout {
+        nullable: keys.iter().map(KernelProgram::output_nullable).collect(),
+        claim_delay: 0,
+    })
+}
+
+/// Validate named aggregates and lay out their slot words: distinct argument
+/// programs, the state layout, and how each aggregate decodes.
+fn group_layout(
+    keys: KeyLayout,
+    aggregates: &[(&str, Aggregate)],
+) -> Result<(Vec<KernelProgram>, GroupLayout, Vec<Entry>), ExecutionError> {
     if aggregates.is_empty() {
         return Err(ExecutionError::InvalidAggregation {
             reason: "at least one named aggregate is required",
@@ -281,10 +357,7 @@ fn group_layout(
     let mut arguments: Vec<KernelProgram> = Vec::new();
     let mut layout = GroupLayout {
         stride: 1,
-        keys: KeyLayout {
-            nullable: keys.iter().map(KernelProgram::output_nullable).collect(),
-            claim_delay: 0,
-        },
+        keys,
         arguments: Vec::new(),
     };
     let mut entries = Vec::with_capacity(aggregates.len());
@@ -367,9 +440,33 @@ pub(crate) fn group_table_bytes(
     aggregates: &[(&str, Aggregate)],
     max_groups: u32,
 ) -> Result<u64, ExecutionError> {
+    layout_bytes(key_layout(keys)?, aggregates, max_groups)
+}
+
+/// [`group_table_bytes`] of a [`Executor::star_table`].
+pub(crate) fn star_table_bytes(
+    aggregates: &[(&str, Aggregate)],
+    max_groups: u32,
+) -> Result<u64, ExecutionError> {
+    layout_bytes(star_key(), aggregates, max_groups)
+}
+
+fn layout_bytes(
+    keys: KeyLayout,
+    aggregates: &[(&str, Aggregate)],
+    max_groups: u32,
+) -> Result<u64, ExecutionError> {
     let (_, layout, _) = group_layout(keys, aggregates)?;
     let capacity = (u64::from(max_groups.max(1)) * 2).next_power_of_two();
     Ok(table_words(&layout, capacity) * 4)
+}
+
+/// The key of a star table: the word its lookups make up.
+fn star_key() -> KeyLayout {
+    KeyLayout {
+        nullable: vec![false],
+        claim_delay: 0,
+    }
 }
 
 /// Words of every plane of a table with `capacity` slots.
@@ -402,12 +499,60 @@ impl Executor {
         aggregates: &[(&str, Aggregate)],
         max_groups: u32,
     ) -> Result<DeviceGroupTable, ExecutionError> {
+        self.new_table(
+            key_layout(keys)?,
+            keys.to_vec(),
+            vec![],
+            aggregates,
+            max_groups,
+        )
+    }
+
+    /// A table whose one key column is, for each row that every one of `maps`
+    /// has a number for, the sum of these numbers less one times the map's
+    /// weight. The other rows are dropped. [`star_fits`] must hold.
+    pub(crate) fn star_table(
+        &self,
+        maps: Vec<StarMap>,
+        aggregates: &[(&str, Aggregate)],
+        max_groups: u32,
+    ) -> Result<DeviceGroupTable, ExecutionError> {
+        if maps.is_empty() || maps.iter().any(|m| m.key.output_type() != DataType::I32) {
+            return Err(ExecutionError::InvalidAggregation {
+                reason: "a star table needs maps with I32 keys",
+            });
+        }
+        let maps = (maps.into_iter())
+            .map(|map| ResidentMap {
+                numbers: self.client.create_from_slice(&map.numbers.bytes()),
+                scalars: LookupScalars {
+                    low: map.low,
+                    last: map.numbers.len() as u32 - 1,
+                    weight: map.weight,
+                },
+                lookup: FusedLookup {
+                    key: map.key,
+                    bytes: matches!(map.numbers, Numbers::Bytes(_)),
+                },
+            })
+            .collect();
+        self.new_table(star_key(), vec![], maps, aggregates, max_groups)
+    }
+
+    fn new_table(
+        &self,
+        key: KeyLayout,
+        keys_programs: Vec<KernelProgram>,
+        maps: Vec<ResidentMap>,
+        aggregates: &[(&str, Aggregate)],
+        max_groups: u32,
+    ) -> Result<DeviceGroupTable, ExecutionError> {
         if !(1..=MAX_GROUPS).contains(&max_groups) {
             return Err(ExecutionError::InvalidAggregation {
                 reason: "max_groups must be between 1 and MAX_GROUPS",
             });
         }
-        let (arguments, layout, entries) = group_layout(keys, aggregates)?;
+        let (arguments, layout, entries) = group_layout(key, aggregates)?;
         let hw = &self.client.properties().hardware;
         if layout.buffer_count() as u64 + 1 > u64::from(hw.max_bindings) {
             return Err(ExecutionError::UnsupportedDevice {
@@ -426,7 +571,8 @@ impl Executor {
             executor: self.clone(),
             client: self.client.clone(),
             counters: self.counters.clone(),
-            keys_programs: keys.to_vec(),
+            keys_programs,
+            maps,
             arguments,
             layout,
             entries,
@@ -712,6 +858,11 @@ impl DeviceGroupTable {
         {
             return self.accumulate_fused(batch, source, parameters);
         }
+        if !self.maps.is_empty() {
+            return Err(ExecutionError::UnsupportedDevice {
+                reason: "a star table's programs do not fit one kernel",
+            });
+        }
         let mut selection: Option<DeviceSelection> = None;
         for predicate in predicates {
             selection = Some(match &selection {
@@ -788,6 +939,7 @@ impl DeviceGroupTable {
                     values: programs.values.clone(),
                     roots: programs.roots.clone(),
                     predicates: programs.predicates.clone(),
+                    lookups: programs.lookups.clone(),
                 });
                 cache.source = Some(source.clone());
                 source
@@ -803,20 +955,28 @@ impl DeviceGroupTable {
             .filter(|s| s.access() == BufferAccess::ReadOnly)
             .count();
         let hw = &self.client.properties().hardware;
-        if inputs as u64 + 4 > u64::from(hw.max_bindings) {
+        if (inputs + self.maps.len()) as u64 + 4 > u64::from(hw.max_bindings) {
             return Ok(None);
         }
         Ok(Some(source))
     }
 
     fn fused_programs(&self, predicates: &[KernelProgram]) -> Option<FusedPrograms> {
-        let values: Vec<&KernelProgram> = self.programs();
+        let mut values: Vec<&KernelProgram> = self.programs();
+        if values.is_empty() {
+            // Something to evaluate where only rows are counted.
+            values.extend(self.maps.first().map(|map| &map.lookup.key));
+        }
         let mut all = values.clone();
         all.extend(predicates);
+        all.extend(self.maps.iter().map(|map| &map.lookup.key));
         let (union, _) = merge_programs(&all).ok()?;
         let (merged, roots) = merge_programs(&values).ok()?;
-        let nodes =
-            merged.nodes().len() + predicates.iter().map(|p| p.nodes().len()).sum::<usize>();
+        let keys = self.maps.iter().map(|map| &map.lookup.key);
+        let nodes = merged.nodes().len()
+            + (predicates.iter().chain(keys))
+                .map(|p| p.nodes().len())
+                .sum::<usize>();
         if nodes > MAX_FUSED_NODES {
             return None;
         }
@@ -826,6 +986,12 @@ impl DeviceGroupTable {
             predicates: predicates
                 .iter()
                 .map(|p| p.rebind_schema(union.schema()))
+                .collect(),
+            lookups: (self.maps.iter())
+                .map(|map| FusedLookup {
+                    key: map.lookup.key.rebind_schema(union.schema()),
+                    bytes: map.lookup.bytes,
+                })
                 .collect(),
             union,
         })
@@ -875,12 +1041,14 @@ impl DeviceGroupTable {
         let errors = self.client.create_from_slice(&vec![0xff_u8; words * 4]);
         self.fused_inputs
             .push((self.stats.fused_batches + 1, buffers.clone()));
+        buffers.extend(self.maps.iter().map(|map| map.numbers.clone()));
         buffers.extend([
             self.control.clone(),
             self.keys.clone(),
             self.states.clone(),
             errors.clone(),
         ]);
+        let lookups: Vec<_> = self.maps.iter().map(|map| map.scalars).collect();
         let settings = executor.settings();
         let local = self.local.filter(|plan| {
             u64::from(rows) + u64::from(plan.rows_per_cube(settings.cube_dim.x))
@@ -894,7 +1062,7 @@ impl DeviceGroupTable {
             settings,
             executor.define_count.clone(),
         )
-        .launch(rows, self.capacity, &buffers, &scalars);
+        .launch(rows, self.capacity, &buffers, &scalars, &lookups);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
         self.stats.fused_batches += 1;
         self.pending.push(vec![Dependency::Fused(errors, words)]);
@@ -1026,7 +1194,7 @@ impl DeviceGroupTable {
             settings,
             executor.define_count.clone(),
         )
-        .launch(rows, self.capacity, &buffers, &[]);
+        .launch(rows, self.capacity, &buffers, &[], &[]);
         self.counters.launches.fetch_add(1, Ordering::Relaxed);
         self.pending.push(dependencies);
         Ok(())

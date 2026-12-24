@@ -161,7 +161,7 @@ required-features = ["datafusion"]
 
 [[example]]
 name = "calibrate_cost"
-required-features = ["datafusion"]
+required-features = ["parquet"]
 
 [[example]]
 name = "host_scaling"
