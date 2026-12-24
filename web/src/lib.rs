@@ -73,6 +73,8 @@ const COLUMN_BYTES: u64 = 1 << 30;
 
 /// Rows of the table `products`.
 const PRODUCTS: u32 = 20_000;
+/// Runs of a query on the GPU to get it ready. The last one tells its time.
+const TRIES: u32 = 3;
 
 /// Where the operators run that a GPU can take.
 #[wasm_bindgen]
@@ -430,7 +432,7 @@ impl Database {
     /// whether there may be more.
     pub async fn prepare(&self) -> bool {
         let next = self.choices.borrow().next();
-        let (Some((shape, sql)), Ok(gpu)) = (next, &self.gpu) else {
+        let (Some((shape, sql, again)), Ok(gpu)) = (next, &self.gpu) else {
             return false;
         };
         let (handle, registration) = AbortHandle::new_pair();
@@ -445,15 +447,19 @@ impl Database {
             if !uses_device(&planned(gpu.resident.sql(&sql).await).await?) {
                 return Ok(None);
             }
-            let on_cpu = run(&self.cpu).await?;
-            if on_cpu < choice::LEAST {
-                return Ok(None);
+            if again {
+                // Kept even if the next query stops the rest.
+                let took = run(&self.cpu).await?;
+                self.choices.borrow_mut().ran(shape, &sql, false, took);
+                if !self.choices.borrow().waits(shape) {
+                    return Ok(None);
+                }
             }
-            let mut on_gpu = Duration::MAX;
-            for _ in 0..choice::TRIES {
-                on_gpu = run(&gpu.resident).await?;
+            let mut took = None;
+            for _ in 0..TRIES {
+                took = Some(run(&gpu.resident).await?);
             }
-            Ok(Some([on_cpu, on_gpu]))
+            Ok(took)
         });
         let tried = Abortable::new(pace::paced(work), registration).await;
         self.trying.replace(None);

@@ -16,9 +16,7 @@ use std::{
 };
 
 /// The GPU does nothing in less: a request takes longer to come back.
-pub const LEAST: Duration = Duration::from_millis(4);
-/// Runs on the GPU to get it ready. The last one tells its time.
-pub const TRIES: u32 = 3;
+const LEAST: Duration = Duration::from_millis(4);
 /// So many slower runs in a row on the GPU are no accident.
 const SLOWER: u32 = 2;
 /// Queries that wait to be tried, and those to remember.
@@ -26,8 +24,10 @@ const WAITING: usize = 16;
 const KNOWN: usize = 4096;
 
 struct Known {
-    /// The best run on the CPU. The first one may have read a file.
+    /// The best run on the CPU.
     cpu: Duration,
+    /// Whether it ran there twice. The first time, it may have read a file.
+    twice: bool,
     gpu: Gpu,
 }
 
@@ -59,8 +59,10 @@ impl Choices {
         if self.known.len() >= KNOWN && !self.known.contains_key(&shape) {
             self.forget();
         }
+        let twice = self.known.contains_key(&shape);
         let known = self.known.entry(shape).or_insert(Known {
             cpu: Duration::MAX,
+            twice: false,
             gpu: Gpu::Unknown,
         });
         if on_gpu {
@@ -73,8 +75,15 @@ impl Choices {
             return;
         }
         known.cpu = known.cpu.min(took);
-        let new = matches!(known.gpu, Gpu::Unknown) && took > LEAST;
-        if new && self.waiting.iter().all(|(other, _)| *other != shape) {
+        known.twice = twice;
+        let (new, short) = (matches!(known.gpu, Gpu::Unknown), known.cpu < LEAST);
+        if !new {
+            return;
+        }
+        if short {
+            known.gpu = Gpu::Slower;
+            self.waiting.retain(|(other, _)| *other != shape);
+        } else if !self.waits(shape) {
             self.waiting.push_back((shape, sql.to_string()));
             if self.waiting.len() > WAITING {
                 self.waiting.pop_front();
@@ -82,24 +91,28 @@ impl Choices {
         }
     }
 
-    /// A query to try. It waits until [`Self::tried`].
-    pub fn next(&self) -> Option<(u64, String)> {
-        self.waiting.front().cloned()
+    /// A query to try, and whether it has to run on the CPU again first, for
+    /// [`Self::ran`]. It waits until [`Self::tried`].
+    pub fn next(&self) -> Option<(u64, String, bool)> {
+        let (shape, sql) = self.waiting.front()?;
+        let again = self.known.get(shape).is_some_and(|known| !known.twice);
+        Some((*shape, sql.clone(), again))
     }
 
-    /// Now that all is ready, it took so long on the CPU and on the GPU. `None`
-    /// if the GPU is out of question for it.
-    pub fn tried(&mut self, shape: u64, took: Option<[Duration; 2]>) {
+    /// Whether the query is still to be tried.
+    pub fn waits(&self, shape: u64) -> bool {
+        self.waiting.iter().any(|(other, _)| *other == shape)
+    }
+
+    /// Now that all is ready there, it took so long on the GPU. `None` if it
+    /// fails or does not use it.
+    pub fn tried(&mut self, shape: u64, took: Option<Duration>) {
         self.waiting.retain(|(other, _)| *other != shape);
-        let Some(known) = self.known.get_mut(&shape) else {
-            return;
-        };
-        known.gpu = Gpu::Slower;
-        if let Some([cpu, gpu]) = took {
-            known.cpu = known.cpu.min(cpu);
-            if gpu < known.cpu {
-                known.gpu = Gpu::Faster { slower: 0 };
-            }
+        if let Some(known) = self.known.get_mut(&shape) {
+            known.gpu = match took {
+                Some(took) if took < known.cpu => Gpu::Faster { slower: 0 },
+                _ => Gpu::Slower,
+            };
         }
     }
 
