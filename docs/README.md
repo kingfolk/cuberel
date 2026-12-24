@@ -9,7 +9,7 @@
 - [内存上限与并发](memory.md)
 - [查询剖析](query-profile.md)：为什么慢，什么放到了 GPU 上
 - [只用 DataFusion 适配器](datafusion-integration.md)
-- [在浏览器里运行（原型）](web.md)
+- [在浏览器里运行（原型）](web.md)、[浏览器 GPU 路线图](roadmap-browser-gpu.md)
 - [变更与兼容承诺](../CHANGELOG.md)、[路线图](roadmap-database.md)、[发布](release.md)
 
 ## 设计

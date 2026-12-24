@@ -7,8 +7,10 @@
 //! thread after [`TURN`].
 //!
 //! In a browser there is only one thread, and nothing counts the batches of a
-//! scan: there, [`ScanYieldRule`] does the same above the scans.
+//! scan: there, [`OneThreadRule`] does the same above the scans. It also takes
+//! the place of what DataFusion does with tasks and 64-bit sizes, see [`Work`].
 use ::datafusion::{
+    arrow::compute::concat_batches,
     common::{
         Result, Statistics,
         config::ConfigOptions,
@@ -20,16 +22,19 @@ use ::datafusion::{
     physical_expr::PhysicalExpr,
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::{
-        DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, RecordBatchStream,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
+        RecordBatchStream,
+        coalesce_partitions::CoalescePartitionsExec,
         execution_plan::CardinalityEffect,
         joins::{CrossJoinExec, NestedLoopJoinExec},
         statistics::{ChildStats, StatisticsArgs, StatisticsContext},
+        stream::RecordBatchStreamAdapter,
     },
 };
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use cubecl::benchmark::Instant;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use std::{
     fmt,
     pin::Pin,
@@ -55,7 +60,7 @@ impl PhysicalOptimizerRule for YieldRule {
             let multiplies = (plan.is::<NestedLoopJoinExec>() || plan.is::<CrossJoinExec>())
                 && !plan.children().into_iter().any(one_row);
             Ok(match multiplies {
-                true => Transformed::yes(Arc::new(YieldExec { input: plan }) as _),
+                true => Transformed::yes(YieldExec::above(plan, Work::Yield)),
                 false => Transformed::no(plan),
             })
         })
@@ -71,41 +76,58 @@ impl PhysicalOptimizerRule for YieldRule {
     }
 }
 
-/// Puts a [`YieldExec`] above every scan that an operator of the CPU reads.
-/// Those of the GPU wait for each request, and look at their scan.
+/// Puts a [`YieldExec`] wherever a browser needs one: see [`Work`].
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Debug)]
-pub(super) struct ScanYieldRule;
+pub(super) struct OneThreadRule;
 
 #[cfg(any(target_arch = "wasm32", test))]
-impl PhysicalOptimizerRule for ScanYieldRule {
+impl PhysicalOptimizerRule for OneThreadRule {
     fn optimize(
         &self,
         plan: Arc<dyn ExecutionPlan>,
         _: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        use ::datafusion::physical_plan::execution_plan::replace_children_if_necessary;
-        plan.transform_up(|plan| {
-            let scans = |p: &Arc<dyn ExecutionPlan>| p.children().is_empty();
-            let children = plan.children();
-            if plan.name().starts_with("Cube") || !children.iter().any(|c| scans(c)) {
+        use ::datafusion::physical_plan::{
+            execution_plan::replace_children_if_necessary, sorts::sort::SortExec,
+        };
+        let parts = |p: &Arc<dyn ExecutionPlan>| p.output_partitioning().partition_count();
+        let plan = plan.transform_up(|plan| {
+            // Operators of the GPU wait for each request, and look at their scan.
+            let on_gpu = plan.name().starts_with("Cube");
+            let merges = plan.is::<CoalescePartitionsExec>();
+            let sorts = plan.downcast_ref::<SortExec>();
+            let sorts = sorts.is_some_and(|sort| sort.fetch().is_none());
+            let mut changed = false;
+            let children = plan.children().into_iter().cloned().map(|mut input| {
+                let works = [
+                    (input.children().is_empty() && !on_gpu, Work::Yield),
+                    // It hands on a single partition as it is.
+                    (merges && parts(&input) > 1, Work::InTurn),
+                    (sorts, Work::Gather),
+                ];
+                for (_, work) in works.into_iter().filter(|(needed, _)| *needed) {
+                    input = YieldExec::above(input, work);
+                    changed = true;
+                }
+                input
+            });
+            let children = children.collect();
+            if !changed {
                 return Ok(Transformed::no(plan));
             }
-            let children = children
-                .into_iter()
-                .cloned()
-                .map(|input| match scans(&input) {
-                    true => Arc::new(YieldExec { input }) as _,
-                    false => input,
-                });
-            let children = children.collect();
             replace_children_if_necessary(plan, children).map(Transformed::yes)
+        });
+        let plan = plan.data()?;
+        // Whoever reads the rows of the query merges its partitions, too.
+        Ok(match parts(&plan) {
+            0 | 1 => plan,
+            _ => YieldExec::above(plan, Work::InTurn),
         })
-        .data()
     }
 
     fn name(&self) -> &str {
-        "cuberel_yield_scans"
+        "cuberel_one_thread"
     }
 
     fn schema_check(&self) -> bool {
@@ -121,15 +143,54 @@ fn one_row(plan: &Arc<dyn ExecutionPlan>) -> bool {
         .is_ok_and(|s| matches!(s.num_rows, Precision::Exact(0 | 1)))
 }
 
-/// Its input, which gives its thread back now and then.
+/// What a [`YieldExec`] does. Only a browser needs more than the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_arch = "wasm32", test)), expect(dead_code))]
+enum Work {
+    /// Give the thread back now and then.
+    Yield,
+    /// Read the partitions one after the other, as one. DataFusion merges those
+    /// of a `UNION ALL` with a task for each, and there is no runtime for them.
+    InTurn,
+    /// Copy small batches together, up to [`GATHERED_ROWS`]. Many can be slices
+    /// of the same large arrays, and a sort counts all of the arrays for each
+    /// one. That sum does not fit a `usize` of 32 bits, and then the sort fails.
+    Gather,
+}
+
+/// Rows of a batch that a sort gets, at least if there are more.
+const GATHERED_ROWS: usize = 1 << 20;
+
+/// The rows of its input, after some [`Work`].
 #[derive(Debug)]
 pub(super) struct YieldExec {
     input: Arc<dyn ExecutionPlan>,
+    work: Work,
+    properties: Arc<PlanProperties>,
+}
+
+impl YieldExec {
+    fn above(input: Arc<dyn ExecutionPlan>, work: Work) -> Arc<dyn ExecutionPlan> {
+        let properties = match work {
+            Work::InTurn => CoalescePartitionsExec::new(input.clone())
+                .properties()
+                .clone(),
+            Work::Yield | Work::Gather => input.properties().clone(),
+        };
+        Arc::new(Self {
+            input,
+            work,
+            properties,
+        })
+    }
 }
 
 impl DisplayAs for YieldExec {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("YieldExec")
+        match self.work {
+            Work::Yield => f.write_str("YieldExec"),
+            work => write!(f, "YieldExec: {work:?}"),
+        }
     }
 }
 
@@ -138,7 +199,7 @@ impl ExecutionPlan for YieldExec {
         "YieldExec"
     }
     fn properties(&self) -> &Arc<PlanProperties> {
-        self.input.properties()
+        &self.properties
     }
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
         vec![&self.input]
@@ -160,12 +221,13 @@ impl ExecutionPlan for YieldExec {
         mut children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         match (children.pop(), children.is_empty()) {
-            (Some(input), true) => Ok(Arc::new(Self { input })),
+            (Some(input), true) => Ok(Self::above(input, self.work)),
             _ => internal_err!("YieldExec needs one child"),
         }
     }
     fn child_stats_requests(&self, partition: Option<usize>) -> Vec<ChildStats> {
-        vec![ChildStats::At(partition)]
+        let one = self.work != Work::InTurn;
+        vec![ChildStats::At(partition.filter(|_| one))]
     }
     fn statistics_from_inputs(
         &self,
@@ -182,11 +244,44 @@ impl ExecutionPlan for YieldExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        Ok(Box::pin(Yielding {
-            input: self.input.execute(partition, context)?,
-            turn: None,
-        }))
+        let stream =
+            |batches| Ok(Box::pin(RecordBatchStreamAdapter::new(self.schema(), batches)) as _);
+        match self.work {
+            Work::Yield => Ok(Box::pin(Yielding {
+                input: self.input.execute(partition, context)?,
+                turn: None,
+            })),
+            Work::InTurn => {
+                let input = self.input.clone();
+                let partitions = 0..input.output_partitioning().partition_count();
+                // Each starts when the one before it has ended.
+                let streams = futures::stream::iter(partitions)
+                    .map(move |partition| input.execute(partition, context.clone()));
+                stream(streams.try_flatten().boxed())
+            }
+            Work::Gather => stream(gather(self.input.execute(partition, context)?).boxed()),
+        }
     }
+}
+
+/// See [`Work::Gather`].
+fn gather(input: SendableRecordBatchStream) -> impl Stream<Item = Result<RecordBatch>> {
+    futures::stream::try_unfold(input, |mut input| async move {
+        let (mut batches, mut rows) = (Vec::new(), 0);
+        while rows < GATHERED_ROWS {
+            let Some(batch) = input.try_next().await? else {
+                break;
+            };
+            rows += batch.num_rows();
+            batches.push(batch);
+        }
+        let batch = match batches.len() {
+            0 => return Ok(None),
+            1 => batches.remove(0),
+            _ => concat_batches(&input.schema(), &batches)?,
+        };
+        Ok(Some((batch, input)))
+    })
 }
 
 struct Yielding {
@@ -222,12 +317,16 @@ impl Stream for Yielding {
 mod tests {
     use super::*;
     use ::datafusion::{
-        arrow::{array::Int32Array, util::pretty::pretty_format_batches},
+        arrow::{
+            array::{AsArray, Int32Array},
+            datatypes::Int32Type,
+            util::pretty::pretty_format_batches,
+        },
         datasource::MemTable,
         physical_plan::{collect, displayable},
         prelude::{SessionConfig, SessionContext},
     };
-    use futures::{FutureExt, future::poll_fn};
+    use futures::{FutureExt, executor::block_on, future::poll_fn};
 
     /// One table of `batches` batches.
     fn context(batches: usize) -> SessionContext {
@@ -249,7 +348,7 @@ mod tests {
         let plan = plan.create_physical_plan().await.unwrap();
         let expected = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
         let options = ConfigOptions::new();
-        let yielding = ScanYieldRule.optimize(plan, &options).unwrap();
+        let yielding = OneThreadRule.optimize(plan, &options).unwrap();
         let shown = displayable(yielding.as_ref()).indent(true).to_string();
         let lines: Vec<&str> = shown.lines().map(str::trim).collect();
         let scans = lines.iter().enumerate();
@@ -270,16 +369,71 @@ mod tests {
     /// Device operators above are compiled again, and prove the same.
     #[tokio::test]
     async fn proofs_read_through_it() {
-        use super::super::{global::row_bound, lineage::column_range};
+        use super::super::{dictionary::snapshot_arrays, global::row_bound, lineage::column_range};
         let ctx = context(2);
         let plan = ctx.sql("SELECT id FROM t WHERE id % 3 = 0").await.unwrap();
         let plan = plan.create_physical_plan().await.unwrap();
-        let yielding = (ScanYieldRule.optimize(plan.clone(), &ConfigOptions::new())).unwrap();
+        let yielding = (OneThreadRule.optimize(plan.clone(), &ConfigOptions::new())).unwrap();
         assert!(yielding.children()[0].is::<YieldExec>());
         for plan in [plan, yielding] {
             assert!(column_range(&plan, 0, 0).is_some_and(|r| r.within(0, 99)));
             assert_eq!(row_bound(&plan, 0).unwrap(), 200);
+            // What the codes of strings are made from.
+            assert_eq!(snapshot_arrays(&plan, 0).unwrap().len(), 2);
         }
+    }
+
+    /// Nothing here has a runtime, as in a browser: a task would panic.
+    #[test]
+    fn partitions_run_in_turn_without_tasks() {
+        let ctx = context(3);
+        let union = "SELECT id FROM t UNION ALL SELECT -id FROM t";
+        for (sql, rows) in [
+            (union.to_string(), 600),
+            (format!("SELECT count(*), sum(id) FROM ({union})"), 1),
+            (format!("SELECT id FROM ({union}) ORDER BY id"), 600),
+            (format!("SELECT id FROM ({union}) ORDER BY id LIMIT 7"), 7),
+            (format!("SELECT id FROM ({union}) LIMIT 301"), 301),
+            (
+                format!("SELECT id, count(*) FROM ({union}) GROUP BY id"),
+                199,
+            ),
+        ] {
+            let found = block_on(async {
+                let plan = ctx.sql(&sql).await?.create_physical_plan().await?;
+                let plan = OneThreadRule.optimize(plan, &ConfigOptions::new())?;
+                assert_eq!(plan.output_partitioning().partition_count(), 1);
+                collect(plan, ctx.task_ctx()).await
+            });
+            let found: usize = found.unwrap().iter().map(RecordBatch::num_rows).sum();
+            assert_eq!(found, rows, "{sql}");
+        }
+    }
+
+    /// Slices of one array become an array of their own before they are sorted.
+    #[test]
+    fn sorts_get_few_batches() {
+        let ctx = context(1);
+        let rows = GATHERED_ROWS + 10_000;
+        let ids = Arc::new(Int32Array::from_iter_values(0..rows as i32));
+        let batch = RecordBatch::try_from_iter([("id", ids as _)]).unwrap();
+        ctx.register_batch("large", batch).unwrap();
+        block_on(async {
+            let sql = "SELECT id FROM large ORDER BY -id";
+            let plan = ctx.sql(sql).await.unwrap().create_physical_plan().await;
+            let plan = OneThreadRule.optimize(plan.unwrap(), &ConfigOptions::new());
+            let mut node = plan.unwrap();
+            let sorted = collect(node.clone(), ctx.task_ctx()).await.unwrap();
+            let sorted = concat_batches(&sorted[0].schema(), &sorted).unwrap();
+            let first = sorted.column(0).as_primitive::<Int32Type>().value(0);
+            assert_eq!((sorted.num_rows(), first as usize), (rows, rows - 1));
+            while !node.is::<YieldExec>() {
+                node = node.children()[0].clone();
+            }
+            let input = collect(node, ctx.task_ctx()).await.unwrap();
+            let sizes: Vec<_> = input.iter().map(RecordBatch::num_rows).collect();
+            assert_eq!(sizes.len(), 2, "{sizes:?}");
+        });
     }
 
     #[tokio::test]
@@ -287,7 +441,7 @@ mod tests {
         let ctx = context(3);
         let scan = ctx.table("t").await.unwrap();
         let input = scan.create_physical_plan().await.unwrap();
-        let mut stream = Arc::new(YieldExec { input })
+        let mut stream = YieldExec::above(input, Work::Yield)
             .execute(0, ctx.task_ctx())
             .unwrap();
         assert!(stream.next().now_or_never().flatten().is_some());
