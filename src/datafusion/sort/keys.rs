@@ -857,7 +857,7 @@ impl<K: Key> Reader for Write<'_, K> {
                 field.push(keys, nulls, values.map(value));
             }
             Encoding::Words { from, step, cut } => {
-                let value = |v| K::new(distance(from, v) / step >> cut);
+                let value = |v| K::new((distance(from, v) / step) >> cut);
                 field.push(keys, nulls, values.map(value));
             }
             _ => field.push(keys, nulls, values.map(|_| K::default())),

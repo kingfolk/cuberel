@@ -870,8 +870,8 @@ impl<K: Key> Buckets<K> {
     /// Order the rows whose integers differ only by their numbers.
     fn settle(&self, keys: &mut [K], before: &mut Vec<K>) -> Result<()> {
         let low = self.layout.number_bits();
-        let mut ties = vec![0..keys.len()];
-        ties = still_tied(ties, |a, b| keys[a] >> low == keys[b] >> low);
+        let all = std::iter::once(0..keys.len());
+        let mut ties = still_tied(all, |a, b| keys[a] >> low == keys[b] >> low);
         let mut order: Vec<(u128, usize)> = vec![];
         for layout in &self.more {
             let columns = self.tied(keys, &ties, layout.columns())?;
@@ -945,7 +945,10 @@ impl<K: Key> Buckets<K> {
 }
 
 /// The runs of `equal` places in `ties` that have more than one.
-fn still_tied(ties: Vec<Range<usize>>, equal: impl Fn(usize, usize) -> bool) -> Vec<Range<usize>> {
+fn still_tied(
+    ties: impl IntoIterator<Item = Range<usize>>,
+    equal: impl Fn(usize, usize) -> bool,
+) -> Vec<Range<usize>> {
     let mut still = vec![];
     for tie in ties {
         let mut start = tie.start;
