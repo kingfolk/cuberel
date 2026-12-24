@@ -216,7 +216,27 @@ incremental = true
 inherits = "release"
 panic = "abort"
 lto = "thin"
-codegen-units = 8
+codegen-units = 1
+
+# Planning and the compiler of kernels take little of a query's time, but at the
+# usual level almost half of the file.
+[profile.web.package]
+arrow-schema = { opt-level = "s" }
+cubecl-core = { opt-level = "z" }
+cubecl-ir = { opt-level = "z" }
+cubecl-opt = { opt-level = "z" }
+cubecl-runtime = { opt-level = "z" }
+cubecl-wgpu = { opt-level = "z" }
+datafusion = { opt-level = "z" }
+datafusion-catalog = { opt-level = "z" }
+datafusion-catalog-listing = { opt-level = "z" }
+datafusion-expr = { opt-level = "z" }
+datafusion-functions-nested = { opt-level = "z" }
+datafusion-optimizer = { opt-level = "z" }
+datafusion-physical-optimizer = { opt-level = "z" }
+datafusion-sql = { opt-level = "z" }
+pliron = { opt-level = "z" }
+sqlparser = { opt-level = "z" }
 
 [dev-dependencies]
 log = { version = "0.4", default-features = false }

@@ -67,6 +67,10 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询的第一次执行明显更慢。
 
+## 文件大小
+
+wasm 文件 67.5 MB，gzip 后 15.0 MB，所以网站要压缩后再发送。其中的 SQL 解析器、规划器和内核编译器在一条查询里只执行一次，按体积编译（`Cargo.toml` 里的 `[profile.web.package]`）；处理数据的包仍然按速度编译。全部按速度编译时是 108.3 MB 和 19.6 MB，查询并不更快。
+
 ## 测试
 
 ```sh
