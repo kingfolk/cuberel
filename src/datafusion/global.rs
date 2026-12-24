@@ -2947,9 +2947,18 @@ impl CubeAggregateExec {
             device: Some(&engine.executor),
             ..prune
         };
-        let plan = GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
+        let mut plan =
+            GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)?;
         let nested = super::nested::NestedPlan::global(&plan, &engine.executor);
-        let lookup = super::lookup::LookupPlan::global(&plan, &engine);
+        let look_up = |plan: &_| super::lookup::LookupPlan::global(plan, &engine);
+        let mut lookup = look_up(&plan);
+        if let Some(root) = super::lookup::pull_filters(&plan, &engine)
+            && let Ok(pulled) =
+                GlobalPlan::compile_for(root, false, Some(engine.dictionaries.as_ref()), prune)
+            && let Some(over_table) = look_up(&pulled)
+        {
+            (plan, lookup) = (pulled, Some(over_table));
+        }
         Ok(Self {
             plan: Arc::new(plan),
             nested: nested.map(Arc::new),

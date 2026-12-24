@@ -485,7 +485,17 @@ impl CubeGroupAggregateExec {
             device: Some(&engine.executor),
             ..prune
         };
-        let plan = GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)?;
+        let mut plan =
+            GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)?;
+        let look_up = |plan: &_| LookupPlan::grouped(plan, &engine.executor);
+        let mut lookup = look_up(&plan);
+        if let Some(root) = super::lookup::pull_filters(&plan, &engine)
+            && let Ok(pulled) =
+                GlobalPlan::compile_for(root, true, Some(engine.dictionaries.as_ref()), prune)
+            && let Some(over_table) = look_up(&pulled).filter(|l| l.snapshot.is_some())
+        {
+            (plan, lookup) = (pulled, Some(over_table));
+        }
         if !accumulates_on(&plan, &plan.filter_programs, &engine.executor) {
             return Err(super::fragment::too_many_buffers());
         }
@@ -501,7 +511,6 @@ impl CubeGroupAggregateExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
-        let lookup = LookupPlan::grouped(&plan, &engine.executor).map(Arc::new);
         let nested = NestedPlan::new(&plan)
             .filter(|nested| {
                 plan.claim_bound() <= u64::from(max_groups)
@@ -518,7 +527,7 @@ impl CubeGroupAggregateExec {
             engine,
             metrics: ExecutionPlanMetricsSet::new(),
             observations: Default::default(),
-            lookup,
+            lookup: lookup.map(Arc::new),
             nested,
             borrowed: Default::default(),
             cost: None,

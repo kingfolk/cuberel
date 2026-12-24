@@ -24,7 +24,13 @@ use ::datafusion::{
     common::{JoinType, Result},
     execution::TaskContext,
     physical_expr::{PhysicalExpr, expressions::Column},
-    physical_plan::{ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream},
+    physical_plan::{
+        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
+        SendableRecordBatchStream,
+        filter::FilterExec,
+        joins::HashJoinExec,
+        projection::{ProjectionExec, ProjectionExpr},
+    },
 };
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::Schema as ArrowSchema;
@@ -255,6 +261,118 @@ impl fmt::Debug for LookupPlan {
             self.build.len()
         )
     }
+}
+
+/// `plan` with the filters of its join's probe side above that join, when the
+/// probe rows are those of a table in memory: an aggregate then reads the rows
+/// that the input cache keeps, instead of filtering them, reading them back and
+/// uploading what is left for every query.
+pub(crate) fn pull_filters(
+    plan: &GlobalPlan,
+    engine: &Arc<Engine>,
+) -> Option<Arc<dyn ExecutionPlan>> {
+    engine.input_cache.as_ref()?;
+    let exec = plan.input.downcast_ref::<CubeHashJoinExec>()?;
+    let join = exec.hash_join();
+    if !matches!(
+        join.join_type(),
+        JoinType::Inner | JoinType::RightSemi | JoinType::RightAnti
+    ) || join.filter().is_some()
+    {
+        return None;
+    }
+    // Down to the table: its column for each one of the probe side, and the
+    // filters over its columns.
+    let mut table = join.right().clone();
+    let mut columns: Vec<usize> = (0..table.schema().fields().len()).collect();
+    let mut filters: Vec<Arc<dyn PhysicalExpr>> = Vec::new();
+    while super::global::snapshot(&table).is_none() {
+        // The input of a node, and its column for each output of the node.
+        let (input, map) = if let Some(region) = table.downcast_ref::<super::CubeExec>() {
+            table = region.source_plan();
+            continue;
+        } else if let Some(filter) = table.downcast_ref::<FilterExec>() {
+            if filter.fetch().is_some() {
+                return None;
+            }
+            let all = || (0..filter.input().schema().fields().len()).collect();
+            let map = filter
+                .projection()
+                .as_ref()
+                .map_or_else(all, |p| p.to_vec());
+            (filter.input().clone(), map)
+        } else {
+            let projection = table.downcast_ref::<ProjectionExec>()?;
+            // Not a column: past the schema.
+            let column =
+                |e: &ProjectionExpr| e.expr.downcast_ref().map_or(usize::MAX, Column::index);
+            let map = projection.expr().iter().map(column).collect();
+            (projection.input().clone(), map)
+        };
+        columns = columns.into_iter().map(|c| map[c]).collect();
+        if columns.contains(&usize::MAX) {
+            return None;
+        }
+        filters = moved(filters, &map, &input.schema())?;
+        if let Some(filter) = table.downcast_ref::<FilterExec>() {
+            filters.push(filter.predicate().clone());
+        }
+        table = input;
+    }
+    if filters.is_empty() {
+        return None;
+    }
+    let schema = table.schema();
+    let (build, probe): (Vec<_>, Vec<_>) = join.on().iter().cloned().unzip();
+    let on = build.into_iter().zip(moved(probe, &columns, &schema)?);
+    let joined = HashJoinExec::try_new(
+        join.left().clone(),
+        table,
+        on.collect(),
+        None,
+        join.join_type(),
+        None,
+        *join.partition_mode(),
+        join.null_equality(),
+        join.null_aware,
+    );
+    let joined = CubeHashJoinExec::try_new(Arc::new(joined.ok()?), engine.clone()).ok()?;
+    let schema = joined.schema();
+    let left = schema.fields().len() - joined.hash_join().right().schema().fields().len();
+    let above: Vec<usize> = (left..schema.fields().len()).collect();
+    let filters = moved(filters, &above, &schema)?;
+    let filter = ::datafusion::physical_expr::conjunction(filters);
+    let filtered = FilterExec::try_new(filter, Arc::new(joined)).ok()?;
+    let projection = join.projection.as_ref();
+    let output = plan.input.schema();
+    let output = output.fields().iter().enumerate().map(|(i, field)| {
+        let c = projection.map_or(i, |p| p[i]);
+        let c = if c < left {
+            c
+        } else {
+            left + columns[c - left]
+        };
+        let column: Arc<dyn PhysicalExpr> = Arc::new(Column::new(schema.field(c).name(), c));
+        (column, field.name().clone())
+    });
+    let output: Vec<_> = output.collect();
+    let mut root: Arc<dyn ExecutionPlan> =
+        Arc::new(ProjectionExec::try_new(output, Arc::new(filtered)).ok()?);
+    for node in plan.nodes.iter().rev() {
+        let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+        root = node.clone().replace_children(vec![root], options).ok()?;
+    }
+    Some(root)
+}
+
+/// `exprs` with column `c` replaced by column `map[c]` of `schema`.
+fn moved(
+    exprs: Vec<Arc<dyn PhysicalExpr>>,
+    map: &[usize],
+    schema: &ArrowSchema,
+) -> Option<Vec<Arc<dyn PhysicalExpr>>> {
+    let moved = exprs.iter().map(|e| super::shared::remap(e, map, schema));
+    moved.collect()
 }
 
 /// The snapshot below the probe side, and what identifies its uploads.

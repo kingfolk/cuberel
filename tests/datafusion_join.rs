@@ -454,6 +454,10 @@ async fn fused(executor: Executor) {
             "SELECT d_name, f_s, count(*), min(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_name, f_s",
             // More columns of the build side than one kernel gathers in a browser.
             "SELECT d_name, d_k2, count(d_date), min(d_date), sum(f_val) FROM fact JOIN dim ON f_key = d_key GROUP BY d_name, d_k2",
+            // A filter below the join, of a column that is read above it or is not.
+            "SELECT d_name, count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key WHERE f_val > 300 GROUP BY d_name",
+            "SELECT d_k2, count(*), min(f_val) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2 WHERE f_date < DATE '1994-09-20' AND f_val IS NOT NULL GROUP BY d_k2",
+            "SELECT f_k2, count(*), sum(f_val) FROM (SELECT f_key AS k, f_k2, f_val, f_date AS d FROM fact) f WHERE d > DATE '1994-09-01' AND EXISTS (SELECT 1 FROM dim WHERE d_key = k) GROUP BY f_k2",
         ] {
             let sql = format!("{sql} ORDER BY 1, 2");
             let (_, expected) = run(&cpu, &sql).await;
@@ -499,6 +503,8 @@ async fn fused_global(executor: Executor) {
         "SELECT sum(f_val + d_k2), count(d_date) FROM fact JOIN dim ON f_key = d_key AND f_k2 = d_k2",
         "SELECT count(*) FROM fact WHERE f_key IN (SELECT d_key FROM dim WHERE d_k2 = 1)",
         "SELECT count(*), max(f_val) FROM fact WHERE NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key)",
+        "SELECT count(*), sum(f_val) FROM fact JOIN dim ON f_key = d_key WHERE f_val < 700 AND f_k2 = 1",
+        "SELECT count(*) FROM fact WHERE f_val < 700 AND NOT EXISTS (SELECT 1 FROM dim WHERE d_key = f_key AND d_k2 = 1)",
         // Nothing matches.
         "SELECT count(*), sum(f_val), min(f_val) FROM fact JOIN dim ON f_key = d_key WHERE d_name = 'none'",
     ] {
