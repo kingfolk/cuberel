@@ -1073,7 +1073,7 @@ mod tests {
     use ::datafusion::{
         datasource::memory::MemorySourceConfig,
         execution::{memory_pool::FairSpillPool, runtime_env::RuntimeEnvBuilder},
-        physical_expr::expressions::col,
+        physical_expr::expressions::{col, lit},
         physical_plan::{collect, projection::ProjectionExpr},
         prelude::SessionConfig,
     };
@@ -1307,42 +1307,45 @@ mod tests {
         for options in 0..4 {
             check(&rows, &["steps"], options, 1).await;
             check(&rows, &["steps", "u8"], options, 4).await;
+            check(&rows, &["deep"], options, 1).await;
         }
         for (at, by) in ORDERS.iter().enumerate() {
             check(&rows, by, at % 4, 1 + 3 * (at / 4 % 2)).await;
         }
     }
 
-    /// Like `SELECT row, day, price, 1 ... ORDER BY price DESC, row`.
+    /// Like `SELECT row, day, price FROM rows ORDER BY price DESC, row`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_projection_does_not_keep_the_merge() {
         let rows = rows(70_000);
-        let schema = rows.schema();
         let descending = SortOptions::new(true, false);
-        let order = vec![("price", descending), ("row", SortOptions::default())];
-        let sort = Arc::new(sort_by(order, input(&rows, 3)).with_preserve_partitioning(true));
-        let columns = ["row", "day", "price"].iter().map(|name| ProjectionExpr {
-            expr: col(name, &schema).unwrap(),
-            alias: format!("the {name}"),
-        });
-        let columns = ProjectionExec::try_new(columns.collect::<Vec<_>>(), sort.clone());
-        let columns: Arc<dyn ExecutionPlan> = Arc::new(columns.unwrap());
-        let by = [
-            ("the price", descending),
-            ("the row", SortOptions::default()),
-        ];
-        let by = by.map(|(name, options)| PhysicalSortExpr {
-            expr: col(name, &columns.schema()).unwrap(),
-            options,
-        });
-        let by = LexOrdering::new(by).unwrap();
-        let plan: Arc<dyn ExecutionPlan> = Arc::new(SortPreservingMergeExec::new(by, columns));
+        let merged = |day: Arc<dyn PhysicalExpr>| {
+            let order = vec![("price", descending), ("row", SortOptions::default())];
+            let sort = sort_by(order, input(&rows, 3)).with_preserve_partitioning(true);
+            let column = |name| col(name, &rows.schema()).unwrap();
+            let columns = [column("row"), day, column("price")];
+            let columns = columns.into_iter().zip(["a", "b", "c"]);
+            let columns = columns.map(|(expr, name)| ProjectionExpr::new(expr, name));
+            let columns = ProjectionExec::try_new(columns.collect::<Vec<_>>(), Arc::new(sort));
+            let columns: Arc<dyn ExecutionPlan> = Arc::new(columns.unwrap());
+            let by = [("c", descending), ("a", SortOptions::default())];
+            let by = by.map(|(name, options)| {
+                PhysicalSortExpr::new(col(name, &columns.schema()).unwrap(), options)
+            });
+            let by = LexOrdering::new(by).unwrap();
+            Arc::new(SortPreservingMergeExec::new(by, columns)) as Arc<dyn ExecutionPlan>
+        };
+        let plan = merged(col("day", &rows.schema()).unwrap());
         let radix = rewrite(plan.clone(), 1).unwrap();
         assert!(radix.is::<ProjectionExec>());
         assert!(radix.children()[0].is::<RadixSortExec>());
         assert_eq!(radix.schema(), plan.schema());
         let expected = run(plan, None).await.unwrap();
         assert_eq!(run(radix, None).await.unwrap(), expected);
+        // Above the merge, one thread would have to compute this.
+        let radix = rewrite(merged(lit(1)), 1).unwrap();
+        assert!(radix.is::<SortPreservingMergeExec>());
+        assert!(radix.children()[0].children()[0].is::<RadixSortExec>());
     }
 
     /// Whenever DataFusion can sort with little memory, this can.
