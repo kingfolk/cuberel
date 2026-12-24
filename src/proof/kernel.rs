@@ -1,6 +1,9 @@
-//! The IR that the emitter really builds, as terms: what one invocation of an
-//! expression kernel stores, where, and when.
-use super::term::{Op, Sort, Term, Terms};
+//! The IR that a kernel really has, as terms: what one invocation stores, where,
+//! and when. A loop is read once, for any of its iterations.
+use super::{
+    solver::samples,
+    term::{Node, Op, Sort, Term, Terms},
+};
 use crate::{
     KernelProgram,
     abi::{BindingLayout, BufferSource, PhysicalType, ScalarSource},
@@ -9,11 +12,13 @@ use crate::{
 };
 use cubecl::{
     ir::{
-        Builtin, ElemType, IntKind, UIntKind,
+        AddressSpace, Builtin, ElemType, IntKind, UIntKind,
         attributes::{BoolAttr, IndexAttr},
         dialect::{
-            branch::IfOp,
+            branch::{IfOp, RangeLoopOp},
             general::{ReadBuiltinOp, ReadScalarOp},
+            memory::DeclareVariableOp,
+            synchronization::{SyncOp, SyncScope},
         },
         interfaces::ScalarType,
         pliron::{
@@ -44,29 +49,64 @@ pub(super) struct Mutation {
     pub(super) at: usize,
 }
 
-/// A term, or a place in a buffer.
+/// What is in memory: a buffer, by its place among the kernel's arguments, or
+/// an array that the lanes of a work group share, in the order of declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Memory {
+    Buffer(usize),
+    Shared(usize),
+}
+
+/// A term, or a place in memory.
 #[derive(Clone, Copy, Debug)]
 enum Meaning {
     Term(Term),
-    /// The buffer with this index in the layout.
-    Buffer(usize),
-    Element(usize, Term),
+    Memory(Memory),
+    Element(Memory, Term),
+    /// A variable of one lane.
+    Local(usize),
     /// A constant that no integer program may use.
     Float,
-    /// CubeCL's own flag for early returns, which these kernels do not use.
-    Flag,
 }
 
-pub(super) struct Store {
-    pub(super) source: BufferSource,
+/// A store, or a load of shared memory.
+#[derive(Clone, Debug)]
+pub(super) struct Access {
+    pub(super) memory: Memory,
     pub(super) at: Term,
     pub(super) value: Term,
     /// Runs under this condition.
     pub(super) when: Term,
+    /// Barriers, and the beginnings and ends of loops, separate the parts.
+    pub(super) part: usize,
 }
 
+/// `for i in (start..end).step_by(step)`, of which one iteration is read. The
+/// variables of a lane have any values before it.
+#[derive(Clone, Debug)]
+pub(super) struct Loop {
+    /// Its body is this part, and those up to the next barrier.
+    pub(super) part: usize,
+    pub(super) index: Term,
+    pub(super) range: [Term; 3],
+    /// The variables before the loop, before and after the iteration, and after
+    /// the loop. None has no value yet.
+    pub(super) entry: Vec<Option<Term>>,
+    pub(super) before: Vec<Option<Term>>,
+    pub(super) after: Vec<Option<Term>>,
+    pub(super) exit: Vec<Option<Term>>,
+}
+
+#[derive(Default)]
 pub(super) struct Kernel {
-    pub(super) stores: Vec<Store>,
+    pub(super) stores: Vec<Access>,
+    /// Of shared memory only. A load of a buffer has its address in `defined`.
+    pub(super) loads: Vec<Access>,
+    pub(super) loops: Vec<Loop>,
+    /// The number of the shared arrays.
+    pub(super) shared: usize,
+    /// The part that is over.
+    pub(super) part: usize,
     /// What must hold whenever it runs: loads are of the row's own elements,
     /// shifts are below the width, divisors are not zero.
     pub(super) defined: Vec<(String, Term)>,
@@ -79,12 +119,24 @@ pub(super) struct Kernel {
 /// The names of what the kernel reads. The reference semantics use them too.
 pub(super) const POSITION: &str = "position";
 pub(super) const ROWS: &str = "rows";
+/// The number of the work group, and that of the lane in it.
+pub(super) const GROUP: &str = "group";
+pub(super) const LANE: &str = "lane";
+
+pub(super) fn index(number: usize) -> String {
+    format!("loop{number}")
+}
 
 pub(super) fn element(slot: usize, place: usize) -> String {
     format!("buffer{slot}_{place}")
 }
 pub(super) fn scalar(slot: usize, word: usize) -> String {
     format!("scalar{slot}_{word}")
+}
+
+/// Whether `a` and `b` are the same for some values of their variables.
+pub(super) fn seem_equal(terms: &Terms, a: Term, b: Term) -> bool {
+    (samples(terms, &[a, b]).iter()).all(|values| values[&a] == values[&b])
 }
 
 /// The elements of buffer `slot` that belong to `row`, with the U32 or native
@@ -127,7 +179,8 @@ pub(super) fn translate(
     let kernel = ExpressionKernel::new(program.clone(), client.clone(), settings(), count)
         .with_layout(layout.clone());
     let definition = with_words(words, || kernel.define());
-    read(terms, &definition, layout, words, mutation)
+    let row = terms.var(POSITION, Sort::Word(32));
+    read(terms, &definition, Some(layout), row, words, mutation)
 }
 
 pub(super) fn settings() -> KernelSettings {
@@ -135,11 +188,14 @@ pub(super) fn settings() -> KernelSettings {
     KernelSettings::new(one, ExecutionMode::Checked, AddressType::U32).no_contraction()
 }
 
-/// The meaning of a kernel whose first buffers are those of `layout`.
+/// The meaning of a kernel whose first buffers are those of `layout`, or those
+/// that it only reads. What it loads of them has to be of `row`. The others are
+/// planes of U32, as are all without a layout.
 pub(super) fn read(
     terms: &mut Terms,
     definition: &KernelDefinition,
-    layout: &BindingLayout,
+    layout: Option<&BindingLayout>,
+    row: Term,
     words: bool,
     mutation: Option<Mutation>,
 ) -> Kernel {
@@ -149,19 +205,17 @@ pub(super) fn read(
     let mut walk = Walk {
         terms,
         layout,
+        row,
         words,
         ctx,
         values: HashMap::new(),
+        locals: Vec::new(),
         mutation,
-        out: Kernel {
-            stores: Vec::new(),
-            defined: Vec::new(),
-            mutable: Vec::new(),
-            seen: HashMap::new(),
-        },
+        out: Kernel::default(),
     };
     for (index, argument) in block.deref(ctx).arguments().enumerate() {
-        walk.values.insert(argument, Meaning::Buffer(index));
+        let buffer = Memory::Buffer(index);
+        walk.values.insert(argument, Meaning::Memory(buffer));
     }
     let always = walk.terms.bool(true);
     walk.block(block, always);
@@ -170,10 +224,13 @@ pub(super) fn read(
 
 struct Walk<'a> {
     terms: &'a mut Terms,
-    layout: &'a BindingLayout,
+    layout: Option<&'a BindingLayout>,
+    row: Term,
     words: bool,
     ctx: &'a Context,
     values: HashMap<Value, Meaning>,
+    /// The variables of the lane as they are now.
+    locals: Vec<Option<Term>>,
     mutation: Option<Mutation>,
     out: Kernel,
 }
@@ -247,33 +304,78 @@ impl Walk<'_> {
             }
             // Only at the end: a block has nothing after its terminator.
             "branch.return" => return,
-            "memory.store" => {
-                let Some(&Meaning::Element(slot, at)) = self.values.get(&operands[0]) else {
-                    panic!("a store to an element");
-                };
-                let value = self.term(operands[1]);
-                let source = self.layout.buffers()[slot].source();
-                self.out.stores.push(Store {
-                    source,
-                    at,
-                    value,
-                    when,
-                });
+            "branch.range_loop" => {
+                let op = Operation::get_op::<RangeLoopOp>(ptr, ctx).expect("a loop");
+                assert_eq!(self.terms.node(when), &Node::Bool(true), "a loop in an if");
+                let range = [0, 1, 2].map(|at| self.term(operands[at]));
+                self.iterate(op.iter_var(ctx), op.loop_body(ctx), range);
                 return;
             }
-            "memory.declare_variable" => Meaning::Flag,
+            "sync.sync" => {
+                let op = Operation::get_op::<SyncOp>(ptr, ctx).expect("a barrier");
+                assert_eq!(op.scope(ctx).0, SyncScope::Cube);
+                // All lanes have to come to it.
+                assert_eq!(
+                    self.terms.node(when),
+                    &Node::Bool(true),
+                    "a barrier in an if"
+                );
+                if !self.mutates(&name) {
+                    self.out.part += 1;
+                }
+                return;
+            }
+            "memory.store" => {
+                let value = self.term(operands[1]);
+                match self.values.get(&operands[0]) {
+                    Some(&Meaning::Element(memory, at)) => self.out.stores.push(Access {
+                        memory,
+                        at,
+                        value,
+                        when,
+                        part: self.out.part,
+                    }),
+                    Some(&Meaning::Local(local)) => {
+                        let value = match self.locals[local] {
+                            Some(before) => self.terms.select(when, value, before),
+                            None => {
+                                let always = self.terms.node(when) == &Node::Bool(true);
+                                assert!(always, "a variable that only some lanes set");
+                                value
+                            }
+                        };
+                        self.locals[local] = Some(value);
+                    }
+                    other => panic!("a store to an element or a variable, not {other:?}"),
+                }
+                return;
+            }
+            "memory.declare_variable" => {
+                let op = Operation::get_op::<DeclareVariableOp>(ptr, ctx).expect("a variable");
+                if op.addr_space(ctx).0 == AddressSpace::Shared {
+                    self.out.shared += 1;
+                    Meaning::Memory(Memory::Shared(self.out.shared - 1))
+                } else {
+                    self.locals.push(None);
+                    Meaning::Local(self.locals.len() - 1)
+                }
+            }
             "memory.index" => {
-                let Some(&Meaning::Buffer(slot)) = self.values.get(&operands[0]) else {
-                    panic!("an index into a buffer");
+                let Some(&Meaning::Memory(memory)) = self.values.get(&operands[0]) else {
+                    panic!("an index into a buffer or an array");
                 };
-                Meaning::Element(slot, self.term(operands[1]))
+                Meaning::Element(memory, self.term(operands[1]))
             }
             "memory.load" => {
-                let Some(&Meaning::Element(slot, at)) = self.values.get(&operands[0]) else {
-                    panic!("a load of an element");
-                };
                 let sort = Self::sort(result_type(self));
-                Meaning::Term(self.load(slot, at, sort, when))
+                Meaning::Term(match self.values.get(&operands[0]) {
+                    Some(&Meaning::Element(Memory::Buffer(slot), at)) => {
+                        self.load(slot, at, sort, when)
+                    }
+                    Some(&Meaning::Element(memory, at)) => self.load_shared(memory, at, sort, when),
+                    Some(&Meaning::Local(local)) => self.locals[local].expect("a variable is set"),
+                    other => panic!("a load of an element or a variable, not {other:?}"),
+                })
             }
             "builtin.constant" => {
                 let op = Operation::get_op::<ConstantOp>(ptr, ctx).expect("a constant");
@@ -297,8 +399,13 @@ impl Walk<'_> {
             }
             "cube.read_builtin" => {
                 let op = Operation::get_op::<ReadBuiltinOp>(ptr, ctx).expect("a builtin");
-                assert_eq!(op.builtin(ctx).0, Builtin::AbsolutePos);
-                Meaning::Term(self.terms.var(POSITION, Sort::Word(32)))
+                let name = match op.builtin(ctx).0 {
+                    Builtin::AbsolutePos => POSITION,
+                    Builtin::CubePos => GROUP,
+                    Builtin::UnitPos => LANE,
+                    other => panic!("no variable for {other:?}"),
+                };
+                Meaning::Term(self.terms.var(name, Sort::Word(32)))
             }
             "cube.read_scalar" => {
                 let op = Operation::get_op::<ReadScalarOp>(ptr, ctx).expect("a scalar");
@@ -374,6 +481,9 @@ impl Walk<'_> {
             "cmp.u_less_than" if unsigned => Op::ULess,
             "cmp.s_less_than" if !unsigned => Op::SLess,
             // The others in terms of the first two.
+            "cmp.u_greater_than" if unsigned => {
+                return self.mutated(name, Op::ULess, &[args[1], args[0]]);
+            }
             "cmp.i_not_equal" => {
                 let equal = self.mutated(name, Op::Equal, args);
                 return self.terms.not(equal);
@@ -434,36 +544,105 @@ impl Walk<'_> {
         self.out.defined.push((what.into(), goal));
     }
 
+    /// One iteration, before and after which the lane's variables are unknown.
+    fn iterate(&mut self, index_value: Value, body: Ptr<BasicBlock>, range: [Term; 3]) {
+        let number = self.out.loops.len();
+        let unknown = |walk: &mut Self, when: &str| -> Vec<Option<Term>> {
+            let locals = walk.locals.clone().into_iter().enumerate();
+            let any = locals.map(|(at, value)| {
+                let sort = walk.terms.sort(value?);
+                Some(walk.terms.var(&format!("local{at}_{when}{number}"), sort))
+            });
+            any.collect()
+        };
+        let entry = self.locals.clone();
+        let before = unknown(self, "before");
+        let index = self.terms.var(&index(number), Sort::Word(32));
+        self.values.insert(index_value, Meaning::Term(index));
+        self.locals = before.clone();
+        self.out.part += 1;
+        self.out.loops.push(Loop {
+            part: self.out.part,
+            index,
+            range,
+            entry,
+            before,
+            after: Vec::new(),
+            exit: Vec::new(),
+        });
+        let always = self.terms.bool(true);
+        self.block(body, always);
+        assert_eq!(self.out.loops.len(), number + 1, "a loop in a loop");
+        // What the loop declares is gone after it.
+        self.locals.truncate(self.out.loops[number].entry.len());
+        let after = std::mem::take(&mut self.locals);
+        self.locals.clone_from(&after);
+        let exit = unknown(self, "exit");
+        self.locals.clone_from(&exit);
+        self.out.part += 1;
+        self.out.loops[number].after = after;
+        self.out.loops[number].exit = exit;
+    }
+
     fn load(&mut self, slot: usize, at: Term, sort: Sort, when: Term) -> Term {
+        let source = self.layout.and_then(|layout| layout.buffers().get(slot));
+        let written = matches!(
+            source.map(|buffer| buffer.source()),
+            Some(BufferSource::Output | BufferSource::OutputValidity | BufferSource::OutputError)
+        );
+        let stored = |s: &Access| s.memory == Memory::Buffer(slot);
         assert!(
-            !matches!(
-                self.layout.buffers()[slot].source(),
-                BufferSource::Output | BufferSource::OutputValidity | BufferSource::OutputError
-            ),
+            !written && !self.out.stores.iter().any(stored),
             "a load of an output"
         );
-        let row = self.terms.var(POSITION, Sort::Word(32));
-        let places = places(self.terms, self.layout, slot, row, self.words);
+        let places = match (self.layout, source) {
+            (Some(layout), Some(_)) => places(self.terms, layout, slot, self.row, self.words),
+            _ => vec![self.row],
+        };
         // Some rows tell which element it means to be; the goal is that it is
         // that one for every row.
-        let agrees = |walk: &Self, place: Term| {
-            [0_u64, 1, 2, 3, 4, 5, 31, 32, 33, 1000].iter().all(|&row| {
-                let row = HashMap::from([(POSITION.to_string(), row)]);
-                walk.terms.evaluate(at, &row) == walk.terms.evaluate(place, &row)
-            })
-        };
-        let place = places.iter().position(|&place| agrees(self, place));
-        let place = place.unwrap_or(0);
+        let place = (places.iter())
+            .position(|&place| seem_equal(self.terms, at, place))
+            .unwrap_or(0);
         let same = self.terms.equal(at, places[place]);
         self.require("the address of a load", when, same);
         self.terms.var(&element(slot, place), sort)
     }
 
+    /// What another lane, or this one, stored before the last barrier.
+    fn load_shared(&mut self, memory: Memory, at: Term, sort: Sort, when: Term) -> Term {
+        let part = self.out.part;
+        let stored = |s: &Access| s.part == part && s.memory == memory;
+        if self.out.stores.iter().any(stored) {
+            let [always, never] = [true, false].map(|value| self.terms.bool(value));
+            self.require("a barrier before the load", always, never);
+        }
+        let known = (self.out.loads.iter())
+            .find(|l| l.memory == memory && l.part == part && l.at == at)
+            .map(|l| l.value);
+        let value = known.unwrap_or_else(|| {
+            let name = format!("shared{}", self.out.loads.len());
+            self.terms.var(&name, sort)
+        });
+        self.out.loads.push(Access {
+            memory,
+            at,
+            value,
+            when,
+            part,
+        });
+        value
+    }
+
     /// The scalar `id` of its type. This is how [`crate::abi::ScalarArgument`]
     /// registers them: in layout order, an I64 in words as two U32, low first.
     fn scalar(&mut self, elem: ElemType, id: usize) -> Term {
+        let Some(layout) = self.layout else {
+            assert_eq!((elem, id), (UIntKind::U32.into(), 0));
+            return self.terms.var(ROWS, Sort::Word(32));
+        };
         let mut next: HashMap<ElemType, usize> = HashMap::new();
-        for (index, slot) in self.layout.scalars().iter().enumerate() {
+        for (index, slot) in layout.scalars().iter().enumerate() {
             let split = slot.element_type() == PhysicalType::I64 && self.words;
             let ty = if split {
                 UIntKind::U32.into()

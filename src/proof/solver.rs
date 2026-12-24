@@ -189,7 +189,7 @@ fn with_word_products(terms: &Terms, mut goal: Term, limit: Duration) -> (Terms,
 }
 
 /// The values of all that `roots` need, for some values of the variables.
-fn samples(terms: &Terms, roots: &[Term]) -> Vec<HashMap<Term, u64>> {
+pub(super) fn samples(terms: &Terms, roots: &[Term]) -> Vec<HashMap<Term, u64>> {
     assignments(terms, roots, 64)
         .map(|variables| terms.evaluate_all(roots, &variables))
         .collect()
