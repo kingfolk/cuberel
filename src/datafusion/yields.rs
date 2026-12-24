@@ -538,6 +538,52 @@ mod tests {
         });
     }
 
+    /// The dictionary of a string is of the scan below the join.
+    #[cfg(feature = "cpu")]
+    #[tokio::test]
+    async fn strings_of_a_join_keep_their_dictionary() {
+        use super::super::{AdapterOptions, Placement, register};
+        use ::datafusion::{arrow::array::StringArray, execution::SessionStateBuilder};
+        let executor = crate::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
+        let options = AdapterOptions::with_executor(executor)
+            .with_group_aggregate_placement(Placement::Device);
+        let builder = SessionStateBuilder::new_with_default_features()
+            .with_config(SessionConfig::new().with_target_partitions(1));
+        let device = SessionContext::new_with_state(register(builder, options).build());
+        let host = context(1);
+        let ids = Arc::new(Int32Array::from_iter_values(0..100));
+        let names = (0..100).map(|i| (i % 7 != 0).then(|| ["a", "b", "c"][i % 3]));
+        let names = Arc::new(StringArray::from_iter(names));
+        let batch = RecordBatch::try_from_iter([("id", ids as _), ("name", names as _)]).unwrap();
+        for ctx in [&device, &host] {
+            ctx.register_batch("names", batch.clone()).unwrap();
+            ctx.register_batch("more", batch.slice(20, 50)).unwrap();
+        }
+        for sql in [
+            // As a key, and in a predicate.
+            "SELECT a.name, count(*) AS n FROM names a JOIN more b ON a.id = b.id \
+             GROUP BY a.name ORDER BY a.name",
+            "SELECT count(*) AS n FROM names a LEFT JOIN more b ON a.id = b.id \
+             WHERE b.name = 'b' OR b.name IS NULL",
+        ] {
+            let expected = host.sql(sql).await.unwrap().collect().await.unwrap();
+            for yields in [0, 2] {
+                // Planned again: a rebuilt join shares the build of the first.
+                let plan = device.sql(sql).await.unwrap();
+                let mut plan = plan.create_physical_plan().await.unwrap();
+                if yields > 0 {
+                    plan = OneThreadRule.optimize(plan, &ConfigOptions::new()).unwrap();
+                }
+                let shown = displayable(plan.as_ref()).indent(true).to_string();
+                assert!(shown.matches("YieldExec").count() >= yields, "{shown}");
+                assert!(shown.contains("Cube"), "{shown}");
+                let found = collect(plan, device.task_ctx()).await.unwrap();
+                let table = |rows: &[RecordBatch]| pretty_format_batches(rows).unwrap().to_string();
+                assert_eq!(table(&found), table(&expected), "{sql}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_turn_ends_between_batches() {
         let ctx = context(3);
