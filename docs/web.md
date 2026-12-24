@@ -94,7 +94,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - DataFusion 用任务合并多个分区（`UNION ALL`），浏览器里改成一个接一个地读。完整排序前先把小批次拼成约 100 万行一批，否则它按批次累加的内存记账会超出 32 位的 `usize`。两件事都由 `OneThreadRule` 完成（[yields.rs](../src/datafusion/yields.rs)）。
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询在 GPU 上的第一次执行明显更慢。npm 包的 `query` 因此先在 CPU 上执行没见过的查询，空闲时才在 GPU 上准备，见[选 CPU 还是 GPU](#选-cpu-还是-gpu)。
-- `EXPLAIN ANALYZE` 在 DataFusion 里也用任务，浏览器里由 `OneThreadRule` 换成一个分区接一个分区地读。
+- `EXPLAIN ANALYZE` 在 DataFusion 里也用任务。它在优化之后才套到查询外面，规则看不到，所以规划完要再调用 `without_tasks`。
 
 ## 选 CPU 还是 GPU
 
