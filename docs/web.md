@@ -35,6 +35,14 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 
 JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以查询每算约 30 ms 就停一下（[pace.rs](../web/src/pace.rs)），这时才收得到“取消”。能停的位置在两批数据之间：CPU 算子读扫描的地方都插了 `YieldExec`，GPU 算子每次等设备时也会停。一次排序、一批数据的计算中途停不下来，取消会等它做完。在 602 万行的表上试过几条查询，取消都在 0.25 秒内生效；例外是没有等值条件、又几乎不出结果的大连接，DataFusion 算完一整批才返回，100 万行连 100 万行时等了 23 秒。这时只能刷新页面。
 
+## 从 GPU 内存直接画图
+
+页面上的“画图”把查询结果画成散点。结果要有两列数值：x 和 y。代码里是 `Database.set_canvas(canvas)` 和 `Database.draw(sql)`，`canvas` 是一个 `OffscreenCanvas`。
+
+- 整条查询是 GPU 上的过滤和投影、两列都是 32 位的整数或日期时，结果留在显存里（`CubeExec::collect_on_device`），着色器（[points.wgsl](../web/src/points.wgsl)）直接读那几个缓冲区。CPU 只知道有多少行。
+- 其他查询先在 CPU 上得到结果，转成 F32，再上传一次。页面写明走的是哪条路。
+- 坐标轴的范围要另算一次最小值和最大值；有 NULL 的行不画。
+
 ## 哪些在 GPU 上
 
 |计算|位置|
