@@ -46,7 +46,7 @@ const EXAMPLES = {
   "连接后汇总": "SELECT category, count(*) AS n, sum(amount) AS amount, sum(cost) AS cost\nFROM sales JOIN products ON product = product_id\nWHERE day < 90 AND cost > 1000\nGROUP BY category\nORDER BY category",
   "多个条件": "SELECT count(*) AS n, sum(amount - fee - day) AS a, sum(amount + fee + day) AS b\nFROM sales\nWHERE (day < 100 OR day > 200) AND amount - fee > 100\n  AND amount + fee < 9900 AND fee <> 50",
   "画图": "SELECT id, CAST(amount - fee * 40 AS INT) AS net\nFROM sales\nWHERE amount > day * 20",
-  "64 位整数": "SELECT city, sum(CAST(amount AS BIGINT) * (id - 7)) AS total, max(amount * 5000000000) AS most\nFROM sales\nWHERE amount * fee > 100000\nGROUP BY city\nORDER BY city",
+  "64 位整数": "SELECT city, sum(CAST(amount AS BIGINT) * (id - 7)) AS total\nFROM sales\nWHERE amount * fee > 100000\nGROUP BY city\nORDER BY city",
   "浮点数，留在 CPU": "SELECT city, count(*) AS n, max(price) AS price\nFROM sales\nWHERE price > 200.0\nGROUP BY city\nORDER BY city",
 };
 const $ = (id) => document.getElementById(id);

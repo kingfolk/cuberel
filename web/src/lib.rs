@@ -222,6 +222,8 @@ impl Database {
                 let options = AdapterOptions::with_executor(few_waits)
                     .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
                     .with_aggregate_window_requests(MAX_WINDOW_REQUESTS)
+                    // With this, columns stored in 8 or 16 bits stay in GPU memory too.
+                    .with_aggregate_request_rows(BATCH_ROWS)
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu);
                 let cache = InputCache::new(RESIDENT_BYTES);
