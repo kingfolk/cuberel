@@ -108,6 +108,42 @@ jobs:
       - name: Licenses of what a wheel contains
         run: cargo fetch --locked && python scripts/third_party_licenses.py
 
+  # The page in a browser, whose WebGPU computes on the CPU here.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Add the target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # wasm-bindgen, which the next step installs.
+          cache-bin: "true"
+      - name: Find a C compiler for wasm
+        run: |
+          llvm=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
+          echo "CC_wasm32_unknown_unknown=$llvm/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$llvm/llvm-ar" >> "$GITHUB_ENV"
+      - name: Install wasm-bindgen
+        run: |
+          version=$(cargo pkgid --locked wasm-bindgen | sed 's/.*@//')
+          wasm-bindgen --version | grep -Fx "wasm-bindgen $version" ||
+            cargo install wasm-bindgen-cli --version "$version" --locked --force
+      - name: Clippy
+        run: >-
+          cargo clippy --locked --package cuberel-web --target wasm32-unknown-unknown
+          -- -D warnings
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+      - name: Build the page
+        run: web/build.sh
+      - name: The same rows on the CPU and the GPU
+        run: python3 web/test/check.py --software --console
+
   # Compiles the code for Metal, on Linux: GitHub often has no Mac for hours.
   # mac.yml tests on one every day. No CI has a GPU that CubeCL can use, so run
   # scripts/test_metal.sh on a Mac before merging device changes.

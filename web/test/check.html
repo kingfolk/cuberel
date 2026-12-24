@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Queries on the CPU and the GPU</title>
+<script type="module">
+// Runs random queries in the database's worker and sends check.py the outcome.
+import { run } from "./queries.js";
+
+const worker = new Worker("./worker.js", { type: "module" });
+const calls = new Map();
+let calledId = 0;
+worker.onmessage = ({ data: [id, result, error] }) => {
+  const { resolve, reject } = calls.get(id);
+  calls.delete(id);
+  if (error === undefined) resolve(result); else reject(new Error(error));
+};
+const call = (...message) => new Promise((resolve, reject) => {
+  calls.set(++calledId, { resolve, reject });
+  worker.postMessage([calledId, ...message]);
+});
+const report = (outcome) => fetch("/outcome", { method: "POST", body: JSON.stringify(outcome) });
+
+const options = new URLSearchParams(location.search);
+const number = (name) => Number(options.get(name));
+worker.onerror = (event) => report({ error: event.message ?? "the worker did not load" });
+try {
+  const noGpu = await call("open");
+  await call("addSales", number("rows"));
+  const info = (await navigator.gpu?.requestAdapter())?.info;
+  const outcome = await run(call, number("queries"), number("seed"), number("seconds") * 1e3, true);
+  await report({ noGpu, adapter: `${info?.vendor} ${info?.architecture}`, ...outcome });
+} catch (error) {
+  await report({ error: error.message });
+}
+</script>

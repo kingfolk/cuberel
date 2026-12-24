@@ -67,6 +67,17 @@ JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询的第一次执行明显更慢。
 
+## 测试
+
+```sh
+web/build.sh
+python3 web/test/check.py
+```
+
+[check.py](../web/test/check.py) 在没有窗口的 Chrome 里打开检查页，让数据库执行随机生成的查询（[queries.js](../web/test/queries.js)），每条都在 CPU 和 GPU 上各执行一遍，核对行是否相同。`--seed` 换一批查询，`--queries` 和 `--rows` 改数量。
+
+CI 的 `web` 任务也这样检查。那里没有 GPU，用 `--software` 让 Chrome 在 CPU 上模拟 WebGPU。
+
 ## GPU 在浏览器里更有优势吗
 
 计算量大时是的，简单扫描时不是。下表是 2026-12-23 在 Apple M1（8 核）上测的，400 万行，单位毫秒，数据已在显存，时间算到结果回到 CPU 为止。同一套计算（[workloads.rs](../web/src/workloads.rs)）在应用内置的 Chromium 156 里和原生程序 `examples/browser_workloads.rs` 里各跑三轮，每轮取 15 次的中位数，表中是三轮的中位数。原生 8 线程三轮最多相差 21%，其他各列在 10% 左右以内。CPU 一侧是能向量化的手写循环，不是 SQL 引擎。
