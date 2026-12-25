@@ -1953,6 +1953,97 @@ async fn shared_builds(executor: Executor) {
     );
 }
 
+/// A probe request with far more pairs than rows: the join makes them in
+/// parts, so that the pairs and the output batches of one part, not of the
+/// whole request, are in memory at once.
+async fn many_matches(executor: Executor) {
+    use cuberel::datafusion::{SharedLimits, SharedResources};
+    let config = || SessionConfig::new().with_target_partitions(1);
+    let cpu = SessionContext::new_with_config(config());
+    let adapter = |max_host_bytes| {
+        let resources = SharedResources::new(SharedLimits {
+            max_host_bytes,
+            ..SharedLimits::default()
+        });
+        let options = AdapterOptions::with_resources(executor.clone(), resources)
+            .with_join_placement(Placement::Device)
+            .with_join_chains(true);
+        let state = SessionStateBuilder::new_with_default_features().with_config(config());
+        SessionContext::new_with_state(register(state, options).build())
+    };
+    // The output of the first join has 137 MB, and of a part at most 68 MB.
+    let device = adapter(96 << 20);
+    let roomy = adapter(1 << 30);
+    // 3000 build rows and 5700 probe rows have the key 1. Between the latter
+    // are rows with few matches, with none, and with a NULL.
+    let table = |rows: i32, key: fn(i32) -> Option<i64>, names: [&str; 2]| {
+        let batch = RecordBatch::try_from_iter([
+            (
+                names[0],
+                Arc::new((0..rows).map(key).collect::<Int64Array>()) as arrow_array::ArrayRef,
+            ),
+            (names[1], Arc::new(Int32Array::from_iter_values(0..rows))),
+        ])
+        .unwrap();
+        Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap())
+    };
+    let small = table(
+        4096,
+        |i| match i {
+            0..3000 => Some(1),
+            _ => (i % 9 > 0).then_some(i64::from(i % 200)),
+        },
+        ["k", "v"],
+    );
+    let large = table(
+        6000,
+        |i| match i % 20 {
+            0 => (i % 3 > 0).then_some(i64::from(i % 400)),
+            _ => Some(1),
+        },
+        ["j", "w"],
+    );
+    for ctx in [&cpu, &device, &roomy] {
+        ctx.register_table("small", small.clone()).unwrap();
+        ctx.register_table("large", large.clone()).unwrap();
+    }
+    // The groups keep the aggregates on the CPU: only the joins are tested.
+    for (ctx, joins, sql) in [
+        (
+            &device,
+            1,
+            "SELECT w % 3, count(*), sum(v + w), min(v), max(w) FROM small JOIN large ON k = j GROUP BY w % 3",
+        ),
+        // Rows without a pair on both sides, and pairs that the filter drops.
+        (
+            &device,
+            1,
+            "SELECT w % 3, count(*), count(v), sum(v), sum(w) FROM small FULL JOIN large ON k = j AND (v + w) % 5 = 0 GROUP BY w % 3",
+        ),
+        (
+            &device,
+            1,
+            "SELECT w % 3, count(*), sum(w) FROM large WHERE EXISTS (SELECT 1 FROM small WHERE k = j AND v > w) GROUP BY w % 3",
+        ),
+        // A chain keeps the pairs of the lower join to its end.
+        (
+            &roomy,
+            2,
+            "SELECT b.w % 3, count(*), sum(b.w), max(a.v) FROM small a JOIN large b ON a.k = b.j JOIN small c ON c.v = a.v AND c.v % 4 > 0 GROUP BY b.w % 3",
+        ),
+    ] {
+        let (_, expected) = run(&cpu, sql).await;
+        let (plan, actual) = run(ctx, sql).await;
+        let shown = displayable(plan.as_ref()).indent(true).to_string();
+        assert_eq!(find::<CubeHashJoinExec>(&plan), joins, "{sql}\n{shown}");
+        assert_eq!(find::<CubeGroupAggregateExec>(&plan), 0, "{sql}\n{shown}");
+        assert_eq!(actual, expected, "{sql}\n{shown}");
+        if joins == 2 {
+            assert_eq!(metric(&plan, "join_chain_joins"), 2, "{sql}\n{shown}");
+        }
+    }
+}
+
 macro_rules! backends {
     ($($name:ident),*) => {
         #[cfg(feature = "cpu")]
@@ -1993,5 +2084,6 @@ backends!(
     partitions_in_turn,
     chains,
     outer_filters,
-    partitioned
+    partitioned,
+    many_matches
 );

@@ -22,8 +22,8 @@ use super::super::{
     observation::Observation,
 };
 use super::{
-    CubeHashJoinExec, DeviceFilter, MAX_VIEW_BUFFERS, NamedColumns, Narrowed, REQUEST_ROWS,
-    compact_views, device_marks, device_table, evaluate_keys, join_keys,
+    CubeHashJoinExec, DeviceFilter, MAX_VIEW_BUFFERS, NamedColumns, Narrowed, REQUEST_PAIRS,
+    REQUEST_ROWS, compact_views, device_marks, device_table, evaluate_keys, join_keys,
 };
 use crate::join::PairFilter;
 use ::datafusion::{
@@ -48,7 +48,10 @@ use arrow_schema::{DataType, Schema, SchemaRef};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 /// A join the chain evaluates as row IDs: one partition on each side and as
@@ -473,6 +476,30 @@ fn narrow_with(
 /// of device request slots; the engine's gate is the actual bound).
 const CONCURRENT_REQUESTS: usize = 4;
 
+/// The pairs of a chain stage, which it keeps to its end: 8 bytes each. In the
+/// 4 GB of a browser they may need no more than the adapter's memory: there, a
+/// failed allocation ends the program, and the query never returns.
+struct Held {
+    pairs: AtomicU64,
+    limit: u64,
+}
+impl Held {
+    fn new(engine: &Engine) -> Self {
+        Self {
+            pairs: AtomicU64::new(0),
+            limit: match cfg!(target_pointer_width = "32") {
+                true => engine.resources.limits().max_host_bytes,
+                false => u64::MAX,
+            },
+        }
+    }
+    fn add(&self, pairs: usize) -> Result<()> {
+        let before = self.pairs.fetch_add(pairs as u64, Ordering::Relaxed);
+        let bytes = (before + pairs as u64).saturating_mul(8);
+        super::super::resources::check("host_bytes", bytes, self.limit)
+    }
+}
+
 /// What a chain stage's device operation found for its probe rows.
 enum Found {
     Pairs(Vec<u32>, Vec<u32>),
@@ -605,6 +632,7 @@ async fn stage(
     };
     // Requests run concurrently, as the streaming path's do on their lanes;
     // the engine's gate bounds how many are on the device at once.
+    let held = Arc::new(Held::new(&engine));
     let requests = (0..probe_rows).step_by(REQUEST_ROWS).map(|offset| {
         let rows = REQUEST_ROWS.min(probe_rows - offset);
         let request = probe_batch.slice(offset, rows);
@@ -612,6 +640,7 @@ async fn stage(
         let exprs = probe_exprs.clone();
         let worker = table.clone();
         let filter_probe = filter_probe.clone();
+        let held = held.clone();
         let engine = engine.clone();
         let cancel = cancel.clone();
         let observation = observation.clone();
@@ -633,8 +662,21 @@ async fn stage(
                                 Ok(Found::First(first.map_err(execution)?))
                             }
                             JoinType::Inner => {
-                                let m = table.probe_async(&keys).await.map_err(execution)?;
-                                Ok(Found::Pairs(m.build, m.probe))
+                                let part = table.probe_async(&keys, REQUEST_PAIRS).await;
+                                let (mut all, mut at) = part.map_err(execution)?;
+                                held.add(all.probe.len())?;
+                                while at < batch.num_rows() {
+                                    let rest = batch.slice(at, batch.num_rows() - at);
+                                    let (keys, valid) = evaluate_keys(&exprs, &rest)?;
+                                    let keys = join_keys(&keys, &valid);
+                                    let part = table.probe_async(&keys, REQUEST_PAIRS).await;
+                                    let (part, rows) = part.map_err(execution)?;
+                                    held.add(part.probe.len())?;
+                                    all.build.extend(part.build);
+                                    all.probe.extend(part.probe.iter().map(|p| p + at as u32));
+                                    at += rows;
+                                }
+                                Ok(Found::Pairs(all.build, all.probe))
                             }
                             JoinType::RightSemi | JoinType::RightAnti => {
                                 let first = table.probe_first_async(&keys).await;
