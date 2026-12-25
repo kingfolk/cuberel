@@ -38,8 +38,9 @@ database = [
     "datafusion/nested_expressions",
     "datafusion/recursive_protection",
 ]
-# The `cuberel` command.
-cli = ["database", "dep:rustyline", "tokio/signal"]
+# The `cuberel` command. Without `tokio/signal`: it would give every runtime an
+# I/O driver, on which a worker then sleeps and wakes up later than on a condvar.
+cli = ["database", "dep:rustyline", "dep:ctrlc"]
 # CubeCL's CPU runtime, which builds LLVM. For tests of device code.
 cpu = ["cubecl/cpu"]
 # CubeCL's native Metal runtime (`wgpu-msl` would be wgpu compiling MSL).
@@ -91,6 +92,7 @@ serde_json = { version = "=1.0.154", optional = true }
 base64 = { version = "0.22", optional = true }
 url = { version = "2.5", optional = true }
 rustyline = { version = "19.0", default-features = false, features = ["with-file-history"], optional = true }
+ctrlc = { version = "3.5", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.52", features = ["rt-multi-thread"], optional = true }

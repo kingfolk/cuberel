@@ -256,8 +256,8 @@ fn interrupt() {
     assert!(text(&output.stderr).contains("interrupted"), "{output:?}");
 }
 
-/// A session on a terminal: prompt, a statement over two lines, a mistake
-/// that does not end it, and commands. `script` gives it the terminal.
+/// A session on a terminal: prompt, a statement over two lines, a mistake and
+/// a Ctrl-C that do not end it, and commands. `script` gives it the terminal.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn prompt() {
@@ -279,13 +279,17 @@ fn prompt() {
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     let mut shown = String::new();
-    for (line, waits) in [
-        ("SELECT 40", "cuberel> "),
-        (" + 2 AS answer;", "...> "),
-        ("SELECT nope;", "cuberel> "),
-        (".timing on", "cuberel> "),
-        ("SELECT 'still here' AS s;", "cuberel> "),
-        (".quit", "cuberel> "),
+    let endless = format!("{ENDLESS};\n");
+    for (typed, waits) in [
+        ("SELECT 40\n", "cuberel> "),
+        (" + 2 AS answer;\n", "...> "),
+        ("SELECT nope;\n", "cuberel> "),
+        (&endless, "cuberel> "),
+        // Ctrl-C, once the time that the statement has run is shown.
+        ("\x03", " s"),
+        (".timing on\n", "cuberel> "),
+        ("SELECT 'still here' AS s;\n", "cuberel> "),
+        (".quit\n", "cuberel> "),
     ] {
         // What is typed before the prompt appears may be thrown away.
         let seen = shown.len();
@@ -295,7 +299,7 @@ fn prompt() {
             assert!(read > 0, "ended early:\n{shown}");
             shown += &String::from_utf8_lossy(&bytes[..read]);
         }
-        writeln!(input, "{line}").unwrap();
+        input.write_all(typed.as_bytes()).unwrap();
     }
     let mut rest = Vec::new();
     output.read_to_end(&mut rest).unwrap();
@@ -305,6 +309,7 @@ fn prompt() {
         "Type .help",
         "| 42     |",
         "Error: ",
+        "interrupted",
         "| still here |",
         "1 row, ",
     ] {

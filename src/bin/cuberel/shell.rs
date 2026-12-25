@@ -109,20 +109,15 @@ impl Shell {
     /// Ctrl-C stops the statement, and the command unless it has a `prompt`.
     pub fn stop_on_signal(&self, prompt: bool) {
         let (database, busy) = (self.database.clone(), self.busy.clone());
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let Ok(runtime) = runtime else { return };
-            let mut pressed = 0;
-            while runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
-                pressed += 1;
-                // Someone who presses again does not want to wait.
-                if !prompt && (pressed > 1 || !busy.load(Ordering::Acquire)) {
-                    std::process::exit(130);
-                }
-                database.interrupt();
+        let mut pressed = 0;
+        // Without the handler, Ctrl-C still ends the command.
+        let _ = ctrlc::set_handler(move || {
+            pressed += 1;
+            // Someone who presses again does not want to wait.
+            if !prompt && (pressed > 1 || !busy.load(Ordering::Acquire)) {
+                std::process::exit(130);
             }
+            database.interrupt();
         });
     }
 
