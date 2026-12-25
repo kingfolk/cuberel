@@ -96,7 +96,7 @@ fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b)
         .ok_or_else(|| error(SharedResourceError::EstimateOverflow))
 }
-fn check(resource: &'static str, required: u64, limit: u64) -> Result<()> {
+pub(crate) fn check(resource: &'static str, required: u64, limit: u64) -> Result<()> {
     if required > limit {
         Err(error(SharedResourceError::Exhausted {
             resource,

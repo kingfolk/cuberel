@@ -92,6 +92,11 @@ type Placement<T> = std::result::Result<T, Unsupported>;
 
 /// Probe rows gathered on the host into one device request.
 const REQUEST_ROWS: usize = 1 << 18;
+/// Pairs that a request returns, unless a single probe row has more. The rows
+/// after these are probed again. All the pairs of [`REQUEST_ROWS`] rows and
+/// the output made of them can need more memory than there is, above all in a
+/// browser, where that ends the program.
+const REQUEST_PAIRS: u64 = 1 << 23;
 
 /// Whether a join's probe input is a table scan, possibly projected,
 /// repartitioned or coalesced: no device operator produces it.
@@ -1178,6 +1183,8 @@ struct ProbeState {
     lease: StreamLease,
     schema: SchemaRef,
     batch_size: usize,
+    /// Rows of the last request without their pairs, see [`REQUEST_PAIRS`].
+    rest: Option<RecordBatch>,
     done: bool,
     /// Left semi/anti: this stream has emitted (or left to another stream)
     /// the build rows.
@@ -1196,7 +1203,7 @@ impl ProbeState {
         );
         // A stream of a join that emits build rows ends with one more step
         // that emits them (or leaves them to another stream).
-        if self.done && (self.finished || !left_side) {
+        if self.done && self.rest.is_none() && (self.finished || !left_side) {
             return Ok(None);
         }
         let build = self
@@ -1221,9 +1228,10 @@ impl ProbeState {
             return result;
         }
         let input_start = cubecl::benchmark::Instant::now();
-        let mut pending = Vec::new();
-        let mut rows = 0;
-        while !self.done && rows < REQUEST_ROWS {
+        let mut pending = Vec::from_iter(self.rest.take());
+        let mut rows = pending.first().map_or(0, RecordBatch::num_rows);
+        let again = rows > 0;
+        while !again && !self.done && rows < REQUEST_ROWS {
             match self.input.next().await.transpose()? {
                 Some(batch) => {
                     self.observation.input(batch.num_rows());
@@ -1250,7 +1258,7 @@ impl ProbeState {
                 Ok(None)
             };
         }
-        let probe = compact_views(match pending.len() {
+        let mut probe = compact_views(match pending.len() {
             1 => pending.pop().expect("one batch"),
             _ => concat_batches(&self.input.schema(), &pending).map_err(execution)?,
         })?;
@@ -1320,7 +1328,7 @@ impl ProbeState {
             }
             _ => {}
         }
-        let matches = self
+        let (matches, paired) = self
             .engine
             .run_observed(
                 probe.clone(),
@@ -1330,11 +1338,16 @@ impl ProbeState {
                 async move |_, batch, _| {
                     let (keys, valid) = evaluate_keys(&exprs, batch)?;
                     let table = &worker.table;
-                    let probed = table.probe_async(&join_keys(&keys, &valid)).await;
+                    let keys = join_keys(&keys, &valid);
+                    let probed = table.probe_async(&keys, REQUEST_PAIRS).await;
                     probed.map_err(execution)
                 },
             )
             .await?;
+        if paired < rows {
+            self.rest = Some(probe.slice(paired, rows - paired));
+            probe = probe.slice(0, paired);
+        }
         self.observation.add(
             "join_probe_device_ns",
             device_start.elapsed().as_nanos() as u64,
@@ -1675,6 +1688,7 @@ impl ExecutionPlan for CubeHashJoinExec {
             observation: observation.clone(),
             lease: self.engine.resources.stream(1)?,
             schema: self.schema(),
+            rest: None,
             done: false,
             finished: false,
         };

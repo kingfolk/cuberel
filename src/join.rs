@@ -1013,16 +1013,21 @@ impl DeviceJoinTable {
 
     /// Every matching (probe row, build row) pair, ordered by probe row.
     pub fn probe(&self, probe: &JoinKeys<'_>) -> Result<JoinMatches, ExecutionError> {
-        block_on(self.probe_async(probe))
+        let (matches, _) = block_on(self.probe_async(probe, u64::MAX))?;
+        Ok(matches)
     }
-    /// [`Self::probe`] without blocking the thread.
+    /// [`Self::probe`] without blocking the thread, for the first probe rows
+    /// alone: as many as have up to `limit` pairs together, but at least one
+    /// that has any. Returns also how many rows these are. Each pair takes up
+    /// to 16 bytes of memory, and a few thousand rows can have billions.
     pub(crate) async fn probe_async(
         &self,
         probe: &JoinKeys<'_>,
-    ) -> Result<JoinMatches, ExecutionError> {
+        limit: u64,
+    ) -> Result<(JoinMatches, usize), ExecutionError> {
         let rows = self.check(probe)?;
         if rows == 0 || self.rows == 0 {
-            return Ok(JoinMatches::default());
+            return Ok((JoinMatches::default(), rows));
         }
         if self.unique() {
             let matches = if self.sparse() {
@@ -1039,19 +1044,19 @@ impl DeviceJoinTable {
             self.probed.fetch_add(rows as u64, Ordering::Relaxed);
             self.matched
                 .fetch_add(matches.probe.len() as u64, Ordering::Relaxed);
-            return Ok(matches);
+            return Ok((matches, rows));
         }
         // Upload the probe keys once for both passes; the expand pass binds
         // no validity plane (its rows all have matches).
         let (keys, valid) = self.executor.upload_keys(probe);
-        let entries = self
+        let mut entries = self
             .compact(
                 &self.bind(keys.iter().cloned().chain(valid)),
                 probe.valid.is_some(),
                 rows,
             )
             .await?;
-        let total: u64 = entries.iter().map(|entry| u64::from(entry[2])).sum();
+        let (total, rows) = first_rows(&mut entries, rows, limit);
         if total >= u64::from(EMPTY) {
             return Err(invalid("join output exceeds the U32 row limit"));
         }
@@ -1084,7 +1089,7 @@ impl DeviceJoinTable {
             }
         }
         if listed.is_empty() {
-            return Ok(matches);
+            return Ok((matches, rows));
         }
         let e = &self.executor;
         e.enforce(ResourceEstimate {
@@ -1119,8 +1124,24 @@ impl DeviceJoinTable {
             let offset = offset as usize;
             matches.build[at..at + count].copy_from_slice(&pairs[offset..offset + count]);
         }
-        Ok(matches)
+        Ok((matches, rows))
     }
+}
+
+/// Keep of `entries`, (probe row, first match, matches) in probe row order,
+/// the first with up to `limit` matches together, but at least one. Returns
+/// how many matches these have, and how many of the `rows` they are for.
+fn first_rows(entries: &mut Vec<[u32; 3]>, rows: usize, limit: u64) -> (u64, usize) {
+    let mut total = 0;
+    for (i, &[row, _, count]) in entries.iter().enumerate() {
+        let more = total + u64::from(count);
+        if i > 0 && more > limit {
+            entries.truncate(i);
+            return (total, row as usize);
+        }
+        total = more;
+    }
+    (total, rows)
 }
 
 /// The matches of a unique probe from each row's first match (`EMPTY` for
@@ -1177,7 +1198,31 @@ fn words(bytes: &[u8]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::probe_ordered;
+    use super::{first_rows, probe_ordered};
+
+    #[test]
+    fn first_rows_stop_before_the_limit() {
+        // Rows 0, 3, 6 and 9 of 12 have matches: 5, 1, 7 and 2.
+        let all = [[0, 0, 5], [3, 0, 1], [6, 0, 7], [9, 0, 2]];
+        for (limit, kept, total, rows) in [
+            (0, 1, 5, 3),
+            (5, 1, 5, 3),
+            (6, 2, 6, 6),
+            (12, 2, 6, 6),
+            (13, 3, 13, 9),
+            (15, 4, 15, 12),
+            (u64::MAX, 4, 15, 12),
+        ] {
+            let mut entries = all.to_vec();
+            assert_eq!(first_rows(&mut entries, 12, limit), (total, rows));
+            assert_eq!(entries, all[..kept], "limit {limit}");
+        }
+        assert_eq!(first_rows(&mut Vec::new(), 12, 0), (0, 12));
+        // More than a U32 counts.
+        let mut large = vec![[0, 0, u32::MAX], [1, 0, u32::MAX]];
+        let total = 2 * u64::from(u32::MAX);
+        assert_eq!(first_rows(&mut large, 2, u64::MAX), (total, 2));
+    }
 
     #[test]
     fn probe_ordered_sorts_sparse_and_dense_lists() {

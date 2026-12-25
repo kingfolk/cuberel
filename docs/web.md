@@ -51,7 +51,7 @@ python3 -m http.server --bind 127.0.0.1 --directory web/dist 8123
 
 数据库在 Web Worker（[worker.js](../web/worker.js)）里，查询时页面照常响应。
 
-JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以查询每算约 30 ms 就停一下（[pace.rs](../web/src/pace.rs)），这时才收得到“取消”。能停的位置在两批数据之间：CPU 算子读扫描的地方都插了 `YieldExec`，GPU 算子每次等设备时也会停。基数排序每做完一段也停。一批数据的计算、仍由 DataFusion 做的排序中途停不下来，取消会等它做完。在 602 万行的表上试过几条查询，取消都在 0.25 秒内生效；例外是没有等值条件、又几乎不出结果的大连接，DataFusion 算完一整批才返回，100 万行连 100 万行时等了 23 秒。这时只能刷新页面。
+JavaScript 只在 wasm 把线程还回来之后才处理下一条消息，所以查询每算约 30 ms 就停一下（[pace.rs](../web/src/pace.rs)），这时才收得到“取消”。能停的位置在两批数据之间：CPU 算子读扫描的地方都插了 `YieldExec`，GPU 算子每次等设备时也会停。基数排序每做完一段也停。一批数据的计算、仍由 DataFusion 做的排序中途停不下来，取消会等它做完。在 602 万行的表上试过几条查询，取消都在 0.25 秒内生效；例外是两种在 CPU 上执行的大连接，DataFusion 算完一整批才返回：没有等值条件、又几乎不出结果的，100 万行连 100 万行时等了 23 秒；有等值条件、但每行都有很多匹配的，400 万行按 24 个键自连接时等了 25 秒。这时只能刷新页面。
 
 ## 从 GPU 内存直接画图
 
@@ -106,6 +106,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它在 CPU 上的 `GROUP BY` 会创建任务。页面用 `with_group_aggregate_placement` 和 `with_join_placement` 把分组和连接放到 GPU，并打开那套预设里减少等待和上传的选项：窗口模式的全局汇总（只有它会用显存里留着的列）、一次读回所有汇总、没有 NULL 的列不传有效位。
 - 没有 `LIMIT` 的排序和窗口函数里的排序，与原生版一样用基数排序（[sort.rs](../src/datafusion/sort.rs)）。没有任务可用时，它一段一段地做，每段之后停一下。
 - DataFusion 用任务合并多个分区（`UNION ALL`），浏览器里改成一个接一个地读。仍由 DataFusion 做的完整排序（第一个排序键是二进制、列表等类型）之前先把小批次拼成约 100 万行一批，否则它按批次累加的内存记账会超出 32 位的 `usize`。两件事都由 `OneThreadRule` 完成（[yields.rs](../src/datafusion/yields.rs)）。
+- wasm 最多用 4 GB 内存。申请不到内存时程序当场停下，查询永远不返回，所以大小不定的结果要先知道有多大。连接每次最多取回约 800 万个匹配，剩下的探测行再查一次（[join.rs](../src/datafusion/join.rs) 的 `REQUEST_PAIRS`），原生版也这样。几个连接串在一起时，下层连接的匹配要留到最后，在浏览器里超过 `max_host_bytes`（512 MB，约 6700 万个匹配）就报错。
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。
 - 内核在第一次用到时才编译，所以一条查询在 GPU 上的第一次执行明显更慢。npm 包的 `query` 因此先在 CPU 上执行没见过的查询，空闲时才在 GPU 上准备，见[选 CPU 还是 GPU](#选-cpu-还是-gpu)。
 - `EXPLAIN ANALYZE` 在 DataFusion 里也用任务。它在优化之后才套到查询外面，规则看不到，所以规划完要再调用 `without_tasks`。

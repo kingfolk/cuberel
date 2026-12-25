@@ -34,6 +34,10 @@ try {
     await call("everywhere", `SELECT ${key}, count(*) AS trips FROM trips WHERE x BETWEEN 9000 AND 30000
       AND y BETWEEN 2000 AND 12000 AND hour < 20 AND zone IN ('老城', '机场') GROUP BY ${key}`);
   }
+  // About 20 million pairs, which the join has to make in parts.
+  const some = "(SELECT * FROM trips LIMIT 20000)";
+  await call("everywhere", `SELECT count(*) AS pairs, max(a.fare + b.fare) AS most, min(a.x - b.y) AS least
+    FROM ${some} a JOIN ${some} b ON a.hour = b.hour`);
   const info = (await navigator.gpu?.requestAdapter())?.info;
   const outcome = await run(call, number("queries"), number("seed"), number("seconds") * 1e3, true);
   await report({ noGpu, adapter: `${info?.vendor} ${info?.architecture}`, ...outcome });
