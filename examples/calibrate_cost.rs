@@ -14,20 +14,26 @@
 //! and device limits and no caches, so every sample is a
 //! cache miss like a changed-literal first run. Aggregates over a table
 //! snapshot are also timed with an input cache that holds all of their
-//! input (`resident_ms`). One JSON line per case on
+//! input (`resident_ms`), and on the CPU over the same rows in a Parquet file,
+//! whose cached columns take only the bytes they need (`narrow_ms`). A GROUP
+//! BY's device reads that file's columns too, as large tables are read, not
+//! small batches in memory. One JSON line per case on
 //! stdout: the operator, its features and the median milliseconds per side.
 //! `aggregates` counts SQL aggregates, `device_aggregates` the device ones
 //! they compile to.
 //!
-//! - `group`: `SELECT k, <aggregates> FROM g GROUP BY k` over `rows` rows
-//!   with keys uniform in `[0, groups)`, for light aggregate lists and for
-//!   TPC-H Q1's eight aggregates over decimals. The fewest groups are also
-//!   timed with a string key, as such keys mostly are.
+//! - `group`: `SELECT k, <aggregates> FROM g WHERE v < x GROUP BY k` over
+//!   `rows` rows with keys uniform in `[0, groups)`, of which the filter passes
+//!   `kept`, for light aggregate lists and for eight like TPC-H Q1's; also with
+//!   a key that is a long string (`strings`).
 //! - `join`: `SELECT f.v, d.w FROM f JOIN d ON f.k = d.k WHERE d.x < s` over
 //!   `probe` fact rows with keys uniform in `[0, build)` and `build`
 //!   dimension rows with unique keys, of which the filter keeps `s` percent.
 //!   DataFusion picks `CollectLeft` or `Partitioned` by size; the mode is
 //!   reported.
+//! - `outer`: the same tables, `d LEFT JOIN f` with a filter on `f`, and
+//!   `f LEFT JOIN d` with one on `d`. DataFusion builds `d` in both (`Left`
+//!   and `Right`).
 //! - `semi`: the same tables as `join`, `f.k IN (SELECT d.k ...)` and
 //!   `NOT EXISTS (...)` with the same filter on `d`. DataFusion builds on
 //!   the smaller side (`Left*` builds `f`, `Right*` builds `d`); the join
@@ -36,28 +42,43 @@
 //!   a global aggregate over a streamed input.
 //! - `snapshot`: global aggregates over `rows` rows of a table, reading one
 //!   to four columns with and without filters.
+//! - `star`: aggregates over the joins of `rows` rows of a table with one or
+//!   three small ones, each with a filter that keeps `s` percent of the rows,
+//!   grouped by a column of each, some with a filter on the large table too.
+//!   `looked` counts the keys looked up when a row that the filter or one join
+//!   drops is not looked up in the next, and `kept` the rows aggregated. Both
+//!   sides run the joins and the aggregate as one operator, over the columns of
+//!   a Parquet file: small batches in memory take the CPU a third longer.
 //!
 //! A fourth argument limits the run to some of
-//! `group,join,semi,global,snapshot`.
+//! `group,join,outer,semi,global,snapshot,star`, and a fifth `group` to some
+//! numbers of groups.
 use cubecl::Device;
 use cuberel::{
     Executor,
-    datafusion::{AdapterOptions, InputCache, Placement, SharedLimits, SharedResources, register},
+    datafusion::{
+        AdapterOptions, ColumnCache, InputCache, Placement, SharedLimits, SharedResources,
+        register, register_parquet,
+    },
 };
 use datafusion::{
     arrow::{
-        array::{Decimal128Array, Int32Array, Int64Array, StringViewArray},
+        array::{Decimal128Array, Int32Array, Int64Array, StringViewArray, UInt32Array},
+        compute::take,
         datatypes::{Field, Schema},
         record_batch::RecordBatch,
     },
     datasource::MemTable,
     execution::session_state::SessionStateBuilder,
+    parquet::{arrow::ArrowWriter, file::properties::WriterProperties},
     physical_plan::{ExecutionPlan, collect, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use std::{env, error::Error, sync::Arc, time::Instant};
 
 const BATCH: usize = 8192;
+/// Groups up to which a table is stored for its aggregates.
+const NARROW_GROUPS: u64 = 1024;
 
 fn rng(seed: u64) -> impl FnMut() -> u64 {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ seed;
@@ -69,23 +90,33 @@ fn rng(seed: u64) -> impl FnMut() -> u64 {
     }
 }
 
-/// `columns` split into `BATCH`-row batches dealt round-robin to partitions.
 fn table(
     columns: Vec<(&str, Arc<dyn datafusion::arrow::array::Array>)>,
     partitions: usize,
 ) -> Result<MemTable, Box<dyn Error>> {
+    dealt(&together(columns)?, partitions)
+}
+
+fn together(
+    columns: Vec<(&str, Arc<dyn datafusion::arrow::array::Array>)>,
+) -> Result<RecordBatch, Box<dyn Error>> {
     let schema = Arc::new(Schema::new(
         columns
             .iter()
             .map(|(n, a)| Field::new(*n, a.data_type().clone(), false))
             .collect::<Vec<_>>(),
     ));
-    let all = RecordBatch::try_new(schema.clone(), columns.into_iter().map(|c| c.1).collect())?;
+    let columns = columns.into_iter().map(|c| c.1).collect();
+    Ok(RecordBatch::try_new(schema, columns)?)
+}
+
+/// `all` split into `BATCH`-row batches dealt round-robin to partitions.
+fn dealt(all: &RecordBatch, partitions: usize) -> Result<MemTable, Box<dyn Error>> {
     let mut parts = vec![Vec::new(); partitions];
     for (i, start) in (0..all.num_rows()).step_by(BATCH).enumerate() {
         parts[i % partitions].push(all.slice(start, BATCH.min(all.num_rows() - start)));
     }
-    Ok(MemTable::try_new(schema, parts)?)
+    Ok(MemTable::try_new(all.schema(), parts)?)
 }
 
 fn keys(rows: usize, range: u64, seed: u64) -> Arc<Int64Array> {
@@ -119,9 +150,12 @@ const GROUP_AGGREGATES: [(usize, &str); 3] = [
     (
         8,
         "sum(p), sum(p * (1 - d)), sum(p * (1 - d) * (1 + d)), avg(p), avg(d), \
-         avg(v), min(v), count(*)",
+         sum(v), min(v), count(*)",
     ),
 ];
+
+/// Percent of the rows that the filter below a GROUP BY passes.
+const GROUP_PASSING: [usize; 3] = [100, 30, 5];
 
 fn context(
     options: AdapterOptions,
@@ -140,6 +174,61 @@ fn context(
         ctx.register_table(*name, t.clone())?;
     }
     Ok(ctx)
+}
+
+/// The columns of `g` in a Parquet file, removed when this is dropped, and in
+/// memory once a session read them.
+struct Stored(std::path::PathBuf, ColumnCache);
+
+impl Stored {
+    fn write(g: &RecordBatch) -> Result<Self, Box<dyn Error>> {
+        let name = format!("cuberel-calibrate-{}.parquet", std::process::id());
+        let file = Self(env::temp_dir().join(name), ColumnCache::new(8 << 30));
+        let properties = WriterProperties::builder()
+            .set_compression(datafusion::parquet::basic::Compression::UNCOMPRESSED)
+            .build();
+        let mut writer = ArrowWriter::try_new(
+            std::fs::File::create(&file.0)?,
+            g.schema(),
+            Some(properties),
+        )?;
+        writer.write(g)?;
+        writer.close()?;
+        Ok(file)
+    }
+
+    async fn context(
+        &self,
+        options: AdapterOptions,
+        partitions: usize,
+    ) -> Result<SessionContext, Box<dyn Error>> {
+        let ctx = context(options, partitions, &[])?;
+        let path = self.0.to_str().ok_or("a path that is no text")?;
+        register_parquet(&ctx, "g", path, &self.1).await?;
+        Ok(ctx)
+    }
+}
+
+impl Drop for Stored {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The milliseconds of `sql`, when it is one pass over columns kept narrow.
+async fn narrow(
+    ctx: &SessionContext,
+    sql: &dyn Fn(usize) -> String,
+    samples: usize,
+) -> Result<Option<f64>, Box<dyn Error>> {
+    let plan = plan(ctx, &sql(0)).await?;
+    let shown = displayable(plan.as_ref()).indent(true).to_string();
+    if !shown.contains("FusedAggregateExec") || !shown.contains(", narrow") {
+        eprintln!("not one pass over narrow columns: {}", sql(0));
+        return Ok(None);
+    }
+    let ([ms], _) = measure_all([ctx], sql, samples).await?;
+    Ok(Some(ms))
 }
 
 async fn plan(ctx: &SessionContext, sql: &str) -> Result<Arc<dyn ExecutionPlan>, Box<dyn Error>> {
@@ -169,16 +258,17 @@ async fn measure_all<const N: usize>(
         time(side, &sql(0)).await?;
     }
     let mut times = [const { Vec::new() }; N];
-    let mut rows = None;
+    let mut rows = 0;
     for i in 1..=samples {
+        let mut found = None;
         for (side, times) in sides.iter().zip(&mut times) {
             let (ms, n) = time(side, &sql(i)).await?;
             times.push(ms);
-            let first = *rows.get_or_insert(n);
-            assert_eq!(n, first, "row counts differ: {}", sql(i));
+            rows = *found.get_or_insert(n);
+            assert_eq!(n, rows, "row counts differ: {}", sql(i));
         }
     }
-    Ok((times.map(median), rows.unwrap_or(0)))
+    Ok((times.map(median), rows))
 }
 
 async fn measure(
@@ -226,6 +316,121 @@ const SNAPSHOT_AGGREGATES: [(usize, usize, usize, &str, &str); 6] = [
         "t < 9000",
     ),
 ];
+
+/// Rows of the small tables `d0`, `d1` and `d2` of the `star` cases, and the
+/// values of their columns to group by.
+const STAR_BUILDS: [(usize, usize); 3] = [(2_500, 7), (40_000, 25), (400_000, 5)];
+
+/// Aggregates of the `star` cases, and the columns of the large table they read.
+const STAR_AGGREGATES: [(usize, usize, &str); 2] = [
+    (1, 1, "sum(p)"),
+    (4, 2, "sum(p), sum(p - q), min(q), count(*)"),
+];
+
+/// Filters of the `star` cases on the large table: the columns they read that
+/// nothing else does, and the part of the rows that pass.
+const STAR_FILTERS: [(usize, f64, &str); 3] = [
+    (0, 1.0, ""),
+    (1, 0.3, " AND g.t < 30"),
+    (2, 0.05, " AND g.t BETWEEN 10 AND 19 AND g.u < 25"),
+];
+
+async fn star(
+    base: &dyn Fn() -> AdapterOptions,
+    cached: &dyn Fn(AdapterOptions) -> AdapterOptions,
+    rows: usize,
+    partitions: usize,
+    samples: usize,
+) -> Result<(), Box<dyn Error>> {
+    let ints = |rows: usize, range: usize, seed| -> Arc<Int32Array> {
+        let mut next = rng(seed);
+        Arc::new(Int32Array::from_iter_values(
+            (0..rows).map(|_| (next() % range as u64) as i32),
+        ))
+    };
+    let names = [("k0", "d0"), ("k1", "d1"), ("k2", "d2")];
+    let mut columns = vec![
+        ("p", ints(rows, 100_000, 6) as _),
+        ("q", ints(rows, 5_000, 8) as _),
+        ("t", ints(rows, 100, 9) as _),
+        ("u", ints(rows, 50, 10) as _),
+    ];
+    let mut tables = vec![];
+    for (i, ((key, name), (build, groups))) in names.into_iter().zip(STAR_BUILDS).enumerate() {
+        columns.push((key, ints(rows, build, 20 + i as u64) as _));
+        let of = |f: &dyn Fn(usize) -> usize| -> Arc<Int32Array> {
+            Arc::new(Int32Array::from_iter_values(
+                (0..build).map(|i| f(i) as i32),
+            ))
+        };
+        let columns: Vec<(&str, Arc<dyn datafusion::arrow::array::Array>)> = vec![
+            ("id", of(&|i| i)),
+            ("x", of(&|i| i * 37 % 100)),
+            ("g", of(&|i| i / 100 % groups)),
+        ];
+        tables.push((name, Arc::new(table(columns, partitions)?)));
+    }
+    let stored = Stored::write(&together(columns)?)?;
+    let place = |placement| {
+        base()
+            .with_group_aggregate_placement(placement)
+            .with_join_placement(Placement::Cpu)
+    };
+    let on = (stored.context(place(Placement::Device), partitions)).await?;
+    let resident = (stored.context(cached(place(Placement::Device)), partitions)).await?;
+    let off = (stored.context(place(Placement::Cpu), partitions)).await?;
+    for side in [&on, &resident, &off] {
+        for (name, table) in &tables {
+            side.register_table(*name, table.clone())?;
+        }
+    }
+    // The percentage each join keeps, and the filter on the large table.
+    let cases = [(4, 0), (20, 0), (100, 0), (20, 1), (20, 2)];
+    let cases = cases.into_iter().flat_map(|case| [(1, case), (3, case)]);
+    for (lookups, (percent, filter)) in cases {
+        let (filter_columns, passing, on_large) = STAR_FILTERS[filter];
+        for (aggregates, columns, list) in STAR_AGGREGATES {
+            let sql = |_: usize| {
+                let (mut from, mut filter, mut keys) = (String::new(), vec![], vec![]);
+                for (key, name) in &names[..lookups] {
+                    from += &format!(" JOIN {name} ON g.{key} = {name}.id");
+                    filter.push(format!("{name}.x < {percent}"));
+                    keys.push(format!("{name}.g"));
+                }
+                let (filter, keys) = (filter.join(" AND "), keys.join(", "));
+                format!(
+                    "SELECT {keys}, {list} FROM g{from} WHERE {filter}{on_large} GROUP BY {keys}"
+                )
+            };
+            let mut shown = vec![];
+            for side in [&on, &off] {
+                let plan = plan(side, &sql(0)).await?;
+                shown.push(displayable(plan.as_ref()).indent(true).to_string());
+            }
+            let node = ["CubeGroupAggregateExec", "FusedAggregateExec"];
+            if (0..2).any(|i| !shown[i].contains(node[i]) || !shown[i].contains(", joins=[")) {
+                eprintln!(
+                    "star rows={rows} {}: not one operator\n{}",
+                    sql(0),
+                    shown.join("\n")
+                );
+                continue;
+            }
+            let ([d, r, c], _) = measure_all([&on, &resident, &off], &sql, samples).await?;
+            let part = |n: usize| passing * (percent as f64 / 100.0).powi(n as i32);
+            let looked: f64 = (0..lookups).map(part).sum();
+            let sample = serde_json::json!({"op":"star","rows":rows,"lookups":lookups,
+                "percent":percent,"filtered":u8::from(filter > 0),
+                "looked":(rows as f64 * looked) as u64,
+                "kept":(rows as f64 * part(lookups)) as u64,
+                "columns":lookups + columns + filter_columns,"aggregates":aggregates,
+                "device_aggregates":device_aggregates(&shown[0]),"partitions":partitions,
+                "device_ms":d,"resident_ms":r,"cpu_ms":c});
+            println!("{sample}");
+        }
+    }
+    Ok(())
+}
 
 /// The build size of the `global` cases: a `CollectLeft` join on CPU.
 const GLOBAL_BUILD: usize = 1_000;
@@ -305,6 +510,69 @@ async fn semi(
     Ok(())
 }
 
+async fn outer(
+    on: &SessionContext,
+    off: &SessionContext,
+    probe: usize,
+    build: usize,
+    partitions: usize,
+    samples: usize,
+) -> Result<(), Box<dyn Error>> {
+    for keep_build in [true, false] {
+        for percent in [100, 5] {
+            let sql = move |i: usize| {
+                let i = i + 1;
+                if keep_build {
+                    let below = percent * 1_000;
+                    format!(
+                        "SELECT d.w, f.v FROM d LEFT JOIN f \
+                         ON d.k = f.k AND f.v < {below} AND f.v > -{i}"
+                    )
+                } else {
+                    format!(
+                        "SELECT f.v, d.w FROM f LEFT JOIN d \
+                         ON f.k = d.k AND d.x < {percent} AND d.w > -{i}"
+                    )
+                }
+            };
+            let mut shown = vec![];
+            for side in [on, off] {
+                let plan = plan(side, &sql(0)).await?;
+                shown.push(displayable(plan.as_ref()).indent(true).to_string());
+            }
+            let kind = join_type(&shown[1]).unwrap_or_default().to_string();
+            // The probe of either is `f`.
+            let expected = if keep_build { "Left" } else { "Right" };
+            if !shown[0].contains("CubeHashJoinExec") || kind != expected {
+                eprintln!("outer probe={probe} build={build} {kind}: not placed");
+                continue;
+            }
+            let mode = match shown[1].contains("mode=Partitioned") {
+                true => "partitioned",
+                false => "collect_left",
+            };
+            let (probe_rows, build_rows) = match keep_build {
+                true => (probe * percent / 100, build),
+                false => (probe, build * percent / 100),
+            };
+            let (dm, cm, out) = match measure(on, off, &sql, samples).await {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("outer probe={probe} build={build} {kind}: {e}");
+                    continue;
+                }
+            };
+            println!(
+                "{}",
+                serde_json::json!({"op":"outer","join_type":kind,"mode":mode,
+                    "probe":probe_rows,"kept_build":build_rows,"out":out,
+                    "partitions":partitions,"device_ms":dm,"cpu_ms":cm})
+            );
+        }
+    }
+    Ok(())
+}
+
 const GLOBAL_AGGREGATES: [(usize, &str); 2] = [
     (2, "sum(f.v), count(*)"),
     (
@@ -361,7 +629,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let samples: usize = args.get(3).map_or(Ok(5), |s| s.parse())?;
     let ops = args
         .get(4)
-        .map_or("group,join,semi,global,snapshot", String::as_str);
+        .map_or("group,join,outer,semi,global,snapshot,star", String::as_str);
     let run = |op: &str| ops.split(',').any(|o| o == op);
     let executor = Executor::new(device.client())?;
     // The TPC-H harness limits (benchmarks/compare/bench.py).
@@ -379,26 +647,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let group_rows: Vec<usize> = vec![1 << 18, 1 << 20, 4 << 20, 16 << 20, 32 << 20];
-    let group_counts: Vec<u64> = vec![4, 1 << 10, 1 << 13, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+    let mut group_counts: Vec<u64> = vec![4, 1 << 10, 1 << 13, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+    if let Some(some) = args.get(5) {
+        group_counts.retain(|groups| some.split(',').any(|s| s == groups.to_string()));
+    }
     // Holds every table below: a resident side's input is uploaded once.
     let cached = |options: AdapterOptions| options.with_input_cache(InputCache::new(8 << 30));
+    for &rows in group_rows[1..].iter().filter(|_| run("star")) {
+        star(&base, &cached, rows, partitions, samples).await?;
+    }
     for &rows in group_rows.iter().filter(|_| run("snapshot")) {
-        let g = Arc::new(table(
-            vec![
-                ("p", decimals(rows, 100_000, 6)),
-                ("d", decimals(rows, 11, 7)),
-                ("q", decimals(rows, 5_000, 8)),
-                (
-                    "t",
-                    Arc::new(Int32Array::from_iter_values({
-                        let mut next = rng(9);
-                        (0..rows).map(move |_| (next() % 10_000) as i32)
-                    })) as _,
-                ),
-            ],
-            partitions,
-        )?);
-        let tables = [("g", g)];
+        let g = together(vec![
+            ("p", decimals(rows, 100_000, 6)),
+            ("d", decimals(rows, 11, 7)),
+            ("q", decimals(rows, 5_000, 8)),
+            (
+                "t",
+                Arc::new(Int32Array::from_iter_values({
+                    let mut next = rng(9);
+                    (0..rows).map(move |_| (next() % 10_000) as i32)
+                })) as _,
+            ),
+        ])?;
+        let stored = Stored::write(&g)?;
+        let packed = stored
+            .context(AdapterOptions::throughput_cpu(), partitions)
+            .await?;
+        let tables = [("g", Arc::new(dealt(&g, partitions)?))];
         let on = context(base(), partitions, &tables)?;
         let resident = context(cached(base()), partitions, &tables)?;
         let off = context(base().with_min_device_rows(u64::MAX), partitions, &tables)?;
@@ -412,43 +687,46 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 continue;
             }
             let ([d, r, c], _) = measure_all([&on, &resident, &off], &sql, samples).await?;
-            println!(
-                "{}",
-                serde_json::json!({"op":"snapshot","rows":rows,"aggregates":aggregates,
-                    "device_aggregates":device_aggregates(&shown),"columns":columns,"operations":operations,
-                    "partitions":partitions,"device_ms":d,"resident_ms":r,"cpu_ms":c})
-            );
+            let mut sample = serde_json::json!({"op":"snapshot","rows":rows,"aggregates":aggregates,
+                "device_aggregates":device_aggregates(&shown),"columns":columns,"operations":operations,
+                "partitions":partitions,"device_ms":d,"resident_ms":r,"cpu_ms":c});
+            if let Some(ms) = narrow(&packed, &sql, samples).await? {
+                sample["narrow_ms"] = ms.into();
+            }
+            println!("{sample}");
         }
     }
-    for &rows in group_rows.iter().filter(|_| run("group")) {
+    // More rows would not fit in memory in the four forms compared.
+    for &rows in group_rows[..4].iter().filter(|_| run("group")) {
         for &groups in &group_counts {
             if groups as usize > rows {
                 continue;
             }
-            let few = groups <= 4;
             let mut columns = vec![
                 ("k", keys(rows, groups, 1) as _),
                 ("v", values(rows, 2) as _),
                 ("p", decimals(rows, 100_000, 6) as _),
                 ("d", decimals(rows, 11, 7) as _),
             ];
-            if few {
-                let mut next = rng(1);
-                columns.push((
-                    "s",
-                    Arc::new(StringViewArray::from_iter_values(
-                        (0..rows).map(|_| ["A", "N", "O", "R"][(next() % groups) as usize]),
-                    )) as _,
-                ));
-            }
-            let tables = [("g", Arc::new(table(columns, partitions)?))];
+            // Too long for a view to hold: shorter ones are as fast as numbers.
+            let texts = (0..groups).map(|g| format!("text of group {g}"));
+            let texts = StringViewArray::from_iter_values(texts);
+            let mut next = rng(1);
+            let places = UInt32Array::from_iter_values((0..rows).map(|_| (next() % groups) as u32));
+            columns.push(("s", take(&texts, &places, None)?));
+            let g = together(columns)?;
+            let stored = Stored::write(&g)?;
+            let packed = stored
+                .context(AdapterOptions::throughput_cpu(), partitions)
+                .await?;
+            let tables = [("g", Arc::new(dealt(&g, partitions)?))];
             let place = || {
                 base()
                     .with_group_aggregate_placement(Placement::Device)
                     .with_join_placement(Placement::Cpu)
                     .with_max_device_groups(0)
             };
-            let on = context(place(), partitions, &tables)?;
+            let on = stored.context(place(), partitions).await?;
             let off = context(
                 base()
                     .with_group_aggregate_placement(Placement::Cpu)
@@ -456,13 +734,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 partitions,
                 &tables,
             )?;
-            for key in if few { &["k", "s"][..] } else { &["k"][..] } {
-                for (aggregates, list) in GROUP_AGGREGATES {
-                    // The literal changes per sample; it never filters a row.
+            for key in ["k", "s"] {
+                for ((aggregates, list), passing) in GROUP_AGGREGATES
+                    .into_iter()
+                    .flat_map(|a| GROUP_PASSING.map(|passing| (a, passing)))
+                {
+                    let kept = rows * passing / 100;
+                    // Cases that tell nothing new, and those that leave memory.
+                    let known = match key {
+                        "s" => passing == 5 || (aggregates > 1 && groups > 4),
+                        _ => aggregates == 8 && passing == 30,
+                    };
+                    if known || groups as usize > kept || groups * aggregates as u64 > 8 << 20 {
+                        continue;
+                    }
+                    // `v` is below 100,000. The literal changes per sample.
                     let sql = |i: usize| {
                         format!(
-                            "SELECT {key}, {list} FROM g WHERE v > -{} GROUP BY {key}",
-                            i + 1
+                            "SELECT {key}, {list} FROM g WHERE v < {} GROUP BY {key}",
+                            passing * 1000 + i
                         )
                     };
                     let shown = displayable(plan(&on, &sql(0)).await?.as_ref())
@@ -473,7 +763,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                     // A cache per case: the tables' columns differ by case.
-                    let resident = context(cached(place()), partitions, &tables)?;
+                    let resident = stored.context(cached(place()), partitions).await?;
                     // A case the shared limits cannot admit is skipped, as the
                     // plan-time budget would keep it on CPU.
                     let sides = [&on, &resident, &off];
@@ -486,14 +776,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             continue;
                         }
                     };
-                    println!(
-                        "{}",
-                        serde_json::json!({"op":"group","rows":rows,"groups":groups,"key":key,
-                            "aggregates":aggregates,
-                            "device_aggregates":device_aggregates(&shown),
-                            "out":out,"partitions":partitions,
-                            "device_ms":d,"resident_ms":r,"cpu_ms":c})
-                    );
+                    let mut sample = serde_json::json!({"op":"group","rows":rows,"kept":kept,
+                        "groups":groups,"strings":usize::from(key == "s"),"aggregates":aggregates,
+                        "device_aggregates":device_aggregates(&shown),
+                        "out":out,"partitions":partitions,
+                        "device_ms":d,"resident_ms":r,"cpu_ms":c});
+                    // With more groups no pass computes them, but the columns
+                    // are read as they are stored.
+                    if groups > NARROW_GROUPS && key == "k" {
+                        let ([ms], _) = measure_all([&packed], &sql, samples).await?;
+                        sample["narrow_ms"] = ms.into();
+                    } else if groups <= NARROW_GROUPS
+                        && let Some(ms) = narrow(&packed, &sql, samples).await?
+                    {
+                        sample["narrow_ms"] = ms.into();
+                    }
+                    println!("{sample}");
                 }
             }
         }
@@ -543,6 +841,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 partitions,
                 &tables,
             )?;
+            if run("outer") {
+                outer(&on, &off, probe, build, partitions, samples).await?;
+            }
             if run("semi") {
                 semi(&on, &off, probe, build, partitions, samples).await?;
             }

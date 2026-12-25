@@ -14,6 +14,7 @@ use super::{
     input_cache::{InputCache, Pinned, StreamKey, WindowCache},
     lookup::{Lookup, LookupPlan},
     nested::NestedPlan,
+    star::{Region, StarPlan, Tables},
 };
 use crate::{
     AggregateValue, DeviceBatch, DeviceGroupTable, Executor, MAX_GROUPS, arrow::ArrowBatch,
@@ -49,6 +50,8 @@ const MIN_GROUPS: u32 = 1024;
 /// sources often yield 8K-row batches; one request (upload, kernels, one
 /// completion wait) per 256K rows amortizes the per-request round trip.
 const REQUEST_ROWS: usize = 1 << 18;
+/// The same for a star aggregate, whose kernel does little for most rows.
+const STAR_REQUEST_ROWS: usize = 1 << 20;
 /// Rows a request leaves unused below [`REQUEST_ROWS`]: with up to this many
 /// groups held, a full request still fits the initial table.
 const REQUEST_SLACK: usize = 1 << 12;
@@ -85,15 +88,19 @@ struct DeferredUpload {
 }
 
 /// Exact device bytes of a table for `max_groups` groups of the plan's
-/// aggregates (the layout the table itself will use).
+/// aggregates (the layout the table itself will use). A star aggregate's plan
+/// has no keys.
 fn table_bytes(plan: &GlobalPlan, max_groups: u32) -> Placement<u64> {
     let aggregates: Vec<_> = plan
         .specs
         .iter()
         .map(|(name, spec)| (name.as_str(), spec.clone()))
         .collect();
-    crate::group::group_table_bytes(&plan.keys, &aggregates, max_groups)
-        .map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
+    let bytes = match plan.keys.is_empty() {
+        true => crate::group::star_table_bytes(&aggregates, max_groups),
+        false => crate::group::group_table_bytes(&plan.keys, &aggregates, max_groups),
+    };
+    bytes.map_err(|_| reject("aggregate", "grouped aggregates have no device layout"))
 }
 
 /// Conservative device bytes of a request: every input column and evaluated
@@ -149,18 +156,17 @@ fn peak_bytes(plan: &GlobalPlan, max_groups: u32, initial: u32) -> Placement<u64
     })
 }
 
-/// The largest table cap (at most the proven row bound and [`MAX_GROUPS`])
-/// whose conservative peak size fits half the shared device limit and the
-/// executor budget's device bytes and output rows, with its initial groups.
+/// The largest table cap (at most the `bound` on the slots claimed and
+/// [`MAX_GROUPS`]) whose conservative peak size fits half the shared device
+/// limit and the executor budget's device bytes and output rows, with its
+/// initial groups.
 fn capacity(
     plan: &GlobalPlan,
+    bound: u64,
     (device_limit, output_rows): (u64, u64),
 ) -> Placement<(u32, u32, u64)> {
-    let mut groups = plan
-        .claim_bound()
-        .clamp(1, u64::from(MAX_GROUPS))
-        .min(output_rows) as u32;
-    while groups >= MIN_GROUPS.min(plan.claim_bound().max(1) as u32) {
+    let mut groups = bound.clamp(1, u64::from(MAX_GROUPS)).min(output_rows) as u32;
+    while groups >= MIN_GROUPS.min(bound.max(1) as u32) {
         let initial = groups.min(INITIAL_GROUPS);
         let bytes = peak_bytes(plan, groups, initial)?;
         if bytes <= device_limit {
@@ -445,14 +451,32 @@ pub struct CubeGroupAggregateExec {
     /// The parent keeps the first groups of an order only, so that others may
     /// be left out.
     top: Option<TopOrder>,
+    /// The joins of a star aggregate, whose rows `plan` reads.
+    star: Option<Arc<StarPlan>>,
+    /// The small tables of the execution this is a copy for.
+    tables: Option<Arc<Tables>>,
     borrowed: super::exec::Borrowed,
     /// The placement estimate, when a cost model placed it.
     pub(crate) cost: Option<super::cost::CostEstimate>,
 }
+
+/// The rows of a star aggregate's request over `columns` columns: fewer than
+/// [`STAR_REQUEST_ROWS`] when these would take more than half of the host
+/// bytes that requests may hold.
+fn star_request_rows(columns: usize, max_host_bytes: u64) -> usize {
+    // The values, and what [`super::resources::aggregate_workspace`] counts.
+    let value = size_of::<i128>() as u64 + super::resources::AGGREGATE_INPUT_ROW_BYTES;
+    let rows = max_host_bytes / 2 / (columns.max(1) as u64 * value);
+    (rows as usize / REQUEST_ROWS * REQUEST_ROWS).clamp(REQUEST_ROWS, STAR_REQUEST_ROWS)
+}
+
 impl CubeGroupAggregateExec {
     /// Original DataFusion region, including its input subtree.
     pub fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
-        self.plan.nodes[0].clone()
+        match &self.star {
+            Some(star) => star.source_plan().clone(),
+            None => self.plan.nodes[0].clone(),
+        }
     }
     pub fn inspection(&self) -> GroupAggregateInspection {
         GroupAggregateInspection {
@@ -503,10 +527,36 @@ impl CubeGroupAggregateExec {
         if !accumulates_on(&plan, &plan.filter_programs, &engine.executor) {
             return Err(super::fragment::too_many_buffers());
         }
-        let (max_groups, initial_groups, table_bytes) = capacity(&plan, Self::limits(&engine))?;
+        Self::of(plan, lookup, None, engine)
+    }
+
+    /// The star aggregate `region`.
+    pub(crate) fn try_star(region: Region, engine: Arc<Engine>) -> Placement<Self> {
+        if !engine.group_fusion {
+            return Err(reject("placement_policy", "a star aggregate is one kernel"));
+        }
+        let (star, plan) = StarPlan::new(region, &engine)?;
+        Self::of(plan, None, Some(star), engine)
+    }
+
+    fn of(
+        plan: GlobalPlan,
+        lookup: Option<LookupPlan>,
+        star: Option<StarPlan>,
+        engine: Arc<Engine>,
+    ) -> Placement<Self> {
+        let bound = match star {
+            Some(_) => plan.groups_upper_bound,
+            None => plan.claim_bound(),
+        };
+        let (max_groups, initial_groups, table_bytes) =
+            capacity(&plan, bound, Self::limits(&engine))?;
         // The same rows in another order: a sort above may rely on two columns
         // being equal, or on one being constant.
-        let mut equivalences = plan.nodes[0].equivalence_properties().clone();
+        let root = star
+            .as_ref()
+            .map_or(&plan.nodes[0], |star| star.source_plan());
+        let mut equivalences = root.equivalence_properties().clone();
         equivalences.clear_orderings();
         equivalences.clear_per_partition_constants();
         let properties = Arc::new(PlanProperties::new(
@@ -515,7 +565,7 @@ impl CubeGroupAggregateExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
-        let nested = NestedPlan::new(&plan)
+        let nested = (star.is_none().then(|| NestedPlan::new(&plan)).flatten())
             .filter(|nested| {
                 plan.claim_bound() <= u64::from(max_groups)
                     && accumulates_on(&plan, &nested.predicates, &engine.executor)
@@ -534,16 +584,16 @@ impl CubeGroupAggregateExec {
             lookup: lookup.map(Arc::new),
             nested,
             top: None,
+            star: star.map(Arc::new),
+            tables: None,
             borrowed: Default::default(),
             cost: None,
         })
     }
 
-    /// The same node for a parent that keeps the first groups of `top` only.
-    /// `None` when all of them have to be read anyway.
-    pub(super) fn with_top(&self, top: TopOrder) -> Option<Self> {
-        top.on_device(&self.plan)?;
-        (self.plan.keys.len() == 1).then(|| Self {
+    /// The same node with measurements of its own.
+    fn copy(&self) -> Self {
+        Self {
             plan: self.plan.clone(),
             id: self.id.clone(),
             max_groups: self.max_groups,
@@ -555,19 +605,88 @@ impl CubeGroupAggregateExec {
             observations: Default::default(),
             lookup: self.lookup.clone(),
             nested: self.nested.clone(),
-            top: Some(top),
+            top: self.top,
+            star: self.star.clone(),
+            tables: self.tables.clone(),
             borrowed: Default::default(),
             cost: self.cost,
+        }
+    }
+
+    /// The same node for a parent that keeps the first groups of `top` only.
+    /// `None` when all of them have to be read anyway.
+    pub(super) fn with_top(&self, top: TopOrder) -> Option<Self> {
+        // Of a star aggregate, `top` does not name the plan's outputs.
+        if self.star.is_some() || self.plan.keys.len() != 1 {
+            return None;
+        }
+        top.on_device(&self.plan)?;
+        Some(Self {
+            top: Some(top),
+            ..self.copy()
         })
     }
 
-    /// One stream with one request of up to [`REQUEST_ROWS`] rows in flight.
+    /// Hash slots the table may claim: see [`GlobalPlan::claim_bound`].
+    fn claim_bound(&self) -> u64 {
+        match &self.tables {
+            Some(tables) => tables.groups,
+            None => self.plan.claim_bound(),
+        }
+    }
+
+    /// An empty table for `groups`, as the plan's aggregates need it.
+    fn table(&self, executor: &Executor, groups: u32) -> Result<DeviceGroupTable> {
+        let aggregates: Vec<_> = (self.plan.specs.iter())
+            .map(|(name, spec)| (name.as_str(), spec.clone()))
+            .collect();
+        let mut table = match (&self.star, &self.tables) {
+            (Some(star), Some(tables)) => {
+                executor.star_table(star.maps(tables), &aggregates, groups)
+            }
+            _ => executor.group_table_keys(&self.plan.keys, &aggregates, groups),
+        }
+        .map_err(execution)?;
+        table.set_fusion(self.engine.group_fusion);
+        Ok(table)
+    }
+
+    /// The region it replaces, over other inputs.
+    pub(crate) fn source_over(
+        &self,
+        inputs: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        if let Some(star) = &self.star {
+            return star.over(inputs);
+        }
+        let mut root = inputs[0].clone();
+        for node in self.plan.nodes.iter().rev() {
+            root = node.clone().replace_children(
+                vec![root],
+                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+            )?;
+        }
+        Ok(root)
+    }
+
+    /// The most rows of a request.
+    fn request_rows(&self) -> usize {
+        if self.star.is_none() {
+            return REQUEST_ROWS;
+        }
+        star_request_rows(
+            self.plan.columns.len(),
+            self.engine.resources.limits().max_host_bytes,
+        )
+    }
+
+    /// One stream with one request of up to [`Self::request_rows`] in flight.
     pub(crate) fn admission(&self) -> super::exec::Admission {
         let rows = self
             .plan
             .inspection
             .input_upper_bound
-            .min(REQUEST_ROWS as u64) as usize;
+            .min(self.request_rows() as u64) as usize;
         super::exec::Admission {
             streams: 1,
             host_bytes: super::resources::aggregate_workspace(
@@ -583,11 +702,12 @@ impl CubeGroupAggregateExec {
     /// each fit the table's remaining room. Before a piece the table grows on
     /// the device when needed, or spills to the host when the room left under
     /// the cap is below [`MIN_PIECE`]. After each piece the local
-    /// pre-aggregation plan follows the groups seen so far.
+    /// pre-aggregation plan follows the groups seen so far. The table starts
+    /// with `initial_groups`.
     #[allow(clippy::too_many_arguments)]
     async fn run(
-        plan: &GlobalPlan,
-        (initial_groups, max_groups, fusion): (u32, u32, bool),
+        &self,
+        initial_groups: u32,
         state: &StateLock,
         executor: &Executor,
         batch: &RecordBatch,
@@ -596,19 +716,15 @@ impl CubeGroupAggregateExec {
         observation: &super::observation::Observation,
         runtime: Option<&Lookup>,
     ) -> Result<()> {
+        let plan = &*self.plan;
         // A resident request gathered again because it is split into pieces.
         let mut gathered: Option<RecordBatch> = None;
         let mut state = state.lock().await;
         let state = &mut *state;
         if state.table.is_none() {
-            let aggregates: Vec<_> = plan
-                .specs
-                .iter()
-                .map(|(name, spec)| (name.as_str(), spec.clone()))
-                .collect();
             // A long first request would make the table grow at once.
-            let rows = plan.claim_bound().min(batch.num_rows() as u64);
-            let first = rows.next_power_of_two().min(u64::from(max_groups)) as u32;
+            let rows = self.claim_bound().min(batch.num_rows() as u64);
+            let first = rows.next_power_of_two().min(u64::from(self.max_groups)) as u32;
             let mut groups = initial_groups;
             if first > initial_groups {
                 let bytes = table_bytes(plan, first).map_err(execution)?;
@@ -616,11 +732,7 @@ impl CubeGroupAggregateExec {
                     groups = first;
                 }
             }
-            let mut table = executor
-                .group_table_keys(&plan.keys, &aggregates, groups)
-                .map_err(execution)?;
-            table.set_fusion(fusion);
-            state.table = Some(table);
+            state.table = Some(self.table(executor, groups)?);
         }
         // Pieces run one after another, each within this estimate.
         let total = batch.num_rows();
@@ -629,10 +741,10 @@ impl CubeGroupAggregateExec {
             Some(lookup) => lookup.bytes(plan, total as u64),
             None => request_bytes(plan, predicates, total as u64),
         })?;
-        let mut cap = u64::from(max_groups);
+        let mut cap = u64::from(self.max_groups);
         // Slots claimed after a piece of `len` rows when at most `held` are:
         // at most one more per row, and never more than the claim bound.
-        let bound = plan.claim_bound();
+        let bound = self.claim_bound();
         let after = |held: u64, len: u64| held.saturating_add(len).min(bound);
         // The longest piece whose groups fit `cap`: all of it when the bound
         // fits, else the room left.
@@ -990,9 +1102,10 @@ impl CubeGroupAggregateExec {
     ) -> Result<GroupRows> {
         let mut state = state.lock().await;
         let spills = state.spills;
+        let words = state.spilled.keys.len();
         let Some(table) = state.table.as_mut() else {
             return Ok(GroupRows {
-                keys: vec![Vec::new(); plan.keys.len()],
+                keys: vec![Vec::new(); words],
                 values: vec![Vec::new(); plan.kinds.len()],
                 spills: 0,
                 top: false,
@@ -1035,16 +1148,20 @@ impl CubeGroupAggregateExec {
     fn output(&self, rows: &GroupRows, start: usize, end: usize) -> Result<RecordBatch> {
         let mut arrays: Vec<ArrayRef> =
             Vec::with_capacity(rows.keys.len() + self.plan.outputs.len());
-        let mut word = 0;
-        for output in &self.plan.key_outputs {
-            let words = &rows.keys[word..word + output.words()];
-            word += output.words();
-            arrays.push(output.array(words, start, end).map_err(execution)?);
+        if let (Some(star), Some(tables)) = (&self.star, &self.tables) {
+            arrays.extend(star.keys(tables, &rows.keys[0][start..end])?);
+        } else {
+            let mut word = 0;
+            for output in &self.plan.key_outputs {
+                let words = &rows.keys[word..word + output.words()];
+                word += output.words();
+                arrays.push(output.array(words, start, end).map_err(execution)?);
+            }
         }
         for output in &self.plan.outputs {
             arrays.push(output.array(end - start, |row, entry| &rows.values[entry][start + row])?);
         }
-        RecordBatch::try_new(self.plan.nodes[0].schema(), arrays).map_err(execution)
+        RecordBatch::try_new(self.schema(), arrays).map_err(execution)
     }
 }
 
@@ -1060,6 +1177,21 @@ struct GroupRows {
 impl GroupRows {
     fn len(&self) -> usize {
         self.keys.first().map_or(0, Vec::len)
+    }
+
+    /// The one group of an aggregate without keys that no row was left for.
+    fn of_no_rows(kinds: &[Kind]) -> Self {
+        let value = |kind: &Kind| match kind {
+            Kind::Count => AggregateValue::Count(0),
+            Kind::Min | Kind::Max => AggregateValue::I32(None),
+            Kind::Sum => AggregateValue::I64(None),
+        };
+        Self {
+            keys: vec![vec![Some(0)]],
+            values: kinds.iter().map(|kind| vec![value(kind)]).collect(),
+            spills: 0,
+            top: false,
+        }
     }
 }
 
@@ -1110,6 +1242,9 @@ impl DisplayAs for CubeGroupAggregateExec {
         if let Some(top) = &self.top {
             write!(f, ", first_groups={}", top.groups)?;
         }
+        if let Some(star) = &self.star {
+            write!(f, ", joins=[{}]", star.names())?;
+        }
         match &self.cost {
             Some(cost) => write!(f, ", {cost}"),
             None => Ok(()),
@@ -1125,7 +1260,8 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         &self.properties
     }
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![&self.plan.input]
+        let builds = self.star.iter().flat_map(|star| star.builds());
+        [&self.plan.input].into_iter().chain(builds).collect()
     }
     fn apply_expressions(
         &self,
@@ -1139,7 +1275,7 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         Ok(TreeNodeRecursion::Continue)
     }
     fn required_input_distribution(&self) -> Vec<Distribution> {
-        vec![Distribution::SinglePartition]
+        vec![Distribution::SinglePartition; self.children().len()]
     }
     fn with_new_children(
         self: Arc<Self>,
@@ -1155,21 +1291,32 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         children: Vec<Arc<dyn ExecutionPlan>>,
         _options: ReplaceChildrenOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        if children.len() != 1 || children[0].schema() != self.plan.input.schema() {
+        let old = self.children();
+        let same = |(new, old): (&Arc<dyn ExecutionPlan>, &&Arc<dyn ExecutionPlan>)| {
+            new.schema() == old.schema()
+        };
+        if children.len() != old.len() || !children.iter().zip(&old).all(same) {
             return Err(execution("group aggregate replacement child schema/arity"));
         }
-        let mut root = children[0].clone();
-        for node in self.plan.nodes.iter().rev() {
-            root = node.clone().replace_children(
-                vec![root],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
-        }
-        if self.plan.needs_groups && !children[0].is::<Self>() {
+        let groups = children[0].is::<Self>();
+        let root = self.source_over(children)?;
+        if self.plan.needs_groups && !groups {
             return Ok(root);
         }
-        let mut rebuilt =
-            Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?;
+        let mut rebuilt = match &self.star {
+            Some(_) => {
+                // The inputs may have lost what made it one.
+                let region = Region::new(&root, 0);
+                let star = region.map(|region| Self::try_star(region, self.engine.clone()));
+                match star {
+                    Some(Ok(star)) => star,
+                    _ => return super::star::merged(root),
+                }
+            }
+            None => {
+                Self::try_new(root, self.engine.clone(), Prune::default()).map_err(execution)?
+            }
+        };
         rebuilt.id = self.id.clone();
         rebuilt.cost = self.cost;
         rebuilt.top = self.top;
@@ -1186,10 +1333,13 @@ impl ExecutionPlan for CubeGroupAggregateExec {
         if partition != 0 {
             return Err(execution("grouped aggregate requires partition 0"));
         }
-        let filling = self.start(context)?;
+        let mut filling = self.start(context)?;
         let observation = filling.observation.clone();
         let cancellation = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let stream = futures::stream::once(async move {
+            if !filling.read_tables().await? {
+                return filling.on_host().await;
+            }
             let filled = filling.fill(cancellation.0.clone()).await?;
             filled.batches().await
         });
@@ -1213,8 +1363,8 @@ impl CubeGroupAggregateExec {
         // the initial table room for `REQUEST_SLACK` groups already
         // held, so low and mid cardinalities never grow it. A cap that
         // holds every proven group needs no slicing.
-        let slice = if self.plan.claim_bound() <= u64::from(self.max_groups) {
-            REQUEST_ROWS - REQUEST_SLACK
+        let slice = if self.star.is_some() || self.claim_bound() <= u64::from(self.max_groups) {
+            self.request_rows() - REQUEST_SLACK
         } else {
             (self.max_groups as usize)
                 .saturating_sub(2)
@@ -1233,22 +1383,11 @@ impl CubeGroupAggregateExec {
             }
             _ => None,
         };
+        // `self` holds the registration of the sources for as long as it holds
+        // the plan.
         let exec = Arc::new(Self {
-            plan: self.plan.clone(),
-            id: self.id.clone(),
-            max_groups: self.max_groups,
-            initial_groups: self.initial_groups,
-            table_bytes: self.table_bytes,
-            properties: self.properties.clone(),
-            engine: self.engine.clone(),
             metrics: self.metrics.clone(),
-            observations: Default::default(),
-            lookup: self.lookup.clone(),
-            nested: self.nested.clone(),
-            // `self` holds the registration for as long as it holds the plan.
-            top: self.top,
-            borrowed: Default::default(),
-            cost: self.cost,
+            ..self.copy()
         });
         let observation = super::observation::Observation::cached(
             &self.observations,
@@ -1312,6 +1451,38 @@ pub(crate) struct Filled {
 }
 
 impl Filling {
+    /// Reads the small tables of a star aggregate, for whose groups its own is
+    /// sized. False when the device cannot use them.
+    async fn read_tables(&mut self) -> Result<bool> {
+        let Some(star) = &self.exec.star else {
+            return Ok(true);
+        };
+        let Some(tables) = star.collect(&self.context).await? else {
+            return Ok(false);
+        };
+        let limits = CubeGroupAggregateExec::limits(&self.exec.engine);
+        let capacity = capacity(&self.exec.plan, tables.groups, limits);
+        let Ok((max_groups, initial_groups, _)) = capacity else {
+            return Ok(false);
+        };
+        self.exec = Arc::new(CubeGroupAggregateExec {
+            max_groups,
+            initial_groups,
+            tables: Some(Arc::new(tables)),
+            metrics: self.exec.metrics.clone(),
+            ..self.exec.copy()
+        });
+        Ok(true)
+    }
+
+    /// The groups of a star aggregate that the device cannot compute.
+    async fn on_host(self) -> Result<Vec<RecordBatch>> {
+        let plan = self.exec.star.as_ref().expect("a star aggregate");
+        let plan = plan.fallback()?;
+        self.observation.add("star_fallbacks", 1);
+        ::datafusion::physical_plan::common::collect(plan.execute(0, self.context)?).await
+    }
+
     async fn fill(self, canceled: Arc<AtomicBool>) -> Result<Filled> {
         let engine = self.exec.engine.clone();
         let fragment_id = self.exec.id.clone();
@@ -1339,7 +1510,6 @@ impl Filling {
         lease: &mut super::resources::StreamLease,
         canceled: Arc<AtomicBool>,
     ) -> Result<impl FnOnce(super::resources::StreamLease) -> Filled + use<>> {
-        type Exec = CubeGroupAggregateExec;
         let Self {
             exec,
             input,
@@ -1351,6 +1521,9 @@ impl Filling {
             observation: stream_observation,
         } = self;
         let engine = exec.engine.clone();
+        if let Some(tables) = &exec.tables {
+            lease.device(tables.bytes())?;
+        }
         let mut hold = super::resources::DeviceHold::new(&engine.resources);
         hold.reserve(table_bytes(&exec.plan, exec.initial_groups).map_err(execution)?)?;
         let mut initial_groups = exec.initial_groups;
@@ -1397,7 +1570,7 @@ impl Filling {
         let input_schema = input.schema();
         let state = Arc::new(StateLock::new(State {
             table: None,
-            spilled: Spilled::new(exec.plan.keys.len(), exec.plan.kinds.len()),
+            spilled: Spilled::new(exec.plan.keys.len().max(1), exec.plan.kinds.len()),
             spills: 0,
             hold,
             uploaded: None,
@@ -1461,13 +1634,8 @@ impl Filling {
                         canceled,
                         observed,
                         async move |executor, batch, lease| {
-                            let run = Exec::run(
-                                &worker.plan,
-                                (
-                                    initial_groups,
-                                    worker.max_groups,
-                                    worker.engine.group_fusion,
-                                ),
+                            let run = worker.run(
+                                initial_groups,
                                 &worker_state,
                                 executor,
                                 batch,
@@ -1741,7 +1909,7 @@ impl Filled {
         let state = self.state.clone();
         let top = self.exec.top;
         let empty = RecordBatch::new_empty(plan.input_schema.clone());
-        let rows = self
+        let mut rows = self
             .exec
             .engine
             .run_observed(
@@ -1753,6 +1921,10 @@ impl Filled {
             )
             .await?;
         self.commit();
+        let global = self.exec.star.as_ref().is_some_and(|star| star.global());
+        if rows.len() == 0 && global {
+            rows = GroupRows::of_no_rows(&self.exec.plan.kinds);
+        }
         self.observation.add("group_spills", rows.spills);
         self.observation
             .add("first_groups_read", u64::from(rows.top));
@@ -1772,5 +1944,24 @@ impl Filled {
             writer.commit();
         }
         Ok(batches)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_star_request_leaves_room_under_the_host_limit() {
+        const LIMIT: u64 = 512 << 20;
+        assert_eq!(star_request_rows(6, LIMIT), STAR_REQUEST_ROWS);
+        assert_eq!(star_request_rows(0, LIMIT), STAR_REQUEST_ROWS);
+        for (columns, limit) in [(12, LIMIT), (6, LIMIT / 4), (18, LIMIT)] {
+            let rows = star_request_rows(columns, limit);
+            assert!((REQUEST_ROWS..STAR_REQUEST_ROWS).contains(&rows), "{rows}");
+            assert!(rows as u64 * columns as u64 * 28 <= limit / 2);
+        }
+        // Never smaller than any other aggregate's.
+        assert_eq!(star_request_rows(6, 0), REQUEST_ROWS);
     }
 }

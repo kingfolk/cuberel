@@ -11,10 +11,12 @@
 //! ever lost, and [`widen`] gives the original values back.
 //!
 //! [`NarrowSource`] is a scan of such arrays. Its schema has the SQL types,
-//! and any operator can read it: the rows are widened a batch at a time. Only
-//! [`super::fused`] reads the arrays as they are stored. The adapter's other
-//! operators and proofs look at the arrays of a `MemorySourceConfig`, so only
-//! scans below an aggregate that is likely to be fused are read this way
+//! and any operator can read it: the rows are widened a batch at a time.
+//! [`super::fused`] reads the arrays as they are stored, and so does an
+//! aggregate on the device, which uploads them in a storage of its own
+//! ([`super::global::Snapshot`]). The adapter's other operators and some of
+//! its proofs look at the arrays of a `MemorySourceConfig`, so only scans below
+//! an aggregate that is likely to be fused are read this way
 //! ([`super::parquet`]).
 use ::datafusion::{
     common::{ColumnStatistics, Result, Statistics, exec_err, stats::Precision},
@@ -465,6 +467,43 @@ pub(crate) fn snapshot_rows(scan: &DataSourceExec) -> Option<usize> {
     }
     let narrow = source.downcast_ref::<NarrowSource>()?;
     Some(narrow.partitions.iter().flatten().map(|c| c.rows).sum())
+}
+
+/// The snapshot in memory that `scan` reads, as it is stored: the columns of
+/// each batch, and which of them the scan outputs. A column may be stored
+/// narrower than its type in the scan's schema ([`widen`]).
+pub(crate) fn stored(scan: &DataSourceExec) -> Option<(Vec<&[ArrayRef]>, Vec<usize>)> {
+    let source = scan.data_source();
+    if let Some(memory) = source.downcast_ref::<MemorySourceConfig>() {
+        let width = memory.original_schema().fields().len();
+        let columns = match memory.projection() {
+            Some(columns) => columns.clone(),
+            None => (0..width).collect(),
+        };
+        let batches = memory.partitions().iter().flatten();
+        return Some((batches.map(RecordBatch::columns).collect(), columns));
+    }
+    let narrow = source.downcast_ref::<NarrowSource>()?;
+    let chunks = narrow.partitions.iter().flatten();
+    let columns = chunks.map(|chunk| &chunk.columns[..]).collect();
+    Some((columns, narrow.projection.clone()))
+}
+
+/// [`stored`], with the rows of each batch, to keep.
+pub(crate) fn chunks(scan: &DataSourceExec) -> Option<(Vec<Chunk>, Vec<usize>)> {
+    let source = scan.data_source();
+    let (_, columns) = stored(scan)?;
+    let chunks = match source.downcast_ref::<MemorySourceConfig>() {
+        Some(memory) => {
+            let batches = memory.partitions().iter().flatten();
+            batches.map(Chunk::from).collect()
+        }
+        None => {
+            let narrow = source.downcast_ref::<NarrowSource>()?;
+            narrow.partitions.iter().flatten().cloned().collect()
+        }
+    };
+    Some((chunks, columns))
 }
 
 /// The batches of the snapshot in memory that a scan reads.

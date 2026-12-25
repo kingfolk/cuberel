@@ -1,9 +1,10 @@
 //! One partition's part of a fused aggregate: blocks in, partial states out.
 use super::{
     Chunk,
-    groups::{Groups, Rows},
+    groups::{self, Groups, Rows},
     kernel::{self, BLOCK, Lane, Stored, Values, WIDTH, each, lane},
-    program::{Node, Program, State, Test, integer},
+    lookup::{self, Table},
+    program::{Key, Node, Part, Program, State, Test, integer},
 };
 use crate::datafusion::narrow::widen;
 use ::datafusion::{
@@ -43,7 +44,7 @@ impl<'a> View<'a> {
     }
 }
 
-fn values(array: &dyn Array) -> Option<Values<'_>> {
+pub(super) fn values(array: &dyn Array) -> Option<Values<'_>> {
     Some(match array.data_type() {
         DataType::Int8 => Values::I8(array.as_primitive::<Int8Type>().values()),
         DataType::Int16 => Values::I16(array.as_primitive::<Int16Type>().values()),
@@ -187,6 +188,10 @@ impl Totals {
 
 pub(super) struct Worker {
     program: Arc<Program>,
+    /// One per lookup.
+    tables: Arc<[Table]>,
+    /// The numbers they have for the rows computed, one per part.
+    found: Vec<Box<[u16; BLOCK]>>,
     /// One per node.
     lanes: Vec<Lane>,
     /// Bounds on their magnitudes.
@@ -217,14 +222,25 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn new(program: Arc<Program>) -> Self {
+    /// `tables` are those of the program's lookups. `None` when the groups
+    /// cannot be told apart by a word.
+    pub(super) fn new(program: Arc<Program>, tables: Arc<[Table]>) -> Option<Self> {
         let mut column_nulls: Vec<_> = (program.input_schema.fields().iter())
             .map(|_| None)
             .collect();
         for &c in program.valid.iter().flatten() {
             column_nulls[c] = Some((lane(0), false));
         }
-        Self {
+        let bits: Vec<_> = (program.parts.iter())
+            .map(|part| match part {
+                Part::Column(_) => None,
+                Part::Lookup(l) => Some(tables[*l].bits()),
+            })
+            .collect();
+        Some(Self {
+            found: program.parts.iter().map(|_| Box::new([0; BLOCK])).collect(),
+            groups: Groups::with_parts(&bits)?,
+            tables,
             lanes: (program.nodes.iter())
                 .map(|n| match n {
                     Node::Constant(value) => lane(*value),
@@ -247,14 +263,13 @@ impl Worker {
             seen: vec![Seen::default(); program.tests.len()],
             decided: program.tests.iter().map(|_| None).collect(),
             blocks: 0,
-            groups: Groups::new(program.keys.len()),
             numbers: Box::new([1; BLOCK]),
             totals: Totals::new(&program),
             ready: vec![],
             native_rows: 0,
             wide_rows: 0,
             program,
-        }
+        })
     }
 
     /// Aggregate the `len` rows of `batch` from `start`.
@@ -318,7 +333,6 @@ impl Worker {
         Ok(())
     }
 
-    /// The `n` rows from `start`.
     fn block(
         &mut self,
         program: &Program,
@@ -350,9 +364,6 @@ impl Worker {
             _ => n,
         };
         if !program.keys.is_empty() {
-            let keys: Vec<ArrayRef> = (program.keys.iter())
-                .map(|&c| batch.columns[c].slice(start, n))
-                .collect();
             let listed;
             let of = match kept {
                 Kept::Listed(k) => {
@@ -361,7 +372,7 @@ impl Worker {
                 }
                 _ => Rows::All(n),
             };
-            self.assign(program, &keys, of)?;
+            self.assign(program, |c| batch.columns[c].slice(start, n), of)?;
         } else {
             self.numbers[..rows].fill(1);
             self.totals.grow(2);
@@ -416,7 +427,13 @@ impl Worker {
             let mut keep = [1; BLOCK];
             for (i, test) in tests.iter().enumerate() {
                 keep[..n].fill(1);
-                mark(test, &self.decided[i], batch, views, start, &mut keep[..n])?;
+                let context = Context {
+                    tables: &self.tables,
+                    decided: &self.decided[i],
+                    batch,
+                    views,
+                };
+                mark(test, context, start, &mut keep[..n])?;
                 self.seen[i].rows += n;
                 self.seen[i].passed += kernel::count(&keep[..n]);
                 for (all, keep) in self.keep.iter_mut().zip(&keep).take(n) {
@@ -428,7 +445,7 @@ impl Worker {
                 let dropped = 1.0 - seen.passed as f64 / seen.rows as f64;
                 let cost = match self.decided[*i] {
                     Some(_) => 1.0,
-                    None => cost(&tests[*i], views),
+                    None => cost(&tests[*i], views, &self.tables),
                 };
                 cost / dropped.max(1e-6)
             };
@@ -436,24 +453,34 @@ impl Worker {
                 .sort_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(Ordering::Equal));
         } else {
             let mut listed = None;
-            for &i in &self.order {
+            for (at, &i) in self.order.iter().enumerate() {
                 let test = &tests[i];
+                let context = Context {
+                    tables: &self.tables,
+                    decided: &self.decided[i],
+                    batch,
+                    views,
+                };
                 if let Some(k) = &mut listed {
-                    let decided = &self.decided[i];
-                    *k = list(test, decided, batch, views, start, n, &mut self.rows, *k)?;
+                    *k = list(test, context, start, n, &mut self.rows, *k)?;
                     if *k == 0 {
                         return Ok(None);
                     }
                     continue;
                 }
-                mark(
-                    test,
-                    &self.decided[i],
-                    batch,
-                    views,
-                    start,
-                    &mut self.keep[..n],
-                )?;
+                // Known to leave few rows: it lists them right away.
+                let seen = self.seen[i];
+                if let Test::Found(l, key) = test
+                    && at == 0
+                    && tests.len() > 1
+                    && seen.passed * 4 <= seen.rows
+                    && let (keys, None) = integers(views, *key)?
+                {
+                    let keys = keys.slice(start, n);
+                    listed = Some(self.tables[*l].positions(keys, &mut self.rows));
+                    continue;
+                }
+                mark(test, context, start, &mut self.keep[..n])?;
                 // Reading a few rows costs less than testing them all.
                 if tests.len() > 1 && kernel::count(&self.keep[..n]) * 4 <= n {
                     listed = Some(kernel::positions(&self.keep[..n], &mut self.rows));
@@ -555,12 +582,35 @@ impl Worker {
     }
 
     /// Give each row its group's number, making room when there is none.
-    fn assign(&mut self, program: &Program, keys: &[ArrayRef], rows: Rows) -> Result<()> {
-        if !self.groups.assign(keys, rows, &mut self.numbers)? {
-            self.flush(program)?;
-            if !self.groups.assign(keys, rows, &mut self.numbers)? {
+    /// `column` is one of the block.
+    fn assign(
+        &mut self,
+        program: &Program,
+        column: impl Fn(usize) -> ArrayRef,
+        rows: Rows,
+    ) -> Result<()> {
+        for (part, found) in program.parts.iter().zip(&mut self.found) {
+            if let Part::Lookup(l) = *part {
+                let keys = column(program.lookups[l].key);
+                let (keys, nulls) = lookup::keys(&keys)?;
+                self.tables[l].find(keys, nulls, rows, found);
+            }
+        }
+        for again in [false, true] {
+            let parts: Vec<_> = (program.parts.iter().zip(&self.found))
+                .map(|(part, found)| match part {
+                    Part::Column(c) => groups::Part::Values(column(*c)),
+                    Part::Lookup(_) => groups::Part::Numbers(found),
+                })
+                .collect();
+            if self.groups.assign(&parts, rows, &mut self.numbers)? {
+                break;
+            }
+            if again {
                 return exec_err!("one block has too many groups");
             }
+            drop(parts);
+            self.flush(program)?;
         }
         self.totals.grow(self.groups.len() + 1);
         Ok(())
@@ -649,14 +699,18 @@ impl Worker {
 
     /// A block with a value that a lane cannot hold, computed by DataFusion.
     fn wide(&mut self, program: &Program, block: &RecordBatch) -> Result<()> {
-        let kept;
-        let block = match &program.predicate {
-            None => block,
-            Some(predicate) => {
-                kept = filter_record_batch(block, &passed(predicate, block)?)?;
-                &kept
-            }
-        };
+        let mut block = block.clone();
+        if let Some(predicate) = &program.predicate {
+            block = filter_record_batch(&block, &passed(predicate, &block)?)?;
+        }
+        for (lookup, table) in program.lookups.iter().zip(&*self.tables) {
+            let (keys, nulls) = lookup::keys(block.column(lookup.key))?;
+            let mut keep = [1; BLOCK];
+            table.mark(keys, nulls, &mut keep[..block.num_rows()]);
+            let keep = keep.iter().take(block.num_rows()).map(|&k| Some(k != 0));
+            block = filter_record_batch(&block, &keep.collect::<BooleanArray>())?;
+        }
+        let block = &block;
         let n = block.num_rows();
         if n == 0 {
             return Ok(());
@@ -665,10 +719,7 @@ impl Worker {
             self.numbers[..n].fill(1);
             self.totals.grow(2);
         } else {
-            let keys: Vec<ArrayRef> = (program.keys.iter())
-                .map(|&c| block.column(c).clone())
-                .collect();
-            self.assign(program, &keys, Rows::All(n))?;
+            self.assign(program, |c| block.column(c).clone(), Rows::All(n))?;
         }
         let evaluate = |expr: &Arc<dyn PhysicalExpr>| -> Result<ArrayRef> {
             let array = expr.evaluate(block)?.into_array(n)?;
@@ -733,8 +784,15 @@ impl Worker {
         let valid = |set: usize, g: usize| rows_of(g) as i64 - totals.nulls[g * totals.sets + set];
         let fields = program.schema.fields();
         let mut columns = vec![];
-        for (c, _) in program.keys.iter().enumerate() {
-            columns.push(self.groups.array(c, fields[c].data_type(), &groups)?);
+        for (k, (key, &part)) in program.keys.iter().zip(&program.part_of).enumerate() {
+            let data_type = fields[k].data_type();
+            columns.push(match *key {
+                Key::Column(_) => self.groups.array(part, data_type, &groups)?,
+                Key::Joined(lookup, column) => {
+                    let numbers = self.groups.numbers(part, &groups);
+                    self.tables[lookup].array(column, data_type, &numbers)?
+                }
+            });
         }
         for state in &program.states {
             let data_type = fields[columns.len()].data_type();
@@ -795,7 +853,7 @@ impl Worker {
 }
 
 /// About how long a test takes on a row, by its columns' widths.
-fn cost(test: &Test, views: &[Option<View>]) -> f64 {
+fn cost(test: &Test, views: &[Option<View>], tables: &[Table]) -> f64 {
     let width = |c: usize| match views[c].as_ref().and_then(|v| v.values) {
         Some(Values::I8(_)) => 1.0,
         Some(Values::I16(_)) => 1.5,
@@ -806,8 +864,24 @@ fn cost(test: &Test, views: &[Option<View>]) -> f64 {
     match test {
         Test::Range(c, ..) | Test::Unequal(c, _) => width(*c),
         Test::Compared(a, _, b) => width(*a) + width(*b),
+        // One value after the other, from memory that is near for small
+        // tables only.
+        Test::Found(l, _) => match tables[*l].bytes() {
+            0..0x1_0000 => 24.0,
+            0x1_0000..0x10_0000 => 32.0,
+            _ => 48.0,
+        },
         Test::Other { columns, .. } => 40.0 * columns.len() as f64,
     }
+}
+
+/// What a test reads: `decided` is its own.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    tables: &'a [Table],
+    decided: &'a Option<Decided>,
+    batch: &'a Chunk,
+    views: &'a [Option<View<'a>>],
 }
 
 /// Which rows of `batch` pass a predicate; NULL does not.
@@ -836,14 +910,13 @@ fn integers<'a>(
 }
 
 /// Clears `keep` where a row of the block from `start` fails `test`.
-fn mark(
-    test: &Test,
-    decided: &Option<Decided>,
-    batch: &Chunk,
-    views: &[Option<View>],
-    start: usize,
-    keep: &mut [u8],
-) -> Result<()> {
+fn mark(test: &Test, context: Context, start: usize, keep: &mut [u8]) -> Result<()> {
+    let Context {
+        tables,
+        decided,
+        batch,
+        views,
+    } = context;
     let n = keep.len();
     let clear = |nulls: Option<&NullBuffer>, keep: &mut [u8]| {
         if let Some(nulls) = nulls {
@@ -856,6 +929,11 @@ fn mark(
         Test::Range(c, lo, hi) => {
             let (values, nulls) = integers(views, *c)?;
             each!(values, v => kernel::keep_range(&v[start..start + n], *lo, *hi, keep));
+            clear(nulls, keep);
+        }
+        Test::Found(l, key) => {
+            let (keys, nulls) = integers(views, *key)?;
+            tables[*l].mark(keys.slice(start, n), None, keep);
             clear(nulls, keep);
         }
         Test::Unequal(c, value) => {
@@ -919,17 +997,20 @@ fn mark(
 
 /// Keeps those of `rows[..k]`, of the block from `start`, that pass `test`;
 /// returns how many.
-#[allow(clippy::too_many_arguments)]
 fn list(
     test: &Test,
-    decided: &Option<Decided>,
-    batch: &Chunk,
-    views: &[Option<View>],
+    context: Context,
     start: usize,
     n: usize,
     rows: &mut [u32; BLOCK],
     k: usize,
 ) -> Result<usize> {
+    let Context {
+        tables,
+        decided,
+        batch,
+        views,
+    } = context;
     let valid = |nulls: Option<&NullBuffer>, rows: &mut [u32; BLOCK], k: usize| match nulls {
         Some(nulls) => kernel::retain(rows, k, |r| nulls.is_valid(start + r)),
         None => k,
@@ -941,6 +1022,11 @@ fn list(
                 kernel::rows_range(&v[start..start + n], *lo, *hi, rows, k)
             });
             valid(nulls, rows, k)
+        }
+        Test::Found(l, key) => {
+            let (keys, nulls) = integers(views, *key)?;
+            let k = valid(nulls, rows, k);
+            tables[*l].retain(keys.slice(start, n), rows, k)
         }
         Test::Unequal(c, value) => {
             let (values, nulls) = integers(views, *c)?;

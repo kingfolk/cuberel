@@ -12,6 +12,7 @@ use super::{
     group::{accumulates_on, request_bytes},
     input_cache::{InputCache, StreamColumn, StreamKey, WindowCache},
     join::{Build, CubeHashJoinExec},
+    narrow::widen,
     nested::{evaluate, pipeline},
     observation::Observation,
     resources::StreamLease,
@@ -251,13 +252,13 @@ impl LookupPlan {
         let schema = self.join().hash_join().right().schema();
         let batch = |(rows, columns): (usize, Vec<ArrayRef>)| {
             let options = RecordBatchOptions::new().with_row_count(Some(rows));
-            RecordBatch::try_new_with_options(schema.clone(), columns, &options)
+            let columns = columns.iter().zip(schema.fields());
+            let columns = columns.map(|(column, field)| widen(column, field.data_type()));
+            let columns = columns.collect::<Result<_>>()?;
+            RecordBatch::try_new_with_options(schema.clone(), columns, &options).map_err(execution)
         };
-        let parts: Vec<_> = snapshot.parts(start, len).into_iter().map(batch).collect();
-        let parts = parts
-            .into_iter()
-            .collect::<std::result::Result<Vec<_>, _>>();
-        let parts = parts.map_err(execution)?;
+        let parts = snapshot.parts(start, len).into_iter().map(batch);
+        let parts = parts.collect::<Result<Vec<_>>>()?;
         match &parts[..] {
             [one] => Ok(one.clone()),
             _ => ::datafusion::arrow::compute::concat_batches(&schema, &parts).map_err(execution),

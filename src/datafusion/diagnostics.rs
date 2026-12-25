@@ -223,6 +223,42 @@ fn walk(
             fusion: "CPU".into(),
         });
     }
+    // An aggregate and the joins below it, one operator on the CPU too.
+    if selected
+        && let Some(engine) = options.engine.as_ref()
+        && engine.star_rows > 0
+        && engine.group_aggregates != Placement::Cpu
+        && let Some(region) = super::star::Region::new(&plan, engine.star_rows)
+    {
+        use ::datafusion::physical_plan::ExecutionPlanProperties;
+        let input = region.input().clone();
+        if let Err(mut reason) = region.place(engine) {
+            if reason.code == COST {
+                reason.detail = format!("kept on CPU by the cost model: {}", reason.detail);
+            }
+            report.decisions.push(PlacementDecision {
+                fragment_id: id.clone(),
+                node: plan.name().into(),
+                placement: Placement::Cpu,
+                reason,
+                boundary: None,
+                input_schema: input.schema(),
+                output_schema: plan.schema(),
+                input_partitions: input.output_partitioning().partition_count(),
+                physical_nodes: 1,
+                filters: 0,
+                aggregates: 1,
+                input_rows_upper_bound: row_bound(&input, 0).ok(),
+                output_rows_upper_bound: row_bound(&plan, 0).ok(),
+                estimated_device_bytes: None,
+                fusion: "CPU".into(),
+            });
+            for (i, child) in plan.children().into_iter().enumerate() {
+                walk(child.clone(), format!("{id}.{i}"), options, report)?;
+            }
+            return Ok(());
+        }
+    }
     let mut boundary = None;
     let mut grouped = false;
     // A grouped candidate's proven groups bound.

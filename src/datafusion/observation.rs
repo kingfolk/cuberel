@@ -110,6 +110,7 @@ impl Observation {
             "input_cache_hits",
             "input_cache_misses",
             "group_spills",
+            "star_fallbacks",
             "group_grows",
             "group_grows_denied",
             "group_fused_batches",

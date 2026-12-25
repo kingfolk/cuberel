@@ -36,7 +36,18 @@ macro_rules! each {
 }
 pub(super) use each;
 
-impl Values<'_> {
+impl<'a> Values<'a> {
+    pub(super) fn slice(&self, start: usize, n: usize) -> Values<'a> {
+        let rows = start..start + n;
+        match self {
+            Self::I8(v) => Values::I8(&v[rows]),
+            Self::I16(v) => Values::I16(&v[rows]),
+            Self::I32(v) => Values::I32(&v[rows]),
+            Self::I64(v) => Values::I64(&v[rows]),
+            Self::I128(v) => Values::I128(&v[rows]),
+        }
+    }
+
     pub(super) fn at(&self, i: usize) -> i128 {
         each!(self, v => v[i].wide())
     }

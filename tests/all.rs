@@ -67,6 +67,7 @@ mod datafusion_shared_subplans;
 mod datafusion_slt;
 mod datafusion_snapshot;
 mod datafusion_stage_capture;
+mod datafusion_star;
 mod datafusion_strings;
 mod datafusion_times;
 mod datafusion_trace;

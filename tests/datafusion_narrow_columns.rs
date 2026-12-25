@@ -256,10 +256,8 @@ const OTHERS: &str = "count(none), sum(none), min(none), sum(mixed), min(mixed),
      sum(mixed * discount), min(early), max(ship), min(commit), max(k), sum(id), \
      sum(id * 3 - k), sum(j), avg(k), count(status), count(k)";
 
-#[tokio::test]
-async fn same_rows_as_datafusion() {
-    let files = files("narrow-rows");
-    let plain = oracle(&files).await;
+/// Every filter with every second list of keys and one of aggregates.
+fn queries() -> Vec<String> {
     let filters = [
         "true",
         "early < ship",
@@ -308,6 +306,14 @@ async fn same_rows_as_datafusion() {
          WHERE status IS NOT NULL GROUP BY status"
             .to_owned(),
     ]);
+    queries
+}
+
+#[tokio::test]
+async fn same_rows_as_datafusion() {
+    let files = files("narrow-rows");
+    let plain = oracle(&files).await;
+    let queries = queries();
     let cache = ColumnCache::new(1 << 30);
     let ours = context(&files, fused(), &cache).await;
     // Of two entries, only one of which holds a column at a time.
@@ -469,4 +475,111 @@ async fn overflow_is_an_error() {
         );
         assert_eq!(collect(plan, ctx.task_ctx()).await.is_err(), fails, "{sql}");
     }
+}
+
+/// Aggregates over narrow columns on a device.
+#[cfg(any(feature = "cpu", feature = "metal"))]
+mod device {
+    use super::*;
+    use cuberel::{
+        Executor,
+        datafusion::{AggregateCompletionMode, CostModel, InputCache, Placement},
+    };
+
+    fn aggregates(executor: &Executor) -> AdapterOptions {
+        AdapterOptions::with_executor(executor.clone())
+            .with_fused_aggregates(1)
+            .with_group_aggregate_placement(Placement::Device)
+    }
+
+    fn on_device(plan: &str) -> bool {
+        plan.contains("CubeGroupAggregateExec") || plan.contains("CubeAggregateExec")
+    }
+
+    /// Placement takes them off the CPU although they are fused there, and
+    /// the columns are uploaded as they are stored.
+    pub(super) async fn same_rows(executor: Executor, name: &str) {
+        let files = files(&format!("narrow-device-{name}"));
+        let plain = oracle(&files).await;
+        let cache = ColumnCache::new(1 << 30);
+        let inputs = InputCache::new(1 << 30);
+        let streamed = context(&files, aggregates(&executor), &cache).await;
+        let options = aggregates(&executor)
+            .with_input_cache(inputs.clone())
+            .with_aggregate_completion_mode(AggregateCompletionMode::Windowed)
+            .with_aggregate_request_rows(1 << 16);
+        let resident = context(&files, options, &cache).await;
+        let (mut placed, mut kept) = (0, 0);
+        for sql in queries() {
+            let expected = query(&plain, &sql).await;
+            for ctx in [&streamed, &resident] {
+                let plan = plan(ctx, &sql).await;
+                let text = shown(&plan);
+                assert_eq!(result(ctx, plan).await, expected, "{sql}\n{text}");
+                if is_narrow(&text) && on_device(&text) {
+                    placed += 1;
+                } else {
+                    kept += 1;
+                }
+            }
+        }
+        // The others compute with values the device has no type for.
+        assert!(placed >= 50 && kept >= 10, "{placed} {kept}");
+        // Uploaded once, for this query and the ones like it.
+        let sql = "SELECT flag, sum(price), count(*) FROM t WHERE quantity < 20 GROUP BY flag";
+        query(&resident, sql).await;
+        let misses = inputs.stats().misses;
+        let again = "SELECT flag, sum(price), count(*) FROM t WHERE quantity < 30 GROUP BY flag";
+        assert_eq!(query(&resident, again).await, query(&plain, again).await);
+        assert_eq!(inputs.stats().misses, misses);
+    }
+
+    /// The narrow columns are the CPU's too: what it takes to read them
+    /// decides, and neither side is out of reach.
+    pub(super) async fn cheaper_side(executor: Executor, name: &str) {
+        let files = files(&format!("narrow-routes-{name}"));
+        let plain = oracle(&files).await;
+        let cache = ColumnCache::new(1 << 30);
+        let queries = [
+            "SELECT flag, sum(price), avg(discount) FROM t GROUP BY flag",
+            "SELECT sum(price * discount), count(*) FROM t WHERE quantity < 24",
+        ];
+        for (cost, device) in [(0.0, false), (1e6, true)] {
+            let mut model = CostModel::default();
+            let sides = model.group.iter_mut().map(|point| &mut point.sides);
+            for sides in sides.chain([&mut model.snapshot_global]) {
+                sides.narrow.fixed_ms = cost;
+                sides.narrow.per_million = [cost; 3];
+                // Not what wide columns cost.
+                sides.cpu.fixed_ms = 1e6 - cost;
+            }
+            let options = aggregates(&executor).with_cost_model(Some(model));
+            let ours = context(&files, options, &cache).await;
+            for sql in queries {
+                let plan = plan(&ours, sql).await;
+                let text = shown(&plan);
+                assert!(is_narrow(&text), "{text}");
+                assert_eq!(on_device(&text), device, "{text}");
+                assert_eq!(text.contains("FusedAggregateExec"), !device, "{text}");
+                assert_eq!(result(&ours, plan).await, query(&plain, sql).await);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cpu_device_reads_narrow_columns() {
+    let executor = cuberel::Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap();
+    device::same_rows(executor.clone(), "cpu").await;
+    device::cheaper_side(executor, "cpu").await;
+}
+
+#[cfg(feature = "metal")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn metal_device_reads_narrow_columns() {
+    let device = cubecl::Device::metal(Default::default()).unwrap();
+    let executor = cuberel::Executor::new(device.client()).unwrap();
+    device::same_rows(executor.clone(), "metal").await;
+    device::cheaper_side(executor, "metal").await;
 }

@@ -56,6 +56,29 @@ impl Rows<'_> {
     }
 }
 
+/// A part of the key of a block's rows.
+pub(super) enum Part<'a> {
+    /// The values of a column.
+    Values(ArrayRef),
+    /// The number of each of the rows asked for, small ones that tell the
+    /// part's values apart.
+    Numbers(&'a [u16; BLOCK]),
+}
+
+impl Part<'_> {
+    fn values(&self) -> Option<&ArrayRef> {
+        match self {
+            Self::Values(values) => Some(values),
+            Self::Numbers(_) => None,
+        }
+    }
+}
+
+/// The bits that hold every number below `numbers`.
+pub(super) fn bits_for(numbers: usize) -> u32 {
+    usize::BITS - numbers.saturating_sub(1).leading_zeros()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     Null,
@@ -352,8 +375,9 @@ pub(super) struct Groups {
     codes: Box<[u16; BLOCK]>,
     /// Every row's codes side by side.
     packed: Box<[u64; BLOCK]>,
-    /// Bits of each column's codes in `packed`.
+    /// Bits of each column's codes in `packed`, and what they were at first.
     bits: Vec<u32>,
+    least: Vec<u32>,
     /// The group of each packed code, while they fit [`DIRECT_BITS`].
     direct: Vec<u16>,
     /// All of them otherwise.
@@ -378,7 +402,7 @@ struct Stored {
 impl Stored {
     /// Find the groups of the pairs of `columns`; the ones known are kept as
     /// long as the codes stand for the same.
-    fn of<'a>(&mut self, columns: &'a [ArrayRef]) -> Option<[&'a [u8]; 2]> {
+    fn of<'a>(&mut self, columns: &'a [Part]) -> Option<[&'a [u8]; 2]> {
         let [first, rest @ ..] = columns else {
             return None;
         };
@@ -387,8 +411,8 @@ impl Stored {
             [second] => Some(second),
             _ => return None,
         };
-        let codes = |column: &'a ArrayRef| {
-            let codes = column.as_dictionary_opt::<UInt8Type>()?;
+        let codes = |column: &'a Part| {
+            let codes = column.values()?.as_dictionary_opt::<UInt8Type>()?;
             (codes.null_count() == 0).then_some(codes)
         };
         let first = codes(first)?;
@@ -458,17 +482,40 @@ impl Stored {
     }
 }
 
+/// The table of the groups by codes of these bits, while they fit
+/// [`DIRECT_BITS`].
+fn direct(bits: &[u32]) -> Vec<u16> {
+    match bits.iter().sum::<u32>() {
+        bits if bits <= DIRECT_BITS => vec![NONE; 1 << bits],
+        _ => vec![],
+    }
+}
+
 /// Key columns whose codes, of 12 bits each, fit a word.
 pub(super) const MAX_KEYS: usize = 5;
 
 impl Groups {
     pub(super) fn new(keys: usize) -> Self {
+        Self::with_bits(vec![2; keys])
+    }
+
+    /// Of parts that take at least `bits` each: all that [`Part::Numbers`]
+    /// have. `None` when they do not fit a word next to the most codes the
+    /// others may need.
+    pub(super) fn with_parts(bits: &[Option<u32>]) -> Option<Self> {
+        let most = |bits: &Option<u32>| bits.unwrap_or(bits_for(MAX_GROUPS));
+        let fits = bits.iter().map(most).sum::<u32>() <= u64::BITS;
+        fits.then(|| Self::with_bits(bits.iter().map(|b| b.unwrap_or(2)).collect()))
+    }
+
+    fn with_bits(bits: Vec<u32>) -> Self {
         Self {
-            coders: (0..keys).map(|_| Coder::new()).collect(),
+            coders: bits.iter().map(|_| Coder::new()).collect(),
             codes: Box::new([0; BLOCK]),
             packed: Box::new([0; BLOCK]),
-            bits: vec![2; keys],
-            direct: vec![NONE; 1 << (2 * keys)],
+            direct: direct(&bits),
+            least: bits.clone(),
+            bits,
             map: HashMap::new(),
             groups: vec![],
             stored: Stored::default(),
@@ -481,14 +528,14 @@ impl Groups {
     }
 
     pub(super) fn reset(&mut self) {
-        *self = Self::new(self.coders.len());
+        *self = Self::with_bits(std::mem::take(&mut self.least));
     }
 
     /// The group of each of `rows` of a block's key `columns`; false when
     /// there are too many, which [`Self::reset`] helps.
     pub(super) fn assign(
         &mut self,
-        columns: &[ArrayRef],
+        columns: &[Part],
         rows: Rows,
         out: &mut [u16; BLOCK],
     ) -> Result<bool> {
@@ -505,28 +552,29 @@ impl Groups {
         Ok(done)
     }
 
-    fn look_up(
-        &mut self,
-        columns: &[ArrayRef],
-        rows: Rows,
-        out: &mut [u16; BLOCK],
-    ) -> Result<bool> {
+    fn look_up(&mut self, columns: &[Part], rows: Rows, out: &mut [u16; BLOCK]) -> Result<bool> {
         let n = rows.len();
         // Codes before `encode` gives out more keep their bits, so the first
         // column to outgrow its own starts the block again.
         'again: loop {
             self.packed[..n].fill(0);
             for (c, column) in columns.iter().enumerate() {
-                let coder = &mut self.coders[c];
-                if !coder.encode(column.as_ref(), rows, &mut self.codes)? {
-                    return Ok(false);
-                }
-                if coder.values.len() > 1 << self.bits[c] {
-                    self.widen();
-                    continue 'again;
-                }
+                let codes = match column {
+                    Part::Numbers(numbers) => *numbers,
+                    Part::Values(values) => {
+                        let coder = &mut self.coders[c];
+                        if !coder.encode(values.as_ref(), rows, &mut self.codes)? {
+                            return Ok(false);
+                        }
+                        if coder.values.len() > 1 << self.bits[c] {
+                            self.widen();
+                            continue 'again;
+                        }
+                        &*self.codes
+                    }
+                };
                 let bits = self.bits[c];
-                for (packed, &code) in self.packed.iter_mut().zip(self.codes.iter()).take(n) {
+                for (packed, &code) in self.packed.iter_mut().zip(codes).take(n) {
                     *packed = *packed << bits | u64::from(code);
                 }
             }
@@ -592,15 +640,9 @@ impl Groups {
     #[cold]
     fn widen(&mut self) {
         for (bits, coder) in self.bits.iter_mut().zip(&self.coders) {
-            let codes = coder.values.len().max(1) as u32;
-            *bits = (*bits).max(u32::BITS - (codes - 1).leading_zeros());
+            *bits = (*bits).max(bits_for(coder.values.len()));
         }
-        let bits: u32 = self.bits.iter().sum();
-        self.direct = if bits <= DIRECT_BITS {
-            vec![NONE; 1 << bits]
-        } else {
-            vec![]
-        };
+        self.direct = direct(&self.bits);
         self.map.clear();
         for (i, codes) in std::mem::take(&mut self.groups).into_iter().enumerate() {
             let packed = (codes.iter().zip(&self.bits))
@@ -608,6 +650,12 @@ impl Groups {
             self.put(packed, i as u16 + 1);
             self.groups.push(codes);
         }
+    }
+
+    /// The numbers part `c` of `groups` was given.
+    pub(super) fn numbers(&self, c: usize, groups: &[usize]) -> Vec<usize> {
+        let number = |&g: &usize| self.groups[g - 1][c].into();
+        groups.iter().map(number).collect()
     }
 
     /// Key column `c` of `groups`, as `data_type`.
@@ -656,12 +704,39 @@ mod tests {
     use arrow_array::{Int16Array, Int64Array};
     use std::sync::Arc;
 
+    fn parts(columns: &[ArrayRef]) -> Vec<Part<'static>> {
+        columns.iter().cloned().map(Part::Values).collect()
+    }
+
+    #[test]
+    fn numbers_are_parts_of_a_key() {
+        let a: ArrayRef = Arc::new((0..9).map(|i| Some(i % 2)).collect::<Int64Array>());
+        let mut b = [0; BLOCK];
+        (b[0], b[3], b[4]) = (9, 700, 9);
+        // Too wide for the direct table with what column values may need.
+        for bits in [10, 16] {
+            let mut groups = Groups::with_parts(&[None, Some(bits)]).unwrap();
+            for _ in 0..2 {
+                let mut out = [0; BLOCK];
+                let parts = [Part::Values(a.clone()), Part::Numbers(&b)];
+                let rows = [2, 3, 1, 5, 4];
+                assert!(groups.assign(&parts, Rows::Some(&rows), &mut out).unwrap());
+                // The first row and the last have the same key.
+                assert_eq!(out[..5], [1, 2, 2, 3, 1]);
+                assert_eq!(groups.numbers(1, &[3, 1, 2]), [700, 9, 0]);
+                groups.reset();
+            }
+        }
+        assert!(Groups::with_parts(&[Some(16); 4]).is_some());
+        assert!(Groups::with_parts(&[Some(16), Some(16), Some(16), Some(16), Some(1)]).is_none());
+    }
+
     /// Every row's keys can be read back from its group, and equal keys share
     /// one.
     fn check(columns: Vec<ArrayRef>, rows: Rows) -> Groups {
         let mut groups = Groups::new(columns.len());
         let mut out = [0; BLOCK];
-        assert!(groups.assign(&columns, rows, &mut out).unwrap());
+        assert!(groups.assign(&parts(&columns), rows, &mut out).unwrap());
         let n = rows.len();
         let numbers: Vec<usize> = out[..n].iter().map(|&g| usize::from(g)).collect();
         assert!(numbers.iter().all(|&g| (1..=groups.len()).contains(&g)));
@@ -678,7 +753,7 @@ mod tests {
         }
         let mut again = [0; BLOCK];
         let seen = groups.len();
-        assert!(groups.assign(&columns, rows, &mut again).unwrap());
+        assert!(groups.assign(&parts(&columns), rows, &mut again).unwrap());
         assert_eq!((again, groups.len()), (out, seen));
         groups
     }
@@ -748,7 +823,7 @@ mod tests {
                 );
                 let mut out = [0; BLOCK];
                 for _ in 0..2 {
-                    assert!(groups.assign(&columns, rows, &mut out).unwrap());
+                    assert!(groups.assign(&parts(&columns), rows, &mut out).unwrap());
                     for (j, &group) in out[..rows.len()].iter().enumerate() {
                         let i = match rows {
                             Rows::All(_) => j,
@@ -790,7 +865,7 @@ mod tests {
         let c: ArrayRef = Arc::new((0..n).map(|i| Some(-1 - i as i64)).collect::<Int64Array>());
         assert!(
             groups
-                .assign(&[a.clone(), c.clone()], Rows::All(n), &mut out)
+                .assign(&parts(&[a.clone(), c.clone()]), Rows::All(n), &mut out)
                 .unwrap()
         );
         let d: ArrayRef = Arc::new(
@@ -800,11 +875,15 @@ mod tests {
         );
         assert!(
             !groups
-                .assign(&[a.clone(), d.clone()], Rows::All(n), &mut out)
+                .assign(&parts(&[a.clone(), d.clone()]), Rows::All(n), &mut out)
                 .unwrap()
         );
         groups.reset();
-        assert!(groups.assign(&[a, d], Rows::All(n), &mut out).unwrap());
+        assert!(
+            groups
+                .assign(&parts(&[a, d]), Rows::All(n), &mut out)
+                .unwrap()
+        );
         assert_eq!(groups.len(), n);
     }
 }

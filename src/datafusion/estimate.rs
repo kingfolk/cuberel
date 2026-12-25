@@ -28,6 +28,7 @@ use arrow_array::{
     Array, BooleanArray, RecordBatch, RecordBatchOptions, cast::AsArray, types::Int64Type,
 };
 use arrow_schema::DataType;
+use cubecl::benchmark::Instant;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -50,8 +51,13 @@ fn rows_at(plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Option<f64> {
     if depth > MAX_DEPTH {
         return None;
     }
-    if plan.is::<DataSourceExec>() {
-        return row_bound(plan, depth).ok().map(|b| b as f64);
+    if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
+        let bound = row_bound(plan, depth).ok().map(|b| b as f64);
+        // Files have no bound that holds, but know their rows.
+        return bound.or_else(|| {
+            let statistics = scan.data_source().partition_statistics(None).ok()?;
+            statistics.num_rows.get_value().map(|&rows| rows as f64)
+        });
     }
     if plan.is::<ProjectionExec>() || lineage::passthrough(plan) {
         return rows_at(plan.children()[0], depth + 1);
@@ -202,22 +208,25 @@ fn join_rows(join: &HashJoinExec, depth: usize) -> Option<f64> {
     };
     let l = || rows_at(left, depth + 1);
     let r = || rows_at(right, depth + 1);
+    let matches = || {
+        Some(if unique(left, true) {
+            r()? * kept_of_other(join, true, depth)?
+        } else if unique(right, false) {
+            l()? * kept_of_other(join, false, depth)?
+        } else {
+            l()?.max(r()?)
+        })
+    };
     Some(match join.join_type() {
-        JoinType::Inner => {
-            if unique(left, true) {
-                r()? * kept_of_other(join, true, depth)?
-            } else if unique(right, false) {
-                l()? * kept_of_other(join, false, depth)?
-            } else {
-                l()?.max(r()?)
-            }
-        }
+        JoinType::Inner => matches()?,
         JoinType::LeftSemi => l()? * kept(right, depth + 1)?,
         JoinType::RightSemi => r()? * kept(left, depth + 1)?,
         JoinType::LeftAnti => l()? * (1.0 - kept(right, depth + 1)?),
         JoinType::RightAnti => r()? * (1.0 - kept(left, depth + 1)?),
-        JoinType::Left | JoinType::LeftMark => l()?,
-        JoinType::Right | JoinType::RightMark => r()?,
+        JoinType::Left => matches()?.max(l()?),
+        JoinType::Right => matches()?.max(r()?),
+        JoinType::LeftMark => l()?,
+        JoinType::RightMark => r()?,
         JoinType::Full => l()?.max(r()?),
     })
 }
@@ -301,6 +310,33 @@ impl Passing {
         let mut known = PASSING.lock().unwrap();
         known.truncate(PASSING_ENTRIES - 1);
         known.push_front(Self { rows, ..new });
+    }
+}
+
+/// Milliseconds one thread takes for all rows of the filters that `plan`
+/// starts with, timed on a [`sample`]; 0 for those over anything else.
+pub(super) fn filters_ms(plan: &Arc<dyn ExecutionPlan>) -> f64 {
+    let (mut at, mut ms) = (plan, 0.0);
+    loop {
+        if let Some(filter) = at.downcast_ref::<FilterExec>() {
+            if let Some((batches, scale)) = sample(filter.input(), 0) {
+                let mut times = Vec::with_capacity(batches.len());
+                for batch in &batches {
+                    let start = Instant::now();
+                    if filter.predicate().evaluate(batch).is_err() {
+                        return ms;
+                    }
+                    times.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+                // The median: one may have been interrupted.
+                times.sort_by(f64::total_cmp);
+                let median = times.get(times.len() / 2).copied().unwrap_or(0.0);
+                ms += median * times.len() as f64 * scale;
+            }
+        } else if !(at.is::<ProjectionExec>() || lineage::passthrough(at)) {
+            return ms;
+        }
+        at = at.children()[0];
     }
 }
 
