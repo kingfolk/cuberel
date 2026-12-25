@@ -1,6 +1,20 @@
 //! Work of a stream that goes on while the stream does something else.
-use ::datafusion::common::Result;
-use std::future::Future;
+use ::datafusion::{common::Result, execution::TaskContext, prelude::SessionConfig};
+use std::{future::Future, sync::Arc};
+
+/// `context` with another configuration.
+pub(crate) fn configured(context: &TaskContext, config: SessionConfig) -> Arc<TaskContext> {
+    Arc::new(TaskContext::new(
+        context.task_id(),
+        context.session_id(),
+        config,
+        context.scalar_functions().clone(),
+        context.higher_order_functions().clone(),
+        context.aggregate_functions().clone(),
+        context.window_functions().clone(),
+        context.runtime_env(),
+    ))
+}
 
 /// Runs by itself until it ends or is dropped. A browser has no Tokio runtime:
 /// there, it runs between the other tasks of the one thread.

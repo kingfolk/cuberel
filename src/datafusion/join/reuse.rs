@@ -2,7 +2,7 @@
 //! semi/anti join. A chain already collects both leaves. A streaming join
 //! may retain the first leaf until its probe runs, so bound that extra work.
 use super::{CubeHashJoinExec, chain};
-use crate::datafusion::{CubeExec, observation::Observation};
+use crate::datafusion::{CubeExec, observation::Observation, task::configured};
 use ::datafusion::{
     common::{JoinType, Result},
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
@@ -170,16 +170,8 @@ impl FilterReuse {
         });
         // Install only for this chain execution or shared build, never on
         // the original task, session or physical plan.
-        Some(Arc::new(TaskContext::new(
-            ctx.task_id(),
-            ctx.session_id(),
-            ctx.session_config().clone().with_extension(reuse),
-            ctx.scalar_functions().clone(),
-            ctx.higher_order_functions().clone(),
-            ctx.aggregate_functions().clone(),
-            ctx.window_functions().clone(),
-            ctx.runtime_env(),
-        )))
+        let config = ctx.session_config().clone().with_extension(reuse);
+        Some(configured(ctx, config))
     }
 
     pub(crate) fn matches(&self, exec: &CubeExec) -> bool {
