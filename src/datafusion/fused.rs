@@ -35,6 +35,14 @@
 //! words are loaded from any integer type, and a string's code finds the
 //! key's code without looking at the string.
 //!
+//! Inner joins below it that find at most one row for each of the scan's rows
+//! are part of it too ([`lookup`]). A star query (SSB's Q2 to Q4) keeps one row
+//! in 10 to 100,000 of its fact table, and DataFusion copies the rows that one
+//! join keeps for the next to look at. Here every join is one more test, and
+//! only its keys' numbers take part in finding the group: 5. a table of one or
+//! two bytes per value of the key holds the number of its row's group, or 0
+//! where a filter on the dimension left no row.
+//!
 //! A `GROUP BY` is only rewritten when a sample of its snapshot has few
 //! groups. Should there be many after all, the states collected so far are
 //! output early, as often as needed.
@@ -51,17 +59,20 @@ use ::datafusion::{
     },
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::TaskContext,
-    physical_expr::PhysicalExpr,
+    physical_expr::{PhysicalExpr, aggregate::AggregateFunctionExpr},
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
         aggregates::AggregateExec,
+        execution_plan::reset_plan_states,
         metrics::{BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, RecordBatch};
-use futures::StreamExt;
+use arrow_array::RecordBatch;
+use futures::{StreamExt, TryStreamExt};
+use groups::{Groups, Part, Rows};
+use lookup::{Lookup, Table};
 use program::Program;
 use std::{
     fmt,
@@ -70,10 +81,12 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use tokio::sync::OnceCell;
 use worker::Worker;
 
 mod groups;
 mod kernel;
+pub(crate) mod lookup;
 mod program;
 mod worker;
 
@@ -148,16 +161,40 @@ impl Morsels {
     }
 }
 
-/// One execution's morsels, which every partition takes from.
+/// What the partitions of one execution share.
 struct Round {
     task: Weak<TaskContext>,
     opened: Vec<bool>,
-    morsels: Arc<Morsels>,
+    shared: Shared,
 }
+
+#[derive(Clone, Default)]
+struct Shared {
+    /// What every partition takes its rows from, unless it reads its own.
+    morsels: Option<Arc<Morsels>>,
+    tables: Arc<OnceCell<Tables>>,
+}
+
+/// One per lookup. When they hold more than was estimated, the plan to run
+/// instead: the joins and all else on their own.
+type Tables = std::result::Result<Arc<[Table]>, Arc<dyn ExecutionPlan>>;
 
 enum Source {
     Morsels(Arc<Morsels>),
     Stream(SendableRecordBatchStream),
+}
+
+/// A fused aggregate all of whose keys come from its joins, for an operator
+/// that computes the same elsewhere ([`super::star`]).
+pub(crate) struct Star {
+    /// What the joins, the filters and the aggregate read.
+    pub(crate) input: Arc<dyn ExecutionPlan>,
+    pub(crate) columns: usize,
+    pub(crate) predicate: Option<Arc<dyn PhysicalExpr>>,
+    pub(crate) aggregates: Vec<Arc<AggregateFunctionExpr>>,
+    pub(crate) lookups: Vec<Lookup>,
+    /// Of each key, the lookup and the position among the lookup's columns.
+    pub(crate) keys: Vec<(usize, usize)>,
 }
 
 /// See the module documentation.
@@ -174,9 +211,20 @@ pub(crate) struct FusedAggregateExec {
 impl FusedAggregateExec {
     /// `plan`, a partial aggregate, when all of it is supported.
     pub(crate) fn try_new(plan: &Arc<dyn ExecutionPlan>) -> Option<Self> {
-        let (program, input) = Program::compile(plan)?;
+        let turned = lookup::largest_right(plan).and_then(|plan| {
+            let (program, input) = Program::compile(&plan)?;
+            // Without its joins it is not better than it was.
+            (!program.lookups.is_empty()).then_some((plan, program, input))
+        });
+        let (source, program, input) = match turned {
+            Some(turned) => turned,
+            None => {
+                let (program, input) = Program::compile(plan)?;
+                (plan.clone(), program, input)
+            }
+        };
         Some(Self {
-            source: plan.clone(),
+            source,
             input,
             program: Arc::new(program),
             rounds: Mutex::default(),
@@ -188,8 +236,52 @@ impl FusedAggregateExec {
         self.source.clone()
     }
 
+    pub(crate) fn star(&self) -> Option<Star> {
+        let program = &self.program;
+        if program.lookups.is_empty() {
+            return None;
+        }
+        let key = |key: &program::Key| match *key {
+            program::Key::Joined(lookup, column) => Some((lookup, column)),
+            program::Key::Column(_) => None,
+        };
+        let aggregates = self.source.downcast_ref::<AggregateExec>()?.aggr_expr();
+        let over_input = |(aggregate, arg): (&Arc<AggregateFunctionExpr>, &Arc<_>)| {
+            let aggregate = aggregate.with_new_expressions(vec![Arc::clone(arg)], vec![])?;
+            Some(Arc::new(aggregate))
+        };
+        Some(Star {
+            input: self.input.clone(),
+            columns: program.columns.len(),
+            predicate: program.predicate.clone(),
+            aggregates: (aggregates.iter().zip(&program.args))
+                .map(over_input)
+                .collect::<Option<_>>()?,
+            lookups: program.lookups.clone(),
+            keys: program.keys.iter().map(key).collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether samples of the inputs show few values of every part of the key.
+    fn few_joined_groups(&self) -> bool {
+        let values = |part: &program::Part| match *part {
+            program::Part::Column(c) => distinct(&self.input, &[c]),
+            program::Part::Lookup(l) => {
+                let lookup = &self.program.lookups[l];
+                distinct(&lookup.build, &lookup.columns)
+            }
+        };
+        let groups = self.program.parts.iter().map(values);
+        groups
+            .product::<Option<f64>>()
+            .is_some_and(|groups| groups <= groups::MAX_GROUPS as f64)
+    }
+
     /// Whether a sample of the snapshot shows few groups.
     fn few_groups(&self) -> bool {
+        if !self.program.lookups.is_empty() {
+            return self.few_joined_groups();
+        }
         let Some(aggregate) = self.source.downcast_ref::<AggregateExec>() else {
             return false;
         };
@@ -206,7 +298,7 @@ impl FusedAggregateExec {
             Some(_) => (groups::MAX_GROUPS, 0),
             None => (WIDE_GROUPS, SAMPLED_ROWS),
         };
-        let mut groups = groups::Groups::new(keys.len());
+        let mut groups = Groups::new(keys.len());
         let mut numbers = [0; kernel::BLOCK];
         let mut rows = 0;
         for batch in &batches {
@@ -214,13 +306,13 @@ impl FusedAggregateExec {
             let evaluate =
                 |key: &Arc<dyn PhysicalExpr>| key.evaluate(batch)?.into_array(batch.num_rows());
             let Ok(keys) = (keys.iter())
-                .map(|(key, _)| Ok(evaluate(key)?.slice(0, n)))
-                .collect::<Result<Vec<ArrayRef>>>()
+                .map(|(key, _)| Ok(Part::Values(evaluate(key)?.slice(0, n))))
+                .collect::<Result<Vec<_>>>()
             else {
                 return false;
             };
             rows += n;
-            let assigned = groups.assign(&keys, groups::Rows::All(n), &mut numbers);
+            let assigned = groups.assign(&keys, Rows::All(n), &mut numbers);
             if !matches!(assigned, Ok(true)) || groups.len() > most {
                 return false;
             }
@@ -228,24 +320,24 @@ impl FusedAggregateExec {
         rows >= rows_each * groups.len()
     }
 
-    /// The input of `partition` in the execution `task`.
-    fn open(&self, partition: usize, task: &Arc<TaskContext>) -> Result<Source> {
+    /// What `partition` shares with the others in the execution `task`.
+    fn open(&self, partition: usize, task: &Arc<TaskContext>) -> Shared {
         let mut rounds = self.rounds.lock().unwrap();
         rounds.retain(|r| r.task.strong_count() > 0);
         let mine = |r: &Round| r.task.as_ptr() == Arc::as_ptr(task);
         // A partition opened twice starts the input again.
         if let Some(i) = rounds.iter().position(|r| mine(r) && !r.opened[partition]) {
             rounds[i].opened[partition] = true;
-            let morsels = rounds[i].morsels.clone();
+            let shared = rounds[i].shared.clone();
             if rounds[i].opened.iter().all(|opened| *opened) {
                 rounds.swap_remove(i);
             }
-            return Ok(Source::Morsels(morsels));
+            return shared;
         }
-        let Some(morsels) = Morsels::new(&self.input) else {
-            return Ok(Source::Stream(self.input.execute(partition, task.clone())?));
+        let shared = Shared {
+            morsels: Morsels::new(&self.input).map(Arc::new),
+            tables: Arc::default(),
         };
-        let morsels = Arc::new(morsels);
         rounds.retain(|r| !mine(r));
         let mut opened = vec![false; self.input.output_partitioning().partition_count()];
         opened[partition] = true;
@@ -253,10 +345,10 @@ impl FusedAggregateExec {
             rounds.push(Round {
                 task: Arc::downgrade(task),
                 opened,
-                morsels: morsels.clone(),
+                shared: shared.clone(),
             });
         }
-        Ok(Source::Morsels(morsels))
+        shared
     }
 }
 
@@ -275,6 +367,15 @@ impl DisplayAs for FusedAggregateExec {
         if let Some(predicate) = &self.program.predicate {
             write!(f, ", filter={predicate}")?;
         }
+        if !self.program.lookups.is_empty() {
+            let schema = self.input.schema();
+            let joins = self.program.lookups.iter().map(|lookup| {
+                let build = lookup.build.schema();
+                let (key, build_key) = (schema.field(lookup.key), build.field(lookup.build_key));
+                format!("{} = {}", key.name(), build_key.name())
+            });
+            write!(f, ", joins=[{}]", joins.collect::<Vec<_>>().join(", "))?;
+        }
         Ok(())
     }
 }
@@ -287,7 +388,8 @@ impl ExecutionPlan for FusedAggregateExec {
         self.source.properties()
     }
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![&self.input]
+        let builds = self.program.lookups.iter().map(|l| &l.build);
+        [&self.input].into_iter().chain(builds).collect()
     }
     fn apply_expressions(
         &self,
@@ -309,7 +411,11 @@ impl ExecutionPlan for FusedAggregateExec {
         self: Arc<Self>,
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let source = replace_input(&self.source, &self.input, children[0].clone())?;
+        let old = self.children();
+        if children.len() != old.len() {
+            return internal_err!("a fused aggregate has {} inputs", old.len());
+        }
+        let source = replace_inputs(&self.source, &old, &children)?;
         // An input with other properties may leave the supported shape.
         Ok(match Self::try_new(&source) {
             Some(exec) => Arc::new(exec),
@@ -325,20 +431,45 @@ impl ExecutionPlan for FusedAggregateExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let count = |name| MetricBuilder::new(&self.metrics).counter(name, partition);
-        let run = Run {
-            source: Some(self.open(partition, &context)?),
-            worker: Worker::new(self.program.clone()),
-            program: self.program.clone(),
-            metrics: BaselineMetrics::new(&self.metrics, partition),
-            native: count("native_rows"),
-            wide: count("wide_rows"),
+        let metrics = BaselineMetrics::new(&self.metrics, partition);
+        let (native, wide) = (count("native_rows"), count("wide_rows"));
+        let build_time = MetricBuilder::new(&self.metrics).subset_time("build_time", partition);
+        let shared = self.open(partition, &context);
+        let (program, original) = (self.program.clone(), self.source.clone());
+        let input = match &shared.morsels {
+            Some(morsels) => Source::Morsels(morsels.clone()),
+            None => Source::Stream(self.input.execute(partition, context.clone())?),
         };
-        let stream = futures::stream::try_unfold(run, async |mut run| {
-            Ok(run.next().await?.map(|batch| (batch, run)))
+        let schema = self.source.schema();
+        let stream = futures::stream::once(async move {
+            let timer = build_time.timer();
+            let build = || collect_tables(&program, &original, &context);
+            let tables = shared.tables.get_or_try_init(build).await?.clone();
+            timer.done();
+            let tables = match tables {
+                Ok(tables) => tables,
+                Err(plan) => return plan.execute(partition, context),
+            };
+            let Some(worker) = Worker::new(program.clone(), tables) else {
+                return internal_err!("the keys of a fused aggregate do not fit");
+            };
+            let run = Run {
+                source: Some(input),
+                worker,
+                program,
+                metrics,
+                native,
+                wide,
+            };
+            let stream = futures::stream::try_unfold(run, async |mut run| {
+                Ok(run.next().await?.map(|batch| (batch, run)))
+            });
+            let stream = RecordBatchStreamAdapter::new(original.schema(), stream);
+            Ok(Box::pin(stream) as SendableRecordBatchStream)
         });
         Ok(Box::pin(RecordBatchStreamAdapter::new(
-            self.source.schema(),
-            stream,
+            schema,
+            stream.try_flatten(),
         )))
     }
 }
@@ -396,23 +527,93 @@ impl Run {
     }
 }
 
-/// `plan` with `new` in place of `old`, which is below filters and projections.
-fn replace_input(
-    plan: &Arc<dyn ExecutionPlan>,
-    old: &Arc<dyn ExecutionPlan>,
-    new: Arc<dyn ExecutionPlan>,
-) -> Result<Arc<dyn ExecutionPlan>> {
-    if Arc::ptr_eq(plan, old) {
-        return Ok(new);
+/// The tables of all lookups of `program`, which `source` was compiled to.
+async fn collect_tables(
+    program: &Arc<Program>,
+    source: &Arc<dyn ExecutionPlan>,
+    task: &Arc<TaskContext>,
+) -> Result<Tables> {
+    let tables = (program.lookups.iter()).map(|lookup| Table::collect(lookup, task));
+    let tables = futures::future::try_join_all(tables).await?;
+    let tables: Option<Arc<[Table]>> = tables.into_iter().collect();
+    Ok(
+        match tables.filter(|t| Worker::new(program.clone(), t.clone()).is_some()) {
+            Some(tables) => Ok(tables),
+            // Its joins would start the builds a second time.
+            None => Err(reset_plan_states(source.clone())?),
+        },
+    )
+}
+
+/// About how many different values `columns` of `plan` have together, as far
+/// as a sample tells.
+fn distinct(plan: &Arc<dyn ExecutionPlan>, columns: &[usize]) -> Option<f64> {
+    let (batches, scale) = estimate::sample(plan, 0)?;
+    let mut groups = Groups::new(columns.len());
+    let mut numbers = [0; kernel::BLOCK];
+    let mut rows = 0;
+    for batch in &batches {
+        let n = batch.num_rows().min(kernel::BLOCK);
+        let value = |&c: &usize| Part::Values(batch.column(c).slice(0, n));
+        let values: Vec<_> = columns.iter().map(value).collect();
+        if !groups.assign(&values, Rows::All(n), &mut numbers).ok()? {
+            return None;
+        }
+        rows += n;
     }
-    let [child] = plan.children()[..] else {
+    // As many in the rest of the rows where they do not repeat.
+    let new = if groups.len() * 2 > rows { scale } else { 1.0 };
+    Some(groups.len() as f64 * new.max(1.0))
+}
+
+/// `plan` with each of `new` in place of the one of `old`, which are below
+/// filters, projections and joins.
+pub(crate) fn replace_inputs(
+    plan: &Arc<dyn ExecutionPlan>,
+    old: &[&Arc<dyn ExecutionPlan>],
+    new: &[Arc<dyn ExecutionPlan>],
+) -> Result<Arc<dyn ExecutionPlan>> {
+    if let Some(i) = old.iter().position(|old| Arc::ptr_eq(plan, old)) {
+        return Ok(new[i].clone());
+    }
+    if plan.children().is_empty() {
         return internal_err!("a fused aggregate lost its input");
-    };
-    let child = replace_input(child, old, new)?;
+    }
+    let children = (plan.children().into_iter())
+        .map(|child| replace_inputs(child, old, new))
+        .collect::<Result<_>>()?;
     plan.clone().replace_children(
-        vec![child],
+        children,
         ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
     )
+}
+
+/// `plan`, a partial aggregate, fused when all of it is supported and its input
+/// may have `min_rows` rows or more, and few groups; with `narrow`, only over
+/// narrow columns.
+fn fused(
+    plan: &Arc<dyn ExecutionPlan>,
+    min_rows: u64,
+    narrow: bool,
+) -> Option<Arc<dyn ExecutionPlan>> {
+    let fused = FusedAggregateExec::try_new(plan)
+        .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
+        .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
+        .filter(FusedAggregateExec::few_groups)?;
+    Some(Arc::new(fused))
+}
+
+/// `plan` fused with joins below it, which it may already be.
+pub(super) fn with_joins(
+    plan: &Arc<dyn ExecutionPlan>,
+    min_rows: u64,
+) -> Option<(Arc<dyn ExecutionPlan>, Star)> {
+    let plan = match plan.is::<FusedAggregateExec>() {
+        true => plan.clone(),
+        false => fused(plan, min_rows, false)?,
+    };
+    let star = plan.downcast_ref::<FusedAggregateExec>()?.star()?;
+    Some((plan, star))
 }
 
 /// Replace every supported aggregate left on the CPU whose input may have
@@ -424,15 +625,8 @@ pub(super) fn rewrite(
 ) -> Result<Arc<dyn ExecutionPlan>> {
     Ok(plan
         .transform_down(|plan| {
-            if !plan.is::<AggregateExec>() {
-                return Ok(Transformed::no(plan));
-            }
-            let fused = FusedAggregateExec::try_new(&plan)
-                .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
-                .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
-                .filter(FusedAggregateExec::few_groups);
-            Ok(match fused {
-                Some(exec) => Transformed::yes(Arc::new(exec) as Arc<dyn ExecutionPlan>),
+            Ok(match fused(&plan, min_rows, narrow) {
+                Some(fused) => Transformed::yes(fused),
                 None => Transformed::no(plan),
             })
         })?

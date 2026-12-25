@@ -62,6 +62,7 @@ mod rewrites;
 mod scan;
 mod snapshot;
 mod sort;
+mod star;
 mod task;
 #[cfg(feature = "parquet")]
 mod text;
@@ -231,7 +232,7 @@ impl AdapterOptions {
     /// - sorts without a limit as radix sorts ([`Self::with_radix_sorts`]);
     /// - CPU aggregates with few groups over
     ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
-    ///   filters and projections below them
+    ///   filters, projections and joins with small tables below them
     ///   ([`Self::with_fused_aggregates`]);
     /// - the conjuncts of CPU filters over memory snapshots of
     ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
@@ -623,6 +624,8 @@ impl AdapterOptions {
     /// replays the copied output partitions instead of running the joins.
     /// Compact mode may replay native partial decimal sums grouped by
     /// multiple string keys directly over a join. Final aggregation still runs.
+    /// Joins that [`Self::with_fused_aggregates`] computes together with the
+    /// aggregate above them have no result of their own to keep.
     /// The cache quota is additional to SharedResources. See
     /// [`JoinResultCache`]. Rebuild queries to apply it.
     pub fn with_join_result_cache(mut self, cache: JoinResultCache) -> Self {
@@ -758,14 +761,24 @@ impl AdapterOptions {
     /// sample of the memory snapshot below shows. Its output are the partial
     /// states DataFusion's final aggregate merges.
     ///
-    /// The columns that such an aggregate reads from Parquet files or from a
-    /// database on disk are cached in the fewest bytes that hold their values.
-    /// It then runs on the CPU whatever the placement of aggregates, unless
-    /// [`PlacementMode::RequireCandidates`] is set. Rebuild queries to apply
-    /// it. See `docs/experiments/cpu-fused-aggregate-2026-12-22.md` and
-    /// `docs/experiments/cpu-narrow-columns-2026-12-23.md`.
+    /// Joins of that input with small tables of unique keys, which the rows
+    /// are filtered and grouped by ([`Self::with_collected_builds`]), are part
+    /// of the pass: a row's key is the place of a number in a table. With
+    /// [`Placement::Device`] for GROUP BY the device has the same operator,
+    /// one kernel over the rows, and the cost model
+    /// ([`Self::with_cost_model`]) picks one of the two.
+    ///
+    /// The columns that an aggregate without joins reads from Parquet files or
+    /// from a database on disk are cached in the fewest bytes that hold their
+    /// values, for either side. Rebuild queries to apply it. See
+    /// `docs/experiments/cpu-fused-aggregate-2026-12-22.md`,
+    /// `docs/experiments/cpu-narrow-columns-2026-12-23.md` and
+    /// `docs/experiments/star-join-2026-12-23.md`.
     pub fn with_fused_aggregates(mut self, min_rows: u64) -> Self {
         self.rewrites.fused_aggregates = min_rows;
+        if let Some(engine) = &mut self.engine {
+            Arc::make_mut(engine).star_rows = min_rows;
+        }
         self
     }
     /// Stream CPU aggregates grouped by one integer column of a memory
@@ -921,8 +934,7 @@ pub fn register(
     }
     let rewrites = &options.rewrites;
     #[cfg(feature = "parquet")]
-    // Those scans never get to the device.
-    if rewrites.fused_aggregates > 0 && options.placement_mode != PlacementMode::RequireCandidates {
+    if rewrites.fused_aggregates > 0 {
         builder = parquet::mark_fused_scans(builder, rewrites.fused_aggregates);
     }
     if rewrites.late_columns > 0 {

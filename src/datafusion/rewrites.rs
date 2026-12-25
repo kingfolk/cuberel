@@ -64,8 +64,9 @@ impl Rewrites {
         engine: Option<&Arc<exec::Engine>>,
         capture: &mut Capture,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        // Scans of narrow columns were made for this operator, and the others
-        // know nothing about them.
+        // Scans of narrow columns were made for this operator, and the
+        // rewrites below know nothing about them. Placement does: it takes a
+        // fused aggregate to the device where the cost model is for that.
         if self.fused_aggregates > 0 {
             let _span = planning_span("fused_scans");
             plan = super::fused::rewrite(plan, self.fused_aggregates, true)?;

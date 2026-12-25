@@ -255,7 +255,7 @@ impl StreamKey {
         let mut arrays = Vec::with_capacity(snapshot.batches.len() * columns.len());
         for batch in &snapshot.batches {
             for column in &columns {
-                let array = batch.column(snapshot.columns[column.source]);
+                let array = &batch.columns[snapshot.columns[column.source]];
                 arrays.push(Arc::as_ptr(array) as *const () as usize);
             }
         }

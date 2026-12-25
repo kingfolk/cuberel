@@ -19,7 +19,7 @@ use ::datafusion::{
 use arrow_array::{
     Array, ArrayRef, ArrowNumericType, Int64Array,
     cast::AsArray,
-    types::{Date32Type, Decimal128Type, Int32Type, Int64Type},
+    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
 };
 use arrow_schema::DataType as ArrowType;
 
@@ -100,13 +100,16 @@ impl<'a> SourceRanges<'a> {
     }
 }
 
-/// The hull of every array's non-null values. A column without non-null
+/// The hull of every array's non-null values; each may store them in fewer
+/// bytes than the column's type ([`super::narrow`]). A column without non-null
 /// values only ever produces canonical zero payloads.
 pub(crate) fn column_range(arrays: &[ArrayRef]) -> Option<Interval> {
     if !arrays.iter().all(|a| {
         matches!(
             a.data_type(),
-            ArrowType::Int32
+            ArrowType::Int8
+                | ArrowType::Int16
+                | ArrowType::Int32
                 | ArrowType::Int64
                 | ArrowType::Date32
                 | ArrowType::Timestamp(..)
@@ -151,6 +154,8 @@ fn array_range(array: &dyn Array) -> Option<Interval> {
         })
     }
     match array.data_type() {
+        ArrowType::Int8 => ends::<Int8Type>(array),
+        ArrowType::Int16 => ends::<Int16Type>(array),
         ArrowType::Int32 => ends::<Int32Type>(array),
         ArrowType::Int64 => ends::<Int64Type>(array),
         ArrowType::Date32 => ends::<Date32Type>(array),

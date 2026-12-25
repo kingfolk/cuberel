@@ -38,6 +38,9 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
   while the device gets ready in the background.
 - Rewrites of joins and aggregates on the CPU everywhere. Subqueries that a
   query repeats are computed once, within `Config::shared_subplan_limit`.
+- Joins with small tables are computed inside the aggregate above them, in one
+  pass over the large table: on the CPU, or on Metal where a cost model expects
+  that to be faster.
 - `ORDER BY` without `LIMIT`, and the sorts of window functions, are a radix
   sort on all threads, with no merge at the end.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where

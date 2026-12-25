@@ -127,6 +127,8 @@ async fn exercise(executor: &Executor, partitions: usize, capacity: u64) -> Vec<
             SessionStateBuilder::new_with_default_features()
                 .with_config(SessionConfig::new().with_target_partitions(partitions)),
             AdapterOptions::throughput_with_resources(executor.clone(), SharedResources::default())
+                // On the device, whichever side is faster at this size.
+                .with_cost_model(None)
                 .with_min_device_rows(0)
                 .with_aggregate_request_rows(REQUEST_ROWS)
                 .with_input_cache(cache.clone()),
