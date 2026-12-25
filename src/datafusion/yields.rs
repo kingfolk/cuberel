@@ -7,8 +7,11 @@
 //! thread after [`TURN`].
 //!
 //! In a browser there is only one thread, and nothing counts the batches of a
-//! scan: there, [`OneThreadRule`] does the same above the scans. It also takes
-//! the place of what DataFusion does with tasks and 64-bit sizes, see [`Work`].
+//! scan: there, [`OneThreadRule`] does the same above the scans and the joins
+//! with keys, and joins that make few rows out of many pairs get their input in
+//! slices. It also takes the place of what DataFusion does with tasks and
+//! 64-bit sizes, see [`Work`].
+use super::task;
 use ::datafusion::{
     arrow::compute::concat_batches,
     common::{
@@ -48,6 +51,10 @@ use std::{
 
 /// How long an operator may keep its thread.
 const TURN: Duration = Duration::from_millis(10);
+/// The same for a join without keys, which is faster with more rows at a time.
+const LONG_TURN: Duration = Duration::from_millis(250);
+/// The same where it would need several times as long with fewer rows.
+const LONGEST_TURN: Duration = Duration::from_secs(1);
 
 /// Puts a [`YieldExec`] above every join without keys.
 #[derive(Debug)]
@@ -103,22 +110,32 @@ impl PhysicalOptimizerRule for OneThreadRule {
     fn optimize(
         &self,
         plan: Arc<dyn ExecutionPlan>,
-        _: &ConfigOptions,
+        options: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         use ::datafusion::physical_plan::{
-            execution_plan::replace_children_if_necessary, sorts::sort::SortExec,
+            execution_plan::replace_children_if_necessary, joins::HashJoinExec,
+            sorts::sort::SortExec,
         };
         let parts = |p: &Arc<dyn ExecutionPlan>| p.output_partitioning().partition_count();
+        let joins = |p: &Arc<dyn ExecutionPlan>| p.is::<HashJoinExec>();
+        let large = options.execution.batch_size.get() > COMPARED_ROWS;
         let plan = plan.transform_up(|plan| {
             // Operators of the GPU wait for each request, and look at their scan.
             let on_gpu = plan.name().starts_with("Cube");
             let merges = plan.is::<CoalescePartitionsExec>();
             let sorts = plan.downcast_ref::<SortExec>();
             let sorts = sorts.is_some_and(|sort| sort.fetch().is_none());
+            let slices = drops_pairs(&plan);
+            let keys = joins(&plan);
+            let compares = slices && !keys && large;
             let mut changed = false;
-            let children = plan.children().into_iter().cloned().map(|mut input| {
+            let children = plan.children().into_iter().cloned().enumerate();
+            let children = children.map(|(side, mut input)| {
+                let scans = input.children().is_empty();
                 let works = [
-                    (input.children().is_empty() && !on_gpu, Work::Yield),
+                    ((scans || joins(&input)) && !on_gpu, Work::Yield),
+                    (compares, Work::Around),
+                    (slices && side == 1, Work::Slice { keys }),
                     // It hands on a single partition as it is.
                     (merges && parts(&input) > 1, Work::InTurn),
                     (sorts, Work::Gather),
@@ -133,9 +150,16 @@ impl PhysicalOptimizerRule for OneThreadRule {
             if !changed {
                 return Ok(Transformed::no(plan));
             }
-            replace_children_if_necessary(plan, children).map(Transformed::yes)
+            let plan = replace_children_if_necessary(plan, children)?;
+            Ok(Transformed::yes(match compares {
+                true => YieldExec::above(plan, Work::Compare),
+                false => plan,
+            }))
         });
-        let plan = plan.data()?;
+        let plan = match plan.data()? {
+            plan if joins(&plan) => YieldExec::above(plan, Work::Yield),
+            plan => plan,
+        };
         // Whoever reads the rows of the query merges its partitions, too.
         Ok(match parts(&plan) {
             0 | 1 => plan,
@@ -149,6 +173,23 @@ impl PhysicalOptimizerRule for OneThreadRule {
 
     fn schema_check(&self) -> bool {
         true
+    }
+}
+
+/// Whether `plan` is a join that can compare many pairs of rows without making
+/// rows of them. It asks for the next batch of its second input after all the
+/// pairs of the last one.
+#[cfg(any(target_arch = "wasm32", test))]
+fn drops_pairs(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    use ::datafusion::{
+        common::JoinType::{Full, Inner, Left, Right},
+        physical_plan::joins::HashJoinExec,
+    };
+    match plan.downcast_ref::<HashJoinExec>() {
+        Some(join) => {
+            join.filter().is_some() || !matches!(join.join_type(), Inner | Left | Right | Full)
+        }
+        None => plan.is::<NestedLoopJoinExec>() && !plan.children().into_iter().any(one_row),
     }
 }
 
@@ -166,6 +207,14 @@ fn one_row(plan: &Arc<dyn ExecutionPlan>) -> bool {
 enum Work {
     /// Give the thread back now and then.
     Yield,
+    /// The same, with batches so small that the join above needs about a
+    /// [`TURN`] for each, or a [`LONG_TURN`] without keys.
+    Slice { keys: bool },
+    /// The same, and run a join without keys with batches of up to
+    /// [`COMPARED_ROWS`]. The sessions of the GPU have batches of a million.
+    Compare,
+    /// Run an input of such a join as if it were not in one.
+    Around,
     /// Read the partitions one after the other, as one. DataFusion merges those
     /// of a `UNION ALL` with a task for each, and there is no runtime for them.
     InTurn,
@@ -181,6 +230,17 @@ enum Work {
 /// Rows of a batch that a sort gets, at least if there are more.
 const GATHERED_ROWS: usize = 1 << 20;
 
+/// Rows of a batch that a join without keys compares with a row.
+const COMPARED_ROWS: usize = 8192;
+
+/// The task that a [`Work::Compare`] is a part of, by whose identity shared
+/// subplans recognize one execution.
+struct Outside(Arc<TaskContext>);
+
+/// Rows of the first [`Work::Slice`]. Compared with four million others each,
+/// they take about 0.3 seconds.
+const FIRST_SLICE: usize = 8;
+
 /// The rows of its input, after some [`Work`].
 #[derive(Debug)]
 pub(super) struct YieldExec {
@@ -195,7 +255,9 @@ impl YieldExec {
             Work::InTurn => CoalescePartitionsExec::new(input.clone())
                 .properties()
                 .clone(),
-            Work::Yield | Work::Gather => input.properties().clone(),
+            Work::Yield | Work::Slice { .. } | Work::Compare | Work::Around | Work::Gather => {
+                input.properties().clone()
+            }
             Work::Analyze { verbose } => {
                 let schema = LogicalPlan::explain_schema();
                 let analyze = AnalyzeExec::builder(verbose, false, input.clone(), schema);
@@ -277,11 +339,37 @@ impl ExecutionPlan for YieldExec {
     ) -> Result<SendableRecordBatchStream> {
         let stream =
             |batches| Ok(Box::pin(RecordBatchStreamAdapter::new(self.schema(), batches)) as _);
-        match self.work {
-            Work::Yield => Ok(Box::pin(Yielding {
+        let yielding = |context, slices| -> Result<SendableRecordBatchStream> {
+            Ok(Box::pin(Yielding {
                 input: self.input.execute(partition, context)?,
                 turn: None,
-            })),
+                slices,
+            }))
+        };
+        match self.work {
+            Work::Yield => yielding(context, None),
+            Work::Compare => {
+                let config = context.session_config().clone();
+                let rows = config.batch_size().min(COMPARED_ROWS);
+                let config = config.with_batch_size(rows);
+                let config = config.with_extension(Arc::new(Outside(context.clone())));
+                yielding(task::configured(&context, config), None)
+            }
+            Work::Around => {
+                let outside = context.session_config().get_extension::<Outside>();
+                let context = outside.map_or(context, |outside| outside.0.clone());
+                self.input.execute(partition, context)
+            }
+            Work::Slice { keys } => {
+                let batch = context.session_config().batch_size();
+                let slices = Slices {
+                    nested: (!keys).then(|| batch.div_ceil(6)),
+                    rows: FIRST_SLICE,
+                    last: None,
+                    rest: None,
+                };
+                yielding(context, Some(slices))
+            }
             Work::InTurn => stream(in_turn(self.input.clone(), context).boxed()),
             Work::Gather => stream(gather(self.input.execute(partition, context)?).boxed()),
             Work::Analyze { verbose } => {
@@ -364,6 +452,80 @@ struct Yielding {
     input: SendableRecordBatchStream,
     /// Since when the thread is ours.
     turn: Option<Instant>,
+    slices: Option<Slices>,
+}
+
+/// See [`Work::Slice`].
+struct Slices {
+    /// For a join without keys, the rows that it compares fast.
+    nested: Option<usize>,
+    /// Rows for the next slice.
+    rows: usize,
+    /// When the last one was handed on, and its rows.
+    last: Option<(Instant, usize)>,
+    /// What is left of a batch.
+    rest: Option<RecordBatch>,
+}
+
+impl Slices {
+    /// Learn from the time that the operator above had for the last slice.
+    fn adapt(&mut self) {
+        let Some((since, rows)) = self.last.take() else {
+            return;
+        };
+        let took = since.elapsed();
+        self.rows = match self.nested {
+            Some(fast) => next_nested(fast, self.rows, rows, took),
+            None => next_slice(TURN, self.rows, rows, took),
+        };
+    }
+    /// The first rows of `batch`.
+    fn cut(&mut self, batch: RecordBatch) -> RecordBatch {
+        let mut rows = batch.num_rows().min(self.rows);
+        let fast = self.nested.filter(|&fast| self.rows >= fast);
+        if fast.is_some_and(|fast| batch.num_rows() - rows < fast) {
+            rows = batch.num_rows();
+        }
+        self.last = (rows > 0).then(|| (Instant::now(), rows));
+        if rows == batch.num_rows() {
+            return batch;
+        }
+        self.rest = Some(batch.slice(rows, batch.num_rows() - rows));
+        batch.slice(0, rows)
+    }
+}
+
+/// How many rows to hand on after `rows` of up to `limit` took so long.
+fn next_slice(turn: Duration, limit: usize, rows: usize, took: Duration) -> usize {
+    if took > turn {
+        let fit = rows as u128 * turn.as_nanos() / took.as_nanos();
+        return (fit as usize).max(1);
+    }
+    // The end of a batch says little about more rows.
+    match rows >= limit && took < turn / 2 {
+        true => limit.saturating_mul(2),
+        false => limit,
+    }
+}
+
+/// The same for a `NestedLoopJoinExec`. It compares a batch with one row of its
+/// other input at a time: the fewer rows, the more it costs to start. With a
+/// sixth of the usual batch, `fast`, it took 25% longer, with a tenth 49%. With
+/// less than that, it copies the rows of each pair instead, and took three
+/// times as long. So it gets less only if `fast` rows take too long: then the
+/// query takes minutes, and is likely to be stopped.
+fn next_nested(fast: usize, limit: usize, rows: usize, took: Duration) -> usize {
+    let next = next_slice(LONG_TURN, limit, rows, took);
+    let expected = took.mul_f64(fast as f64 / rows as f64);
+    let bearable = match rows >= fast {
+        // Not back and forth between the two.
+        true => expected <= 2 * LONGEST_TURN,
+        false => expected / 3 <= LONGEST_TURN,
+    };
+    match bearable {
+        true => next.max(fast),
+        false => next.min(fast - 1).max(1),
+    }
 }
 
 impl RecordBatchStream for Yielding {
@@ -375,17 +537,30 @@ impl RecordBatchStream for Yielding {
 impl Stream for Yielding {
     type Item = Result<RecordBatch>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // Before the thread is given back: that time is not the operator's.
+        if let Some(slices) = &mut self.slices {
+            slices.adapt();
+        }
         let start = *self.turn.get_or_insert_with(Instant::now);
         if start.elapsed() > TURN {
             self.turn = None;
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
-        let polled = self.input.poll_next_unpin(cx);
+        let rest = self.slices.as_mut().and_then(|s| s.rest.take());
+        let polled = match rest {
+            Some(rest) => Poll::Ready(Some(Ok(rest))),
+            None => self.input.poll_next_unpin(cx),
+        };
         if polled.is_pending() {
             self.turn = None;
         }
-        polled
+        match (&mut self.slices, polled) {
+            (Some(slices), Poll::Ready(Some(Ok(batch)))) => {
+                Poll::Ready(Some(Ok(slices.cut(batch))))
+            }
+            (_, polled) => polled,
+        }
     }
 }
 
@@ -581,6 +756,121 @@ mod tests {
                 let table = |rows: &[RecordBatch]| pretty_format_batches(rows).unwrap().to_string();
                 assert_eq!(table(&found), table(&expected), "{sql}");
             }
+        }
+    }
+
+    /// Each of these joins compares tens of millions of pairs for one batch,
+    /// and most of them make next to no rows of it.
+    #[test]
+    fn joins_give_their_thread_back() {
+        for batch_rows in [8192, 1 << 20] {
+            check_turns(batch_rows);
+        }
+    }
+
+    fn check_turns(batch_rows: usize) {
+        let config = SessionConfig::new()
+            .with_target_partitions(1)
+            .with_batch_size(batch_rows);
+        let ctx = SessionContext::new_with_config(config);
+        for (name, rows) in [("small", 8000), ("large", 8192)] {
+            let ids = Arc::new(Int32Array::from_iter_values(0..rows));
+            let keys = Arc::new(Int32Array::from_iter_values((0..rows).map(|i| i % 2)));
+            let batch = RecordBatch::try_from_iter([("id", ids as _), ("k", keys as _)]).unwrap();
+            ctx.register_batch(name, batch).unwrap();
+        }
+        let semi =
+            "SELECT count(*) FROM large b WHERE EXISTS (SELECT 1 FROM small a WHERE a.k = b.k";
+        for (sql, join) in [
+            (
+                "SELECT count(*), sum(a.id + b.id) FROM small a JOIN large b ON a.k = b.k".into(),
+                "HashJoinExec: mode=CollectLeft, join_type=Inner",
+            ),
+            (
+                "SELECT a.id, b.id FROM small a JOIN large b ON a.k = b.k".into(),
+                "HashJoinExec: mode=CollectLeft, join_type=Inner",
+            ),
+            (
+                "SELECT count(*) FROM small a JOIN large b ON a.k = b.k AND a.id + b.id < 9".into(),
+                "HashJoinExec: mode=CollectLeft, join_type=Inner",
+            ),
+            (format!("{semi})"), "join_type=RightSemi"),
+            (
+                format!("{semi} AND a.id + b.id < 9)"),
+                "join_type=RightSemi",
+            ),
+            (
+                "SELECT count(*) FROM small a LEFT JOIN large b ON a.id + b.id < 9".into(),
+                "NestedLoopJoinExec: join_type=Left",
+            ),
+        ] {
+            let plan = block_on(async { ctx.sql(&sql).await?.create_physical_plan().await });
+            let plan = plan.unwrap();
+            let expected = block_on(collect(plan.clone(), ctx.task_ctx())).unwrap();
+            let options = ctx.copied_config();
+            let plan = OneThreadRule.optimize(plan, options.options()).unwrap();
+            let shown = displayable(plan.as_ref()).indent(true).to_string();
+            assert!(shown.contains(join), "{shown}");
+            let mut stream = plan.execute(0, ctx.task_ctx()).unwrap();
+            let (mut found, mut turns) = (Vec::new(), 0);
+            block_on(poll_fn(|cx| {
+                while let Poll::Ready(next) = stream.poll_next_unpin(cx) {
+                    match next {
+                        Some(batch) => found.push(batch.unwrap()),
+                        None => return Poll::Ready(()),
+                    }
+                }
+                turns += 1;
+                Poll::Pending
+            }));
+            let whole = |rows: &[RecordBatch]| concat_batches(&rows[0].schema(), rows).unwrap();
+            assert_eq!(whole(&found), whole(&expected), "{sql}");
+            // Without slices, no join that makes few rows had more than 3 turns.
+            // The one without keys may take longer ones, and had 2.
+            let least = match join.starts_with("Nested") {
+                true => 3,
+                false => 5,
+            };
+            assert!(turns >= least, "{turns} turns: {sql}\n{shown}");
+        }
+    }
+
+    #[test]
+    fn slices_take_about_a_turn() {
+        let ms = Duration::from_millis;
+        for (limit, rows, took, next) in [
+            (64, 64, ms(1), 128),
+            (64, 64, ms(7), 64),
+            // The end of a batch.
+            (64, 9, ms(1), 64),
+            (4096, 4096, ms(40), 1024),
+            (4096, 100, ms(20), 50),
+            (3, 3, ms(5000), 1),
+            (1, 1, ms(5000), 1),
+            (1, 1, ms(0), 2),
+            (usize::MAX, usize::MAX, ms(0), usize::MAX),
+        ] {
+            let found = next_slice(TURN, limit, rows, took);
+            assert_eq!(found, next, "{limit} {rows} {took:?}");
+        }
+        for (limit, rows, took, next) in [
+            // Thousands of rows on the other side.
+            (8, 8, ms(1), 1366),
+            (1366, 1366, ms(40), 2732),
+            (2732, 2732, ms(200), 2732),
+            (5464, 5464, ms(500), 2732),
+            (2732, 2732, ms(900), 1366),
+            // The end of a table.
+            (2732, 5, ms(1), 2732),
+            // A million: 1366 rows would take 4 seconds.
+            (8, 8, ms(70), 16),
+            (32, 32, ms(300), 26),
+            (1366, 1366, ms(4000), 85),
+            // Between the two, it stays as it is.
+            (1366, 1366, ms(1500), 1366),
+        ] {
+            let found = next_nested(1366, limit, rows, took);
+            assert_eq!(found, next, "{limit} {rows} {took:?}");
         }
     }
 

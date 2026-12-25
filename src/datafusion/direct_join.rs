@@ -12,7 +12,7 @@
 //! join it hands down a task context with that setting, around the join's
 //! inputs the original one, by whose identity shared subplans and the caches
 //! recognize one execution.
-use super::estimate;
+use super::{estimate, task::configured};
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result,
@@ -169,16 +169,8 @@ impl DirectBuildExec {
                     .options_mut()
                     .execution
                     .perfect_hash_join_small_build_threshold = MAX_RANGE;
-                Arc::new(TaskContext::new(
-                    context.task_id(),
-                    context.session_id(),
-                    config.with_extension(Arc::new(Original(context.clone()))),
-                    context.scalar_functions().clone(),
-                    context.higher_order_functions().clone(),
-                    context.aggregate_functions().clone(),
-                    context.window_functions().clone(),
-                    context.runtime_env(),
-                ))
+                let config = config.with_extension(Arc::new(Original(context.clone())));
+                configured(&context, config)
             }
         }
     }
