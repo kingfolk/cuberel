@@ -278,6 +278,14 @@ impl ExecutionPlan for RadixSortExec {
             None => source,
         })
     }
+    fn dynamic_expressions_produced(&self) -> Vec<Arc<dyn PhysicalExpr>> {
+        // Of the sort, which runs if the rows are handed on.
+        let mut plan = &self.source;
+        while !plan.is::<SortExec>() {
+            plan = plan.children()[0];
+        }
+        plan.dynamic_expressions_produced()
+    }
     fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
         // The filter of a sort with a limit remembers which rows it kept.
         fn reset(plan: &Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1611,6 +1619,7 @@ mod tests {
             let plan: Arc<dyn ExecutionPlan> = Arc::new(merge.with_fetch(Some(last)));
             let radix = RadixSortExec::try_new(&plan).unwrap();
             assert_eq!(radix.pays(1), !heap);
+            assert_eq!(radix.dynamic_expressions_produced().len(), 1);
             assert_eq!(radix.most_rows() < 100_000, heap);
             let found = run(Arc::new(radix), None).await.unwrap();
             assert!(found == expected.unwrap().slice(0, last));
