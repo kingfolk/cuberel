@@ -753,7 +753,7 @@ impl AdapterOptions {
     /// not fit the query's memory are handed on to DataFusion's sort, which can
     /// spill. The first sort expression must be a number, a Boolean, a date, a
     /// timestamp or a string. Rows that are equal by all of them can come in
-    /// another order than with DataFusion.
+    /// another order than with DataFusion, and a limit can keep others of them.
     pub fn with_radix_sorts(mut self, min_rows: u64) -> Self {
         self.rewrites.radix_sorts = min_rows;
         self

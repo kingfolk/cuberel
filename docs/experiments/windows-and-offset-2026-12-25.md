@@ -92,4 +92,5 @@ Apple M1 8 核，TPC-H SF1 的 Parquet 文件（`orders` 150 万行，`lineitem`
 
 - 集成测试（[datafusion_windows.rs](../../tests/datafusion_windows.rs)）用 26 种聚合、10 种窗口和 11 种编号与 `lag`、`lead`，加上不同的行数、分区数和批次大小，逐行比较开和关这个改写的结果。它也检查溢出时两边报同样的错误，以及不支持的写法确实留给了 DataFusion。
 - 单元测试用 9 组 `LIMIT` 和 `OFFSET`、4 种行数和 3 组排序键，跟 DataFusion 完整排序后截取的行比较，包括同一个计划重复执行（递归查询会这样）。
-- 随机查询现在也生成窗口函数和 `OFFSET`。它们和 DataFusion 自己的 SQL 测试带着这两个改写运行，全部通过。
+- 随机查询现在也生成窗口函数和 `OFFSET`，带着这两个改写运行，全部通过。
+- DataFusion 自己的 SQL 测试（27.7 万次比较）里有 4 条语句返回了另外几行：`LIMIT` 的边界落在排序键相等的行之间，留下哪几行都对，已经用原始数据核对。它们列在 `INTENDED` 里。
