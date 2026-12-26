@@ -311,6 +311,23 @@ const INTENDED: &[(&str, &str, &str)] = &[
         "select * from information_schema.parameters where specific_name = 'date_trunc' OR",
         r#": ["datafusion|public|date_trunc|2|IN|expression|Date|NULL|false|0", "datafusion|public|date_trunc|1|OUT|NULL|Date|"#,
     ),
+    // The same where a limit keeps some of the rows that are equal: seven have
+    // the last `c2`, and six are first by `b` and `d`.
+    (
+        "window.slt",
+        "SELECT LAG(c1, 2) IGNORE NULLS OVER(),\n       LEAD(c1, 2) IGNORE NULLS OVER()\nFROM",
+        r#": ["63|38", "78|50", "NULL|19", "24|31", "3|53"]"#,
+    ),
+    (
+        "limit.slt",
+        "select t1.b, c, c2 FROM (\n  select b, c FROM ordered_table ORDER BY b desc, c desc OFF",
+        r#": ["3|98|96", "3|98|89", "3|98|87", "3|98|82", "3|97|96", "3|97|89", "3|97|87", "3|97|82"]"#,
+    ),
+    (
+        "limit.slt",
+        "select t1.b, c, c2 FROM (\n  select b, c FROM ordered_table ORDER BY b desc, c desc OFF",
+        r#": ["3|98|82", "3|97|96"]"#,
+    ),
 ];
 
 fn intended(record: &Record, actual: &Outcome) -> bool {

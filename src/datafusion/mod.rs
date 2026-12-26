@@ -66,6 +66,7 @@ mod star;
 mod task;
 #[cfg(feature = "parquet")]
 mod text;
+mod window;
 mod yields;
 pub use dictionary::plan_in_steps;
 pub use query_cost::{QueryCostChoice, QueryCostKey, QueryCostModel, QueryCostPhase};
@@ -164,6 +165,7 @@ impl AdapterOptions {
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
+            .with_direct_windows(true)
             .with_fused_aggregates(THROUGHPUT_FUSED_AGGREGATE_ROWS)
             .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
@@ -229,7 +231,8 @@ impl AdapterOptions {
     ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
-    /// - sorts without a limit as radix sorts ([`Self::with_radix_sorts`]);
+    /// - sorts that keep many rows as radix sorts ([`Self::with_radix_sorts`]);
+    /// - window functions on whole columns ([`Self::with_direct_windows`]);
     /// - CPU aggregates with few groups over
     ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
     ///   filters, projections and joins with small tables below them
@@ -741,16 +744,29 @@ impl AdapterOptions {
         self.rewrites.radix_aggregates = min_rows;
         self
     }
-    /// Run an ORDER BY without a limit, and the sort below a window function,
-    /// as a radix sort when its input has no proven bound below `min_rows` rows
-    /// (default: 0, never). It uses all threads until the last row, where
-    /// DataFusion merges sorted partitions on one. Rows that do not fit the
-    /// query's memory are handed on to DataFusion's sort, which can spill. The
-    /// first sort expression must be a number, a Boolean, a date, a timestamp
-    /// or a string. Rows that are equal by all of them can come in another
-    /// order than with DataFusion.
+    /// Run an ORDER BY, and the sort below a window function, as a radix sort
+    /// when its input has no proven bound below `min_rows` rows (default: 0,
+    /// never). It uses all threads until the last row, where DataFusion merges
+    /// sorted partitions on one. With a limit, that is only done where a large
+    /// part of the rows comes before its end, as with a large OFFSET: at least
+    /// one of 600, or of 60 if they come in about the right order. Rows that do
+    /// not fit the query's memory are handed on to DataFusion's sort, which can
+    /// spill. The first sort expression must be a number, a Boolean, a date, a
+    /// timestamp or a string. Rows that are equal by all of them can come in
+    /// another order than with DataFusion, and a limit can keep others of them.
     pub fn with_radix_sorts(mut self, min_rows: u64) -> Self {
         self.rewrites.radix_sorts = min_rows;
+        self
+    }
+    /// Compute window functions on whole columns instead of one row at a time
+    /// (default: off), where all functions of an operator are `sum`, `avg`,
+    /// `count`, `min` or `max` of numbers, dates or times, `row_number`, `rank`,
+    /// `dense_rank`, or `lag` or `lead` without a default value. Their frames
+    /// must contain the row itself: ROWS with any other bounds, or RANGE from
+    /// the start of the partition. The results are those of DataFusion, which
+    /// computes all others.
+    pub fn with_direct_windows(mut self, enabled: bool) -> Self {
+        self.rewrites.direct_windows = enabled;
         self
     }
     /// Run a CPU partial aggregate together with the filters and projections
@@ -1186,6 +1202,7 @@ mod preset_tests {
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
         assert_eq!(rewrites.radix_sorts, super::THROUGHPUT_RADIX_SORT_ROWS);
+        assert!(rewrites.direct_windows);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
         assert_eq!(
             rewrites.fused_aggregates,

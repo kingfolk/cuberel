@@ -98,6 +98,7 @@ pub const OFF: &[(&str, Set)] = &[
     ("key_filtered_builds", |o| o.with_key_filtered_builds(0)),
     ("radix_aggregates", |o| o.with_radix_aggregates(0)),
     ("radix_sorts", |o| o.with_radix_sorts(0)),
+    ("direct_windows", |o| o.with_direct_windows(false)),
     ("filter_order", |o| o.with_filter_order(0)),
     ("direct_join_density", |o| o.with_direct_join_density(0.0)),
     ("clustered_aggregates", |o| {

@@ -564,6 +564,9 @@ impl Generator {
         if self.rng.one_in(3) {
             let _ = write!(tail, " LIMIT {}", self.rng.within(1, 200));
         }
+        if self.rng.one_in(3) {
+            let _ = write!(tail, " OFFSET {}", self.rng.within(1, 1500));
+        }
         let outputs: Vec<_> = outputs
             .iter()
             .enumerate()
@@ -573,6 +576,67 @@ impl Generator {
             sql: format!("SELECT {} FROM {from}{tail}", outputs.join(", ")),
             ordered: true,
         }
+    }
+
+    /// Window functions, next to all columns that they depend on: rows that tie
+    /// are equal, so it does not matter which of them comes first.
+    fn windows(&mut self, scope: &[Relation]) -> Vec<String> {
+        let kinds = [Int32, Int64, Decimal, Date, Text, Bool];
+        let columns = (0..self.rng.within(2, 4)).map(|_| self.column(scope, &kinds).unwrap());
+        let mut columns: Vec<_> = columns.collect();
+        columns.sort_by(|a, b| a.0.cmp(&b.0));
+        columns.dedup();
+        let names: Vec<_> = columns.iter().map(|(name, _)| name.clone()).collect();
+        let numbers = columns
+            .iter()
+            .filter(|(_, k)| [Int32, Int64, Decimal].contains(k));
+        let numbers: Vec<_> = numbers.map(|(name, _)| name.clone()).collect();
+        let by = names[..self.rng.below(names.len() as u64) as usize].join(", ");
+        let by = if by.is_empty() {
+            by
+        } else {
+            format!("PARTITION BY {by} ")
+        };
+        let mut outputs = names.clone();
+        for _ in 0..self.rng.within(1, 3) {
+            let order = names.iter().map(|name| {
+                let direction = self.rng.pick(&["", " DESC", " NULLS FIRST"]);
+                format!("{name}{direction}")
+            });
+            let order = order.collect::<Vec<_>>().join(", ");
+            let rows = [self.rng.below(5), self.rng.below(900), self.rng.below(5)];
+            let frame = match self.rng.below(8) {
+                0 => "ROWS UNBOUNDED PRECEDING".into(),
+                1 => format!("ROWS {} PRECEDING", rows[0]),
+                2 => format!(
+                    "ROWS BETWEEN {} PRECEDING AND {} FOLLOWING",
+                    rows[1], rows[2]
+                ),
+                3 => format!("ROWS BETWEEN CURRENT ROW AND {} FOLLOWING", rows[1]),
+                4 => "ROWS BETWEEN 5 PRECEDING AND 2 PRECEDING".into(),
+                5 => "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING".into(),
+                _ => String::new(),
+            };
+            let name = self.rng.pick(&names).clone();
+            let call = match self.rng.below(12) {
+                0 => "row_number()".into(),
+                1 => (*self.rng.pick(&["rank()", "dense_rank()"])).into(),
+                2 | 3 => format!("{}({name}, {})", self.rng.pick(&["lag", "lead"]), rows[2]),
+                4 => "COUNT(*)".into(),
+                5 => format!("COUNT({name})"),
+                6 | 7 => format!("{}({name})", self.rng.pick(&["MIN", "MAX"])),
+                _ if numbers.is_empty() => "COUNT(*)".into(),
+                8 => format!("AVG({})", self.rng.pick(&numbers)),
+                _ => format!("SUM({})", self.rng.pick(&numbers)),
+            };
+            // The rows that are equal by fewer columns have one result.
+            let order = match self.rng.below(3) {
+                0 if frame.is_empty() && !call.starts_with(['r', 'l']) => names[0].clone(),
+                _ => order,
+            };
+            outputs.push(format!("{call} OVER ({by}ORDER BY {order} {frame})"));
+        }
+        outputs
     }
 
     pub fn query(&mut self) -> Query {
@@ -611,7 +675,8 @@ impl Generator {
             format!(" WHERE {}", conditions.join(" AND "))
         };
         let mut outputs = Vec::new();
-        match self.rng.below(5) {
+        match self.rng.below(6) {
+            5 => outputs = self.windows(&scope),
             // Rows.
             0 => {
                 for _ in 0..self.rng.within(1, 5) {
@@ -666,6 +731,9 @@ impl Generator {
             let _ = write!(tail, " ORDER BY {}", order.join(", "));
             if self.rng.one_in(2) {
                 let _ = write!(tail, " LIMIT {}", self.rng.within(1, 40));
+            }
+            if self.rng.one_in(4) {
+                let _ = write!(tail, " OFFSET {}", self.rng.within(1, 400));
             }
         }
         let outputs: Vec<_> = outputs

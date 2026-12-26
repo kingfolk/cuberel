@@ -72,6 +72,7 @@ mod datafusion_strings;
 mod datafusion_times;
 mod datafusion_trace;
 mod datafusion_windowed;
+mod datafusion_windows;
 mod expressions;
 mod i32;
 mod i64;

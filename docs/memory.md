@@ -26,7 +26,7 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 
 ## 内存不够时
 
-没有 `LIMIT` 的排序由基数排序完成（[sort.rs](../src/datafusion/sort.rs)），它把所有行留在内存里。申请不到内存时，它把已经收集的行和剩下的输入一起交给 DataFusion 的排序，由后者落盘，查询不用重跑。
+没有 `LIMIT` 的排序，以及要排到很后面的 `LIMIT` 和 `OFFSET`，由基数排序完成（[sort.rs](../src/datafusion/sort.rs)），它把所有行留在内存里。申请不到内存时，它把已经收集的行和剩下的输入一起交给 DataFusion 的排序，由后者落盘，查询不用重跑。
 
 除此以外，查询不会拿着内存等内存，两条这样的查询会互相等死。做法是：
 
@@ -43,6 +43,7 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 
 - `INSERT` 和 `COPY` 不会自动重跑，因为可能已经写出一部分。
 - `NOT IN` 和没有等值条件的 join 没有可落盘的计划，放不下就报错。
+- 窗口函数留着的行不计入上限，DataFusion 的窗口算子也这样。窗口到分区末尾时，这可以是最大的一个分区。
 - 上限太小时，每个排序连一个批次都放不下。测试数据（几千行）需要 2–8 MB；实际使用建议至少 512 MB。
 - 字符串列会多计。许多小批次共用一块文本时，DataFusion 的排序给每个批次都计一整块，所以几百行的查询也可能申请十几 MB。
 - **进程实际内存会超过上限。** DataFusion 有一部分内存不记账（例如 hash join 合并 build 批次时的副本、算子之间传递的批次），系统分配器也会留着已释放的页。下面的并发测试里，上限 4.0 GiB，堆最多 4.8 GiB，进程 5.9 GiB。多条查询并发时，建议上限设为允许进程使用内存的 60% 左右。

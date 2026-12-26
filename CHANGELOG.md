@@ -41,8 +41,10 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 - Joins with small tables are computed inside the aggregate above them, in one
   pass over the large table: on the CPU, or on Metal where a cost model expects
   that to be faster.
-- `ORDER BY` without `LIMIT`, and the sorts of window functions, are a radix
-  sort on all threads, with no merge at the end.
+- `ORDER BY` without `LIMIT` or with a large `OFFSET`, and the sorts of window
+  functions, are a radix sort on all threads, with no merge at the end.
+- `sum`, `avg`, `count`, `min`, `max`, `lag`, `lead`, `row_number`, `rank` and
+  `dense_rank` over a window work on whole columns instead of row by row.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
   DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
   `DECIMAL(38, 0)` for larger totals.
