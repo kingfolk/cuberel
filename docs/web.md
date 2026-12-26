@@ -111,7 +111,7 @@ const bytes = await db.query("SELECT count(*) FROM trips");
 - 规划时就检查设备的上限（[global.rs](../src/datafusion/global.rs)、[group.rs](../src/datafusion/group.rs)、[join.rs](../src/datafusion/join.rs)），放不下的算子留在 CPU，不会到执行时才失败。
 - WebGPU 拒绝一个内核时只发一个事件，不返回错误，后面的结果就是错的。页面收到这种事件时让正在执行的查询失败。
 - 只有一个线程，也没有 tokio 运行时，所以 `target_partitions` 必须是 1，也不能用 `AdapterOptions::throughput`：它在 CPU 上的 `GROUP BY` 会创建任务。页面用 `with_group_aggregate_placement` 和 `with_join_placement` 把分组和连接放到 GPU，并打开那套预设里减少等待和上传的选项：窗口模式的全局汇总（只有它会用显存里留着的列）、一次读回所有汇总、没有 NULL 的列不传有效位。
-- 没有 `LIMIT` 的排序和窗口函数里的排序，与原生版一样用基数排序（[sort.rs](../src/datafusion/sort.rs)）。没有任务可用时，它一段一段地做，每段之后停一下。
+- 没有 `LIMIT` 或 `OFFSET` 很大的排序和窗口函数里的排序，与原生版一样用基数排序（[sort.rs](../src/datafusion/sort.rs)）。没有任务可用时，它一段一段地做，每段之后停一下。窗口函数本身也与原生版一样按整列计算（[window.rs](../src/datafusion/window.rs)）。
 - DataFusion 用任务合并多个分区（`UNION ALL`），浏览器里改成一个接一个地读。仍由 DataFusion 做的完整排序（第一个排序键是二进制、列表等类型）之前先把小批次拼成约 100 万行一批，否则它按批次累加的内存记账会超出 32 位的 `usize`。两件事都由 `OneThreadRule` 完成（[yields.rs](../src/datafusion/yields.rs)）。
 - wasm 最多用 4 GB 内存。申请不到内存时程序当场停下，查询永远不返回，所以大小不定的结果要先知道有多大。连接每次最多取回约 800 万个匹配，剩下的探测行再查一次（[join.rs](../src/datafusion/join.rs) 的 `REQUEST_PAIRS`），原生版也这样。几个连接串在一起时，下层连接的匹配要留到最后，在浏览器里超过 `max_host_bytes`（512 MB，约 6700 万个匹配）就报错。
 - 没有文件系统，`cuberel::connect` 用不了。页面用 `SessionContext` 加 `datafusion::register`，文件由 [files.rs](../web/src/files.rs) 提供。

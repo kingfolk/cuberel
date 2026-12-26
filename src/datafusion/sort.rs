@@ -1,4 +1,4 @@
-//! ORDER BY without a limit, on the CPU.
+//! ORDER BY without a limit, or with one that keeps many rows, on the CPU.
 //!
 //! DataFusion sorts the rows of each partition by comparing them, and merges
 //! the partitions on one thread. With millions of rows most of the time goes
@@ -15,6 +15,11 @@
 //!    that these cannot tell apart by further ones, and collects the columns.
 //!    The buckets are in order, so nothing is left to merge.
 //!
+//! With a limit, only the buckets that have rows of the result are sorted. Rows
+//! that an OFFSET skips are never collected. DataFusion keeps the first rows in
+//! a heap for each partition, which is faster while they are few: see
+//! [`MOST_PER_ROW`].
+//!
 //! Without further threads, as in a browser, the same steps run one after the
 //! other, with a pause after each piece of work.
 //!
@@ -24,12 +29,13 @@
 use super::scan::pause;
 use ::datafusion::{
     arrow::{
-        compute::{concat, interleave},
+        compute::{LexicographicalComparator, SortColumn, concat, interleave, take_record_batch},
         row::{RowConverter, SortField},
     },
     common::{
         Result, Statistics,
         runtime::SpawnedTask,
+        stats::Precision,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     error::DataFusionError,
@@ -42,16 +48,19 @@ use ::datafusion::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
         ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions,
         execution_plan::CardinalityEffect,
-        metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, Time},
+        limit::GlobalLimitExec,
+        metrics::{
+            BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet, Time,
+        },
         projection::ProjectionExec,
         sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
-        statistics::{ChildStats, StatisticsArgs},
+        statistics::{ChildStats, StatisticsArgs, StatisticsContext},
         stream::RecordBatchStreamAdapter,
         streaming::{PartitionStream, StreamingTableExec},
     },
 };
 use arrow_array::{
-    Array, ArrayRef, GenericByteViewArray, RecordBatch, RecordBatchOptions,
+    Array, ArrayRef, GenericByteViewArray, RecordBatch, RecordBatchOptions, UInt32Array,
     cast::AsArray,
     types::{BinaryViewType, ByteViewType, StringViewType},
 };
@@ -65,7 +74,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -86,9 +95,19 @@ const MOST_PASSES: usize = 6;
 const MOST_LAYOUTS: usize = 6;
 /// Memory for each row besides its columns.
 const ROW_BYTES: usize = 40;
+/// Rows of the input for each one up to the end of a limit, above which a heap
+/// of the first rows is faster. With 1.5 and 6 million rows both take the same
+/// time at 600 for `SELECT *`, and at 1350 or more for two columns.
+const MOST_PER_ROW: usize = 600;
+/// The same for an input that comes in about the right order. A heap then takes
+/// few rows but the first ones, and a scan that knows the last of these leaves
+/// out whole blocks.
+const MOST_PER_ORDERED_ROW: usize = 60;
+/// Rows of a batch that are compared to know whether it does.
+const COMPARED: usize = 64;
 
-/// A [`SortExec`] without a limit, together with a [`SortPreservingMergeExec`]
-/// above it.
+/// A [`SortExec`], together with a [`SortPreservingMergeExec`] and a
+/// [`GlobalLimitExec`] above it.
 #[derive(Debug)]
 pub(crate) struct RadixSortExec {
     /// What this replaces.
@@ -97,26 +116,35 @@ pub(crate) struct RadixSortExec {
     by: LexOrdering,
     /// Whether all input partitions become one.
     merges: bool,
+    /// Which of the sorted rows are returned.
+    kept: Range<usize>,
     metrics: ExecutionPlanMetricsSet,
 }
 
 impl RadixSortExec {
-    /// `None` for another plan, and for a sort that this cannot do, or whose
-    /// input has certainly fewer than `min_rows` rows.
-    fn try_new(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Option<Self> {
-        let merge = plan.downcast_ref::<SortPreservingMergeExec>();
-        let sort = merge.map_or(plan, |merge| merge.input());
+    /// `None` for another plan, and for a sort that this cannot do.
+    fn try_new(plan: &Arc<dyn ExecutionPlan>) -> Option<Self> {
+        let limit = plan.downcast_ref::<GlobalLimitExec>();
+        let below = limit.map_or(plan, |limit| limit.input());
+        let merge = below.downcast_ref::<SortPreservingMergeExec>();
+        let sort = merge.map_or(below, |merge| merge.input());
         let sort = sort.downcast_ref::<SortExec>()?;
         let input = sort.input();
         let by = sort.expr();
+        let first = |fetch: Option<usize>| fetch.unwrap_or(usize::MAX);
+        let start = limit.map_or(0, GlobalLimitExec::skip);
+        let end = start.saturating_add(first(limit.and_then(GlobalLimitExec::fetch)));
+        let end = end.min(first(merge.and_then(|merge| merge.fetch())));
+        // The first rows of each partition, which the result is part of.
+        let each = first(sort.fetch());
+        let end = if merge.is_some() { end } else { end.min(each) };
         let ordered = input.equivalence_properties().ordering_satisfy(by.clone());
         let first = by.first().expr.data_type(&input.schema()).ok()?;
-        if merge.is_some_and(|merge| merge.fetch().is_some() || merge.expr() != by)
-            || sort.fetch().is_some()
+        if merge.is_some_and(|merge| merge.expr() != by)
+            || each < end
             || input.boundedness().is_unbounded()
             || ordered.unwrap_or(true)
             || !keys::has_order(&first)
-            || super::global::row_bound(input, 0).is_ok_and(|rows| rows < min_rows)
         {
             return None;
         }
@@ -130,8 +158,30 @@ impl RadixSortExec {
             input: input.clone(),
             by: by.clone(),
             merges: merge.is_some(),
+            kept: start.min(end)..end,
             metrics: ExecutionPlanMetricsSet::new(),
         })
+    }
+
+    /// Whether this may be faster than what it replaces: not when the input has
+    /// certainly fewer than `min_rows` rows, or too many for few first ones.
+    fn pays(&self, min_rows: u64) -> bool {
+        let most = self.most_rows() as u64;
+        match super::global::row_bound(&self.input, 0) {
+            Ok(rows) => (min_rows..=most).contains(&rows),
+            Err(_) => min_rows <= most,
+        }
+    }
+
+    /// With more rows than this, a heap finds the first ones faster.
+    fn most_rows(&self) -> usize {
+        self.kept.end.saturating_mul(MOST_PER_ROW)
+    }
+
+    /// The number of rows to skip, and of those to return after them.
+    fn limit(&self) -> (usize, Option<usize>) {
+        let Range { start, end } = self.kept;
+        (start, (end < usize::MAX).then(|| end - start))
     }
 
     pub(crate) fn expr(&self) -> &LexOrdering {
@@ -145,18 +195,22 @@ impl RadixSortExec {
             input: self.input.clone(),
             by: self.by.clone(),
             merges: self.merges,
+            kept: self.kept.clone(),
             metrics: ExecutionPlanMetricsSet::new(),
         }
     }
 
     /// The operators that this replaces, with another input.
-    fn source_above(&self, mut input: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
-        let above = |plan: &Arc<dyn ExecutionPlan>, input| {
+    fn source_above(&self, input: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+        fn above(
+            plan: &Arc<dyn ExecutionPlan>,
+            mut input: Arc<dyn ExecutionPlan>,
+        ) -> Result<Arc<dyn ExecutionPlan>> {
+            if !plan.is::<SortExec>() {
+                input = above(plan.children()[0], input)?;
+            }
             let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
             plan.clone().replace_children(vec![input], options)
-        };
-        if self.merges {
-            input = above(self.source.children()[0], input)?;
         }
         above(&self.source, input)
     }
@@ -180,7 +234,12 @@ impl DisplayAs for RadixSortExec {
             f,
             "RadixSortExec: expr=[{by}], preserve_partitioning=[{}]",
             !merges
-        )
+        )?;
+        let (skip, fetch) = self.limit();
+        if skip > 0 {
+            write!(f, ", skip={skip}")?;
+        }
+        fetch.map_or(Ok(()), |fetch| write!(f, ", fetch={fetch}"))
     }
 }
 
@@ -214,10 +273,24 @@ impl ExecutionPlan for RadixSortExec {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let source = self.source_above(children.swap_remove(0))?;
         // An input that has the order needs no sort.
-        Ok(match Self::try_new(&source, 0) {
+        Ok(match Self::try_new(&source) {
             Some(exec) => Arc::new(exec),
             None => source,
         })
+    }
+    fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
+        // The filter of a sort with a limit remembers which rows it kept.
+        fn reset(plan: &Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+            if plan.is::<SortExec>() {
+                return plan.clone().reset_state();
+            }
+            let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+            let below = reset(plan.children()[0])?;
+            plan.clone().replace_children(vec![below], options)
+        }
+        let mut again = self.again();
+        again.source = reset(&self.source)?;
+        Ok(Arc::new(again))
     }
     fn metrics(&self) -> Option<MetricsSet> {
         Some(self.metrics.clone_inner())
@@ -230,10 +303,18 @@ impl ExecutionPlan for RadixSortExec {
         inputs: &[Arc<Statistics>],
         _: &StatisticsArgs,
     ) -> Result<Arc<Statistics>> {
-        Ok(inputs[0].clone())
+        let (skip, fetch) = self.limit();
+        let rows = Statistics::clone(&inputs[0]);
+        Ok(Arc::new(rows.with_fetch(fetch, skip, 1)?))
+    }
+    fn fetch(&self) -> Option<usize> {
+        self.limit().1
     }
     fn cardinality_effect(&self) -> CardinalityEffect {
-        CardinalityEffect::Equal
+        match self.limit() {
+            (0, None) => CardinalityEffect::Equal,
+            _ => CardinalityEffect::LowerEqual,
+        }
     }
     fn execute(
         &self,
@@ -245,13 +326,17 @@ impl ExecutionPlan for RadixSortExec {
             false => partition..partition + 1,
         };
         let metrics = BaselineMetrics::new(&self.metrics, partition);
-        let full = Arc::new(AtomicBool::new(false));
+        let full = Arc::new(Full {
+            rows: AtomicUsize::new(0),
+            most: AtomicUsize::new(self.most_rows()),
+            found: AtomicBool::new(false),
+        });
         let collecting = inputs.map(|partition| {
             let input = self.input.execute(partition, context.clone())?;
             let held = MemoryConsumer::new(format!("RadixSortExec[{partition}]"))
                 .with_can_spill(true)
                 .register(context.memory_pool());
-            Ok(collect(input, held, full.clone()))
+            Ok(collect(self.again(), input, held, full.clone()))
         });
         let collecting = collecting.collect::<Result<Vec<_>>>()?;
         let run = Run {
@@ -263,6 +348,7 @@ impl ExecutionPlan for RadixSortExec {
             },
             context,
             time: metrics.elapsed_compute().clone(),
+            handed_on: MetricBuilder::new(&self.metrics).global_counter("handed_on"),
         };
         let sorted = run.start(collecting).try_flatten_stream();
         let sorted = sorted.inspect_ok(move |batch| metrics.record_output(batch.num_rows()));
@@ -271,33 +357,59 @@ impl ExecutionPlan for RadixSortExec {
     }
 }
 
+/// Whether the rows are left to other operators, for all input partitions.
+struct Full {
+    /// How many there are so far.
+    rows: AtomicUsize,
+    /// With more of them, they are.
+    most: AtomicUsize,
+    found: AtomicBool,
+}
+
 /// The rows of an input partition.
 struct Collected {
     batches: Vec<RecordBatch>,
-    /// What comes after them, when there was no memory for the last batch.
+    /// What comes after them, when they are left to other operators.
     rest: Option<SendableRecordBatchStream>,
     held: MemoryReservation,
 }
 
-/// Reads `input` until its end, or until `full` is set because some partition
-/// found no memory.
+/// Reads `input` until its end, or until `full` is found because there are too
+/// many rows, or some partition had no memory.
 async fn collect(
+    sort: RadixSortExec,
     mut input: SendableRecordBatchStream,
     held: MemoryReservation,
-    full: Arc<AtomicBool>,
+    full: Arc<Full>,
 ) -> Result<Collected> {
     let mut batches = vec![];
+    // Whether it is unknown if the rows are in order, and matters.
+    let mut unknown = sort.kept.end < usize::MAX;
     while let Some(batch) = input.next().await {
         let batch = batch?;
         if batch.num_rows() == 0 {
             continue;
         }
-        let fits = held.try_grow(bytes(&batch)).is_ok();
+        let rows = full.rows.fetch_add(batch.num_rows(), Ordering::Relaxed) + batch.num_rows();
+        if unknown && batch.num_rows() >= COMPARED {
+            unknown = false;
+            if in_order(&batch, &sort.by) {
+                let most = sort.kept.end.saturating_mul(MOST_PER_ORDERED_ROW);
+                full.most.fetch_min(most, Ordering::Relaxed);
+                let all = StatisticsContext::new();
+                let all = all.compute(sort.input.as_ref(), &StatisticsArgs::new())?;
+                if matches!(all.num_rows, Precision::Exact(rows) if rows > most) {
+                    full.found.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let few = rows <= full.most.load(Ordering::Relaxed);
+        let fits = few && held.try_grow(bytes(&batch)).is_ok();
         batches.push(batch);
         if !fits {
-            full.store(true, Ordering::Relaxed);
+            full.found.store(true, Ordering::Relaxed);
         }
-        if full.load(Ordering::Relaxed) {
+        if full.found.load(Ordering::Relaxed) {
             let rest = Some(input);
             return Ok(Collected {
                 batches,
@@ -312,6 +424,26 @@ async fn collect(
         rest,
         held,
     })
+}
+
+/// Whether nearly all of some rows of `batch` come after the one before.
+fn in_order(batch: &RecordBatch, by: &LexOrdering) -> bool {
+    let rows = batch.num_rows();
+    let places = (0..COMPARED).map(|at| (at * rows / COMPARED) as u32);
+    let compare = || -> Result<usize> {
+        let sample = take_record_batch(batch, &UInt32Array::from_iter_values(places))?;
+        let columns = by.iter().map(|by| {
+            Ok(SortColumn {
+                values: by.expr.evaluate(&sample)?.into_array(COMPARED)?,
+                options: Some(by.options),
+            })
+        });
+        let columns = columns.collect::<Result<Vec<_>>>()?;
+        let compare = LexicographicalComparator::try_new(&columns)?;
+        let pairs = (1..COMPARED).filter(|&at| compare.compare(at - 1, at).is_le());
+        Ok(pairs.count())
+    };
+    compare().is_ok_and(|right| right * 10 >= (COMPARED - 1) * 9)
 }
 
 /// What a sort holds for `batch`. Many batches can be slices of the same
@@ -372,6 +504,8 @@ struct Run {
     tasks: usize,
     context: Arc<TaskContext>,
     time: Time,
+    /// How often the sort was left to other operators.
+    handed_on: Count,
 }
 
 /// Some of the rows, and their sort expressions.
@@ -513,8 +647,22 @@ impl Run {
             let _timer = time.timer();
             Ok(Scattered::new(keys, &bounds))
         });
+        let parts: Vec<Scattered<K>> = parts.try_collect().await?;
+        // The buckets with rows that are returned, and which of theirs these are.
+        let kept = &self.sort.kept;
+        let mut end = 0;
+        let within = (0..buckets).filter_map(|bucket| {
+            let start = end;
+            end += parts
+                .iter()
+                .map(|part| part.rows(bucket).len())
+                .sum::<usize>();
+            let within = start.max(kept.start)..end.min(kept.end);
+            (!within.is_empty()).then(|| (bucket, within.start - start..within.end - start))
+        });
+        let within: Vec<_> = within.collect();
         let sorted = Buckets {
-            parts: parts.try_collect().await?,
+            parts,
             chunks,
             layout,
             more,
@@ -524,9 +672,9 @@ impl Run {
             _held: held,
         };
         let time = self.time.clone();
-        let batches = each(self.tasks, 0..buckets, move |bucket| {
+        let batches = each(self.tasks, within, move |(bucket, within)| {
             let _timer = time.timer();
-            sorted.bucket(bucket)
+            sorted.bucket(bucket, within)
         });
         let batches = batches.map_ok(|b| futures::stream::iter(b.into_iter().map(Ok)));
         Ok(batches.try_flatten().boxed())
@@ -534,6 +682,7 @@ impl Run {
 
     /// Leaves the sort to the operators that this one replaces.
     fn hand_on(self, collected: Vec<Collected>) -> Result<Batches> {
+        self.handed_on.add(1);
         let schema = self.sort.schema();
         // Those operators need memory before they take the first row, and reserve
         // each batch that they take. So what is held for the rows is given back
@@ -802,6 +951,11 @@ impl<K: Key> Scattered<K> {
         }
         Self { keys: out, starts }
     }
+
+    /// Where the rows of a bucket are.
+    fn rows(&self, bucket: usize) -> Range<usize> {
+        self.starts[bucket] as usize..self.starts[bucket + 1] as usize
+    }
 }
 
 /// Memory for one bucket after the other. New memory for each would cost more
@@ -826,12 +980,9 @@ struct Buckets<K> {
 }
 
 impl<K: Key> Buckets<K> {
-    /// The rows of a bucket in their order.
-    fn bucket(&self, bucket: usize) -> Result<Vec<RecordBatch>> {
-        let parts = self.parts.iter().map(|part| {
-            let ends = (part.starts[bucket], part.starts[bucket + 1]);
-            &part.keys[ends.0 as usize..ends.1 as usize]
-        });
+    /// The rows of a bucket in their order, but only those `within`.
+    fn bucket(&self, bucket: usize, within: Range<usize>) -> Result<Vec<RecordBatch>> {
+        let parts = self.parts.iter().map(|part| &part.keys[part.rows(bucket)]);
         let unused = self.scratch.lock().unwrap().pop();
         let mut scratch = unused.unwrap_or_default();
         let Scratch { keys, other, rows } = &mut scratch;
@@ -842,7 +993,7 @@ impl<K: Key> Buckets<K> {
             self.settle(keys, other)?;
         }
         rows.clear();
-        rows.extend(keys.iter().map(|&key| self.layout.row(key)));
+        rows.extend(keys[within].iter().map(|&key| self.layout.row(key)));
         let schema = self.sort.schema();
         let columns: Vec<Vec<&dyn Array>> = (0..schema.fields().len())
             .map(|at| {
@@ -1020,51 +1171,77 @@ fn sort<K: Key>(keys: &mut Vec<K>, other: &mut Vec<K>, low: u32) {
     }
 }
 
-/// `plan` with the projection between a sort and the merge above it moved above
-/// both, if there is one and it only selects columns. It would keep the two
-/// apart.
-fn projected_last(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+/// `plan`, a merge or a limit, with the projection between it and a sort moved
+/// above both: it would keep them apart. `None` if there is no such projection,
+/// or if [`RadixSortExec`] would not replace a sort with a limit.
+fn projected_last(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Option<Arc<dyn ExecutionPlan>> {
+    let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+    let pays = |plan| RadixSortExec::try_new(plan).is_some_and(|sort| sort.pays(min_rows));
+    if let Some(limit) = plan.downcast_ref::<GlobalLimitExec>() {
+        let below = projected_last(limit.input(), min_rows);
+        let below = below.as_ref().unwrap_or(limit.input());
+        let input = below.downcast_ref::<ProjectionExec>()?.input().clone();
+        let limited = GlobalLimitExec::new(input, limit.skip(), limit.fetch());
+        let limited: Arc<dyn ExecutionPlan> = Arc::new(limited);
+        let projection = below.clone();
+        return pays(&limited)
+            .then(|| projection.replace_children(vec![limited], options).ok())
+            .flatten();
+    }
     let merge = plan.downcast_ref::<SortPreservingMergeExec>()?;
     let projection = merge.input().downcast_ref::<ProjectionExec>()?;
-    let sort = projection.input().downcast_ref::<SortExec>()?;
-    let columns = projection.expr();
-    if merge.fetch().is_some() || !columns.iter().all(|c| c.expr.is::<ByColumn>()) {
+    let mut merged = projection.input().clone();
+    if let Some(inner) = merged.downcast_ref::<SortPreservingMergeExec>() {
+        // DataFusion merges below the projection, too. Nothing is left to do
+        // for the merge above, but to keep its limit.
+        let fetch = [merge.fetch(), inner.fetch()].into_iter().flatten().min();
+        let by = inner.expr().clone();
+        let inner = SortPreservingMergeExec::new(by, inner.input().clone());
+        merged = Arc::new(inner.with_fetch(fetch));
+    } else {
+        let sort = merged.downcast_ref::<SortExec>()?;
+        let columns = projection.expr();
+        if !columns.iter().all(|c| c.expr.is::<ByColumn>()) {
+            return None;
+        }
+        let below = |expr: Arc<dyn PhysicalExpr>| {
+            Ok(match expr.downcast_ref::<ByColumn>() {
+                Some(column) => Transformed::yes(columns[column.index()].expr.clone()),
+                None => Transformed::no(expr),
+            })
+        };
+        let same = |(above, by): (&PhysicalSortExpr, &PhysicalSortExpr)| {
+            let expr = above.expr.clone().transform_up(below);
+            above.options == by.options && expr.is_ok_and(|e| e.data.eq(&by.expr))
+        };
+        let by = sort.expr();
+        if merge.expr().len() != by.len() || !merge.expr().iter().zip(by.iter()).all(same) {
+            return None;
+        }
+        let inner = SortPreservingMergeExec::new(by.clone(), merged.clone());
+        merged = Arc::new(inner.with_fetch(merge.fetch()));
+    }
+    if merged.fetch().is_some() && !pays(&merged) {
         return None;
     }
-    let below = |expr: Arc<dyn PhysicalExpr>| {
-        Ok(match expr.downcast_ref::<ByColumn>() {
-            Some(column) => Transformed::yes(columns[column.index()].expr.clone()),
-            None => Transformed::no(expr),
-        })
-    };
-    let same = |(above, by): (&PhysicalSortExpr, &PhysicalSortExpr)| {
-        let expr = above.expr.clone().transform_up(below);
-        above.options == by.options && expr.is_ok_and(|e| e.data.eq(&by.expr))
-    };
-    let by = sort.expr();
-    if merge.expr().len() != by.len() || !merge.expr().iter().zip(by.iter()).all(same) {
-        return None;
-    }
-    let merged = SortPreservingMergeExec::new(by.clone(), projection.input().clone());
-    let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
     let projection = merge.input().clone();
-    projection
-        .replace_children(vec![Arc::new(merged)], options)
-        .ok()
+    projection.replace_children(vec![merged], options).ok()
 }
 
-/// Replace every sort without a limit that this module can do.
+/// Replace every sort that this module can do, and probably faster.
 pub(super) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     min_rows: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let sorted = plan.transform_down(|plan| {
-        if let Some(plan) = projected_last(&plan) {
+        if let Some(plan) = projected_last(&plan, min_rows) {
             return Ok(Transformed::yes(plan));
         }
-        Ok(match RadixSortExec::try_new(&plan, min_rows) {
-            Some(exec) => Transformed::yes(Arc::new(exec) as Arc<dyn ExecutionPlan>),
-            None => Transformed::no(plan),
+        Ok(match RadixSortExec::try_new(&plan) {
+            Some(exec) if exec.pays(min_rows) => {
+                Transformed::yes(Arc::new(exec) as Arc<dyn ExecutionPlan>)
+            }
+            _ => Transformed::no(plan),
         })
     })?;
     Ok(sorted.data)
@@ -1260,7 +1437,7 @@ mod tests {
             let by = sort.expr().clone();
             plan = Arc::new(SortPreservingMergeExec::new(by, Arc::new(sort)));
         }
-        let radix = RadixSortExec::try_new(&plan, 0).unwrap();
+        let radix = RadixSortExec::try_new(&plan).unwrap();
         assert_eq!(radix.merges, partitions > 1);
         let expected = run(Arc::new(expected), None).await.unwrap();
         let found = run(Arc::new(radix), None).await.unwrap();
@@ -1317,6 +1494,129 @@ mod tests {
         }
     }
 
+    /// Every combination of operators that has a limit, and of what it keeps.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn limits_keep_the_rows_that_datafusion_keeps() {
+        for count in [0, 5, 3000, 200_000] {
+            let all = rows(count);
+            for (skip, fetch) in [
+                (0, Some(1)),
+                (0, Some(40_000)),
+                (3, None),
+                (70_000, None),
+                (99_999, Some(10)),
+                (2_990, Some(100)),
+                (32_768, Some(32_768)),
+                (199_999, Some(5)),
+                (300_000, Some(7)),
+            ] {
+                for by in [&["i64", "row"][..], &["words", "row"], &["steps", "row"]] {
+                    let order = || by.iter().map(|name| (*name, SortOptions::default()));
+                    let expected = run(Arc::new(sort_by(order().collect(), input(&all, 1))), None);
+                    let expected = expected.await.unwrap();
+                    let start = skip.min(count);
+                    let len = fetch.unwrap_or(count).min(count - start);
+                    let expected = expected.slice(start, len);
+                    let last = fetch.map(|fetch| skip + fetch);
+                    let sort = sort_by(order().collect(), input(&all, 3));
+                    let sort = sort.with_preserve_partitioning(true).with_fetch(last);
+                    let by = sort.expr().clone();
+                    let merge = SortPreservingMergeExec::new(by, Arc::new(sort));
+                    let merge = merge.with_fetch(last);
+                    let plan = GlobalLimitExec::new(Arc::new(merge), skip, fetch);
+                    let plan: Arc<dyn ExecutionPlan> = Arc::new(plan);
+                    let radix = RadixSortExec::try_new(&plan).unwrap();
+                    assert_eq!(radix.limit(), (skip, fetch));
+                    let radix: Arc<dyn ExecutionPlan> = Arc::new(radix);
+                    // Again, as in a recursive query, and with another input.
+                    for parts in [3, 3, 2] {
+                        let plan = radix.clone().reset_state().unwrap();
+                        let options =
+                            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+                        let plan = plan.replace_children(vec![input(&all, parts)], options);
+                        let plan = plan.unwrap();
+                        assert!(plan.is::<RadixSortExec>());
+                        let found = run(plan, None).await.unwrap();
+                        assert!(found == expected, "{count} rows, {skip}, {fetch:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first rows of each partition, as below a merge with a limit.
+    #[tokio::test]
+    async fn partitions_have_limits_of_their_own() {
+        let all = rows(9000);
+        let sort = sort_by(vec![("day", SortOptions::default())], input(&all, 2));
+        let sort = sort.with_preserve_partitioning(true).with_fetch(Some(700));
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(sort);
+        let radix = RadixSortExec::try_new(&plan).unwrap();
+        assert!(!radix.merges);
+        let found = run(Arc::new(radix), None).await.unwrap();
+        assert_eq!(found.num_rows(), 1400);
+        // A merge without a limit does not return the first rows of all.
+        let by = plan.downcast_ref::<SortExec>().unwrap().expr().clone();
+        let merge = SortPreservingMergeExec::new(by, plan.clone());
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(merge);
+        assert!(RadixSortExec::try_new(&plan).is_none());
+    }
+
+    /// Rows that come about in the order go to the heap of DataFusion, if there
+    /// are not too many to keep.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rows_in_order_are_kept_by_a_heap() {
+        let all = rows(100_000);
+        for (name, descending) in [("row", false), ("row", true), ("day", false)] {
+            let options = SortOptions {
+                descending,
+                nulls_first: false,
+            };
+            let by = |partitions| sort_by(vec![(name, options)], input(&all, partitions));
+            let ordered = name == "row" && !descending;
+            assert_eq!(in_order(&all, by(1).expr()), ordered);
+            let expected = run(Arc::new(by(1)), None).await.unwrap();
+            for last in [500, 1000, 40_000] {
+                let sort = by(3).with_preserve_partitioning(true);
+                let sort = sort.with_fetch(Some(last));
+                let by = sort.expr().clone();
+                let merge = SortPreservingMergeExec::new(by, Arc::new(sort));
+                let plan: Arc<dyn ExecutionPlan> = Arc::new(merge.with_fetch(Some(last)));
+                let radix = Arc::new(RadixSortExec::try_new(&plan).unwrap());
+                let found = run(radix.clone(), None).await.unwrap();
+                let expected = expected.slice(0, last);
+                assert_eq!(found[name].as_ref(), expected[name].as_ref());
+                let heap = ordered && last * MOST_PER_ORDERED_ROW < 100_000;
+                let handed_on = radix.metrics().unwrap().sum_by_name("handed_on");
+                assert_eq!(handed_on.unwrap().as_usize() > 0, heap, "{name}, {last}");
+            }
+        }
+    }
+
+    /// The heap of DataFusion gets what was collected when there are more rows
+    /// than the plan could know.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn few_of_many_rows_are_kept_by_a_heap() {
+        let all = rows(100_000);
+        for (last, heap) in [(150, true), (200, false)] {
+            let order = vec![
+                ("i64", SortOptions::default()),
+                ("row", SortOptions::default()),
+            ];
+            let expected = run(Arc::new(sort_by(order.clone(), input(&all, 1))), None).await;
+            let sort = sort_by(order, input(&all, 3));
+            let sort = sort.with_preserve_partitioning(true).with_fetch(Some(last));
+            let by = sort.expr().clone();
+            let merge = SortPreservingMergeExec::new(by, Arc::new(sort));
+            let plan: Arc<dyn ExecutionPlan> = Arc::new(merge.with_fetch(Some(last)));
+            let radix = RadixSortExec::try_new(&plan).unwrap();
+            assert_eq!(radix.pays(1), !heap);
+            assert_eq!(radix.most_rows() < 100_000, heap);
+            let found = run(Arc::new(radix), None).await.unwrap();
+            assert!(found == expected.unwrap().slice(0, last));
+        }
+    }
+
     /// Like `SELECT row, day, price FROM rows ORDER BY price DESC, row`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_projection_does_not_keep_the_merge() {
@@ -1343,8 +1643,37 @@ mod tests {
         assert!(radix.is::<ProjectionExec>());
         assert!(radix.children()[0].is::<RadixSortExec>());
         assert_eq!(radix.schema(), plan.schema());
-        let expected = run(plan, None).await.unwrap();
+        let expected = run(plan.clone(), None).await.unwrap();
         assert_eq!(run(radix, None).await.unwrap(), expected);
+        // With a limit, DataFusion merges a second time below the projection.
+        let below = plan.children()[0].children()[0].clone();
+        let sort = below.downcast_ref::<SortExec>().unwrap().clone();
+        let sort: Arc<dyn ExecutionPlan> = Arc::new(sort.with_fetch(Some(60_010)));
+        let by = below.downcast_ref::<SortExec>().unwrap().expr().clone();
+        let twice = SortPreservingMergeExec::new(by, sort.clone()).with_fetch(Some(60_010));
+        for below in [sort, Arc::new(twice)] {
+            let columns = plan.children()[0].clone();
+            let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+            let columns = columns.replace_children(vec![below], options).unwrap();
+            let by = plan
+                .downcast_ref::<SortPreservingMergeExec>()
+                .unwrap()
+                .expr();
+            let merge = SortPreservingMergeExec::new(by.clone(), columns);
+            let merge = Arc::new(merge.with_fetch(Some(60_010)));
+            let limited: Arc<dyn ExecutionPlan> =
+                Arc::new(GlobalLimitExec::new(merge, 60_000, Some(10)));
+            let radix = rewrite(limited.clone(), 1).unwrap();
+            assert!(radix.is::<ProjectionExec>());
+            let sort = radix.children()[0].downcast_ref::<RadixSortExec>().unwrap();
+            assert_eq!(sort.limit(), (60_000, Some(10)));
+            assert_eq!(radix.schema(), plan.schema());
+            let found = run(radix, None).await.unwrap();
+            assert_eq!(found, expected.slice(60_000, 10));
+            // Few rows of many stay with the heap.
+            let kept = rewrite(limited, 1 << 40).unwrap();
+            assert!(kept.is::<GlobalLimitExec>());
+        }
         // Above the merge, one thread would have to compute this.
         let radix = rewrite(merged(lit(1)), 1).unwrap();
         assert!(radix.is::<SortPreservingMergeExec>());
@@ -1372,7 +1701,7 @@ mod tests {
         let needed: usize = batches.iter().map(bytes).sum();
         let input = MemorySourceConfig::try_new_exec(&[batches], rows.schema(), None);
         let plan: Arc<dyn ExecutionPlan> = Arc::new(sort_by(order(), input.unwrap()));
-        let radix = Arc::new(RadixSortExec::try_new(&plan, 0).unwrap());
+        let radix = Arc::new(RadixSortExec::try_new(&plan).unwrap());
         let mut spilled = 0;
         for kilobytes in [100, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 100_000] {
             let memory = Some(kilobytes << 10);

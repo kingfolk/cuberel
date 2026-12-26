@@ -236,7 +236,9 @@ impl Database {
     pub async fn open() -> Result<Database, JsError> {
         // Not the throughput preset, whose GROUP BY on the CPU spawns tasks.
         // The sessions differ only in where the operators run.
-        let cpu = AdapterOptions::planning_only().with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS);
+        let cpu = AdapterOptions::planning_only()
+            .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
+            .with_direct_windows(true);
         let cpu = session(cpu, 8192)?;
         let gpu = match device().await {
             Ok((executor, setup)) => {
@@ -253,7 +255,8 @@ impl Database {
                     .with_aggregate_request_rows(BATCH_ROWS)
                     .with_group_aggregate_placement(OnGpu)
                     .with_join_placement(OnGpu)
-                    .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS);
+                    .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
+                    .with_direct_windows(true);
                 let cache = InputCache::new(RESIDENT_BYTES);
                 let joins = JoinBuildCache::new(JOIN_BYTES.0, JOIN_BYTES.1, 16);
                 Ok(Gpu {
