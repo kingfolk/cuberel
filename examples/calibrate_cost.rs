@@ -25,7 +25,9 @@
 //! - `group`: `SELECT k, <aggregates> FROM g WHERE v < x GROUP BY k` over
 //!   `rows` rows with keys uniform in `[0, groups)`, of which the filter passes
 //!   `kept`, for light aggregate lists and for eight like TPC-H Q1's; also with
-//!   a key that is a long string (`strings`).
+//!   a key that is a long string (`strings`), where both sides read the file:
+//!   the strings of a table in memory lie in another order than its rows, and
+//!   the CPU then waits for memory in every row.
 //! - `join`: `SELECT f.v, d.w FROM f JOIN d ON f.k = d.k WHERE d.x < s` over
 //!   `probe` fact rows with keys uniform in `[0, build)` and `build`
 //!   dimension rows with unique keys, of which the filter keeps `s` percent.
@@ -51,8 +53,8 @@
 //!   a Parquet file: small batches in memory take the CPU a third longer.
 //!
 //! A fourth argument limits the run to some of
-//! `group,join,outer,semi,global,snapshot,star`, and a fifth `group` to some
-//! numbers of groups.
+//! `group,join,outer,semi,global,snapshot,star`, or to `strings`, the cases of
+//! `group` with such a key, and a fifth `group` to some numbers of groups.
 use cubecl::Device;
 use cuberel::{
     Executor,
@@ -697,7 +699,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     // More rows would not fit in memory in the four forms compared.
-    for &rows in group_rows[..4].iter().filter(|_| run("group")) {
+    for &rows in group_rows[..4]
+        .iter()
+        .filter(|_| run("group") || run("strings"))
+    {
         for &groups in &group_counts {
             if groups as usize > rows {
                 continue;
@@ -734,7 +739,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 partitions,
                 &tables,
             )?;
-            for key in ["k", "s"] {
+            let keys: &[&str] = if run("group") { &["k", "s"] } else { &["s"] };
+            for &key in keys {
                 for ((aggregates, list), passing) in GROUP_AGGREGATES
                     .into_iter()
                     .flat_map(|a| GROUP_PASSING.map(|passing| (a, passing)))
@@ -766,7 +772,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     let resident = stored.context(cached(place()), partitions).await?;
                     // A case the shared limits cannot admit is skipped, as the
                     // plan-time budget would keep it on CPU.
-                    let sides = [&on, &resident, &off];
+                    let cpu = if key == "s" { &packed } else { &off };
+                    let sides = [&on, &resident, cpu];
                     let ([d, r, c], out) = match measure_all(sides, &sql, samples).await {
                         Ok(m) => m,
                         Err(e) => {

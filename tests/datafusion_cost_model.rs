@@ -399,7 +399,16 @@ async fn strings(executor: Executor) {
             let values = (0..FACT_ROWS).map(|i| format!("{name}{}", i % 100));
             Arc::new(StringViewArray::from_iter_values(values)) as ArrayRef
         };
-        let columns = [("short", text("n")), ("long", text("the name of "))];
+        let some = (0..FACT_ROWS).map(|i| match i % 9 {
+            0 => format!("the name of {}", i % 100),
+            _ => String::new(),
+        });
+        let some = Arc::new(StringViewArray::from_iter_values(some)) as ArrayRef;
+        let columns = [
+            ("short", text("n")),
+            ("long", text("the name of ")),
+            ("some", some),
+        ];
         let batch = RecordBatch::try_from_iter(columns).unwrap();
         let rows = batch.num_rows() / partitions;
         let parts = (0..partitions).map(|p| vec![batch.slice(p * rows, rows)]);
@@ -407,10 +416,17 @@ async fn strings(executor: Executor) {
         ctx.register_table("t", Arc::new(table)).unwrap();
     };
     let by = |keys| format!("SELECT {keys}, count(*) FROM t GROUP BY {keys}");
+    // Finding the groups costs a query without aggregates as much.
+    let mut finding = flat(1.0, 0.0);
+    finding.group[0].sides.cpu.per_million = [0.0, 2e6 / FACT_ROWS as f64, 0.0];
+    let distinct = [("SELECT DISTINCT short FROM t".to_string(), true)];
+    grouped(executor.clone(), finding, texts, &distinct).await;
     let queries = [
         (by("short"), false),
         (by("long"), true),
         (by("short, long"), true),
+        // Most rows have an empty key, however many of the values are long.
+        (by("some"), false),
     ];
     grouped(executor, model, texts, &queries).await;
 }
