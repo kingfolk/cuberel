@@ -9,7 +9,9 @@
 `cargo build --release --locked --all-features --example calibrate_cost`)
 on Metal, keeps its samples and fits them. With `--ops` it runs only those
 operator classes and, when OUT.json exists, replaces only their samples in
-it, and with `--groups` of `group` only those with these numbers of groups. `fit` refits saved samples.
+it, and with `--groups` of `group` only those with these numbers of groups. The
+class `strings` is the samples of `group` whose key is a long string. `fit`
+refits saved samples.
 
 Each side is fitted as milliseconds = fixed + Σ coefficient × feature / 1e6,
 minimizing relative error (small cases decide the fixed costs as much as
@@ -242,8 +244,10 @@ def main():
             if doc['partitions'] != a.partitions:
                 sys.exit(f"{a.out} was calibrated with {doc['partitions']} partitions")
             def kept(s):
-                other = groups and s['op'] == 'group' and str(s['groups']) not in groups
-                return s['op'] not in ops or other
+                if s['op'] != 'group':
+                    return s['op'] not in ops
+                ran = 'group' in ops or ('strings' in ops and s['strings'])
+                return not ran or (groups and str(s['groups']) not in groups)
             doc['samples'] = [s for s in doc['samples'] if kept(s)] + samples
         else:
             doc = dict(machine=platform.machine(), partitions=a.partitions, samples=samples)

@@ -319,7 +319,7 @@ impl<'a> Prune<'a> {
                     .iter()
                     .take(aggregate.group_expr().expr().len())
                     .filter(|key| super::dictionary::is_string(key.data_type()))
-                    .count(),
+                    .count() as f64,
                 staged_filter: if snapshot && !grouped && self.cost.is_some() {
                     staged_filter_work(maps, operations, self.filter_order_rows)
                 } else {
@@ -1356,6 +1356,17 @@ impl GlobalPlan {
             }
             _ => 0.0,
         };
+        let kept = if self.keys.is_empty() {
+            1.0
+        } else {
+            kept(&self.nodes, &self.input)
+        };
+        // A filter such as `key <> ''` passes just the rows with a long key,
+        // so as many of these are taken to pass as may.
+        let strings = self.key_outputs.iter().map(|key| match key {
+            KeyOutput::Dictionary(d) => (d.long_rows() / kept).min(1.0),
+            _ => 0.0,
+        });
         Workload {
             sql_aggregates: self.outputs.len(),
             device_aggregates: self.inspection.aggregates,
@@ -1363,16 +1374,8 @@ impl GlobalPlan {
             operations: self.operations,
             resident,
             narrow: self.snapshot.as_ref().is_some_and(|s| s.narrow),
-            kept: if self.keys.is_empty() {
-                1.0
-            } else {
-                kept(&self.nodes, &self.input)
-            },
-            strings: self
-                .key_outputs
-                .iter()
-                .filter(|key| matches!(key, KeyOutput::Dictionary(d) if d.long()))
-                .count(),
+            kept,
+            strings: strings.sum(),
             staged_filter: None,
         }
     }

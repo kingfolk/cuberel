@@ -451,18 +451,28 @@ impl Dictionary {
         self.values.len()
     }
 
-    /// Whether most of the values are longer than the 12 bytes that a string
-    /// view holds itself, as a sample of them tells.
-    pub(crate) fn long(&self) -> bool {
-        let Some(values) = Strings::new(&self.values) else {
-            return false;
+    /// The part of the encoded rows whose value is longer than the 12 bytes
+    /// that a string view holds itself, as a sample of them tells. Most rows
+    /// may hold one short value, such as an empty string, and few of the values.
+    pub(crate) fn long_rows(&self) -> f64 {
+        const SAMPLES: usize = 1024;
+        let rows: usize = self.encoded.iter().map(|e| e.codes.len()).sum();
+        let Some(values) = Strings::new(&self.values).filter(|_| rows > 0) else {
+            return 0.0;
         };
-        let step = self.len().div_ceil(64).max(1);
-        let lengths = (0..self.len()).step_by(step).map(|i| values.value(i).len());
-        let (long, all) = lengths.fold((0, 0), |(long, all), length| {
-            (long + usize::from(length > 12), all + 1)
-        });
-        2 * long > all
+        let step = rows.div_ceil(SAMPLES);
+        let (mut next, mut start, mut all, mut long) = (0, 0, 0usize, 0usize);
+        for codes in self.encoded.iter().map(|e| &e.codes) {
+            while next < start + codes.len() {
+                let row = next - start;
+                let length = |code: i32| values.value(code as usize).len();
+                long += usize::from(codes.is_valid(row) && length(codes.value(row)) > 12);
+                all += 1;
+                next += step;
+            }
+            start += codes.len();
+        }
+        long as f64 / all as f64
     }
 
     /// Arrays encoded by value because they were not (slices of) the
@@ -1046,6 +1056,45 @@ mod tests {
     fn built(data_type: &ArrowType, arrays: &[ArrayRef]) -> Result<Dictionary, Unsupported> {
         let work = Dictionary::build(data_type.clone(), arrays.to_vec(), false);
         crate::datafusion::scan::finish(std::pin::pin!(work))
+    }
+
+    #[test]
+    fn long_values_count_by_their_rows() {
+        let long = |i: usize| format!("a value of its own, {i}");
+        let part = |rows: std::ops::Range<usize>, every: usize| {
+            let values = rows.map(|i| match i % every {
+                0 => Some(long(i)),
+                1 => None,
+                _ => Some(String::new()),
+            });
+            Arc::new(values.collect::<StringViewArray>()) as ArrayRef
+        };
+        // Nearly all distinct values are long, and an eighth of the rows is.
+        let some = built(
+            &ArrowType::Utf8View,
+            &[part(0..50_001, 8), part(50_001..80_000, 8)],
+        )
+        .unwrap();
+        assert!(
+            (some.long_rows() - 0.125).abs() < 0.04,
+            "{}",
+            some.long_rows()
+        );
+        let all: ArrayRef = Arc::new(StringViewArray::from_iter_values((0..5000).map(long)));
+        assert_eq!(
+            built(&ArrowType::Utf8View, &[all]).unwrap().long_rows(),
+            1.0
+        );
+        let short: ArrayRef = Arc::new(StringViewArray::from(vec!["twelve bytes"; 10]));
+        assert_eq!(
+            built(&ArrowType::Utf8View, &[short]).unwrap().long_rows(),
+            0.0
+        );
+        let none: ArrayRef = Arc::new(StringViewArray::from(Vec::<&str>::new()));
+        assert_eq!(
+            built(&ArrowType::Utf8View, &[none]).unwrap().long_rows(),
+            0.0
+        );
     }
 
     #[tokio::test]

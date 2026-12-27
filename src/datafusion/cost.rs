@@ -100,10 +100,10 @@ pub(crate) struct Workload {
     pub(crate) narrow: bool,
     /// The part of the rows that a GROUP BY's filters pass.
     pub(crate) kept: f64,
-    /// GROUP BY keys that are strings longer than a view holds itself. The CPU
-    /// follows each to its bytes, the device reads codes. Before a key's
-    /// values are known, any string.
-    pub(crate) strings: usize,
+    /// GROUP BY keys that are strings longer than a view holds itself, on
+    /// average over the rows that pass. The CPU follows each to its bytes, the
+    /// device reads codes. Before a key's values are known, any string.
+    pub(crate) strings: f64,
     /// The alternative CPU filter plan when the throughput preset stages it.
     pub(crate) staged_filter: Option<StagedFilterWork>,
 }
@@ -197,6 +197,8 @@ pub struct CostModel {
 impl Default for CostModel {
     /// Apple M1 (4 performance and 4 efficiency cores), Metal, 8 partitions:
     /// `benchmarks/compare/cost-m1.json`.
+    // A measured coefficient may happen to be near a constant.
+    #[allow(clippy::approx_constant)]
     fn default() -> Self {
         include!("cost_m1.rs")
     }
@@ -364,12 +366,14 @@ impl CostModel {
     }
 
     /// The same of a GROUP BY: what every row read costs, and what only those
-    /// that pass the filters do.
+    /// that pass the filters do. One without aggregates, such as DISTINCT, is
+    /// charged for one: every sample has some, so what finding a row's group
+    /// costs is part of theirs.
     fn grouped(sides: &ScanSides, rows: f64, work: &Workload) -> (f64, f64) {
         let kept = rows * work.kept;
-        let device = [rows, kept * work.device_aggregates as f64, kept];
-        let strings = kept * work.strings as f64;
-        let cpu = [rows, kept * work.sql_aggregates as f64, strings];
+        let aggregates = |count: usize| kept * count.max(1) as f64;
+        let device = [rows, aggregates(work.device_aggregates), kept];
+        let cpu = [rows, aggregates(work.sql_aggregates), kept * work.strings];
         Self::both(sides, device, cpu, work)
     }
 
@@ -645,7 +649,7 @@ mod tests {
             resident: 1.0,
             narrow: false,
             kept: 1.0,
-            strings: 0,
+            strings: 0.0,
             staged_filter: None,
         };
         let staged = Workload {
@@ -698,7 +702,7 @@ mod tests {
                             resident,
                             narrow: false,
                             kept,
-                            strings: 1,
+                            strings: 1.0,
                             staged_filter: None,
                         };
                         let early = model.group_on_cpu(
@@ -742,7 +746,7 @@ mod tests {
             resident: 0.0,
             narrow: false,
             kept: 1.0,
-            strings: 0,
+            strings: 0.0,
             staged_filter: None,
         };
         let global = model.global_on_cpu(&input, false, 1e6, 1..=3, work);
