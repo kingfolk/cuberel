@@ -13,9 +13,17 @@ use datafusion::{
         array::{Array, Int64Array, RecordBatch, StringArray},
         util::pretty::pretty_format_batches,
     },
-    datasource::MemTable,
-    execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
-    physical_plan::collect,
+    datasource::{MemTable, memory::MemorySourceConfig},
+    execution::{
+        memory_pool::{MemoryConsumer, MemoryPool},
+        runtime_env::RuntimeEnvBuilder,
+        session_state::SessionStateBuilder,
+    },
+    physical_expr::expressions::col,
+    physical_plan::{
+        ExecutionPlan, Partitioning, coalesce_partitions::CoalescePartitionsExec, collect,
+        repartition::RepartitionExec,
+    },
     prelude::{SessionConfig, SessionContext},
 };
 use futures::StreamExt;
@@ -221,4 +229,41 @@ async fn one_consumer_may_read_two_results_in_turn() {
         }
     }
     assert_eq!((n, m), (400_000, 400_000));
+}
+
+/// The tasks of a repartition that spills could wait for the reader of one
+/// file, which waited for them to write to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repartition_that_spills_ends() {
+    let pool = QueryPool::new(MB);
+    let ctx = session(Some(&pool), |o| o);
+    let shared: Arc<dyn MemoryPool> = Arc::new(pool.clone());
+    let rest = MemoryConsumer::new("rest").register(&shared);
+    rest.grow(MB as usize);
+    let (inputs, batches, rows) = (4, 100, 1024);
+    let input = |input: i64| {
+        let batch = |batch: i64| {
+            let values = (0..rows).map(|row| row * 7 + batch * rows + input);
+            let values: Arc<dyn Array> = Arc::new(Int64Array::from_iter_values(values));
+            // Writing wide rows takes long enough for others to write, too.
+            let columns = (0..40).map(|i| (format!("c{i}"), values.clone()));
+            RecordBatch::try_from_iter(columns).unwrap()
+        };
+        (0..batches).map(batch).collect::<Vec<_>>()
+    };
+    let input: Vec<_> = (0..inputs).map(input).collect();
+    let schema = input[0][0].schema();
+    for _ in 0..8 {
+        let source = MemorySourceConfig::try_new_exec(&input, schema.clone(), None).unwrap();
+        let hash = Partitioning::Hash(vec![col("c0", &schema).unwrap()], 2);
+        let plan = Arc::new(RepartitionExec::try_new(source, hash).unwrap());
+        let plan = Arc::new(CoalescePartitionsExec::new(plan.clone()));
+        let running = collect(plan.clone(), ctx.task_ctx());
+        let found = tokio::time::timeout(Duration::from_secs(60), running).await;
+        let found = found.expect("the query stands still").unwrap();
+        let found: usize = found.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(found as i64, inputs * batches * rows);
+        let spilled = plan.children()[0].metrics().unwrap().spill_count();
+        assert!(spilled.unwrap() > 0);
+    }
 }
