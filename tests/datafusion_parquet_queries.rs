@@ -9,17 +9,18 @@ mod settings;
 mod tpch;
 
 use cuberel::datafusion::{
-    AdapterOptions, ColumnCache, SharedResources, enable_parquet, register, register_parquet,
+    AdapterOptions, ColumnCache, QueryPool, SharedResources, enable_parquet, register,
+    register_parquet,
 };
 use datafusion::{
     arrow::util::display::{ArrayFormatter, FormatOptions},
     dataframe::DataFrameWriteOptions,
-    execution::session_state::SessionStateBuilder,
+    execution::{memory_pool::MemoryConsumer, session_state::SessionStateBuilder},
     physical_plan::{collect, displayable},
     prelude::{ParquetReadOptions, SessionConfig, SessionContext},
 };
 use settings::{SETTINGS, assert_distinct, executors, limited, sound};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 const PARTITIONS: usize = 4;
 
@@ -162,11 +163,7 @@ async fn compare(files: &[(String, String)], setup: &[&str], queries: &[String])
                 );
                 if *name == "tight" {
                     let env = ctx.runtime_env();
-                    eprintln!(
-                        "{:?}",
-                        env.memory_pool
-                            .downcast_ref::<cuberel::datafusion::QueryPool>()
-                    );
+                    eprintln!("{:?}", env.memory_pool.downcast_ref::<QueryPool>());
                 }
             }
         }
@@ -174,9 +171,8 @@ async fn compare(files: &[(String, String)], setup: &[&str], queries: &[String])
     assert!(wrong.is_empty(), "wrong answers: {wrong:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn tpch_from_parquet_matches_datafusion() {
-    let directory = Directory::new("tpch");
+/// TPC-H's tables as files in `directory`.
+async fn tpch_files(directory: &Directory) -> Vec<(String, String)> {
     let memory = SessionContext::new_with_config(config());
     tpch::register_tables(&memory, &tpch::generate(0.01, 2, 8192)).unwrap();
     let mut files = Vec::new();
@@ -193,8 +189,60 @@ async fn tpch_from_parquet_matches_datafusion() {
         files.push((name, url));
     }
     assert_eq!(files.len(), 8);
+    files
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tpch_from_parquet_matches_datafusion() {
+    let directory = Directory::new("tpch");
+    let files = tpch_files(&directory).await;
     let queries: Vec<String> = tpch::QUERIES.iter().map(|sql| sql.to_string()).collect();
     compare(&files, &[], &queries).await;
+}
+
+/// Whether a query runs out of memory at first depends on the timing. Here all
+/// do that need any: something else has most of the limit until they start over.
+#[tokio::test(flavor = "multi_thread")]
+async fn tpch_queries_that_run_again_match_datafusion() {
+    let directory = Directory::new("tpch-again");
+    let files = tpch_files(&directory).await;
+    let oracle = oracle(&files).await;
+    let (_, executor) = executors().pop().unwrap();
+    let (name, set) = SETTINGS.last().unwrap();
+    assert_eq!(*name, "tight");
+    let cache = ColumnCache::new(1 << 30);
+    let resources = SharedResources::default();
+    let options = set(AdapterOptions::throughput_with_resources(
+        executor, resources,
+    ));
+    let builder = SessionStateBuilder::new_with_default_features().with_config(config());
+    let state = register(limited(name, 8, builder), options);
+    let ctx = enable_parquet(SessionContext::new_with_state(state.build()), &cache);
+    for (name, url) in &files {
+        register_parquet(&ctx, name, url, &cache).await.unwrap();
+    }
+    let env = ctx.runtime_env();
+    let pool = env.memory_pool.downcast_ref::<QueryPool>().unwrap().clone();
+    for (i, sql) in tpch::QUERIES.iter().enumerate() {
+        let before = pool.stats();
+        let rest = MemoryConsumer::new("rest").register(&env.memory_pool);
+        rest.grow(before.limit_bytes as usize - (1 << 20));
+        let watched = pool.clone();
+        let release = tokio::spawn(async move {
+            while watched.stats().retried_queries == before.retried_queries {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            drop(rest);
+        });
+        let found = tokio::time::timeout(Duration::from_secs(120), rows(&ctx, sql)).await;
+        release.abort();
+        let _ = release.await;
+        let found = found.unwrap_or_else(|_| panic!("Q{} stands still: {pool:?}", i + 1));
+        let expected = rows(&oracle, sql).await;
+        assert_eq!(found, expected, "Q{}: {pool:?}", i + 1);
+    }
+    let stats = pool.stats();
+    assert!(stats.retried_queries >= 15, "{stats:?}");
 }
 
 /// The columns ClickBench's queries read, with its types. Values repeat often

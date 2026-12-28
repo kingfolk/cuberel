@@ -11,6 +11,9 @@
 //! with keys, and joins that make few rows out of many pairs get their input in
 //! slices. It also takes the place of what DataFusion does with tasks and
 //! 64-bit sizes, see [`Work`].
+//!
+//! [`CompactRule`] is for a query that runs again with little memory: the same
+//! node gives sorts batches that count only what they need.
 use super::task;
 use ::datafusion::{
     arrow::compute::concat_batches,
@@ -31,14 +34,15 @@ use ::datafusion::{
         analyze::AnalyzeExec,
         coalesce_partitions::CoalescePartitionsExec,
         display::DisplayableExecutionPlan,
-        execution_plan::CardinalityEffect,
+        execution_plan::{CardinalityEffect, replace_children_if_necessary},
         joins::{CrossJoinExec, NestedLoopJoinExec},
+        sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
         statistics::{ChildStats, StatisticsArgs, StatisticsContext},
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::{ArrayRef, RecordBatch, StringArray};
-use arrow_schema::SchemaRef;
+use arrow_array::{Array, ArrayRef, RecordBatch, StringArray, cast::AsArray};
+use arrow_schema::{DataType, FieldRef, SchemaRef};
 use cubecl::benchmark::Instant;
 use futures::{Stream, StreamExt, TryStreamExt};
 use std::{
@@ -86,6 +90,42 @@ impl PhysicalOptimizerRule for YieldRule {
     }
 }
 
+/// Puts a [`Work::Compact`] below whatever sorts text or merges sorted text.
+#[derive(Debug)]
+pub(super) struct CompactRule;
+
+impl PhysicalOptimizerRule for CompactRule {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        plan.transform_up(|plan| {
+            // The first rows of an order copy what they keep on their own.
+            let sort = plan.downcast_ref::<SortExec>();
+            let holds = sort.is_some_and(|sort| sort.fetch().is_none())
+                || plan.is::<SortPreservingMergeExec>();
+            let views = |field: &FieldRef| {
+                matches!(field.data_type(), DataType::Utf8View | DataType::BinaryView)
+            };
+            if !holds || !plan.schema().fields().iter().any(views) {
+                return Ok(Transformed::no(plan));
+            }
+            let input = YieldExec::above(plan.children()[0].clone(), Work::Compact);
+            replace_children_if_necessary(plan, vec![input]).map(Transformed::yes)
+        })
+        .data()
+    }
+
+    fn name(&self) -> &str {
+        "cuberel_compact"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
 /// `plan` for a program without a runtime, as in a browser. `EXPLAIN ANALYZE`
 /// runs its query in tasks, and no optimizer rule gets to see more than that
 /// query.
@@ -112,10 +152,7 @@ impl PhysicalOptimizerRule for OneThreadRule {
         plan: Arc<dyn ExecutionPlan>,
         options: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        use ::datafusion::physical_plan::{
-            execution_plan::replace_children_if_necessary, joins::HashJoinExec,
-            sorts::sort::SortExec,
-        };
+        use ::datafusion::physical_plan::joins::HashJoinExec;
         let parts = |p: &Arc<dyn ExecutionPlan>| p.output_partitioning().partition_count();
         let joins = |p: &Arc<dyn ExecutionPlan>| p.is::<HashJoinExec>();
         let large = options.execution.batch_size.get() > COMPARED_ROWS;
@@ -222,6 +259,12 @@ enum Work {
     /// of the same large arrays, and a sort counts all of the arrays for each
     /// one. That sum does not fit a `usize` of 32 bits, and then the sort fails.
     Gather,
+    /// Copy the text of each batch into a buffer of its own. A repartition
+    /// starts a block for each batch, twice as large as the last one and up to a
+    /// megabyte, however little text there is, and other batches are slices of
+    /// large arrays. DataFusion counts all of that for each batch: 700 rows with
+    /// names of 18 bytes counted 1.1 MB, more than the share of a sort.
+    Compact,
     /// Read all, and return the plan with its metrics as `EXPLAIN ANALYZE` does,
     /// which DataFusion runs in tasks, too.
     Analyze { verbose: bool },
@@ -255,9 +298,12 @@ impl YieldExec {
             Work::InTurn => CoalescePartitionsExec::new(input.clone())
                 .properties()
                 .clone(),
-            Work::Yield | Work::Slice { .. } | Work::Compare | Work::Around | Work::Gather => {
-                input.properties().clone()
-            }
+            Work::Yield
+            | Work::Slice { .. }
+            | Work::Compare
+            | Work::Around
+            | Work::Gather
+            | Work::Compact => input.properties().clone(),
             Work::Analyze { verbose } => {
                 let schema = LogicalPlan::explain_schema();
                 let analyze = AnalyzeExec::builder(verbose, false, input.clone(), schema);
@@ -372,6 +418,10 @@ impl ExecutionPlan for YieldExec {
             }
             Work::InTurn => stream(in_turn(self.input.clone(), context).boxed()),
             Work::Gather => stream(gather(self.input.execute(partition, context)?).boxed()),
+            Work::Compact => {
+                let input = self.input.execute(partition, context)?;
+                stream(input.map(|batch| compact(batch?)).boxed())
+            }
             Work::Analyze { verbose } => {
                 let (input, schema) = (self.input.clone(), self.schema());
                 let analyzed = analyze(input, context, schema, verbose);
@@ -446,6 +496,19 @@ fn gather(input: SendableRecordBatchStream) -> impl Stream<Item = Result<RecordB
         };
         Ok(Some((batch, input)))
     })
+}
+
+/// See [`Work::Compact`].
+fn compact(batch: RecordBatch) -> Result<RecordBatch> {
+    let columns = batch.columns().iter().map(|column| -> ArrayRef {
+        match column.data_type() {
+            DataType::Utf8View => Arc::new(column.as_string_view().gc()),
+            DataType::BinaryView => Arc::new(column.as_binary_view().gc()),
+            _ => column.clone(),
+        }
+    });
+    // Views are in at least one column, so the rows need no count.
+    Ok(RecordBatch::try_new(batch.schema(), columns.collect())?)
 }
 
 struct Yielding {
@@ -569,13 +632,13 @@ mod tests {
     use super::*;
     use ::datafusion::{
         arrow::{
-            array::{AsArray, Int32Array},
+            array::{Int32Array, StringViewArray},
             datatypes::Int32Type,
             util::pretty::pretty_format_batches,
         },
         datasource::MemTable,
         execution::SessionStateBuilder,
-        physical_plan::{collect, displayable},
+        physical_plan::{collect, displayable, execute_stream},
         prelude::{SessionConfig, SessionContext},
     };
     use futures::{FutureExt, executor::block_on, future::poll_fn};
@@ -888,5 +951,61 @@ mod tests {
         let first = poll_fn(|cx| Poll::Ready(stream.poll_next_unpin(cx).is_pending())).await;
         assert!(first);
         assert!(stream.next().now_or_never().flatten().is_some());
+    }
+
+    /// Batches that are slices of one array count all of its text each.
+    #[tokio::test]
+    async fn sorts_get_batches_that_count_their_own_text() {
+        use ::datafusion::common::utils::memory::get_record_batch_memory_size;
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(2));
+        let text = (0..64 * 1024).map(|i| format!("a text of some length, {i}"));
+        let text: ArrayRef = Arc::new(StringViewArray::from_iter_values(text));
+        let ids: ArrayRef = Arc::new(Int32Array::from_iter_values((0..64 * 1024).rev()));
+        let all = RecordBatch::try_from_iter([("id", ids), ("s", text)]).unwrap();
+        let slices = |half: usize| (0..32).map(move |i| (half * 32 + i) * 1024);
+        let slices = |half| slices(half).map(|at| all.slice(at, 1024)).collect();
+        let table = MemTable::try_new(all.schema(), vec![slices(0), slices(1)]).unwrap();
+        ctx.register_table("t", Arc::new(table)).unwrap();
+        let plan = async |sql: &str| {
+            let plan = ctx.sql(sql).await.unwrap();
+            let plan = plan.create_physical_plan().await.unwrap();
+            let compact = CompactRule.optimize(plan.clone(), &ConfigOptions::new());
+            (plan, compact.unwrap())
+        };
+        let count = |plan: &Arc<dyn ExecutionPlan>| {
+            let shown = displayable(plan.as_ref()).indent(false).to_string();
+            shown.matches("YieldExec: Compact").count()
+        };
+
+        let (plain, compact) = plan("SELECT s, id FROM t ORDER BY id").await;
+        assert_eq!(count(&compact), 2);
+        let expected = collect(plain, ctx.task_ctx()).await.unwrap();
+        let found = collect(compact.clone(), ctx.task_ctx()).await.unwrap();
+        let one = |batches: &[RecordBatch]| concat_batches(&batches[0].schema(), batches).unwrap();
+        assert_eq!(one(&found), one(&expected));
+
+        let below_sort = |mut plan: Arc<dyn ExecutionPlan>| {
+            while !plan.is::<SortExec>() {
+                plan = plan.children()[0].clone();
+            }
+            plan.children()[0].clone()
+        };
+        let below = below_sort(compact);
+        assert_eq!(count(&below), 1);
+        let mut batches = execute_stream(below, ctx.task_ctx()).unwrap();
+        let mut rows = 0;
+        while let Some(batch) = batches.try_next().await.unwrap() {
+            rows += batch.num_rows();
+            let bytes = get_record_batch_memory_size(&batch);
+            // The ids are still a slice of 256 KB; the text was one of 2 MB.
+            assert!(bytes < 400 << 10, "{bytes} bytes");
+        }
+        assert_eq!(rows, 64 * 1024);
+
+        // A sort that keeps the first rows copies them, and one without text
+        // has nothing to copy.
+        let (_, first) = plan("SELECT s, id FROM t ORDER BY id LIMIT 3").await;
+        assert_eq!(count(&below_sort(first)), 0);
+        assert_eq!(count(&plan("SELECT id FROM t ORDER BY id").await.1), 0);
     }
 }
