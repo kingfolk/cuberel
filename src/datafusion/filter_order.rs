@@ -667,3 +667,56 @@ fn widening(from: &DataType, to: &DataType) -> bool {
                 | (LargeUtf8, Utf8View)
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Conjuncts, OnceLock, PhysicalExpr, StagePlan, Timings};
+    use ::datafusion::physical_expr::expressions::lit;
+    use std::sync::Arc;
+
+    /// TPC-H Q12's filter over (key, ship, commit, receipt, mode), keeping
+    /// key and mode, when its strings take `strings` nanoseconds a row.
+    fn q12(strings: f64) -> StagePlan {
+        const ROWS: u64 = 4096;
+        // mode IN (..), commit < receipt, ship < commit, receipt >= .., receipt < ..
+        let kept: [&dyn Fn(u64) -> bool; 5] = [
+            &|r| r % 7 < 2,
+            &|r| r / 7 % 5 < 3,
+            &|r| r / 35 % 2 == 0,
+            &|r| r / 70 % 20 >= 6,
+            &|r| r / 70 % 20 < 9,
+        ];
+        let masks = (kept.iter())
+            .map(|keeps| {
+                (0..ROWS / 64)
+                    .map(|w| (0..64).fold(0, |m, b| m | u64::from(keeps(w * 64 + b)) << b))
+                    .collect()
+            })
+            .collect();
+        let exprs: Vec<Arc<dyn PhysicalExpr>> = (0..5).map(|_| lit(true)).collect();
+        let conjuncts = Conjuncts {
+            exprs: exprs.iter().collect(),
+            timings: Arc::new(Timings {
+                costs: vec![strings, 0.4, 0.4, 0.25, 0.25],
+                selects: vec![1.0, 0.8, 0.8, 0.8, 2.0],
+                copies: vec![2.0, 1.5, 1.5, 1.5, 5.0],
+                masks,
+                rows: ROWS as usize,
+                stages: OnceLock::new(),
+            }),
+            columns: vec![0b10000, 0b01100, 0b00110, 0b01000, 0b01000],
+            output: 0b10001,
+            inputs: 5,
+        };
+        conjuncts.search().expect("stages are cheaper")
+    }
+
+    #[test]
+    fn slow_conjuncts_come_last() {
+        // Alone in the last of two stages.
+        let slow = q12(8.0);
+        assert_eq!((slow.order[4], slow.cuts), (0, vec![4, 5]));
+        // They keep 2 rows of 7, so cheap strings come earlier.
+        assert_ne!(q12(0.1).order[4], 0);
+    }
+}
