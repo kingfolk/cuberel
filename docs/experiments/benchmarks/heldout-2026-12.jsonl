@@ -1,0 +1,429 @@
+{"suite": "heldout", "data": "sf1", "query": "band_join", "engine": "datafusion-before", "times_ms": [37.77, 33.11, 35.28, 34.28, 31.35, 36.04, 34.94, 33.92]}
+{"suite": "heldout", "data": "sf1", "query": "band_join", "engine": "cuberel-before", "times_ms": [31.65, 30.98, 29.1, 28.39, 32.65, 28.1, 29.0, 33.04]}
+{"suite": "heldout", "data": "sf1", "query": "corr_avg", "engine": "datafusion-before", "times_ms": [23.03, 21.82, 22.08, 22.45, 21.88, 22.38, 22.1, 22.15]}
+{"suite": "heldout", "data": "sf1", "query": "corr_avg", "engine": "cuberel-before", "times_ms": [19.97, 18.79, 18.84, 18.73, 17.87, 18.32, 18.58, 19.03]}
+{"suite": "heldout", "data": "sf1", "query": "cross_counts", "engine": "datafusion-before", "times_ms": [15.76, 14.8, 14.61, 14.7, 14.37, 14.24, 14.32, 14.44]}
+{"suite": "heldout", "data": "sf1", "query": "cross_counts", "engine": "cuberel-before", "times_ms": [16.94, 15.52, 15.2, 15.35, 15.11, 15.13, 15.56, 15.02]}
+{"suite": "heldout", "data": "sf1", "query": "cube_join", "engine": "datafusion-before", "times_ms": [59.2, 55.79, 57.05, 57.87, 57.39, 55.37, 56.08, 55.89]}
+{"suite": "heldout", "data": "sf1", "query": "cube_join", "engine": "cuberel-before", "times_ms": [69.29, 66.45, 69.02, 68.88, 66.03, 70.99, 71.13, 72.02]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_pairs", "engine": "datafusion-before", "times_ms": [49.6, 50.33, 49.76, 49.1, 50.51, 48.81, 51.04, 50.26]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_pairs", "engine": "cuberel-before", "times_ms": [37.03, 32.77, 31.05, 32.04, 31.31, 31.58, 31.2, 32.0]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_per_key", "engine": "datafusion-before", "times_ms": [52.16, 50.61, 51.73, 52.62, 50.88, 50.44, 52.24, 52.52]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_per_key", "engine": "cuberel-before", "times_ms": [38.5, 37.38, 36.6, 35.27, 35.35, 35.63, 35.55, 34.51]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_two", "engine": "datafusion-before", "times_ms": [102.17, 99.43, 103.94, 102.6, 99.3, 100.28, 98.74, 104.62]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_two", "engine": "cuberel-before", "times_ms": [105.83, 102.23, 103.29, 107.77, 106.19, 103.16, 106.42, 99.83]}
+{"suite": "heldout", "data": "sf1", "query": "exists_or_exists", "engine": "datafusion-before", "times_ms": [9.86, 8.39, 8.74, 8.69, 9.08, 8.58, 9.29, 9.56]}
+{"suite": "heldout", "data": "sf1", "query": "exists_or_exists", "engine": "cuberel-before", "times_ms": [570.88, 12.84, 13.52, 12.95, 13.26, 13.41, 13.19, 13.36]}
+{"suite": "heldout", "data": "sf1", "query": "frequent_in", "engine": "datafusion-before", "times_ms": [95.49, 93.01, 94.55, 94.22, 92.61, 91.94, 92.97, 93.9]}
+{"suite": "heldout", "data": "sf1", "query": "frequent_in", "engine": "cuberel-before", "times_ms": [33.58, 31.4, 30.92, 30.61, 30.94, 31.65, 31.57, 31.76]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_counts", "engine": "datafusion-before", "times_ms": [32.51, 30.46, 30.58, 31.02, 29.89, 30.35, 30.23, 29.45]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_counts", "engine": "cuberel-before", "times_ms": [23.32, 20.84, 20.43, 20.43, 21.95, 21.0, 20.29, 20.55]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_cumulative", "engine": "datafusion-before", "times_ms": [208.16, 194.22, 196.32, 196.88, 196.52, 196.39, 196.19, 198.69]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_cumulative", "engine": "cuberel-before", "times_ms": [70.69, 67.59, 62.66, 64.97, 63.2, 66.32, 66.47, 64.7]}
+{"suite": "heldout", "data": "sf1", "query": "gaps_islands", "engine": "datafusion-before", "times_ms": [401.64, 416.96, 400.31, 396.87, 409.05, 397.89, 394.88, 415.45]}
+{"suite": "heldout", "data": "sf1", "query": "gaps_islands", "engine": "cuberel-before", "times_ms": [41.66, 42.01, 40.97, 42.84, 40.98, 40.32, 41.55, 44.86]}
+{"suite": "heldout", "data": "sf1", "query": "group_clerk", "engine": "datafusion-before", "times_ms": [6.3, 5.69, 5.44, 5.47, 5.34, 5.31, 5.45, 5.45]}
+{"suite": "heldout", "data": "sf1", "query": "group_clerk", "engine": "cuberel-before", "times_ms": [466.86, 4.26, 4.19, 4.16, 4.11, 4.25, 4.05, 3.86]}
+{"suite": "heldout", "data": "sf1", "query": "group_substr", "engine": "datafusion-before", "times_ms": [9.82, 8.98, 8.66, 8.93, 8.77, 8.74, 8.76, 8.57]}
+{"suite": "heldout", "data": "sf1", "query": "group_substr", "engine": "cuberel-before", "times_ms": [9.43, 9.27, 9.38, 9.26, 9.26, 9.2, 9.32, 9.58]}
+{"suite": "heldout", "data": "sf1", "query": "grouping_sets", "engine": "datafusion-before", "times_ms": [61.27, 60.21, 62.41, 58.52, 63.61, 65.95, 64.52, 65.12]}
+{"suite": "heldout", "data": "sf1", "query": "grouping_sets", "engine": "cuberel-before", "times_ms": [69.07, 64.91, 74.91, 67.46, 70.19, 60.73, 59.18, 61.79]}
+{"suite": "heldout", "data": "sf1", "query": "intersect_except", "engine": "datafusion-before", "times_ms": [11.51, 10.39, 10.53, 10.38, 10.29, 10.08, 10.5, 10.35]}
+{"suite": "heldout", "data": "sf1", "query": "intersect_except", "engine": "cuberel-before", "times_ms": [10.99, 9.82, 10.21, 10.12, 9.61, 10.36, 9.79, 10.06]}
+{"suite": "heldout", "data": "sf1", "query": "interval_join", "engine": "datafusion-before", "times_ms": [12.28, 10.53, 10.67, 10.66, 10.57, 9.69, 9.45, 10.64]}
+{"suite": "heldout", "data": "sf1", "query": "interval_join", "engine": "cuberel-before", "times_ms": [10.99, 10.99, 10.95, 9.81, 10.82, 10.75, 10.95, 10.66]}
+{"suite": "heldout", "data": "sf1", "query": "lag_gap", "engine": "datafusion-before", "times_ms": [107.56, 103.29, 112.14, 111.3, 106.78, 112.8, 109.75, 101.55]}
+{"suite": "heldout", "data": "sf1", "query": "lag_gap", "engine": "cuberel-before", "times_ms": [26.58, 27.16, 26.43, 27.8, 29.03, 28.22, 26.9, 29.43]}
+{"suite": "heldout", "data": "sf1", "query": "large_offset", "engine": "datafusion-before", "times_ms": [560.34, 572.11, 608.16, 577.04, 658.18, 543.13, 503.1, 588.27]}
+{"suite": "heldout", "data": "sf1", "query": "large_offset", "engine": "cuberel-before", "times_ms": [10.3, 10.28, 9.97, 9.9, 9.73, 10.28, 9.85, 10.06]}
+{"suite": "heldout", "data": "sf1", "query": "latest_per_key", "engine": "datafusion-before", "times_ms": [135.42, 153.77, 132.49, 180.84, 153.85, 847.08, 642.51, 137.1]}
+{"suite": "heldout", "data": "sf1", "query": "latest_per_key", "engine": "cuberel-before", "times_ms": [146.75, 1495.95, 183.17, 134.41, 184.39, 145.07, 144.09, 171.78]}
+{"suite": "heldout", "data": "sf1", "query": "left_join_null", "engine": "datafusion-before", "times_ms": [120.56, 120.67, 121.13, 119.26, 121.9, 120.22, 118.13, 118.64]}
+{"suite": "heldout", "data": "sf1", "query": "left_join_null", "engine": "cuberel-before", "times_ms": [71.44, 68.03, 66.75, 74.26, 72.49, 66.92, 65.17, 73.32]}
+{"suite": "heldout", "data": "sf1", "query": "like_many", "engine": "datafusion-before", "times_ms": [21.84, 30.2, 18.83, 22.33, 18.77, 21.12, 20.45, 18.75]}
+{"suite": "heldout", "data": "sf1", "query": "like_many", "engine": "cuberel-before", "times_ms": [20.81, 20.3, 20.2, 21.21, 21.48, 20.57, 20.19, 20.15]}
+{"suite": "heldout", "data": "sf1", "query": "median", "engine": "datafusion-before", "times_ms": [10.72, 10.14, 9.4, 10.12, 8.84, 11.34, 127.98, 9.19]}
+{"suite": "heldout", "data": "sf1", "query": "median", "engine": "cuberel-before", "times_ms": [13.94, 10.25, 11.61, 10.71, 231.03, 11.72, 9.87, 10.82]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_comment", "engine": "datafusion-before", "times_ms": [35.47, 30.64, 29.85, 33.11, 29.65, 29.68, 29.87, 32.35]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_comment", "engine": "cuberel-before", "times_ms": [34.82, 32.88, 30.3, 31.29, 29.97, 30.95, 30.07, 30.03]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_strings", "engine": "datafusion-before", "times_ms": [212.06, 246.94, 237.4, 212.13, 224.74, 222.55, 263.81, 251.93]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_strings", "engine": "cuberel-before", "times_ms": [244.84, 295.0, 248.2, 218.98, 255.92, 213.52, 261.49, 198.01]}
+{"suite": "heldout", "data": "sf1", "query": "month_nation", "engine": "datafusion-before", "times_ms": [22.99, 20.82, 19.61, 21.16, 20.69, 20.84, 20.26, 22.67]}
+{"suite": "heldout", "data": "sf1", "query": "month_nation", "engine": "cuberel-before", "times_ms": [437.42, 23.31, 23.48, 23.67, 23.5, 23.72, 23.42, 23.87]}
+{"suite": "heldout", "data": "sf1", "query": "monthly_deviation", "engine": "datafusion-before", "times_ms": [29.52, 28.76, 29.39, 29.3, 29.44, 28.44, 28.84, 28.74]}
+{"suite": "heldout", "data": "sf1", "query": "monthly_deviation", "engine": "cuberel-before", "times_ms": [446.33, 18.88, 18.95, 19.19, 18.37, 19.16, 18.8, 18.79]}
+{"suite": "heldout", "data": "sf1", "query": "other_windows", "engine": "datafusion-before", "times_ms": [405.9, 459.68, 334.08, 449.23, 378.65, 367.79, 425.51, 331.19]}
+{"suite": "heldout", "data": "sf1", "query": "other_windows", "engine": "cuberel-before", "times_ms": [355.11, 349.54, 375.91, 462.51, 314.33, 305.8, 389.28, 365.61]}
+{"suite": "heldout", "data": "sf1", "query": "percentiles", "engine": "datafusion-before", "times_ms": [38.12, 30.35, 31.9, 35.43, 33.86, 32.08, 31.03, 36.18]}
+{"suite": "heldout", "data": "sf1", "query": "percentiles", "engine": "cuberel-before", "times_ms": [34.1, 32.41, 30.54, 33.85, 34.18, 154.77, 31.77, 36.51]}
+{"suite": "heldout", "data": "sf1", "query": "pivot_filter", "engine": "datafusion-before", "times_ms": [39.51, 32.87, 32.16, 35.68, 38.41, 37.65, 32.05, 32.56]}
+{"suite": "heldout", "data": "sf1", "query": "pivot_filter", "engine": "cuberel-before", "times_ms": [630.36, 45.73, 46.38, 47.3, 47.16, 47.2, 47.46, 47.02]}
+{"suite": "heldout", "data": "sf1", "query": "range_window", "engine": "datafusion-before", "times_ms": [607.75, 589.06, 580.27, 606.79, 597.62, 576.84, 583.87, 590.88]}
+{"suite": "heldout", "data": "sf1", "query": "range_window", "engine": "cuberel-before", "times_ms": [549.87, 585.12, 555.57, 555.56, 585.51, 580.06, 565.84, 547.63]}
+{"suite": "heldout", "data": "sf1", "query": "recursive", "engine": "datafusion-before", "times_ms": [236.66, 239.79, 238.66, 233.78, 237.61, 238.4, 236.69, 238.14]}
+{"suite": "heldout", "data": "sf1", "query": "recursive", "engine": "cuberel-before", "times_ms": [244.15, 242.65, 241.95, 244.66, 245.38, 242.1, 242.49, 241.09]}
+{"suite": "heldout", "data": "sf1", "query": "regex_group", "engine": "datafusion-before", "times_ms": [103.67, 97.62, 100.1, 99.59, 102.72, 103.11, 98.29, 101.3]}
+{"suite": "heldout", "data": "sf1", "query": "regex_group", "engine": "cuberel-before", "times_ms": [104.85, 101.14, 98.7, 107.24, 96.87, 98.11, 97.35, 97.02]}
+{"suite": "heldout", "data": "sf1", "query": "rollup", "engine": "datafusion-before", "times_ms": [51.25, 54.62, 54.57, 49.17, 52.51, 53.87, 58.21, 58.53]}
+{"suite": "heldout", "data": "sf1", "query": "rollup", "engine": "cuberel-before", "times_ms": [53.72, 51.53, 58.85, 60.49, 62.35, 61.84, 50.04, 52.78]}
+{"suite": "heldout", "data": "sf1", "query": "running_total", "engine": "datafusion-before", "times_ms": [301.66, 298.0, 297.59, 313.07, 310.29, 301.6, 291.56, 308.21]}
+{"suite": "heldout", "data": "sf1", "query": "running_total", "engine": "cuberel-before", "times_ms": [35.76, 36.58, 36.21, 37.67, 37.19, 36.2, 35.91, 37.36]}
+{"suite": "heldout", "data": "sf1", "query": "scalar_buckets", "engine": "datafusion-before", "times_ms": [21.6, 20.6, 21.23, 21.34, 20.96, 21.13, 20.85, 20.36]}
+{"suite": "heldout", "data": "sf1", "query": "scalar_buckets", "engine": "cuberel-before", "times_ms": [18.46, 17.06, 17.81, 18.64, 18.51, 18.33, 17.56, 17.2]}
+{"suite": "heldout", "data": "sf1", "query": "self_join_pairs", "engine": "datafusion-before", "times_ms": [137.95, 147.13, 139.93, 140.58, 143.92, 138.48, 143.61, 144.7]}
+{"suite": "heldout", "data": "sf1", "query": "self_join_pairs", "engine": "cuberel-before", "times_ms": [79.58, 91.34, 88.61, 91.24, 82.01, 95.62, 83.3, 102.18]}
+{"suite": "heldout", "data": "sf1", "query": "share_of_brand", "engine": "datafusion-before", "times_ms": [11.89, 10.77, 10.84, 10.92, 12.97, 10.9, 10.81, 10.64]}
+{"suite": "heldout", "data": "sf1", "query": "share_of_brand", "engine": "cuberel-before", "times_ms": [454.37, 13.99, 13.71, 13.66, 13.57, 13.85, 13.37, 13.17]}
+{"suite": "heldout", "data": "sf1", "query": "split_concat", "engine": "datafusion-before", "times_ms": [112.41, 113.59, 113.75, 112.91, 112.57, 113.38, 120.19, 113.44]}
+{"suite": "heldout", "data": "sf1", "query": "split_concat", "engine": "cuberel-before", "times_ms": [145.9, 146.88, 145.49, 149.08, 144.89, 148.08, 149.73, 146.02]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_corr", "engine": "datafusion-before", "times_ms": [22.88, 25.27, 23.95, 25.86, 26.34, 25.24, 26.68, 30.01]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_corr", "engine": "cuberel-before", "times_ms": [32.74, 24.27, 23.56, 22.74, 23.95, 25.52, 22.26, 26.57]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_self_join", "engine": "datafusion-before", "times_ms": [57.65, 55.52, 54.62, 56.28, 54.43, 56.27, 54.82, 55.09]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_self_join", "engine": "cuberel-before", "times_ms": [60.11, 54.29, 55.09, 55.56, 55.92, 55.28, 57.56, 55.72]}
+{"suite": "heldout", "data": "sf1", "query": "string_agg", "engine": "datafusion-before", "times_ms": [170.8, 150.66, 166.74, 165.38, 173.2, 158.88, 154.13, 135.82]}
+{"suite": "heldout", "data": "sf1", "query": "string_agg", "engine": "cuberel-before", "times_ms": [164.21, 160.6, 187.31, 163.25, 149.7, 158.51, 157.17, 150.13]}
+{"suite": "heldout", "data": "sf1", "query": "string_key_join", "engine": "datafusion-before", "times_ms": [20.53, 21.47, 21.58, 22.41, 21.23, 21.54, 21.54, 21.09]}
+{"suite": "heldout", "data": "sf1", "query": "string_key_join", "engine": "cuberel-before", "times_ms": [7.82, 7.1, 6.98, 6.99, 7.16, 7.01, 6.9, 7.17]}
+{"suite": "heldout", "data": "sf1", "query": "topn_per_group", "engine": "datafusion-before", "times_ms": [181.1, 179.63, 178.37, 180.78, 178.54, 179.93, 179.13, 177.98]}
+{"suite": "heldout", "data": "sf1", "query": "topn_per_group", "engine": "cuberel-before", "times_ms": [284.1, 279.41, 277.38, 283.45, 241.49, 275.03, 283.86, 275.11]}
+{"suite": "heldout", "data": "sf1", "query": "topn_row_number", "engine": "datafusion-before", "times_ms": [98.14, 93.78, 99.19, 97.42, 99.21, 95.42, 96.55, 96.32]}
+{"suite": "heldout", "data": "sf1", "query": "topn_row_number", "engine": "cuberel-before", "times_ms": [48.02, 48.18, 47.88, 48.01, 48.25, 49.37, 48.84, 48.11]}
+{"suite": "heldout", "data": "sf1", "query": "union_rollup", "engine": "datafusion-before", "times_ms": [37.76, 36.58, 36.69, 37.05, 38.19, 38.72, 37.64, 37.61]}
+{"suite": "heldout", "data": "sf1", "query": "union_rollup", "engine": "cuberel-before", "times_ms": [506.22, 20.99, 20.33, 19.7, 19.33, 20.12, 19.94, 19.85]}
+{"suite": "heldout", "data": "sf1", "query": "upper_like", "engine": "datafusion-before", "times_ms": [25.61, 24.26, 20.57, 20.63, 20.92, 23.05, 21.07, 22.7]}
+{"suite": "heldout", "data": "sf1", "query": "upper_like", "engine": "cuberel-before", "times_ms": [30.46, 20.76, 20.99, 21.0, 20.87, 24.56, 23.22, 32.91]}
+{"suite": "heldout", "data": "sf1", "query": "wide_string_keys", "engine": "datafusion-before", "times_ms": [42.42, 39.08, 42.01, 39.53, 42.19, 37.87, 41.14, 40.21]}
+{"suite": "heldout", "data": "sf1", "query": "wide_string_keys", "engine": "cuberel-before", "times_ms": [183.97, 134.46, 128.88, 136.0, 137.38, 135.02, 137.87, 134.85]}
+{"suite": "heldout", "data": "sf1", "query": "year_over_year", "engine": "datafusion-before", "times_ms": [27.02, 25.73, 26.29, 26.33, 29.46, 28.86, 27.52, 26.25]}
+{"suite": "heldout", "data": "sf1", "query": "year_over_year", "engine": "cuberel-before", "times_ms": [29.85, 27.88, 27.84, 27.67, 28.6, 27.97, 27.08, 27.59]}
+{"suite": "heldout", "data": "sf1", "query": "year_self_join", "engine": "datafusion-before", "times_ms": [66.95, 59.74, 61.72, 60.75, 61.09, 60.18, 60.48, 62.08]}
+{"suite": "heldout", "data": "sf1", "query": "year_self_join", "engine": "cuberel-before", "times_ms": [45.38, 42.16, 42.52, 42.29, 42.52, 42.13, 42.8, 42.63]}
+{"suite": "heldout", "data": "sf1", "query": "band_join", "engine": "datafusion", "times_ms": [59.64, 27.68, 31.77, 32.4, 32.75, 34.59, 31.88, 28.4]}
+{"suite": "heldout", "data": "sf1", "query": "band_join", "engine": "cuberel-after", "times_ms": [30.81, 23.88, 23.37, 24.39, 23.24, 25.16, 25.83, 25.0]}
+{"suite": "heldout", "data": "sf1", "query": "corr_avg", "engine": "datafusion", "times_ms": [26.62, 22.77, 21.3, 21.43, 22.21, 22.9, 22.13, 21.25]}
+{"suite": "heldout", "data": "sf1", "query": "corr_avg", "engine": "cuberel-after", "times_ms": [20.6, 17.85, 17.37, 17.62, 17.5, 17.47, 17.85, 17.43]}
+{"suite": "heldout", "data": "sf1", "query": "cross_counts", "engine": "datafusion", "times_ms": [16.64, 14.61, 14.42, 14.35, 14.48, 14.28, 14.24, 14.55]}
+{"suite": "heldout", "data": "sf1", "query": "cross_counts", "engine": "cuberel-after", "times_ms": [17.68, 14.94, 14.96, 14.87, 14.95, 17.99, 17.48, 95.44]}
+{"suite": "heldout", "data": "sf1", "query": "cube_join", "engine": "datafusion", "times_ms": [75.45, 63.24, 63.5, 64.7, 68.22, 64.1, 61.54, 60.18]}
+{"suite": "heldout", "data": "sf1", "query": "cube_join", "engine": "cuberel-after", "times_ms": [57.48, 59.73, 59.9, 58.4, 60.11, 59.36, 59.94, 61.16]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_pairs", "engine": "datafusion", "times_ms": [57.01, 59.01, 62.33, 59.37, 61.34, 61.73, 63.3, 61.22]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_pairs", "engine": "cuberel-after", "times_ms": [40.17, 36.51, 36.42, 38.53, 35.06, 30.83, 30.77, 30.88]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_per_key", "engine": "datafusion", "times_ms": [54.8, 51.83, 52.08, 51.15, 52.09, 52.47, 51.82, 51.98]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_per_key", "engine": "cuberel-after", "times_ms": [38.97, 34.47, 35.6, 34.17, 34.71, 34.82, 34.15, 34.32]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_two", "engine": "datafusion", "times_ms": [102.51, 107.98, 105.41, 103.39, 103.85, 104.0, 105.34, 101.37]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_two", "engine": "cuberel-after", "times_ms": [99.7, 96.88, 97.54, 100.25, 99.22, 103.06, 103.39, 101.89]}
+{"suite": "heldout", "data": "sf1", "query": "exists_or_exists", "engine": "datafusion", "times_ms": [11.16, 8.56, 8.54, 8.43, 8.77, 8.36, 8.36, 8.81]}
+{"suite": "heldout", "data": "sf1", "query": "exists_or_exists", "engine": "cuberel-after", "times_ms": [9.0, 8.63, 8.68, 8.57, 8.53, 8.46, 8.66, 8.72]}
+{"suite": "heldout", "data": "sf1", "query": "frequent_in", "engine": "datafusion", "times_ms": [94.0, 95.13, 94.04, 93.46, 93.26, 92.28, 94.95, 96.44]}
+{"suite": "heldout", "data": "sf1", "query": "frequent_in", "engine": "cuberel-after", "times_ms": [35.27, 31.88, 30.53, 30.92, 30.81, 31.68, 32.41, 31.34]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_counts", "engine": "datafusion", "times_ms": [31.77, 35.83, 33.61, 31.84, 29.92, 30.48, 31.4, 30.86]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_counts", "engine": "cuberel-after", "times_ms": [481.57, 25.46, 26.16, 25.33, 25.22, 25.58, 25.72, 25.63]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_cumulative", "engine": "datafusion", "times_ms": [198.47, 196.22, 198.64, 201.13, 199.01, 193.2, 196.73, 194.79]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_cumulative", "engine": "cuberel-after", "times_ms": [71.38, 65.88, 65.64, 64.89, 65.98, 66.0, 66.38, 65.77]}
+{"suite": "heldout", "data": "sf1", "query": "gaps_islands", "engine": "datafusion", "times_ms": [396.01, 408.16, 386.79, 401.65, 407.74, 424.34, 391.96, 400.02]}
+{"suite": "heldout", "data": "sf1", "query": "gaps_islands", "engine": "cuberel-after", "times_ms": [42.08, 40.33, 43.3, 45.71, 47.62, 44.42, 40.48, 42.15]}
+{"suite": "heldout", "data": "sf1", "query": "group_clerk", "engine": "datafusion", "times_ms": [6.68, 5.67, 5.49, 5.27, 5.45, 5.3, 5.4, 5.27]}
+{"suite": "heldout", "data": "sf1", "query": "group_clerk", "engine": "cuberel-after", "times_ms": [467.36, 4.26, 3.82, 3.64, 3.8, 3.85, 3.9, 3.87]}
+{"suite": "heldout", "data": "sf1", "query": "group_substr", "engine": "datafusion", "times_ms": [10.68, 8.91, 8.61, 8.61, 8.67, 8.65, 8.9, 8.81]}
+{"suite": "heldout", "data": "sf1", "query": "group_substr", "engine": "cuberel-after", "times_ms": [8.42, 8.22, 8.44, 8.41, 8.4, 8.44, 8.39, 8.43]}
+{"suite": "heldout", "data": "sf1", "query": "grouping_sets", "engine": "datafusion", "times_ms": [64.0, 70.33, 63.46, 59.05, 58.99, 65.82, 65.42, 59.81]}
+{"suite": "heldout", "data": "sf1", "query": "grouping_sets", "engine": "cuberel-after", "times_ms": [57.38, 57.26, 57.09, 57.0, 57.0, 57.06, 57.29, 57.91]}
+{"suite": "heldout", "data": "sf1", "query": "intersect_except", "engine": "datafusion", "times_ms": [12.4, 10.31, 10.26, 10.29, 10.32, 10.58, 10.65, 10.48]}
+{"suite": "heldout", "data": "sf1", "query": "intersect_except", "engine": "cuberel-after", "times_ms": [9.71, 8.86, 8.98, 8.73, 8.72, 9.04, 8.93, 8.94]}
+{"suite": "heldout", "data": "sf1", "query": "interval_join", "engine": "datafusion", "times_ms": [11.88, 10.93, 10.6, 10.77, 10.62, 10.63, 10.49, 10.84]}
+{"suite": "heldout", "data": "sf1", "query": "interval_join", "engine": "cuberel-after", "times_ms": [9.4, 9.68, 9.73, 9.54, 9.48, 9.61, 9.78, 9.71]}
+{"suite": "heldout", "data": "sf1", "query": "lag_gap", "engine": "datafusion", "times_ms": [107.55, 105.63, 115.17, 109.84, 109.96, 111.01, 118.5, 109.34]}
+{"suite": "heldout", "data": "sf1", "query": "lag_gap", "engine": "cuberel-after", "times_ms": [28.37, 28.9, 28.92, 27.18, 29.15, 26.53, 26.42, 27.59]}
+{"suite": "heldout", "data": "sf1", "query": "large_offset", "engine": "datafusion", "times_ms": [624.95, 473.9, 474.53, 572.4, 495.36, 555.72, 587.44, 606.04]}
+{"suite": "heldout", "data": "sf1", "query": "large_offset", "engine": "cuberel-after", "times_ms": [11.27, 10.61, 10.85, 12.35, 11.05, 10.24, 10.78, 10.09]}
+{"suite": "heldout", "data": "sf1", "query": "latest_per_key", "engine": "datafusion", "times_ms": [143.6, 743.72, 1336.89, 307.59, 125.9, 142.6, 1609.16, 152.8]}
+{"suite": "heldout", "data": "sf1", "query": "latest_per_key", "engine": "cuberel-after", "times_ms": [1242.17, 2047.61, 286.34, 375.85, 142.28, 1976.47, 1089.41, 158.72]}
+{"suite": "heldout", "data": "sf1", "query": "left_join_null", "engine": "datafusion", "times_ms": [120.36, 119.66, 117.68, 121.82, 120.61, 120.25, 121.48, 119.24]}
+{"suite": "heldout", "data": "sf1", "query": "left_join_null", "engine": "cuberel-after", "times_ms": [61.03, 60.4, 56.16, 56.08, 58.08, 56.86, 57.42, 57.32]}
+{"suite": "heldout", "data": "sf1", "query": "like_many", "engine": "datafusion", "times_ms": [22.32, 19.02, 19.07, 20.63, 22.36, 20.08, 19.18, 19.15]}
+{"suite": "heldout", "data": "sf1", "query": "like_many", "engine": "cuberel-after", "times_ms": [20.73, 20.37, 20.28, 20.45, 20.36, 20.67, 21.43, 20.14]}
+{"suite": "heldout", "data": "sf1", "query": "median", "engine": "datafusion", "times_ms": [12.12, 8.35, 8.72, 8.56, 8.75, 8.93, 8.85, 8.64]}
+{"suite": "heldout", "data": "sf1", "query": "median", "engine": "cuberel-after", "times_ms": [11.53, 9.12, 9.54, 8.78, 8.79, 9.18, 9.43, 8.68]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_comment", "engine": "datafusion", "times_ms": [32.9, 29.97, 30.01, 30.12, 30.95, 30.92, 30.16, 29.77]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_comment", "engine": "cuberel-after", "times_ms": [32.11, 29.95, 30.85, 32.11, 34.96, 34.86, 30.17, 30.6]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_strings", "engine": "datafusion", "times_ms": [234.45, 231.19, 207.9, 264.28, 202.74, 190.35, 220.59, 222.15]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_strings", "engine": "cuberel-after", "times_ms": [206.64, 245.75, 231.12, 178.48, 254.01, 213.82, 199.87, 208.64]}
+{"suite": "heldout", "data": "sf1", "query": "month_nation", "engine": "datafusion", "times_ms": [23.5, 21.36, 20.32, 20.43, 21.1, 20.65, 21.64, 20.76]}
+{"suite": "heldout", "data": "sf1", "query": "month_nation", "engine": "cuberel-after", "times_ms": [17.18, 15.79, 15.53, 15.58, 15.52, 15.61, 15.51, 15.57]}
+{"suite": "heldout", "data": "sf1", "query": "monthly_deviation", "engine": "datafusion", "times_ms": [30.95, 28.95, 28.59, 29.92, 29.99, 30.0, 30.95, 31.63]}
+{"suite": "heldout", "data": "sf1", "query": "monthly_deviation", "engine": "cuberel-after", "times_ms": [494.11, 20.46, 20.1, 19.6, 20.11, 19.99, 19.54, 20.06]}
+{"suite": "heldout", "data": "sf1", "query": "other_windows", "engine": "datafusion", "times_ms": [464.77, 436.63, 437.51, 367.59, 450.8, 443.5, 373.67, 372.13]}
+{"suite": "heldout", "data": "sf1", "query": "other_windows", "engine": "cuberel-after", "times_ms": [428.78, 307.94, 456.29, 413.38, 308.11, 432.34, 462.48, 437.56]}
+{"suite": "heldout", "data": "sf1", "query": "percentiles", "engine": "datafusion", "times_ms": [39.0, 37.51, 32.04, 33.65, 32.31, 364.3, 37.13, 32.55]}
+{"suite": "heldout", "data": "sf1", "query": "percentiles", "engine": "cuberel-after", "times_ms": [31.57, 34.67, 36.6, 34.72, 32.05, 48.92, 37.44, 41.62]}
+{"suite": "heldout", "data": "sf1", "query": "pivot_filter", "engine": "datafusion", "times_ms": [38.86, 37.43, 36.24, 32.92, 32.48, 35.32, 32.53, 34.15]}
+{"suite": "heldout", "data": "sf1", "query": "pivot_filter", "engine": "cuberel-after", "times_ms": [490.72, 13.89, 13.46, 13.3, 13.25, 13.39, 13.41, 13.43]}
+{"suite": "heldout", "data": "sf1", "query": "range_window", "engine": "datafusion", "times_ms": [615.25, 595.0, 611.62, 583.28, 606.45, 602.37, 620.09, 598.41]}
+{"suite": "heldout", "data": "sf1", "query": "range_window", "engine": "cuberel-after", "times_ms": [562.66, 604.18, 579.45, 588.15, 586.25, 577.22, 587.45, 594.63]}
+{"suite": "heldout", "data": "sf1", "query": "recursive", "engine": "datafusion", "times_ms": [238.41, 237.91, 238.95, 238.42, 238.69, 237.57, 235.99, 238.8]}
+{"suite": "heldout", "data": "sf1", "query": "recursive", "engine": "cuberel-after", "times_ms": [244.34, 240.59, 247.21, 249.51, 247.26, 246.85, 246.42, 247.42]}
+{"suite": "heldout", "data": "sf1", "query": "regex_group", "engine": "datafusion", "times_ms": [104.8, 93.65, 96.59, 100.43, 96.85, 104.13, 103.61, 105.23]}
+{"suite": "heldout", "data": "sf1", "query": "regex_group", "engine": "cuberel-after", "times_ms": [92.98, 93.18, 92.45, 97.55, 96.49, 95.69, 91.25, 92.05]}
+{"suite": "heldout", "data": "sf1", "query": "rollup", "engine": "datafusion", "times_ms": [52.99, 57.95, 57.03, 52.61, 56.01, 58.72, 53.21, 52.93]}
+{"suite": "heldout", "data": "sf1", "query": "rollup", "engine": "cuberel-after", "times_ms": [49.44, 49.29, 49.24, 49.28, 49.17, 49.57, 49.13, 49.07]}
+{"suite": "heldout", "data": "sf1", "query": "running_total", "engine": "datafusion", "times_ms": [313.48, 316.08, 307.96, 309.36, 320.23, 311.05, 308.49, 309.52]}
+{"suite": "heldout", "data": "sf1", "query": "running_total", "engine": "cuberel-after", "times_ms": [37.11, 34.63, 34.57, 36.96, 38.07, 36.64, 36.78, 33.87]}
+{"suite": "heldout", "data": "sf1", "query": "scalar_buckets", "engine": "datafusion", "times_ms": [23.26, 20.95, 20.95, 20.91, 20.33, 21.03, 21.11, 21.04]}
+{"suite": "heldout", "data": "sf1", "query": "scalar_buckets", "engine": "cuberel-after", "times_ms": [19.46, 18.23, 16.8, 18.92, 18.29, 17.71, 18.35, 17.71]}
+{"suite": "heldout", "data": "sf1", "query": "self_join_pairs", "engine": "datafusion", "times_ms": [143.8, 141.74, 149.39, 142.93, 142.6, 142.12, 143.76, 146.2]}
+{"suite": "heldout", "data": "sf1", "query": "self_join_pairs", "engine": "cuberel-after", "times_ms": [81.86, 80.07, 76.6, 76.94, 76.72, 76.94, 75.64, 75.8]}
+{"suite": "heldout", "data": "sf1", "query": "share_of_brand", "engine": "datafusion", "times_ms": [12.88, 10.73, 11.07, 11.55, 10.63, 11.32, 10.68, 11.09]}
+{"suite": "heldout", "data": "sf1", "query": "share_of_brand", "engine": "cuberel-after", "times_ms": [19.38, 12.05, 12.26, 12.12, 11.69, 11.89, 11.74, 12.04]}
+{"suite": "heldout", "data": "sf1", "query": "split_concat", "engine": "datafusion", "times_ms": [117.31, 112.05, 115.9, 111.74, 114.72, 125.83, 114.41, 115.78]}
+{"suite": "heldout", "data": "sf1", "query": "split_concat", "engine": "cuberel-after", "times_ms": [98.76, 97.34, 98.73, 97.6, 96.3, 96.7, 96.84, 98.48]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_corr", "engine": "datafusion", "times_ms": [25.95, 24.16, 25.64, 25.36, 25.51, 26.35, 22.25, 22.43]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_corr", "engine": "cuberel-after", "times_ms": [30.43, 23.89, 26.46, 27.13, 25.87, 25.41, 25.9, 32.97]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_self_join", "engine": "datafusion", "times_ms": [57.46, 53.31, 54.87, 56.8, 55.21, 59.39, 55.25, 55.92]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_self_join", "engine": "cuberel-after", "times_ms": [62.28, 56.87, 55.96, 56.26, 56.99, 55.63, 56.34, 57.03]}
+{"suite": "heldout", "data": "sf1", "query": "string_agg", "engine": "datafusion", "times_ms": [166.51, 168.42, 165.27, 159.02, 114.16, 141.0, 172.89, 155.89]}
+{"suite": "heldout", "data": "sf1", "query": "string_agg", "engine": "cuberel-after", "times_ms": [174.69, 157.91, 190.29, 160.65, 156.17, 130.86, 181.46, 196.09]}
+{"suite": "heldout", "data": "sf1", "query": "string_key_join", "engine": "datafusion", "times_ms": [21.58, 20.9, 21.12, 21.91, 21.93, 22.43, 21.19, 21.65]}
+{"suite": "heldout", "data": "sf1", "query": "string_key_join", "engine": "cuberel-after", "times_ms": [6.58, 6.24, 6.19, 5.98, 6.31, 6.4, 6.19, 6.28]}
+{"suite": "heldout", "data": "sf1", "query": "topn_per_group", "engine": "datafusion", "times_ms": [178.14, 183.58, 179.91, 180.51, 179.86, 186.1, 182.66, 179.69]}
+{"suite": "heldout", "data": "sf1", "query": "topn_per_group", "engine": "cuberel-after", "times_ms": [47.67, 41.05, 42.91, 43.41, 45.64, 45.74, 44.19, 44.5]}
+{"suite": "heldout", "data": "sf1", "query": "topn_row_number", "engine": "datafusion", "times_ms": [97.26, 92.58, 104.76, 98.27, 98.62, 100.58, 98.13, 100.64]}
+{"suite": "heldout", "data": "sf1", "query": "topn_row_number", "engine": "cuberel-after", "times_ms": [49.36, 48.57, 49.08, 49.74, 49.54, 48.35, 50.42, 47.99]}
+{"suite": "heldout", "data": "sf1", "query": "union_rollup", "engine": "datafusion", "times_ms": [40.37, 38.09, 37.85, 38.19, 37.65, 37.5, 37.76, 35.86]}
+{"suite": "heldout", "data": "sf1", "query": "union_rollup", "engine": "cuberel-after", "times_ms": [518.08, 21.2, 19.85, 19.95, 19.95, 20.39, 19.93, 19.52]}
+{"suite": "heldout", "data": "sf1", "query": "upper_like", "engine": "datafusion", "times_ms": [26.27, 24.27, 20.75, 24.83, 23.61, 22.78, 24.46, 25.19]}
+{"suite": "heldout", "data": "sf1", "query": "upper_like", "engine": "cuberel-after", "times_ms": [20.75, 20.66, 21.03, 20.73, 20.83, 20.82, 20.72, 20.81]}
+{"suite": "heldout", "data": "sf1", "query": "wide_string_keys", "engine": "datafusion", "times_ms": [43.05, 42.17, 40.19, 39.68, 40.11, 41.48, 39.47, 40.72]}
+{"suite": "heldout", "data": "sf1", "query": "wide_string_keys", "engine": "cuberel-after", "times_ms": [27.08, 26.35, 26.71, 26.16, 26.35, 25.72, 26.43, 25.43]}
+{"suite": "heldout", "data": "sf1", "query": "year_over_year", "engine": "datafusion", "times_ms": [28.59, 26.07, 27.32, 25.68, 26.7, 25.67, 26.46, 25.85]}
+{"suite": "heldout", "data": "sf1", "query": "year_over_year", "engine": "cuberel-after", "times_ms": [26.59, 24.59, 24.81, 24.79, 24.79, 24.76, 25.48, 24.81]}
+{"suite": "heldout", "data": "sf1", "query": "year_self_join", "engine": "datafusion", "times_ms": [62.2, 62.21, 60.01, 60.11, 60.57, 60.89, 59.6, 60.82]}
+{"suite": "heldout", "data": "sf1", "query": "year_self_join", "engine": "cuberel-after", "times_ms": [46.01, 43.64, 43.07, 43.23, 43.53, 43.51, 43.48, 43.85]}
+{"suite": "heldout", "data": "sf1", "query": "band_join", "engine": "duckdb", "times_ms": [102.2, 96.06, 94.3, 100.4, 100.57, 95.89, 94.63, 94.98]}
+{"suite": "heldout", "data": "sf1", "query": "corr_avg", "engine": "duckdb", "times_ms": [25.3, 20.5, 19.78, 20.28, 20.61, 20.5, 20.12, 20.42]}
+{"suite": "heldout", "data": "sf1", "query": "cross_counts", "engine": "duckdb", "times_ms": [9.77, 7.61, 7.52, 7.47, 7.56, 7.62, 7.46, 7.87]}
+{"suite": "heldout", "data": "sf1", "query": "cube_join", "engine": "duckdb", "times_ms": [47.03, 45.45, 40.43, 41.15, 45.32, 40.66, 42.09, 46.8]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_pairs", "engine": "duckdb", "times_ms": [48.78, 48.42, 48.26, 48.95, 49.16, 49.11, 48.33, 48.27]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_per_key", "engine": "duckdb", "times_ms": [51.3, 50.43, 50.24, 48.91, 49.97, 49.72, 49.94, 49.39]}
+{"suite": "heldout", "data": "sf1", "query": "distinct_two", "engine": "duckdb", "times_ms": [114.69, 119.93, 128.97, 112.21, 111.56, 113.0, 111.15, 111.67]}
+{"suite": "heldout", "data": "sf1", "query": "exists_or_exists", "engine": "duckdb", "times_ms": [25.81, 24.79, 23.85, 24.21, 24.47, 24.57, 24.46, 24.22]}
+{"suite": "heldout", "data": "sf1", "query": "frequent_in", "engine": "duckdb", "times_ms": [65.29, 62.96, 63.32, 63.1, 62.99, 63.24, 63.55, 63.04]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_counts", "engine": "duckdb", "times_ms": [43.25, 42.7, 41.71, 41.73, 41.43, 42.82, 41.94, 43.16]}
+{"suite": "heldout", "data": "sf1", "query": "full_join_cumulative", "engine": "duckdb", "times_ms": [197.78, 191.68, 167.66, 171.45, 169.1, 167.52, 170.79, 171.24]}
+{"suite": "heldout", "data": "sf1", "query": "gaps_islands", "engine": "duckdb", "times_ms": [119.0, 121.14, 119.99, 118.25, 118.26, 118.33, 118.56, 122.71]}
+{"suite": "heldout", "data": "sf1", "query": "group_clerk", "engine": "duckdb", "times_ms": [6.6, 6.39, 6.22, 6.12, 6.1, 6.2, 6.21, 6.14]}
+{"suite": "heldout", "data": "sf1", "query": "group_substr", "engine": "duckdb", "times_ms": [7.78, 8.0, 8.42, 7.89, 7.73, 7.67, 7.72, 7.78]}
+{"suite": "heldout", "data": "sf1", "query": "grouping_sets", "engine": "duckdb", "times_ms": [50.05, 49.63, 49.16, 49.39, 49.6, 49.78, 49.39, 49.53]}
+{"suite": "heldout", "data": "sf1", "query": "intersect_except", "engine": "duckdb", "times_ms": [23.09, 21.89, 21.23, 21.74, 21.71, 21.58, 20.63, 22.8]}
+{"suite": "heldout", "data": "sf1", "query": "interval_join", "engine": "duckdb", "times_ms": [70.26, 62.27, 65.27, 61.81, 60.95, 64.9, 62.26, 63.85]}
+{"suite": "heldout", "data": "sf1", "query": "lag_gap", "engine": "duckdb", "times_ms": [42.5, 42.37, 41.78, 42.48, 45.65, 42.1, 42.9, 42.36]}
+{"suite": "heldout", "data": "sf1", "query": "large_offset", "engine": "duckdb", "times_ms": [49.7, 46.33, 48.19, 45.89, 45.7, 45.95, 46.5, 46.66]}
+{"suite": "heldout", "data": "sf1", "query": "latest_per_key", "engine": "duckdb", "times_ms": [60.87, 60.73, 55.1, 54.1, 56.63, 53.6, 52.81, 51.78]}
+{"suite": "heldout", "data": "sf1", "query": "left_join_null", "engine": "duckdb", "times_ms": [89.3, 84.78, 81.23, 82.06, 82.94, 89.47, 82.75, 83.59]}
+{"suite": "heldout", "data": "sf1", "query": "like_many", "engine": "duckdb", "times_ms": [48.82, 49.15, 50.04, 49.35, 49.95, 51.22, 51.98, 50.46]}
+{"suite": "heldout", "data": "sf1", "query": "median", "engine": "duckdb", "times_ms": [23.69, 19.59, 20.89, 20.96, 22.0, 21.52, 21.89, 22.43]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_comment", "engine": "duckdb", "times_ms": [25.41, 25.5, 25.14, 25.54, 25.2, 25.31, 25.39, 25.47]}
+{"suite": "heldout", "data": "sf1", "query": "minmax_strings", "engine": "duckdb", "times_ms": [756.41, 747.19, 731.02, 706.98, 745.08, 675.74, 709.08, 705.74]}
+{"suite": "heldout", "data": "sf1", "query": "month_nation", "engine": "duckdb", "times_ms": [16.58, 16.76, 17.35, 16.37, 16.05, 16.24, 16.26, 17.88]}
+{"suite": "heldout", "data": "sf1", "query": "monthly_deviation", "engine": "duckdb", "times_ms": [20.42, 18.95, 19.25, 20.16, 20.18, 19.74, 19.81, 19.45]}
+{"suite": "heldout", "data": "sf1", "query": "other_windows", "engine": "duckdb", "times_ms": [57.93, 54.76, 57.11, 55.83, 55.83, 57.83, 57.01, 56.26]}
+{"suite": "heldout", "data": "sf1", "query": "percentiles", "engine": "duckdb", "times_ms": [51.57, 52.49, 59.71, 65.46, 62.78, 67.03, 65.87, 70.38]}
+{"suite": "heldout", "data": "sf1", "query": "pivot_filter", "engine": "duckdb", "times_ms": [35.45, 35.96, 35.48, 34.28, 35.15, 34.89, 35.73, 36.25]}
+{"suite": "heldout", "data": "sf1", "query": "range_window", "engine": "duckdb", "times_ms": [80.73, 79.42, 77.77, 79.32, 81.71, 80.95, 79.39, 78.26]}
+{"suite": "heldout", "data": "sf1", "query": "recursive", "engine": "duckdb", "times_ms": [59.37, 135.69, 67.32, 56.07, 56.87, 66.69, 55.46, 67.34]}
+{"suite": "heldout", "data": "sf1", "query": "regex_group", "engine": "duckdb", "times_ms": [72.24, 68.57, 69.44, 71.76, 73.86, 70.18, 64.66, 67.89]}
+{"suite": "heldout", "data": "sf1", "query": "rollup", "engine": "duckdb", "times_ms": [46.85, 45.27, 46.82, 47.54, 45.74, 46.8, 47.48, 46.61]}
+{"suite": "heldout", "data": "sf1", "query": "running_total", "engine": "duckdb", "times_ms": [78.13, 73.04, 73.65, 75.78, 77.59, 74.76, 78.02, 74.3]}
+{"suite": "heldout", "data": "sf1", "query": "scalar_buckets", "engine": "duckdb", "times_ms": [12.91, 12.03, 11.91, 11.97, 12.05, 11.93, 11.96, 12.22]}
+{"suite": "heldout", "data": "sf1", "query": "self_join_pairs", "engine": "duckdb", "times_ms": [129.34, 117.89, 118.89, 118.3, 121.07, 118.49, 120.39, 120.89]}
+{"suite": "heldout", "data": "sf1", "query": "share_of_brand", "engine": "duckdb", "times_ms": [18.26, 18.13, 18.34, 18.1, 18.31, 18.36, 18.02, 18.29]}
+{"suite": "heldout", "data": "sf1", "query": "split_concat", "engine": "duckdb", "times_ms": [242.6, 250.67, 241.38, 236.27, 243.06, 243.93, 241.3, 240.08]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_corr", "engine": "duckdb", "times_ms": [36.03, 35.85, 36.3, 36.14, 35.99, 36.25, 36.19, 35.93]}
+{"suite": "heldout", "data": "sf1", "query": "stddev_self_join", "engine": "duckdb", "times_ms": [18.18, 18.68, 18.01, 17.6, 17.34, 17.99, 17.53, 17.78]}
+{"suite": "heldout", "data": "sf1", "query": "string_agg", "engine": "duckdb", "times_ms": [34.75, 32.89, 33.44, 32.81, 33.58, 38.38, 33.63, 33.86]}
+{"suite": "heldout", "data": "sf1", "query": "string_key_join", "engine": "duckdb", "times_ms": [10.71, 10.48, 10.39, 10.92, 9.7, 10.16, 9.88, 9.63]}
+{"suite": "heldout", "data": "sf1", "query": "topn_per_group", "engine": "duckdb", "times_ms": [214.83, 209.55, 218.11, 214.61, 209.92, 209.93, 210.54, 212.16]}
+{"suite": "heldout", "data": "sf1", "query": "topn_row_number", "engine": "duckdb", "times_ms": [96.85, 98.68, 95.59, 94.72, 91.13, 98.63, 91.06, 94.95]}
+{"suite": "heldout", "data": "sf1", "query": "union_rollup", "engine": "duckdb", "times_ms": [48.43, 48.86, 50.06, 50.69, 50.14, 47.94, 48.28, 48.16]}
+{"suite": "heldout", "data": "sf1", "query": "upper_like", "engine": "duckdb", "times_ms": [34.74, 33.98, 32.56, 33.63, 33.09, 33.71, 33.83, 34.01]}
+{"suite": "heldout", "data": "sf1", "query": "wide_string_keys", "engine": "duckdb", "times_ms": [105.12, 89.77, 90.46, 90.86, 92.23, 92.06, 93.77, 89.39]}
+{"suite": "heldout", "data": "sf1", "query": "year_over_year", "engine": "duckdb", "times_ms": [18.05, 16.88, 16.76, 16.69, 16.6, 19.75, 17.06, 17.05]}
+{"suite": "heldout", "data": "sf1", "query": "year_self_join", "engine": "duckdb", "times_ms": [33.48, 32.49, 31.95, 31.67, 33.46, 32.45, 32.94, 32.07]}
+{"suite": "tpch", "data": "sf1", "query": "q01", "before_ms": [12.98, 12.69, 12.9, 13.03, 12.86, 13.09, 12.66, 12.65, 12.37, 12.83, 13.01, 13.13, 12.6, 12.26, 13.07, 12.82, 12.82, 12.89], "after_ms": [13.15, 13.15, 13.05, 13.34, 13.57, 14.01, 13.09, 13.44, 13.69, 12.95, 13.83, 14.29, 13.53, 13.12, 13.56, 13.26, 13.61, 13.3]}
+{"suite": "tpch", "data": "sf1", "query": "q02", "before_ms": [12.07, 12.1, 11.91, 12.02, 12.11, 12.08, 12.21, 11.96, 12.75, 12.11, 11.89, 11.67, 11.97, 12.4, 11.97, 12.28, 11.96, 12.02], "after_ms": [12.35, 12.03, 11.44, 11.96, 12.12, 12.02, 11.95, 11.9, 11.79, 11.67, 11.64, 11.61, 12.09, 12.37, 11.82, 11.84, 11.72, 11.77]}
+{"suite": "tpch", "data": "sf1", "query": "q03", "before_ms": [11.88, 12.24, 12.42, 12.5, 12.42, 12.45, 17.17, 12.31, 12.5, 12.49, 12.47, 12.25, 13.19, 13.21, 13.59, 12.75, 12.61, 12.31], "after_ms": [10.73, 10.78, 11.02, 11.48, 10.97, 11.08, 11.22, 10.73, 11.27, 11.47, 10.83, 11.65, 11.11, 11.32, 11.09, 11.18, 10.85, 11.17]}
+{"suite": "tpch", "data": "sf1", "query": "q04", "before_ms": [9.0, 9.56, 9.13, 9.73, 8.82, 9.46, 9.25, 8.9, 8.84, 8.96, 9.15, 8.75, 9.23, 9.1, 8.89, 9.1, 8.53, 8.73], "after_ms": [8.14, 8.08, 8.13, 7.98, 7.95, 8.03, 8.35, 7.89, 8.13, 7.85, 8.43, 7.88, 8.18, 8.42, 8.33, 8.41, 7.9, 8.01]}
+{"suite": "tpch", "data": "sf1", "query": "q05", "before_ms": [10.04, 10.03, 10.14, 10.12, 9.98, 9.84, 10.0, 10.06, 9.93, 9.9, 9.84, 9.7, 9.95, 9.84, 10.03, 9.99, 10.03, 9.95], "after_ms": [9.89, 9.94, 9.9, 9.82, 9.63, 9.71, 10.04, 9.95, 10.17, 9.97, 9.76, 10.01, 9.89, 10.02, 10.1, 9.94, 9.81, 10.03]}
+{"suite": "tpch", "data": "sf1", "query": "q06", "before_ms": [2.67, 2.62, 2.68, 2.68, 2.61, 2.61, 2.75, 2.63, 2.66, 2.67, 2.62, 2.62, 2.71, 2.68, 2.65, 2.71, 2.69, 2.71], "after_ms": [2.66, 2.72, 2.58, 2.66, 2.6, 2.71, 2.65, 2.65, 2.64, 2.62, 2.62, 2.59, 2.71, 2.7, 2.65, 2.63, 2.64, 2.67]}
+{"suite": "tpch", "data": "sf1", "query": "q07", "before_ms": [15.04, 15.3, 14.93, 17.53, 16.3, 15.07, 15.26, 15.02, 15.02, 15.28, 15.05, 15.06, 15.34, 15.5, 15.38, 15.14, 15.01, 15.01], "after_ms": [15.77, 15.69, 15.36, 15.6, 15.38, 15.61, 15.58, 16.16, 15.65, 16.24, 15.75, 15.95, 15.55, 16.2, 15.87, 15.57, 15.63, 15.53]}
+{"suite": "tpch", "data": "sf1", "query": "q08", "before_ms": [14.55, 14.43, 14.55, 14.54, 14.37, 14.56, 14.37, 14.45, 13.98, 14.18, 14.3, 14.43, 14.27, 14.72, 14.91, 14.35, 14.13, 14.57], "after_ms": [13.53, 13.88, 13.5, 13.58, 13.32, 13.73, 13.5, 13.73, 13.52, 13.77, 13.42, 13.84, 13.68, 13.71, 13.52, 13.55, 13.59, 13.28]}
+{"suite": "tpch", "data": "sf1", "query": "q09", "before_ms": [32.25, 31.09, 31.98, 31.53, 31.18, 31.87, 31.73, 32.2, 31.99, 32.07, 33.76, 31.49, 32.18, 33.43, 32.74, 31.46, 34.49, 31.29], "after_ms": [29.97, 30.0, 30.04, 30.77, 30.02, 30.16, 30.84, 30.21, 30.1, 29.73, 30.0, 29.65, 30.54, 30.14, 30.54, 30.16, 30.92, 30.41]}
+{"suite": "tpch", "data": "sf1", "query": "q10", "before_ms": [26.35, 27.01, 27.16, 27.2, 27.77, 27.32, 26.22, 26.43, 26.8, 27.47, 26.79, 26.73, 27.0, 26.83, 27.27, 27.96, 28.09, 26.97], "after_ms": [23.05, 23.25, 23.1, 24.41, 22.59, 23.09, 24.02, 23.76, 22.8, 22.88, 23.33, 23.85, 26.91, 45.81, 26.52, 24.36, 24.45, 22.92]}
+{"suite": "tpch", "data": "sf1", "query": "q11", "before_ms": [8.57, 9.23, 9.15, 9.12, 8.57, 9.16, 8.54, 9.04, 8.87, 9.03, 8.65, 8.55, 8.91, 9.18, 8.82, 9.11, 8.74, 9.11], "after_ms": [8.17, 8.08, 8.02, 8.39, 8.37, 8.07, 8.14, 8.03, 8.16, 8.11, 8.09, 8.09, 8.1, 8.2, 8.19, 8.06, 7.93, 8.06]}
+{"suite": "tpch", "data": "sf1", "query": "q12", "before_ms": [9.43, 9.38, 9.48, 9.28, 9.42, 9.32, 9.43, 9.44, 9.43, 9.34, 9.54, 9.3, 9.81, 9.68, 9.35, 9.43, 9.56, 9.5], "after_ms": [9.25, 9.41, 9.38, 9.33, 9.66, 9.3, 9.38, 9.35, 9.25, 9.54, 9.36, 9.29, 9.27, 9.42, 9.21, 9.25, 9.41, 9.41]}
+{"suite": "tpch", "data": "sf1", "query": "q13", "before_ms": [30.33, 27.2, 29.47, 29.36, 29.16, 29.24, 28.02, 32.12, 28.93, 29.21, 31.51, 34.18, 30.7, 31.2, 28.42, 31.73, 28.72, 30.76], "after_ms": [21.98, 21.58, 21.61, 21.82, 21.47, 21.59, 21.24, 21.87, 21.62, 21.27, 21.67, 21.02, 21.63, 21.42, 22.16, 21.4, 21.98, 21.35]}
+{"suite": "tpch", "data": "sf1", "query": "q14", "before_ms": [7.37, 7.26, 6.36, 6.45, 6.45, 7.41, 6.43, 7.46, 6.48, 6.46, 7.48, 6.71, 6.61, 6.73, 6.58, 7.48, 6.66, 6.6], "after_ms": [6.26, 5.95, 6.01, 5.83, 6.19, 6.0, 6.12, 6.06, 6.01, 5.91, 6.08, 5.84, 5.95, 5.81, 5.97, 5.94, 6.04, 5.79]}
+{"suite": "tpch", "data": "sf1", "query": "q15", "before_ms": [10.7, 10.65, 10.58, 11.48, 10.0, 9.84, 9.44, 9.32, 9.3, 9.55, 9.15, 9.11, 9.68, 9.83, 9.96, 10.16, 10.08, 9.84], "after_ms": [9.88, 9.84, 9.73, 10.04, 9.45, 9.57, 9.82, 9.86, 9.87, 10.02, 10.0, 9.81, 9.72, 9.66, 9.78, 10.2, 9.61, 9.79]}
+{"suite": "tpch", "data": "sf1", "query": "q16", "before_ms": [14.77, 15.05, 14.86, 15.56, 15.03, 15.57, 16.14, 15.59, 16.38, 16.32, 16.13, 16.13, 15.03, 14.97, 15.02, 16.14, 16.46, 16.47], "after_ms": [16.35, 15.43, 16.2, 15.65, 16.09, 15.47, 16.58, 15.66, 14.96, 14.61, 14.65, 15.24, 14.96, 14.88, 14.7, 14.81, 14.82, 15.86]}
+{"suite": "tpch", "data": "sf1", "query": "q17", "before_ms": [7.92, 8.13, 8.08, 7.9, 8.04, 8.07, 8.08, 7.84, 7.87, 8.0, 8.72, 7.99, 7.98, 8.09, 8.06, 8.04, 7.94, 7.96], "after_ms": [7.67, 7.64, 7.67, 7.65, 7.65, 7.63, 7.5, 7.55, 7.43, 7.61, 7.63, 7.46, 7.62, 7.59, 7.6, 7.55, 7.42, 7.59]}
+{"suite": "tpch", "data": "sf1", "query": "q18", "before_ms": [29.26, 29.37, 28.18, 31.55, 26.91, 26.6, 25.81, 25.95, 30.81, 26.26, 28.64, 27.03, 26.0, 28.68, 27.49, 27.68, 28.3, 28.34], "after_ms": [27.59, 27.91, 28.39, 27.61, 27.52, 27.79, 27.47, 27.32, 27.17, 27.52, 27.73, 27.63, 28.1, 27.71, 27.15, 27.85, 28.14, 27.86]}
+{"suite": "tpch", "data": "sf1", "query": "q19", "before_ms": [8.39, 8.54, 8.4, 10.44, 8.41, 8.43, 21.9, 21.38, 21.51, 21.52, 21.64, 21.32, 8.43, 8.8, 8.61, 8.46, 8.44, 8.4], "after_ms": [8.19, 8.29, 8.27, 8.28, 8.23, 8.23, 7.01, 7.09, 7.06, 7.05, 7.03, 7.11, 8.19, 8.22, 8.04, 8.31, 8.21, 8.16]}
+{"suite": "tpch", "data": "sf1", "query": "q20", "before_ms": [9.34, 10.18, 9.48, 9.49, 9.73, 10.44, 9.2, 9.11, 9.48, 9.55, 9.48, 9.54, 9.39, 9.19, 9.56, 9.24, 9.03, 9.71], "after_ms": [9.36, 9.78, 9.74, 9.5, 9.7, 9.69, 9.29, 9.31, 9.12, 9.28, 9.29, 9.26, 9.28, 9.31, 9.35, 9.26, 9.58, 9.12]}
+{"suite": "tpch", "data": "sf1", "query": "q21", "before_ms": [31.69, 33.61, 33.29, 33.73, 33.79, 31.85, 33.14, 32.69, 31.42, 30.97, 31.5, 32.08, 32.09, 32.35, 33.64, 32.42, 31.29, 31.21], "after_ms": [29.42, 28.82, 29.05, 29.4, 29.23, 29.37, 28.78, 28.87, 28.61, 29.7, 28.19, 28.8, 29.31, 29.08, 29.41, 29.43, 29.2, 29.03]}
+{"suite": "tpch", "data": "sf1", "query": "q22", "before_ms": [7.41, 7.34, 7.33, 7.32, 7.31, 7.34, 7.26, 7.29, 7.19, 7.27, 7.2, 7.18, 7.48, 7.43, 7.32, 7.33, 7.29, 7.27], "after_ms": [6.57, 6.46, 6.42, 6.34, 6.42, 6.54, 6.42, 6.38, 6.43, 6.56, 6.33, 6.32, 6.32, 6.4, 6.48, 6.25, 6.5, 6.18]}
+{"suite": "ssb", "data": "ssb1", "query": "q1.1", "before_ms": [4.11, 4.03, 4.03, 4.14, 3.97, 3.98, 4.05, 4.16, 4.04, 3.99, 4.04, 3.98, 4.09, 4.13, 4.14, 4.0, 3.89, 4.0], "after_ms": [4.05, 4.19, 4.11, 4.11, 4.06, 4.05, 4.16, 4.06, 4.02, 4.0, 3.99, 3.93, 4.18, 4.07, 4.09, 4.03, 4.08, 4.06]}
+{"suite": "ssb", "data": "ssb1", "query": "q1.2", "before_ms": [3.74, 3.78, 3.81, 3.83, 3.68, 3.83, 3.84, 3.76, 3.72, 3.8, 3.8, 3.76, 3.81, 3.8, 3.83, 3.76, 3.78, 3.72], "after_ms": [3.84, 3.9, 3.82, 3.8, 3.81, 3.7, 3.88, 3.81, 3.72, 3.78, 3.78, 3.74, 3.81, 3.71, 3.88, 3.82, 3.81, 3.79]}
+{"suite": "ssb", "data": "ssb1", "query": "q1.3", "before_ms": [3.81, 3.86, 3.81, 3.74, 3.87, 3.85, 3.96, 3.87, 3.83, 3.83, 3.82, 3.89, 3.86, 3.76, 3.8, 3.89, 3.74, 3.82], "after_ms": [3.91, 3.88, 3.84, 3.87, 3.81, 3.83, 3.89, 3.83, 3.86, 3.81, 3.89, 3.84, 3.91, 3.8, 3.8, 3.87, 3.82, 3.78]}
+{"suite": "ssb", "data": "ssb1", "query": "q2.1", "before_ms": [6.64, 6.66, 6.51, 6.54, 6.43, 6.53, 6.68, 6.54, 6.5, 6.52, 6.61, 6.57, 6.64, 6.85, 6.53, 6.51, 6.58, 6.51], "after_ms": [6.63, 6.43, 6.41, 6.51, 6.65, 6.51, 6.69, 6.72, 6.47, 6.6, 6.57, 6.65, 6.51, 6.52, 6.62, 6.48, 6.55, 6.45]}
+{"suite": "ssb", "data": "ssb1", "query": "q2.2", "before_ms": [5.99, 5.81, 5.78, 6.12, 6.42, 6.15, 5.98, 5.9, 5.98, 5.79, 5.86, 6.1, 5.92, 6.04, 6.16, 5.94, 5.89, 5.86], "after_ms": [5.99, 5.91, 5.96, 5.96, 5.97, 5.85, 6.45, 6.5, 6.42, 6.46, 7.51, 7.47, 5.98, 5.93, 5.97, 5.81, 5.94, 5.97]}
+{"suite": "ssb", "data": "ssb1", "query": "q2.3", "before_ms": [6.04, 5.61, 5.93, 5.66, 5.73, 5.59, 5.74, 5.68, 5.57, 5.68, 5.59, 5.62, 5.89, 5.62, 5.67, 5.56, 5.6, 5.66], "after_ms": [5.73, 5.72, 5.65, 5.7, 5.69, 5.61, 5.72, 5.73, 5.56, 5.62, 5.66, 5.59, 5.52, 5.6, 5.67, 5.72, 5.65, 5.62]}
+{"suite": "ssb", "data": "ssb1", "query": "q3.1", "before_ms": [7.47, 7.71, 7.58, 7.6, 7.68, 7.41, 7.57, 7.55, 7.52, 7.5, 7.52, 7.6, 7.67, 7.53, 7.48, 7.53, 7.52, 7.55], "after_ms": [7.57, 7.48, 7.49, 7.38, 7.48, 7.51, 7.48, 7.4, 7.38, 7.55, 7.65, 7.43, 7.5, 7.48, 7.39, 7.49, 7.43, 7.43]}
+{"suite": "ssb", "data": "ssb1", "query": "q3.2", "before_ms": [6.52, 6.84, 6.41, 6.44, 6.58, 6.54, 6.42, 6.65, 6.57, 6.48, 6.41, 6.45, 6.39, 6.56, 6.65, 6.49, 6.72, 6.4], "after_ms": [6.38, 6.37, 6.52, 6.46, 6.39, 6.46, 6.48, 6.54, 6.41, 6.42, 6.46, 6.42, 6.44, 6.5, 6.42, 6.44, 6.37, 6.38]}
+{"suite": "ssb", "data": "ssb1", "query": "q3.3", "before_ms": [5.67, 5.98, 5.77, 5.63, 5.96, 5.63, 5.73, 5.69, 5.69, 5.57, 5.72, 5.66, 5.79, 5.71, 5.81, 5.68, 5.8, 5.65], "after_ms": [5.54, 5.62, 5.73, 5.62, 5.7, 5.66, 5.54, 5.75, 5.62, 5.59, 5.71, 5.64, 5.62, 5.67, 5.73, 5.63, 5.63, 5.65]}
+{"suite": "ssb", "data": "ssb1", "query": "q3.4", "before_ms": [6.03, 6.01, 6.18, 6.22, 6.27, 6.15, 6.07, 6.08, 6.05, 6.12, 6.13, 6.2, 6.17, 6.28, 6.22, 6.09, 6.04, 6.18], "after_ms": [6.12, 6.07, 6.07, 6.12, 6.08, 6.04, 6.18, 6.06, 6.06, 5.92, 6.06, 6.05, 6.18, 6.11, 6.12, 6.19, 6.21, 6.03]}
+{"suite": "ssb", "data": "ssb1", "query": "q4.1", "before_ms": [8.74, 8.68, 8.71, 8.7, 8.65, 8.63, 8.71, 8.73, 8.62, 8.57, 8.55, 8.55, 8.59, 8.52, 8.59, 8.83, 8.61, 8.59], "after_ms": [8.65, 8.65, 8.73, 8.65, 8.62, 8.65, 8.51, 8.52, 8.54, 8.61, 8.71, 8.69, 8.7, 8.52, 8.88, 8.74, 8.81, 8.54]}
+{"suite": "ssb", "data": "ssb1", "query": "q4.2", "before_ms": [9.23, 9.05, 9.14, 9.2, 9.26, 9.19, 8.97, 9.31, 9.16, 9.1, 9.11, 9.21, 9.17, 9.3, 9.39, 9.07, 9.03, 9.28], "after_ms": [9.2, 9.19, 9.11, 9.17, 9.09, 9.08, 9.08, 9.04, 9.03, 9.18, 9.32, 9.06, 9.2, 9.2, 9.1, 9.18, 9.22, 9.01]}
+{"suite": "ssb", "data": "ssb1", "query": "q4.3", "before_ms": [7.57, 7.55, 7.34, 7.57, 7.42, 7.69, 7.71, 7.57, 7.48, 7.64, 7.84, 7.53, 7.57, 7.58, 7.32, 7.54, 7.57, 7.54], "after_ms": [7.45, 7.69, 7.5, 7.48, 7.44, 7.47, 7.53, 7.37, 7.5, 7.41, 7.35, 7.49, 7.46, 7.53, 7.53, 7.42, 7.38, 7.43]}
+{"suite": "ssb", "data": "ssb10", "query": "q1.1", "before_ms": [12.49, 12.21, 12.18, 11.58, 11.85, 11.66, 12.05, 11.7, 11.57, 11.6], "after_ms": [12.16, 11.78, 11.88, 11.75, 11.9, 12.22, 12.4, 12.33, 11.68, 11.92]}
+{"suite": "ssb", "data": "ssb10", "query": "q1.2", "before_ms": [10.06, 9.78, 9.72, 9.75, 10.11, 9.82, 9.9, 9.75, 9.62, 9.73], "after_ms": [9.99, 10.22, 9.83, 9.95, 9.99, 10.2, 9.96, 9.92, 10.06, 10.08]}
+{"suite": "ssb", "data": "ssb10", "query": "q1.3", "before_ms": [10.68, 10.22, 10.2, 10.28, 10.34, 10.3, 9.8, 9.78, 9.98, 9.8], "after_ms": [10.8, 10.26, 10.1, 9.99, 10.18, 10.73, 10.28, 9.82, 10.45, 10.2]}
+{"suite": "ssb", "data": "ssb10", "query": "q2.1", "before_ms": [24.13, 22.96, 23.02, 22.49, 22.54, 25.01, 23.42, 23.03, 22.58, 22.91], "after_ms": [26.38, 23.79, 23.61, 22.63, 22.83, 25.28, 24.27, 23.99, 22.81, 22.9]}
+{"suite": "ssb", "data": "ssb10", "query": "q2.2", "before_ms": [27.96, 27.56, 27.62, 27.91, 27.96, 288.57, 115.74, 66.87, 292.23, 294.57], "after_ms": [27.58, 27.37, 29.43, 28.81, 27.64, 24.8, 23.32, 22.51, 23.22, 23.15]}
+{"suite": "ssb", "data": "ssb10", "query": "q2.3", "before_ms": [253.04, 253.1, 314.97, 258.67, 248.19, 246.44, 243.37, 244.17, 248.43, 245.78], "after_ms": [243.99, 254.29, 240.75, 242.63, 257.22, 252.81, 253.97, 249.12, 242.8, 251.74]}
+{"suite": "ssb", "data": "ssb10", "query": "q3.1", "before_ms": [288.47, 291.42, 291.96, 291.82, 293.21, 295.45, 289.81, 288.55, 288.81, 283.57], "after_ms": [286.43, 288.85, 285.73, 297.12, 296.34, 290.6, 304.3, 301.98, 292.38, 294.32]}
+{"suite": "ssb", "data": "ssb10", "query": "q3.2", "before_ms": [238.58, 239.21, 235.61, 233.15, 231.65, 228.12, 231.59, 232.2, 235.63, 231.36], "after_ms": [236.12, 234.38, 236.02, 231.17, 229.84, 228.79, 238.38, 239.09, 257.16, 228.14]}
+{"suite": "ssb", "data": "ssb10", "query": "q3.3", "before_ms": [235.01, 228.81, 226.24, 233.69, 218.19, 222.23, 229.55, 225.16, 219.93, 220.0], "after_ms": [222.46, 219.82, 220.16, 223.48, 219.31, 215.49, 213.37, 223.37, 221.5, 214.66]}
+{"suite": "ssb", "data": "ssb10", "query": "q3.4", "before_ms": [205.22, 205.72, 199.89, 201.57, 200.11, 200.77, 205.37, 201.17, 197.17, 202.61], "after_ms": [202.09, 197.35, 201.81, 202.07, 202.09, 200.47, 204.56, 207.19, 211.6, 208.51]}
+{"suite": "ssb", "data": "ssb10", "query": "q4.1", "before_ms": [500.81, 475.71, 462.48, 459.48, 486.35, 455.03, 453.13, 457.11, 450.05, 459.47], "after_ms": [456.47, 454.6, 450.51, 451.68, 454.91, 457.8, 474.63, 467.51, 495.75, 507.64]}
+{"suite": "ssb", "data": "ssb10", "query": "q4.2", "before_ms": [339.63, 343.21, 339.75, 339.9, 342.66, 336.64, 343.29, 337.67, 341.08, 357.74], "after_ms": [339.36, 348.01, 340.48, 339.44, 342.66, 373.88, 363.57, 351.51, 352.59, 365.53]}
+{"suite": "ssb", "data": "ssb10", "query": "q4.3", "before_ms": [331.74, 338.17, 340.16, 339.96, 331.31, 368.51, 329.75, 332.99, 332.7, 330.91], "after_ms": [328.24, 331.99, 335.38, 328.64, 334.2, 344.08, 346.26, 336.67, 345.22, 357.55]}
+{"suite": "clickbench", "data": "hits-real", "query": "1", "before_ms": [1.1, 1.1, 1.08, 1.09, 1.07, 1.07, 1.07, 1.06], "after_ms": [1.08, 1.08, 1.06, 1.06, 1.21, 1.19, 1.19, 1.27]}
+{"suite": "clickbench", "data": "hits-real", "query": "2", "before_ms": [2.22, 2.12, 2.13, 2.23, 2.22, 2.12, 2.04, 2.24], "after_ms": [2.12, 2.24, 2.14, 2.09, 2.2, 2.18, 2.23, 2.11]}
+{"suite": "clickbench", "data": "hits-real", "query": "3", "before_ms": [3.27, 3.33, 3.33, 3.31, 3.46, 3.34, 3.29, 3.46], "after_ms": [3.26, 3.24, 3.19, 3.36, 3.22, 3.41, 3.24, 3.27]}
+{"suite": "clickbench", "data": "hits-real", "query": "4", "before_ms": [3.45, 3.45, 3.41, 3.39, 3.47, 3.49, 3.45, 3.52], "after_ms": [3.19, 3.23, 3.19, 3.18, 3.43, 3.27, 3.16, 3.23]}
+{"suite": "clickbench", "data": "hits-real", "query": "5", "before_ms": [13.73, 16.13, 14.53, 16.94, 15.89, 13.86, 14.86, 15.0], "after_ms": [12.6, 12.51, 12.56, 12.46, 12.54, 12.42, 17.45, 12.86]}
+{"suite": "clickbench", "data": "hits-real", "query": "6", "before_ms": [45.32, 43.22, 42.82, 42.94, 42.63, 41.29, 41.2, 43.29], "after_ms": [36.98, 39.26, 37.65, 37.63, 38.66, 37.38, 37.2, 38.49]}
+{"suite": "clickbench", "data": "hits-real", "query": "7", "before_ms": [2.76, 2.68, 2.71, 2.66, 2.92, 2.86, 2.87, 2.84], "after_ms": [2.47, 2.39, 2.43, 2.44, 2.46, 2.57, 2.38, 2.44]}
+{"suite": "clickbench", "data": "hits-real", "query": "8", "before_ms": [3.74, 3.84, 3.76, 3.66, 3.6, 3.96, 3.69, 3.66], "after_ms": [4.09, 3.89, 3.78, 3.8, 4.05, 3.76, 3.67, 3.62]}
+{"suite": "clickbench", "data": "hits-real", "query": "9", "before_ms": [26.05, 22.98, 24.54, 25.5, 24.4, 24.51, 24.37, 23.78], "after_ms": [21.93, 21.99, 22.69, 22.16, 21.88, 22.12, 21.97, 21.8]}
+{"suite": "clickbench", "data": "hits-real", "query": "10", "before_ms": [54.95, 53.08, 53.6, 51.47, 53.84, 56.68, 56.27, 53.31], "after_ms": [52.64, 50.41, 50.59, 51.44, 52.14, 49.56, 47.8, 52.33]}
+{"suite": "clickbench", "data": "hits-real", "query": "11", "before_ms": [10.02, 10.58, 9.55, 8.77, 9.38, 9.4, 9.6, 9.65], "after_ms": [8.79, 8.77, 8.55, 9.07, 8.87, 8.73, 8.76, 8.98]}
+{"suite": "clickbench", "data": "hits-real", "query": "12", "before_ms": [10.24, 10.37, 10.03, 10.25, 10.35, 9.37, 9.87, 9.82], "after_ms": [9.26, 9.17, 9.47, 9.26, 9.2, 9.2, 9.22, 9.43]}
+{"suite": "clickbench", "data": "hits-real", "query": "13", "before_ms": [42.28, 46.33, 49.87, 42.71, 43.13, 41.68, 41.84, 44.73], "after_ms": [38.25, 36.55, 36.09, 37.3, 36.93, 36.7, 37.25, 36.52]}
+{"suite": "clickbench", "data": "hits-real", "query": "14", "before_ms": [79.68, 76.7, 82.59, 76.92, 80.11, 77.32, 79.67, 75.66], "after_ms": [72.14, 69.93, 71.05, 75.41, 71.06, 70.56, 71.08, 70.25]}
+{"suite": "clickbench", "data": "hits-real", "query": "15", "before_ms": [43.06, 42.96, 40.2, 39.1, 41.48, 40.94, 45.37, 42.08], "after_ms": [42.43, 37.95, 36.45, 37.9, 37.65, 37.12, 37.11, 36.45]}
+{"suite": "clickbench", "data": "hits-real", "query": "16", "before_ms": [19.34, 22.57, 19.7, 22.19, 20.8, 20.44, 19.87, 21.19], "after_ms": [20.45, 18.4, 18.29, 18.45, 18.29, 18.29, 17.54, 18.16]}
+{"suite": "clickbench", "data": "hits-real", "query": "17", "before_ms": [62.36, 61.17, 59.85, 61.7, 63.24, 63.33, 67.35, 58.41], "after_ms": [56.43, 56.56, 55.95, 58.61, 56.16, 56.38, 56.59, 60.29]}
+{"suite": "clickbench", "data": "hits-real", "query": "18", "before_ms": [42.25, 45.75, 46.4, 40.65, 43.52, 39.06, 40.72, 40.67], "after_ms": [36.87, 35.99, 36.53, 36.22, 36.6, 36.78, 36.27, 35.99]}
+{"suite": "clickbench", "data": "hits-real", "query": "19", "before_ms": [107.25, 111.42, 109.2, 99.84, 113.34, 109.4, 111.43, 104.23], "after_ms": [104.08, 101.39, 99.54, 107.56, 105.04, 108.37, 114.14, 101.87]}
+{"suite": "clickbench", "data": "hits-real", "query": "20", "before_ms": [2.89, 2.85, 2.87, 2.79, 2.93, 2.81, 2.82, 2.76], "after_ms": [2.9, 2.84, 3.31, 2.8, 2.89, 2.82, 2.89, 2.75]}
+{"suite": "clickbench", "data": "hits-real", "query": "21", "before_ms": [30.49, 33.01, 30.69, 30.96, 29.8, 30.19, 29.75, 30.5], "after_ms": [29.59, 30.4, 30.07, 30.05, 30.21, 30.0, 30.55, 31.0]}
+{"suite": "clickbench", "data": "hits-real", "query": "22", "before_ms": [21.26, 19.59, 20.67, 21.19, 19.41, 21.1, 18.09, 18.42], "after_ms": [21.22, 18.7, 19.13, 22.23, 20.35, 17.94, 20.36, 18.14]}
+{"suite": "clickbench", "data": "hits-real", "query": "23", "before_ms": [25.4, 28.28, 26.75, 26.08, 26.08, 24.21, 27.38, 25.66], "after_ms": [26.72, 26.14, 27.44, 24.83, 29.24, 28.28, 29.18, 26.14]}
+{"suite": "clickbench", "data": "hits-real", "query": "24", "before_ms": [75.6, 77.75, 78.21, 77.27, 76.66, 78.1, 77.05, 77.78], "after_ms": [74.73, 74.27, 73.69, 74.27, 73.3, 72.78, 73.66, 72.51]}
+{"suite": "clickbench", "data": "hits-real", "query": "25", "before_ms": [19.27, 21.07, 18.01, 20.25, 17.71, 19.44, 17.24, 18.09], "after_ms": [11.04, 13.91, 11.44, 12.08, 11.64, 11.36, 11.65, 11.04]}
+{"suite": "clickbench", "data": "hits-real", "query": "26", "before_ms": [14.9, 13.06, 13.92, 12.86, 13.55, 14.88, 11.46, 12.18], "after_ms": [9.89, 10.22, 10.55, 9.88, 10.09, 9.71, 10.25, 10.53]}
+{"suite": "clickbench", "data": "hits-real", "query": "27", "before_ms": [18.95, 19.23, 20.19, 19.93, 18.05, 20.4, 18.82, 19.22], "after_ms": [12.23, 11.68, 11.38, 12.19, 12.7, 14.11, 10.81, 12.09]}
+{"suite": "clickbench", "data": "hits-real", "query": "28", "before_ms": [46.15, 44.47, 43.9, 42.45, 46.85, 48.84, 45.8, 48.86], "after_ms": [35.35, 36.52, 33.52, 35.63, 35.19, 35.76, 33.79, 35.31]}
+{"suite": "clickbench", "data": "hits-real", "query": "29", "before_ms": [750.75, 887.87, 806.61, 793.61, 725.77, 840.31, 774.57, 792.56], "after_ms": [770.56, 802.72, 769.87, 765.19, 761.18, 786.37, 742.84, 781.78]}
+{"suite": "clickbench", "data": "hits-real", "query": "30", "before_ms": [18.99, 19.31, 19.17, 19.31, 19.61, 19.24, 19.29, 19.5], "after_ms": [19.55, 19.87, 20.54, 20.02, 19.66, 19.6, 19.49, 19.25]}
+{"suite": "clickbench", "data": "hits-real", "query": "31", "before_ms": [20.58, 21.68, 21.92, 20.41, 22.75, 21.4, 23.81, 22.53], "after_ms": [20.48, 19.09, 20.2, 19.28, 19.63, 19.82, 19.65, 19.67]}
+{"suite": "clickbench", "data": "hits-real", "query": "32", "before_ms": [28.5, 27.28, 26.58, 27.18, 26.11, 25.52, 26.1, 25.38], "after_ms": [24.96, 24.53, 25.09, 23.76, 25.42, 24.08, 24.22, 24.26]}
+{"suite": "clickbench", "data": "hits-real", "query": "33", "before_ms": [122.06, 120.07, 128.26, 134.62, 110.67, 106.89, 115.27, 105.75], "after_ms": [109.93, 107.38, 110.39, 108.26, 109.37, 113.83, 114.24, 117.27]}
+{"suite": "clickbench", "data": "hits-real", "query": "34", "before_ms": [153.96, 150.46, 150.05, 156.4, 147.5, 172.09, 141.43, 143.89], "after_ms": [145.35, 149.89, 177.61, 153.98, 148.03, 160.8, 146.47, 180.51]}
+{"suite": "clickbench", "data": "hits-real", "query": "35", "before_ms": [151.51, 154.05, 143.99, 147.56, 151.54, 168.5, 154.06, 150.32], "after_ms": [157.48, 148.65, 152.31, 145.58, 155.13, 146.97, 145.94, 147.08]}
+{"suite": "clickbench", "data": "hits-real", "query": "36", "before_ms": [23.08, 24.73, 24.73, 23.37, 24.96, 26.52, 24.82, 24.72], "after_ms": [21.42, 22.13, 22.23, 22.0, 20.36, 20.36, 20.25, 21.41]}
+{"suite": "clickbench", "data": "hits-real", "query": "37", "before_ms": [112.29, 108.1, 114.96, 111.48, 108.57, 108.7, 108.51, 114.69], "after_ms": [107.88, 113.75, 108.51, 113.2, 110.92, 108.08, 108.54, 112.51]}
+{"suite": "clickbench", "data": "hits-real", "query": "38", "before_ms": [50.75, 51.44, 51.01, 50.33, 53.04, 51.76, 51.74, 52.17], "after_ms": [50.47, 51.61, 49.63, 51.57, 49.94, 49.74, 49.71, 50.13]}
+{"suite": "clickbench", "data": "hits-real", "query": "39", "before_ms": [91.87, 89.25, 91.21, 88.71, 96.44, 88.41, 95.04, 91.5], "after_ms": [91.58, 94.85, 88.74, 89.44, 88.51, 88.24, 88.87, 88.7]}
+{"suite": "clickbench", "data": "hits-real", "query": "40", "before_ms": [213.01, 212.97, 219.14, 212.2, 209.14, 211.0, 208.17, 208.64], "after_ms": [210.08, 214.11, 210.69, 210.41, 210.02, 208.82, 212.01, 210.73]}
+{"suite": "clickbench", "data": "hits-real", "query": "41", "before_ms": [7.6, 8.7, 8.7, 8.76, 7.71, 8.1, 7.69, 7.82], "after_ms": [7.68, 7.5, 7.58, 7.53, 6.88, 6.98, 6.88, 6.81]}
+{"suite": "clickbench", "data": "hits-real", "query": "42", "before_ms": [8.45, 8.19, 7.55, 8.1, 7.51, 8.09, 7.83, 7.78], "after_ms": [7.1, 7.12, 6.89, 6.98, 7.11, 7.07, 7.08, 6.95]}
+{"suite": "clickbench", "data": "hits-real", "query": "43", "before_ms": [9.13, 9.25, 9.09, 9.03, 9.47, 9.16, 9.15, 9.17], "after_ms": [6.86, 6.1, 6.96, 6.18, 6.12, 6.34, 6.2, 6.15]}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 1, "times_ms": [1508.4, 54.08, 48.57, 48.48, 48.96, 48.19], "direct_scans": 0, "column_bytes": 719832624}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 2, "times_ms": [81.43, 18.34, 18.54, 18.73, 19.27, 17.86], "direct_scans": 0, "column_bytes": 383552102}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 3, "times_ms": [904.11, 125.17, 84.84, 68.61, 71.3, 72.23], "direct_scans": 0, "column_bytes": 3109704957}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 4, "times_ms": [252.71, 56.52, 55.44, 53.77, 55.88, 55.45], "direct_scans": 0, "column_bytes": 1471731466}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 5, "times_ms": [1076.79, 51.85, 48.58, 50.65, 48.25, 46.99], "direct_scans": 0, "column_bytes": 3284035655}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 6, "times_ms": [276.94, 12.93, 12.71, 12.73, 12.7, 12.61], "direct_scans": 0, "column_bytes": 539874468}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 7, "times_ms": [557.19, 457.96, 460.28, 449.84, 482.44, 455.65], "direct_scans": 6, "column_bytes": 276744073}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 8, "times_ms": [678.77, 591.17, 558.28, 552.1, 632.81, 565.71], "direct_scans": 12, "column_bytes": 391950481}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 9, "times_ms": [870.39, 755.54, 725.67, 706.84, 720.58, 730.64], "direct_scans": 18, "column_bytes": 582727801}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 10, "times_ms": [483.13, 339.92, 348.63, 346.78, 341.11, 337.75], "direct_scans": 24, "column_bytes": 685186372}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 11, "times_ms": [65.35, 21.11, 21.58, 20.95, 20.92, 21.27], "direct_scans": 24, "column_bytes": 334353161}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 12, "times_ms": [469.25, 471.64, 415.47, 399.83, 400.11, 401.43], "direct_scans": 30, "column_bytes": 383993802}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 13, "times_ms": [636.74, 302.39, 279.06, 282.3, 253.64, 274.9], "direct_scans": 30, "column_bytes": 1312153523}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 14, "times_ms": [316.07, 311.18, 312.46, 313.74, 310.18, 308.07], "direct_scans": 36, "column_bytes": 51208458}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 15, "times_ms": [641.41, 652.23, 645.34, 644.19, 638.59, 644.66], "direct_scans": 48, "column_bytes": 14336397}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 16, "times_ms": [169.91, 120.74, 116.46, 119.13, 112.93, 113.68], "direct_scans": 48, "column_bytes": 240142532}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 17, "times_ms": [522.02, 324.23, 316.99, 325.03, 317.21, 316.86], "direct_scans": 54, "column_bytes": 1556902667}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 18, "times_ms": [829.17, 787.97, 532.83, 522.24, 483.32, 488.9], "direct_scans": 60, "column_bytes": 1543006112}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 19, "times_ms": [535.48, 506.82, 483.79, 498.01, 487.98, 503.83], "direct_scans": 66, "column_bytes": 93780139}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 20, "times_ms": [418.65, 373.17, 387.33, 376.5, 364.43, 372.9], "direct_scans": 72, "column_bytes": 340285222}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 21, "times_ms": [1058.38, 770.97, 778.14, 754.1, 766.17, 765.67], "direct_scans": 90, "column_bytes": 1029610761}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 0, "query": 22, "times_ms": [77.53, 28.93, 28.89, 29.27, 28.36, 28.63], "direct_scans": 90, "column_bytes": 218854688}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 1, "times_ms": [1544.48, 54.5, 48.97, 48.42, 49.27, 47.91], "direct_scans": 0, "column_bytes": 719832624}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 2, "times_ms": [85.12, 18.15, 17.98, 18.37, 18.11, 17.82], "direct_scans": 0, "column_bytes": 383552102}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 3, "times_ms": [461.68, 79.43, 81.33, 75.65, 81.29, 77.52], "direct_scans": 0, "column_bytes": 3109704957}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 4, "times_ms": [268.57, 72.18, 72.8, 65.26, 71.42, 68.96], "direct_scans": 0, "column_bytes": 1471731466}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 5, "times_ms": [1168.43, 82.37, 54.96, 54.87, 54.48, 52.47], "direct_scans": 0, "column_bytes": 3284035655}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 6, "times_ms": [276.4, 12.84, 12.66, 12.76, 12.77, 12.77], "direct_scans": 0, "column_bytes": 539874468}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 7, "times_ms": [754.76, 179.41, 184.63, 177.56, 552.96, 469.27], "direct_scans": 6, "column_bytes": 2964102713}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 8, "times_ms": [689.08, 562.94, 553.6, 564.51, 581.52, 569.49], "direct_scans": 12, "column_bytes": 391950481}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 9, "times_ms": [854.4, 755.33, 745.46, 773.47, 723.61, 738.02], "direct_scans": 18, "column_bytes": 582727801}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 10, "times_ms": [481.24, 393.46, 401.35, 398.58, 399.15, 408.83], "direct_scans": 24, "column_bytes": 685186372}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 11, "times_ms": [65.87, 22.18, 21.83, 22.48, 21.82, 21.35], "direct_scans": 24, "column_bytes": 334353161}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 12, "times_ms": [475.36, 407.57, 407.95, 418.99, 407.79, 427.67], "direct_scans": 30, "column_bytes": 383993802}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 13, "times_ms": [628.26, 284.43, 260.11, 255.34, 271.17, 266.13], "direct_scans": 30, "column_bytes": 1312153523}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 14, "times_ms": [328.55, 307.55, 329.11, 316.92, 305.28, 318.57], "direct_scans": 36, "column_bytes": 51208458}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 15, "times_ms": [647.59, 644.82, 648.45, 649.08, 651.77, 652.0], "direct_scans": 48, "column_bytes": 14336397}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 16, "times_ms": [182.15, 116.55, 118.68, 116.71, 117.45, 114.69], "direct_scans": 48, "column_bytes": 240142532}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 17, "times_ms": [529.69, 469.45, 477.91, 477.98, 479.35, 480.83], "direct_scans": 60, "column_bytes": 85255851}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 18, "times_ms": [5898.65, 5277.79, 5114.22, 6126.24, 5092.59, 6261.85], "direct_scans": 84, "column_bytes": 631347776}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 19, "times_ms": [616.63, 526.42, 492.38, 511.98, 508.41, 509.06], "direct_scans": 90, "column_bytes": 93780139}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 20, "times_ms": [492.83, 486.74, 477.34, 389.04, 376.19, 426.27], "direct_scans": 96, "column_bytes": 340285222}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 21, "times_ms": [1085.61, 914.36, 891.4, 860.5, 899.36, 860.02], "direct_scans": 114, "column_bytes": 1157606153}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 0, "query": 22, "times_ms": [84.12, 32.26, 33.85, 31.98, 31.63, 32.94], "direct_scans": 114, "column_bytes": 218854688}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 1, "times_ms": [1489.85, 53.5, 48.6, 48.0, 49.25, 48.57], "direct_scans": 0, "column_bytes": 719832624}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 2, "times_ms": [80.59, 19.15, 18.41, 18.2, 18.19, 18.41], "direct_scans": 0, "column_bytes": 383552102}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 3, "times_ms": [455.58, 80.78, 84.05, 76.63, 88.55, 88.85], "direct_scans": 0, "column_bytes": 3109704957}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 4, "times_ms": [251.08, 64.61, 70.03, 70.41, 75.26, 63.71], "direct_scans": 0, "column_bytes": 1471731466}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 5, "times_ms": [1093.1, 54.19, 57.28, 55.27, 54.22, 54.61], "direct_scans": 0, "column_bytes": 3284035655}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 6, "times_ms": [275.03, 12.67, 13.19, 12.77, 12.64, 12.77], "direct_scans": 0, "column_bytes": 539874468}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 7, "times_ms": [771.18, 532.8, 478.74, 509.59, 466.07, 493.69], "direct_scans": 6, "column_bytes": 2964102713}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 8, "times_ms": [671.71, 569.5, 564.08, 571.74, 573.72, 567.75], "direct_scans": 12, "column_bytes": 391950481}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 9, "times_ms": [894.15, 722.42, 744.91, 764.74, 726.27, 710.64], "direct_scans": 18, "column_bytes": 582727801}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 10, "times_ms": [478.42, 405.14, 401.56, 410.12, 413.92, 403.81], "direct_scans": 24, "column_bytes": 685186372}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 11, "times_ms": [61.9, 21.51, 21.87, 22.09, 21.15, 21.53], "direct_scans": 24, "column_bytes": 334353161}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 12, "times_ms": [469.18, 410.46, 410.04, 415.07, 407.09, 398.32], "direct_scans": 30, "column_bytes": 383993802}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 13, "times_ms": [653.2, 296.09, 278.35, 279.26, 281.61, 279.61], "direct_scans": 30, "column_bytes": 1312153523}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 14, "times_ms": [318.87, 309.86, 313.05, 310.29, 323.53, 307.55], "direct_scans": 36, "column_bytes": 51208458}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 15, "times_ms": [646.6, 654.38, 637.11, 643.71, 649.51, 645.42], "direct_scans": 48, "column_bytes": 14336397}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 16, "times_ms": [177.9, 113.37, 113.67, 113.2, 116.42, 118.54], "direct_scans": 48, "column_bytes": 240142532}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 17, "times_ms": [533.68, 538.3, 514.4, 471.91, 484.31, 470.54], "direct_scans": 60, "column_bytes": 85255851}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 18, "times_ms": [5971.22, 5290.91, 4956.75, 5034.83, 5074.97, 4970.97], "direct_scans": 84, "column_bytes": 631347776}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 19, "times_ms": [629.25, 609.33, 594.61, 592.17, 517.87, 548.1], "direct_scans": 90, "column_bytes": 93780139}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 20, "times_ms": [518.72, 492.55, 423.79, 415.8, 415.6, 424.93], "direct_scans": 96, "column_bytes": 340285222}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 21, "times_ms": [1108.69, 983.02, 883.84, 833.27, 756.79, 893.35], "direct_scans": 114, "column_bytes": 901728798}
+{"suite": "tpch", "data": "sf10", "build": "before", "round": 1, "query": 22, "times_ms": [93.46, 34.04, 34.5, 32.86, 33.13, 33.53], "direct_scans": 114, "column_bytes": 218854688}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 1, "times_ms": [1922.89, 55.04, 49.18, 48.18, 48.44, 48.11], "direct_scans": 0, "column_bytes": 719832624}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 2, "times_ms": [90.72, 18.26, 18.06, 18.15, 18.12, 18.3], "direct_scans": 0, "column_bytes": 383552102}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 3, "times_ms": [913.11, 121.69, 72.55, 69.2, 71.05, 69.48], "direct_scans": 0, "column_bytes": 3109704957}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 4, "times_ms": [257.39, 58.01, 56.68, 55.4, 54.73, 53.47], "direct_scans": 0, "column_bytes": 1471731466}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 5, "times_ms": [1213.88, 55.86, 51.25, 48.08, 46.81, 47.11], "direct_scans": 0, "column_bytes": 3284035655}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 6, "times_ms": [312.7, 13.34, 12.63, 12.61, 13.07, 12.56], "direct_scans": 0, "column_bytes": 539874468}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 7, "times_ms": [618.63, 181.13, 174.97, 188.33, 175.79, 172.58], "direct_scans": 6, "column_bytes": 3219981913}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 8, "times_ms": [668.88, 581.94, 562.31, 557.43, 563.07, 573.0], "direct_scans": 12, "column_bytes": 391950481}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 9, "times_ms": [896.38, 784.37, 728.08, 766.22, 794.37, 716.9], "direct_scans": 18, "column_bytes": 582727801}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 10, "times_ms": [480.9, 350.73, 353.23, 347.42, 337.68, 354.79], "direct_scans": 24, "column_bytes": 685186372}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 11, "times_ms": [65.91, 21.46, 22.7, 20.74, 21.11, 21.31], "direct_scans": 24, "column_bytes": 334353161}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 12, "times_ms": [461.93, 451.38, 402.36, 400.11, 397.23, 406.87], "direct_scans": 30, "column_bytes": 383993802}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 13, "times_ms": [615.01, 260.13, 276.32, 278.98, 287.74, 263.19], "direct_scans": 30, "column_bytes": 1312153523}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 14, "times_ms": [318.47, 317.53, 307.59, 309.15, 312.15, 310.89], "direct_scans": 36, "column_bytes": 51208458}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 15, "times_ms": [651.13, 639.47, 637.14, 642.15, 644.47, 651.06], "direct_scans": 48, "column_bytes": 14336397}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 16, "times_ms": [168.48, 133.78, 117.03, 114.92, 115.62, 118.47], "direct_scans": 48, "column_bytes": 240142532}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 17, "times_ms": [598.57, 366.8, 371.22, 371.32, 381.16, 371.21], "direct_scans": 60, "column_bytes": 1471646816}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 18, "times_ms": [6014.41, 5192.17, 5593.54, 4957.6, 4941.23, 4855.46], "direct_scans": 84, "column_bytes": 631347776}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 19, "times_ms": [628.99, 512.34, 499.71, 520.59, 513.01, 500.87], "direct_scans": 90, "column_bytes": 93780139}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 20, "times_ms": [488.75, 405.96, 385.28, 371.66, 384.86, 374.3], "direct_scans": 96, "column_bytes": 340285222}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 21, "times_ms": [1063.96, 862.72, 869.97, 920.88, 897.77, 936.33], "direct_scans": 114, "column_bytes": 389858814}
+{"suite": "tpch", "data": "sf10", "build": "after", "round": 1, "query": 22, "times_ms": [93.98, 29.19, 29.34, 28.51, 29.01, 28.72], "direct_scans": 114, "column_bytes": 218854688}

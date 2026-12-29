@@ -75,6 +75,7 @@
 - [大 `OFFSET` 和窗口聚合（2026-12-25）](experiments/windows-and-offset-2026-12-25.md)
 - [性能现状（2026-12-26）](experiments/performance-2026-12-26.md)
 - [只取几行的宽查询：先找行，再取列（2026-12-27）](experiments/top-rows-2026-12-27.md)
+- [没调过的查询：不慢于原版 DataFusion（2026-12-28）](experiments/heldout-2026-12.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
 - [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)

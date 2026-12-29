@@ -154,6 +154,7 @@ pub(crate) fn passthrough(plan: &Arc<dyn ExecutionPlan>) -> bool {
         || plan.is::<super::SharedSubplanExec>()
         || plan.is::<super::SharedViewsExec>()
         || plan.is::<super::DirectBuildExec>()
+        || plan.is::<super::BalancedScanExec>()
         || plan.is::<super::yields::YieldExec>()
 }
 

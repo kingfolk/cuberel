@@ -34,6 +34,8 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
   The second one keeps them in memory, decoded.
 - `SELECT *` with `ORDER BY` and a small `LIMIT` finds its rows by the columns it
   filters and sorts by, and reads the others from the files for these rows only.
+- `GROUP BY` strings of a joined table adds up by the key of the join first, and
+  fast cores take rows from slow ones.
 - Bytes that a Parquet file does not call text are checked to be UTF-8 when they
   are read as text, where DataFusion takes them as they are.
 - Metal on a Mac where it is faster. The first run of a query is on the CPU

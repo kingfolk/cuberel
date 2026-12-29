@@ -29,6 +29,7 @@
 use super::{
     QueryPool,
     checked::{CheckedSum, is_sum, out_of_range},
+    early_groups::few_groups,
 };
 use ::datafusion::{
     common::{
@@ -245,6 +246,10 @@ struct Recent {
     group: u32,
 }
 
+/// Groups up to which DataFusion's two phases are faster: on an Apple M1, 6M
+/// rows took 23 ms here and 15 ms there with 32,000 groups, and 24 ms and 52 ms
+/// with 128,000. With a lower least number of rows, a part of that.
+const FEW_GROUPS: f64 = (1 << 15) as f64;
 const NONE: Recent = Recent {
     hash: 0,
     group: EMPTY,
@@ -1050,7 +1055,9 @@ impl RadixAggregateExec {
         // A guess for the bytes of a long string.
         let width = (layout.words() * 8 + layout.texts() * 32 + 9 * states.len()) as u64;
         let rows = super::global::row_bound(first.input(), 0).ok();
-        if rows.is_some_and(|rows| rows < min_rows) {
+        if rows.is_some_and(|rows| rows < min_rows)
+            || few_groups(first.input(), &keys, FEW_GROUPS.min((min_rows / 32) as f64))
+        {
             return None;
         }
         Some(Self {

@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{ColumnId, DataType, Error, InputKind, ParameterId, Schema};
+use crate::{ColumnId, DataType, Error, InputKind, ParameterId, Schema, schema::Field};
 
 /// An expression-local node index. Raw indexes are validated by prepare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -434,6 +434,26 @@ impl KernelProgram {
             nodes: nodes.into(),
             root: self.root,
             reachable: self.reachable.clone(),
+        }
+    }
+    /// The same program reading other parameters: `names` by the present ones.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn rename_parameters(
+        &self,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        if names.is_empty() {
+            return self.clone();
+        }
+        let rename = |field: &Field| match names.get(field.name()) {
+            Some(name) => Field::new(name, field.data_type()).with_nullable(field.is_nullable()),
+            None => field.clone(),
+        };
+        let parameters: Vec<_> = self.schema.parameters().iter().map(rename).collect();
+        let schema = Schema::from_fields(self.schema.columns(), &parameters);
+        Self {
+            schema: Arc::new(schema.expect("names that differ")),
+            ..self.clone()
         }
     }
     pub(crate) fn reachable(&self) -> &[bool] {

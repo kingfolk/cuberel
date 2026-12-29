@@ -95,6 +95,10 @@ mod worker;
 const WIDE_GROUPS: usize = 64;
 /// Sampled rows per group from which the sample is taken to have seen most.
 const SAMPLED_ROWS: usize = 8;
+/// Build rows from which numbering them takes milliseconds.
+const MANY_BUILT: f64 = (1 << 16) as f64;
+/// Rows to add up for each of them that make up for it.
+const ROWS_PER_BUILT: f64 = 2.0;
 /// Rows a partition takes from the common list at a time.
 const MORSEL: usize = 1 << 16;
 
@@ -260,6 +264,21 @@ impl FusedAggregateExec {
             lookups: program.lookups.clone(),
             keys: program.keys.iter().map(key).collect::<Option<_>>()?,
         })
+    }
+
+    /// Whether the build of the only join has columns to group by, and so many
+    /// rows next to those that are left to add up that to number them takes
+    /// longer than the join does. More joins would each write their rows.
+    fn builds_too_much(&self) -> bool {
+        let [lookup] = &self.program.lookups[..] else {
+            return false;
+        };
+        let rows = |plan| estimate::rows(plan).unwrap_or(0.0);
+        let built = rows(&lookup.build);
+        !lookup.columns.is_empty()
+            && built >= MANY_BUILT
+            && estimate::rows(self.source.children()[0])
+                .is_some_and(|rows| rows < built * ROWS_PER_BUILT)
     }
 
     /// Whether samples of the inputs show few values of every part of the key.
@@ -599,6 +618,7 @@ fn fused(
     let fused = FusedAggregateExec::try_new(plan)
         .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
         .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
+        .filter(|f| !f.builds_too_much())
         .filter(FusedAggregateExec::few_groups)?;
     Some(Arc::new(fused))
 }

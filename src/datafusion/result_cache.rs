@@ -442,7 +442,10 @@ impl Builder {
         if let Some(s) = plan.downcast_ref::<SharedSubplanExec>() {
             return self.walk(s.input());
         }
-        if plan.is::<super::SharedViewsExec>() || plan.is::<super::DirectBuildExec>() {
+        if plan.is::<super::SharedViewsExec>()
+            || plan.is::<super::DirectBuildExec>()
+            || plan.is::<super::BalancedScanExec>()
+        {
             return self.walk(plan.children()[0]);
         }
         // Runs this join over the same inputs.

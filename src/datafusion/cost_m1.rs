@@ -85,5 +85,6 @@ CostModel {
         narrow: Linear { fixed_ms: 0.707, per_million: [0.317, 0.275, 0.299] },
     },
     device_margin: 1.25,
+    device_gain_ms: 1.0,
     partitions: 8,
 }

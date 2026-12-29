@@ -118,18 +118,22 @@ impl PhysicalOptimizerRule for LateColumns {
 // --- Where columns come from -------------------------------------------------
 
 /// A column of a table.
-type Source = (usize, usize);
+pub(super) type Source = (usize, usize);
 
 /// The scans inner joins read, and the columns those joins equate.
 #[derive(Default)]
-struct Tables {
-    scans: Vec<Arc<dyn ExecutionPlan>>,
+pub(super) struct Tables {
+    pub(super) scans: Vec<Arc<dyn ExecutionPlan>>,
     equal: Vec<(Source, Source)>,
 }
 
 impl Tables {
     /// The table column behind each output column of `plan`.
-    fn trace(&mut self, plan: &Arc<dyn ExecutionPlan>, depth: usize) -> Vec<Option<Source>> {
+    pub(super) fn trace(
+        &mut self,
+        plan: &Arc<dyn ExecutionPlan>,
+        depth: usize,
+    ) -> Vec<Option<Source>> {
         let unknown = || vec![None; plan.schema().fields().len()];
         if depth > MAX_DEPTH || plan.fetch().is_some() {
             return unknown();
@@ -256,13 +260,13 @@ struct Lookup {
 // --- Dropping columns --------------------------------------------------------
 
 /// A column of `schema`.
-fn column(schema: &Schema, index: usize) -> Arc<dyn PhysicalExpr> {
+pub(super) fn column(schema: &Schema, index: usize) -> Arc<dyn PhysicalExpr> {
     Arc::new(Column::new(schema.field(index).name(), index))
 }
 
 /// For each of `width` columns, its place in `kept`; the rest are past every
 /// schema, so that [`remap`] refuses them.
-fn places(width: usize, kept: &[usize]) -> Vec<usize> {
+pub(super) fn places(width: usize, kept: &[usize]) -> Vec<usize> {
     let mut places = vec![usize::MAX; width];
     for (to, &from) in kept.iter().enumerate() {
         places[from] = to;
@@ -272,7 +276,7 @@ fn places(width: usize, kept: &[usize]) -> Vec<usize> {
 
 /// `plan` with only its columns `keep`, in that order, reading as few columns
 /// below as that needs.
-fn prune(
+pub(super) fn prune(
     plan: &Arc<dyn ExecutionPlan>,
     keep: &[usize],
     depth: usize,
@@ -514,7 +518,10 @@ fn choose(
 }
 
 /// `e` over the output of `exprs`, rewritten to their input.
-fn through(e: &Arc<dyn PhysicalExpr>, exprs: &[ProjectionExpr]) -> Result<Arc<dyn PhysicalExpr>> {
+pub(super) fn through(
+    e: &Arc<dyn PhysicalExpr>,
+    exprs: &[ProjectionExpr],
+) -> Result<Arc<dyn PhysicalExpr>> {
     Ok(e.clone()
         .transform_down(|e| {
             Ok(match e.downcast_ref::<Column>() {

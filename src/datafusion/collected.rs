@@ -10,7 +10,9 @@
 //! [`install`] adds a rule after DataFusion's own join selection, before it
 //! places any `RepartitionExec`, that collects a build the plan-time estimate
 //! ([`estimate::rows`]) finds small next to its probe, and swaps the inputs
-//! where the estimate finds the build the larger side.
+//! where the estimate finds the build the larger side. Below an aggregate with
+//! many groups the build has, the partitions are worth their cost
+//! ([`early_groups::partition_groups`]).
 //!
 //! A collected build concatenates its input batches into one, and Arrow keeps
 //! every batch's list of string data buffers in the result, without noticing
@@ -19,10 +21,10 @@
 //! became 330K behind the 1830 batches of the next join's build, which used
 //! 24 GB on Q18. [`share_views`] puts a [`SharedViewsExec`] under such builds,
 //! which concatenates them itself and lists every buffer once.
-use super::{estimate, exec::execution, key_filter, lineage, semijoin};
+use super::{early_groups, estimate, exec::execution, key_filter, lineage, semijoin};
 use ::datafusion::{
     common::{
-        Result,
+        JoinType, Result,
         config::ConfigOptions,
         tree_node::{Transformed, TreeNode},
     },
@@ -52,6 +54,9 @@ use std::{collections::HashMap, fmt, sync::Arc};
 /// Probe rows per build row from which a build is collected. At SF10, 4 took
 /// 1.371 times DuckDB's time over TPC-H (geomean) where 1 took 1.324.
 const PROBE_PER_BUILD: f64 = 1.0;
+/// The same of a join that only puts out rows of its build: one partition does for
+/// all when the build is collected, and those after it have to wait.
+const PROBE_PER_OUTPUT: f64 = 8.0;
 /// How many times larger than the probe a build must be estimated before the
 /// inputs are swapped: estimates are rough, and DataFusion chose the order.
 const SWAP_FACTOR: f64 = 2.0;
@@ -69,6 +74,9 @@ struct CollectBuilds {
     /// Build rows per key value from which a build is addressed directly; 0:
     /// unknown.
     direct_density: f64,
+    /// Joined rows from which a build keeps its partitions for the sake of
+    /// the groups it has; 0: never.
+    group_rows: u64,
 }
 
 /// Run [`CollectBuilds`] right after DataFusion's join selection. A caller
@@ -79,6 +87,7 @@ pub(super) fn install(
     key_filter_rows: u64,
     domains: bool,
     direct_density: f64,
+    group_rows: u64,
 ) -> SessionStateBuilder {
     let mut rules = builder
         .physical_optimizers()
@@ -93,6 +102,7 @@ pub(super) fn install(
                 key_filter_rows,
                 domains,
                 direct_density,
+                group_rows,
             }),
         );
     }
@@ -129,8 +139,16 @@ impl CollectBuilds {
         else {
             return Ok(None);
         };
-        let mode = |build: f64, probe: f64| {
-            if build <= self.max_rows as f64 && build * PROBE_PER_BUILD <= probe {
+        let outputs_build = |join_type: JoinType| {
+            use JoinType::{LeftAnti, LeftMark, LeftSemi};
+            matches!(join_type, LeftSemi | LeftAnti | LeftMark)
+        };
+        let mode = |join_type: JoinType, build: f64, probe: f64| {
+            let ratio = match outputs_build(join_type) {
+                true => PROBE_PER_OUTPUT,
+                false => PROBE_PER_BUILD,
+            };
+            if build <= self.max_rows as f64 && build * ratio <= probe {
                 PartitionMode::CollectLeft
             } else {
                 PartitionMode::Partitioned
@@ -145,15 +163,22 @@ impl CollectBuilds {
         };
         if reorder && join.join_type().supports_swap() {
             if build > probe * SWAP_FACTOR && !cheaper_larger(true, build, probe) {
-                return join.swap_inputs(mode(probe, build)).map(Some);
+                let mode = mode(join.join_type().swap(), probe, build);
+                return join.swap_inputs(mode).map(Some);
             }
             if probe > build && cheaper_larger(false, probe, build) {
                 return join.swap_inputs(PartitionMode::CollectLeft).map(Some);
             }
         }
+        // A build that has its partitions from a join below does not wait for
+        // anything as it is.
+        let parted = outputs_build(*join.join_type()) && parted(join);
         if *join.partition_mode() == PartitionMode::Partitioned
-            && (mode(build, probe) == PartitionMode::CollectLeft
-                || build > probe && cheaper_larger(true, build, probe))
+            && !parted
+            && (mode(*join.join_type(), build, probe) == PartitionMode::CollectLeft
+                || build > probe
+                    && !outputs_build(*join.join_type())
+                    && cheaper_larger(true, build, probe))
         {
             return Ok(Some(Arc::new(
                 join.builder()
@@ -163,6 +188,27 @@ impl CollectBuilds {
         }
         Ok(None)
     }
+}
+
+/// Whether the build of `join` is a join with the same keys whose output will
+/// have the partitions `join` needs.
+fn parted(join: &HashJoinExec) -> bool {
+    let Some(below) = join.left().downcast_ref::<HashJoinExec>() else {
+        return false;
+    };
+    let (Some(keys), Some(built)) = (
+        lineage::key_columns(join, true),
+        lineage::key_columns(below, true),
+    ) else {
+        return false;
+    };
+    let origins = lineage::join_origins(below);
+    let of_build = |key: &usize| match origins[*key] {
+        lineage::Origin::Left(column) => Some(column),
+        _ => None,
+    };
+    *below.partition_mode() == PartitionMode::Partitioned
+        && keys.iter().map(of_build).eq(built.into_iter().map(Some))
 }
 
 impl PhysicalOptimizerRule for CollectBuilds {
@@ -193,10 +239,15 @@ impl PhysicalOptimizerRule for CollectBuilds {
             }
             let chosen = match node.downcast_ref::<HashJoinExec>() {
                 Some(join) => self.choose(join, config.optimizer.join_reordering)?,
+                None if self.group_rows > 0 => early_groups::partition_groups(
+                    &node,
+                    self.group_rows,
+                    config.execution.target_partitions,
+                )?,
                 None => None,
             };
             Ok(match chosen {
-                Some(join) => Transformed::yes(join),
+                Some(plan) => Transformed::yes(plan),
                 None => Transformed::no(node),
             })
         })
@@ -526,7 +577,7 @@ mod tests {
             .hash_join_single_partition_threshold_rows = 0;
         let mut builder = SessionStateBuilder::new_with_default_features().with_config(config);
         if let Some(max) = max_rows {
-            builder = install(builder, max, 0, false, 0.0);
+            builder = install(builder, max, 0, false, 0.0, 0);
         }
         let ctx = SessionContext::new_with_state(builder.build());
         ctx.register_table("small", table(2_000, 1_000)).unwrap();

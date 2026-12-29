@@ -20,7 +20,7 @@
 //! The probe side must not be preserved by the join, and a NULL key must
 //! match nothing.
 use super::{
-    estimate,
+    BalancedScanExec, estimate,
     exec::execution,
     lineage::{Origin, join_origins},
     semi_pushdown::{changes_between_reads, reads_dynamic_filter},
@@ -661,10 +661,11 @@ fn eligible(join: &HashJoinExec) -> Result<bool> {
 }
 
 fn is_scan(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    plan.is::<DataSourceExec>()
+    let scan = |p: &Arc<dyn ExecutionPlan>| p.is::<DataSourceExec>() || p.is::<BalancedScanExec>();
+    scan(plan)
         || plan
             .downcast_ref::<FilterExec>()
-            .is_some_and(|f| f.input().is::<DataSourceExec>())
+            .is_some_and(|f| scan(f.input()))
 }
 
 /// A filter over another filter, maybe with key tests: a later stage of a
@@ -883,6 +884,9 @@ impl ExecutionPlan for KeyBitmapJoinExec {
 
 // --- The rewrite -------------------------------------------------------------
 
+/// How many times fewer than the rows to test may pass the filter after it.
+const FILTERED: f64 = 4.0;
+
 /// Whether few enough of `join`'s many probe rows are expected to match.
 fn pays_off(join: &HashJoinExec, min_rows: u64) -> Result<bool> {
     let Some((build, probe)) = key(join) else {
@@ -894,11 +898,18 @@ fn pays_off(join: &HashJoinExec, min_rows: u64) -> Result<bool> {
     {
         return Ok(false);
     }
-    let rows = match scan_of(join.right(), probe) {
-        Some((scan, _)) => estimate::rows(&scan),
-        None => estimate::rows(join.right()),
+    let Some((scan, _)) = scan_of(join.right(), probe) else {
+        let rows = estimate::rows(join.right());
+        return Ok(rows.is_some_and(|rows| rows >= min_rows as f64));
     };
-    Ok(rows.is_some_and(|rows| rows >= min_rows as f64))
+    // The test comes before the scan's filter, whose place among the stages
+    // of a filter is a matter of microseconds.
+    let tested = match scan.downcast_ref::<FilterExec>() {
+        Some(filter) => estimate::rows(filter.input()),
+        None => estimate::rows(&scan),
+    };
+    Ok(tested.is_some_and(|rows| rows >= min_rows as f64)
+        && estimate::rows(&scan).is_some_and(|rows| rows * FILTERED >= min_rows as f64))
 }
 
 /// The scan whose rows a test of `plan`'s column would drop, and the column

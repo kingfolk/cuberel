@@ -17,7 +17,8 @@ use super::{
 };
 use crate::{
     Aggregate, AggregateValue, Arithmetic, Executor, Expr, ExprId, ExprNode, Field, KernelProgram,
-    Parameters, Pipeline, Schema, arrow::ArrowBatch, pipeline::PipelineCache, prepare,
+    Parameters, Pipeline, Schema, arrow::ArrowBatch, input::ScalarBits, pipeline::PipelineCache,
+    prepare,
 };
 use ::datafusion::{
     common::{
@@ -60,7 +61,7 @@ use arrow_buffer::{BooleanBufferBuilder, NullBuffer, NullBufferBuilder};
 use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     fmt,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -1703,6 +1704,10 @@ impl GlobalPlan {
         let mut columns = BTreeSet::new();
         let mut dictionaries: BTreeMap<usize, Arc<Dictionary>> = BTreeMap::new();
         let mut first_program = None;
+        // The names of literals by their place in an expression and value:
+        // two expressions that compute the month of a date have the calendar
+        // in common, so that a kernel that evaluates both does it once.
+        let mut literals: HashMap<(usize, bool, ScalarBits), String> = HashMap::new();
         let resolve = |index: usize| -> Option<Arc<Dictionary>> {
             let arrays = snapshot_arrays(&cursor, index)?;
             let ty = source.fields().get(index)?.data_type();
@@ -1726,16 +1731,28 @@ impl GlobalPlan {
                 Reading::Key => translate_key(expr, &source, &namespace, &ranges, strings)?,
                 Reading::Value => translate_with(expr, &source, &namespace, &ranges, strings)?,
             };
-            for (name, value) in t.literal_bindings() {
+            let mut renamed = HashMap::new();
+            for (place, (name, value)) in t.literal_bindings().iter().enumerate() {
+                let mut declared = t.program.schema().parameters().iter();
+                if let Some(field) = declared.find(|f| f.name() == name) {
+                    match literals.entry((place, field.is_nullable(), value.bits())) {
+                        Entry::Occupied(same) => {
+                            renamed.insert(name.clone(), same.get().clone());
+                            continue;
+                        }
+                        Entry::Vacant(new) => new.insert(name.clone()),
+                    };
+                }
                 parameters = parameters
                     .clone()
                     .with(name, *value)
                     .map_err(|e| reject("binding", e.to_string()))?;
             }
+            let program = t.program.rename_parameters(&renamed);
             columns.extend(t.input_columns);
             dictionaries.extend(t.dictionaries);
-            first_program.get_or_insert_with(|| t.program.clone());
-            Placement::Ok((t.program, t.range, t.steps))
+            first_program.get_or_insert_with(|| program.clone());
+            Placement::Ok((program, t.range, t.steps.map(|s| (s, t.periods))))
         };
         for (i, p) in predicates.iter().enumerate() {
             pipeline = pipeline.filter(read(p, format!("f{i}"), Reading::Value)?.0);
@@ -1827,8 +1844,12 @@ impl GlobalPlan {
                     )
                 {
                     let (program, range, steps) = read(&expr, format!("k{k}"), Reading::Key)?;
-                    domains = domains.saturating_mul(domain(range));
-                    if let Some(steps) = steps {
+                    let mut values = domain(range);
+                    if let Some((_, Some(periods))) = &steps {
+                        values = values.min(periods.saturating_add(1));
+                    }
+                    domains = domains.saturating_mul(values);
+                    if let Some((steps, _)) = steps {
                         let data_type = ty.clone();
                         let output = match steps {
                             KeySteps::Every { origin, step } => KeyOutput::Narrow {

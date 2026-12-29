@@ -44,6 +44,8 @@ from pathlib import Path
 # The device must win by this factor (see `CostModel::device_margin`): the
 # fits miss their own samples by about 15%.
 MARGIN = 1.25
+# And by this much (see `CostModel::device_gain_ms`).
+GAIN_MS = 1.0
 
 # GROUP BY: what every row read costs, and what only those that pass do.
 GROUP = ['rows', 'kept_x_aggregates', 'kept_strings']
@@ -210,6 +212,7 @@ def rust(model, partitions):
             out.append(f"        {n}: {linear(model[name][n])},")
         out.append('    },')
     out.append(f"    device_margin: {MARGIN},")
+    out.append(f"    device_gain_ms: {GAIN_MS},")
     out.append(f"    partitions: {partitions},")
     out.append('}')
     return '\n'.join(out) + '\n'
