@@ -4,6 +4,7 @@
     scripts/bench_parquet.py tpch DATA        # DATA/lineitem.parquet, ...
     scripts/bench_parquet.py ssb DATA         # DATA/lineorder.parquet, ...
     scripts/bench_parquet.py clickbench DATA  # hits.parquet or a directory
+    scripts/bench_parquet.py heldout DATA     # other queries on TPC-H's tables
 
 DATA for TPC-H can be made by DuckDB, and SSB from TPC-H's Parquet files:
 
@@ -26,6 +27,12 @@ Two modes:
   `gpudb` (the `duckdb-gpudb` package, `residency='eager'`).
   Resident TPC-H uses a fresh process per query by default. Use `--no-isolated`
   to share a process or `--isolated` to isolate other suites.
+
+`--check` fails when a query is slower than DataFusion alone, or has other
+rows. Both then share one table in memory, and a query that is slower is timed
+again before it counts. Run it before a change to the plans is merged:
+
+    scripts/bench_parquet.py heldout DATA --check
 """
 import argparse
 import json
@@ -42,6 +49,9 @@ TABLES = {
     "tpch": "nation region part supplier partsupp customer orders lineitem".split(),
     "ssb": "lineorder customer supplier part dwdate".split(),
 }
+TABLES["heldout"] = TABLES["tpch"]
+# How much slower than DataFusion a query may be: what repeats differ by.
+SLOWER, SLOWER_MS = 1.15, 1.0
 
 
 def export(database, data):
@@ -89,10 +99,10 @@ def statements(path):
 def queries(suite):
     """The path `parquet_queries` reads and [(name, sql)] in its order."""
     folder = ROOT / "benchmarks" / suite
-    if suite in ("tpch", "ssb"):
-        if suite == "ssb":
+    if suite in TABLES:
+        if suite != "tpch":
             folder = folder / "queries"
-        files = sorted(p for p in folder.glob("q*.sql"))
+        files = sorted(folder.glob("q*.sql" if suite != "heldout" else "*.sql"))
         return folder, [(p.stem, p.read_text().strip().rstrip(";")) for p in files]
     path = folder / "queries.sql"
     lines = [
@@ -187,6 +197,57 @@ def summarize(record, warmup, resident):
     return record
 
 
+def create(suite):
+    return ROOT / "benchmarks" / ("tpch" if suite == "heldout" else suite) / "create.sql"
+
+
+def ours(args, numbers):
+    """The records of Cuberel and DataFusion."""
+    path, named = queries(args.suite)
+    command = [args.binary, args.device, args.data, create(args.suite), path,
+               "--runs", args.warmup + args.runs, "--partitions", args.threads]
+    if args.resident:
+        command.append("--memory")
+    command += args.cuberel_flags.split()
+    if args.isolated:
+        picks = [[n] for n in numbers]
+    else:
+        picks = [numbers]
+    results = []
+    for pick in picks:
+        only = ["--only", ",".join(map(str, pick))]
+        output = subprocess.run([str(c) for c in command + only], check=True,
+                                stdout=subprocess.PIPE, text=True).stdout
+        for line in output.splitlines():
+            record = json.loads(line)
+            record["name"] = named[record["query"] - 1][0]
+            results.append(record)
+    return results
+
+
+def check(args, table):
+    """Whether no query is slower than DataFusion alone, nor answers otherwise."""
+    def slower(row):
+        mine, other = row["cuberel"]["resident_ms"], row["datafusion"]["resident_ms"]
+        return mine > other * SLOWER and mine > other + SLOWER_MS
+
+    wrong = [n for n, row in table.items() if not row["cuberel"]["same_rows"]]
+    slow = [n for n, row in table.items() if slower(row)]
+    if slow:
+        again = {}
+        for r in ours(args, slow):
+            r = summarize(r, args.warmup, args.resident)
+            again.setdefault(r["query"], {})[r["engine"]] = r
+        slow = [n for n in slow if slower(again[n])]
+        for n in slow:
+            times = [f"{row[n]['cuberel']['resident_ms']:.1f} against "
+                     f"{row[n]['datafusion']['resident_ms']:.1f} ms" for row in (table, again)]
+            print(f"SLOWER THAN DATAFUSION: {again[n]['cuberel']['name']}, {', then '.join(times)}")
+    print(f"check: {len(table)} queries, {len(slow)} slower than DataFusion, "
+          f"{len(wrong)} with other rows")
+    return not slow and not wrong
+
+
 def child(engine, args, only):
     command = [sys.executable, "-I", __file__, "_engine", args.suite, str(args.data),
                "--engine", engine, "--runs", str(args.runs), "--warmup", str(args.warmup),
@@ -200,7 +261,7 @@ def child(engine, args, only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "suite", choices=["tpch", "ssb", "clickbench", "export", "ssb-export"]
+        "suite", choices=["tpch", "ssb", "clickbench", "heldout", "export", "ssb-export"]
     )
     parser.add_argument("data", type=pathlib.Path)
     parser.add_argument("output", type=pathlib.Path, nargs="?")
@@ -213,6 +274,9 @@ def main():
                         help="DuckDB and gpudb threads, DataFusion partitions")
     parser.add_argument("--only", default="", help="query numbers, as 1,6")
     parser.add_argument("--resident", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="fail when a query is slower than DataFusion; implies "
+                        "--resident --isolated --engines cuberel")
     parser.add_argument("--isolated", action=argparse.BooleanOptionalAction,
                         help="use a fresh process per query (default for resident TPC-H)")
     parser.add_argument("--engines", default="duckdb,cuberel",
@@ -227,6 +291,10 @@ def main():
     )
     parser.add_argument("--json", type=pathlib.Path, help="write the raw results")
     args = parser.parse_args()
+    if args.check:
+        args.resident, args.engines = True, "cuberel"
+        if args.isolated is None:
+            args.isolated = True
     if args.isolated is None:
         args.isolated = args.resident and args.suite == "tpch"
     if args.warmup is None:
@@ -247,33 +315,7 @@ def main():
             else:
                 results += [r for r in child(engine, args, only) if "query" in r]
     if "cuberel" in engines:
-        path = queries(args.suite)[0]
-        create = ROOT / "benchmarks" / args.suite / "create.sql"
-        command = [args.binary, args.device, args.data, create, path,
-                   "--runs", args.warmup + args.runs, "--partitions", args.threads]
-        if args.resident:
-            command.append("--memory")
-        command += args.cuberel_flags.split()
-        if only and not args.isolated:
-            command += ["--only", args.only]
-        if args.isolated:
-            isolated_records = []
-            for number in picked_numbers:
-                isolated_command = command + ["--only", str(number)]
-                isolated_records.extend(subprocess.run(
-                    [str(c) for c in isolated_command], check=True,
-                    stdout=subprocess.PIPE, text=True
-                ).stdout.splitlines())
-            output = "\n".join(isolated_records)
-        else:
-            output = subprocess.run(
-                [str(c) for c in command], check=True, stdout=subprocess.PIPE, text=True
-            ).stdout
-        names = dict(enumerate((name for name, _ in queries(args.suite)[1]), 1))
-        for line in output.splitlines():
-            record = json.loads(line)
-            record["name"] = names[record["query"]]
-            results.append(record)
+        results += ours(args, picked_numbers)
     results = [summarize(r, args.warmup, args.resident) for r in results]
     table = {}
     for r in results:
@@ -316,6 +358,8 @@ def main():
                     continue
                 ratio = math.exp(sum(math.log(a / b) for a, b in pairs) / len(pairs))
                 print(f"{measure[:-3]}: {mine} / {other} = {ratio:.3f} (geometric mean)")
+    if args.check and not check(args, table):
+        sys.exit(1)
 
 
 def engine_main():

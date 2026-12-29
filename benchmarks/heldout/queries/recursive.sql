@@ -1,0 +1,5 @@
+WITH RECURSIVE t(n, s) AS (
+    SELECT 1, CAST(0 AS BIGINT) UNION ALL SELECT n + 1, s + n FROM t WHERE n < 2000
+)
+SELECT max(n), max(s)
+FROM t;
