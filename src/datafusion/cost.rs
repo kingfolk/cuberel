@@ -175,6 +175,9 @@ pub(crate) struct StagedFilterWork {
 /// this is at most the CPU estimate. The fits are off by about 15% on their
 /// own samples, and row estimates through joins and unsampled filters are
 /// rougher still.
+///
+/// `device_gain_ms`: what the device has to save as well. Less is within the
+/// error of the estimates, and compiling a new operator's kernels takes longer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CostModel {
     pub group: Vec<GroupPoint>,
@@ -188,6 +191,7 @@ pub struct CostModel {
     pub snapshot_global: ScanSides,
     pub star: ScanSides,
     pub device_margin: f64,
+    pub device_gain_ms: f64,
     /// Input partitions of the calibration. DataFusion runs an operator's
     /// partitions in parallel: one with fewer input partitions has its CPU
     /// estimate scaled up by this over its partitions.
@@ -209,6 +213,8 @@ impl Default for CostModel {
 pub struct CostEstimate {
     /// See [`CostModel::device_margin`].
     pub device_margin: f64,
+    /// See [`CostModel::device_gain_ms`].
+    pub device_gain_ms: f64,
     /// What each feature counts; an empty name is unused.
     pub names: [&'static str; 3],
     pub features: [f64; 3],
@@ -216,9 +222,10 @@ pub struct CostEstimate {
     pub cpu_ms: f64,
 }
 impl CostEstimate {
-    /// Whether the device estimate wins by the model's margin.
+    /// Whether the device estimate wins by the model's margin and least gain.
     pub fn device(&self) -> bool {
         self.device_ms * self.device_margin <= self.cpu_ms
+            && self.cpu_ms - self.device_ms >= self.device_gain_ms
     }
     pub(crate) fn json(&self) -> Value {
         let mut v = json!({"device_ms": round(self.device_ms), "cpu_ms": round(self.cpu_ms)});
@@ -261,6 +268,19 @@ const JOIN_ON_CPU: f64 = 0.4;
 const GLOBAL_FEATURES: [&str; 3] = ["rows", "resident_percent", ""];
 const STAR_FEATURES: [&str; 3] = ["looked_up", "resident_percent", "kept_rows"];
 
+/// Probe rows up to which a semi or anti join that outputs build rows has the
+/// estimate of one that outputs probe rows: what a device join costs whatever
+/// its rows is most of the time of these.
+const FEW_PROBES: f64 = (1 << 20) as f64;
+
+/// Whether `join` is a `Partitioned` semi or anti join that outputs its build
+/// rows, without a join filter.
+fn outputs_build(join: &HashJoinExec) -> bool {
+    matches!(join.join_type(), JoinType::LeftSemi | JoinType::LeftAnti)
+        && join.partition_mode() == &PartitionMode::Partitioned
+        && join.filter().is_none()
+}
+
 /// The kinds of joins with cost functions of their own (see [`CostModel`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum JoinKind {
@@ -281,7 +301,7 @@ pub(crate) enum JoinKind {
 /// calibration puts the CPU ahead at TPC-H Q22's size (420K build, 15M
 /// probe rows), but in Q22 the device join takes about 13 ms less per run
 /// (`docs/experiments/roadmap-2026-12.md`, 阶段 4); until that is understood they keep
-/// the thresholds.
+/// the thresholds, but for those of few probe rows ([`FEW_PROBES`]).
 pub(crate) fn covers_join(join: &HashJoinExec) -> Option<JoinKind> {
     match join.join_type() {
         JoinType::Inner => Some(JoinKind::Inner),
@@ -324,6 +344,7 @@ impl CostModel {
     ) -> CostEstimate {
         CostEstimate {
             device_margin: self.device_margin,
+            device_gain_ms: self.device_gain_ms,
             names,
             features,
             device_ms: sides.device.ms(features),
@@ -423,6 +444,7 @@ impl CostModel {
         };
         let cost = CostEstimate {
             device_margin: self.device_margin,
+            device_gain_ms: self.device_gain_ms,
             names: GROUP_FEATURES,
             features: [rows, work.resident * 100.0, groups],
             device_ms: a.0 + t * (b.0 - a.0),
@@ -497,7 +519,10 @@ impl CostModel {
     /// ([`covers_join`]).
     pub(crate) fn join(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<CostEstimate> {
         let join = plan.downcast_ref::<HashJoinExec>()?;
-        let (collect_left, partitioned) = match covers_join(join)? {
+        let few = || estimate::rows(join.right()).is_some_and(|rows| rows <= FEW_PROBES);
+        let kind =
+            covers_join(join).or_else(|| (outputs_build(join) && few()).then_some(JoinKind::Semi));
+        let (collect_left, partitioned) = match kind? {
             JoinKind::Inner => (&self.collect_left_join, &self.partitioned_join),
             JoinKind::Outer => (&self.collect_left_outer_join, &self.partitioned_outer_join),
             JoinKind::Semi => (&self.collect_left_semi_join, &self.partitioned_semi_join),
@@ -577,6 +602,7 @@ impl CostModel {
         }
         let cost = CostEstimate {
             device_margin: self.device_margin,
+            device_gain_ms: self.device_gain_ms,
             names: GLOBAL_FEATURES,
             features: [rows, work.resident * 100.0, 0.0],
             device_ms,
@@ -602,6 +628,7 @@ impl CostModel {
         let on_cpu = sides.on_cpu(work.narrow);
         let cost = CostEstimate {
             device_margin: self.device_margin,
+            device_gain_ms: self.device_gain_ms,
             names: STAR_FEATURES,
             features: [work.looked, work.resident * 100.0, work.kept],
             device_ms: upload + work.resident * (resident - upload),
@@ -666,6 +693,14 @@ mod tests {
         assert_eq!(before.device_ms, after.device_ms);
         assert!(before.device());
         assert!(!after.device());
+        // The device has to save a millisecond, however small its part is.
+        let estimate = |device_ms, cpu_ms| CostEstimate {
+            device_ms,
+            cpu_ms,
+            ..before
+        };
+        assert!(!estimate(0.1, 1.0).device());
+        assert!(estimate(0.1, 1.2).device());
         assert_eq!(
             model.global_at(&input, false, rows, &dense),
             model.global_at(&input, false, rows, &staged)

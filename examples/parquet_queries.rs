@@ -7,7 +7,7 @@
 //!   cpu|metal|host|none DATA CREATE.sql QUERIES [--runs 3] [--cache-mib 8192] \
 //!   [--input-cache-mib 1024] [--partitions 8] [--only 1,6] [--engine cuberel|datafusion|both] [--reasons] \
 //!   [--device-groups] [--memory-mib 4096] [--sessions 8] \
-//!   [--timeout-ms 100] [--memory] [--profile]
+//!   [--timeout-ms 100] [--memory] [--profile] [--plans] [--without radix_aggregates,late_columns]
 //! ```
 //!
 //! `CREATE.sql` makes the tables, with `{data}` for DATA. QUERIES is a file
@@ -27,6 +27,9 @@
 //! memory. One JSON line per query and engine; `times_ms` and `plan_times_ms`
 //! list every run. `--profile` also captures placement decisions, estimates
 //! and operator metrics on the adapted path for diagnosis (separate from timing).
+//! `--plans` prints the plan of every last run with its metrics to stderr.
+//! `--without` turns rewrites off by name, to find the one that makes a query
+//! slower than DataFusion.
 //! `--trace-metal-cache` writes experimental binary archive diagnostics to stderr.
 #[cfg(any(feature = "cpu", all(feature = "metal", target_vendor = "apple")))]
 use cuberel::Executor;
@@ -42,7 +45,7 @@ use datafusion::{
     },
     datasource::MemTable,
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
-    physical_plan::{ExecutionPlan, collect},
+    physical_plan::{ExecutionPlan, collect, display::DisplayableExecutionPlan},
     prelude::{SessionConfig, SessionContext},
 };
 use std::{
@@ -54,6 +57,29 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// `options` without the rewrite `name`.
+fn without(options: AdapterOptions, name: &str) -> Result<AdapterOptions> {
+    Ok(match name {
+        "balanced_scans" => options.with_balanced_scans(0),
+        "collected_builds" => options.with_collected_builds(0),
+        "direct_joins" => options.with_direct_join_density(0.0),
+        "direct_windows" => options.with_direct_windows(false),
+        "early_groups" => options.with_early_groups(0),
+        "filter_order" => options.with_filter_order(0),
+        "fused_aggregates" => options.with_fused_aggregates(0),
+        "grouped_distinct" => options.with_native_grouped_distinct(false),
+        "join_domains" => options.with_join_domains(false),
+        "key_bitmaps" => options.with_key_bitmaps(0),
+        "key_filtered_builds" => options.with_key_filtered_builds(0),
+        "late_columns" => options.with_late_columns(0),
+        "magic_sets" => options.with_magic_sets(false),
+        "radix_aggregates" => options.with_radix_aggregates(0),
+        "radix_sorts" => options.with_radix_sorts(0),
+        "scalar_joins" => options.with_scalar_subquery_joins(false),
+        _ => return Err(format!("--without: no rewrite is called {name}").into()),
+    })
+}
 
 fn statements(text: &str, data: &str) -> Vec<String> {
     let text: Vec<&str> = text.lines().filter(|l| !l.starts_with("--")).collect();
@@ -263,6 +289,15 @@ async fn main() -> Result<()> {
     let runs = number("--runs", 3)?;
     let show_reasons = args.iter().any(|a| a == "--reasons");
     let profile = args.iter().any(|a| a == "--profile");
+    let plans = args.iter().any(|a| a == "--plans");
+    let print = |plan: &dyn ExecutionPlan| {
+        if plans {
+            eprintln!(
+                "{}",
+                DisplayableExecutionPlan::with_metrics(plan).indent(false)
+            );
+        }
+    };
     let engine = option("--engine").unwrap_or("both".into());
     let partitions = number(
         "--partitions",
@@ -309,6 +344,9 @@ async fn main() -> Result<()> {
                 sides.narrow.fixed_ms = 1e9;
             }
             options = options.with_cost_model(Some(model));
+        }
+        for name in option("--without").iter().flat_map(|list| list.split(',')) {
+            options = without(options, name).unwrap();
         }
         let mut builder = builder();
         if let Some(pool) = &pool {
@@ -424,8 +462,11 @@ async fn main() -> Result<()> {
         if engine != "cuberel" {
             let mut times = Vec::new();
             let mut plan_times = Vec::new();
-            for _ in 0..=runs {
-                let (timing, batches, _) = run(&plain, sql).await?;
+            for i in 0..=runs {
+                let (timing, batches, plan) = run(&plain, sql).await?;
+                if i == runs {
+                    print(plan.as_ref());
+                }
                 times.push(timing.total_ms);
                 plan_times.push(timing.plan_ms);
                 expected = Some(rows(&batches)?);
@@ -447,6 +488,7 @@ async fn main() -> Result<()> {
         let mut same = None;
         let mut nodes = Vec::new();
         let mut operators = Vec::new();
+        let mut last: Option<Arc<dyn ExecutionPlan>> = None;
         for _ in 0..=runs {
             let (timing, batches, plan) = if profile {
                 let analysis = ProfiledQuery::plan(ctx, sql).await?.analyze().await?;
@@ -483,11 +525,15 @@ async fn main() -> Result<()> {
             }
             nodes.clear();
             device_nodes(&plan, &mut nodes);
+            last = Some(plan.clone());
             if show_reasons {
                 let decisions = placement_report(plan.clone(), options)?.decisions;
                 operators.clear();
                 work(&plan, &mut decisions.into_iter().peekable(), &mut operators);
             }
+        }
+        if let Some(plan) = &last {
+            print(plan.as_ref());
         }
         println!(
             "{}",

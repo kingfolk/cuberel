@@ -37,6 +37,11 @@ pub(crate) struct Rewrites {
     /// Estimated input rows from which a limited GROUP BY looks up the
     /// columns its key determines after the limit; 0: never.
     pub(crate) late_columns: u64,
+    /// Estimated input rows from which a GROUP BY strings of one side of a
+    /// join adds up the other side by the join's key first; 0: never.
+    pub(crate) early_groups: u64,
+    /// Rows from which the partitions of a memory scan share them; 0: never.
+    pub(crate) balanced_scans: u64,
     /// Build rows per key value from which a collected build is addressed
     /// directly; 0: the session's setting.
     pub(crate) direct_join_density: f64,
@@ -135,6 +140,11 @@ impl Rewrites {
         if let Some(cache) = &self.result_cache {
             let _span = planning_span("result_cache");
             plan = result_cache::wrap(plan, cache)?;
+        }
+        // Before those that look through it.
+        if self.balanced_scans > 0 {
+            let _span = planning_span("balanced_scans");
+            plan = super::balanced::rewrite(plan, self.balanced_scans)?;
         }
         // Last: the rewrites above look for the joins themselves.
         if self.key_bitmaps > 0 {

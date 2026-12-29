@@ -15,7 +15,7 @@ use datafusion::{
     arrow::util::pretty::pretty_format_batches,
     datasource::MemTable,
     execution::session_state::SessionStateBuilder,
-    physical_plan::{collect, displayable},
+    physical_plan::{collect, display::DisplayableExecutionPlan, displayable},
     prelude::{SessionConfig, SessionContext},
 };
 use std::sync::Arc;
@@ -410,4 +410,56 @@ fn cpu_times_and_divisions_match() {
 fn metal_times_and_divisions_match() {
     let client = cubecl::Device::metal(Default::default()).unwrap().client();
     exercise(Executor::new(client).unwrap());
+}
+
+/// Months are fewer groups than the days they start on, and expressions that
+/// compute the month of the same date do so in one kernel.
+fn months(executor: Executor) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let batches = batches();
+        let options = AdapterOptions::with_executor(executor)
+            .with_group_aggregate_placement(Placement::Device);
+        let (cpu, device) = (context(None, &batches), context(Some(options), &batches));
+        let of =
+            |month| format!("sum(x) FILTER (WHERE date_part('month', d) = {month}) AS m{month}");
+        let all: Vec<_> = (1..=12).map(of).collect();
+        let cases = [
+            (
+                "SELECT date_trunc('month', d) AS m, count(*) AS n FROM t GROUP BY 1 ORDER BY 1"
+                    .into(),
+                // From January 1950 to August 1974, and NULL.
+                "groups_upper_bound=297,",
+            ),
+            (
+                format!("SELECT x, {} FROM t GROUP BY x ORDER BY x", all.join(", ")),
+                "unfused_requests=0,",
+            ),
+        ];
+        for (sql, shown) in cases {
+            let (_, expected) = run(&cpu, &sql).await;
+            let plan = device.sql(&sql).await.unwrap();
+            let plan = plan.create_physical_plan().await.unwrap();
+            let rows = collect(plan.clone(), device.task_ctx()).await.unwrap();
+            let rows = pretty_format_batches(&rows).unwrap().to_string();
+            assert_eq!(rows, expected, "{sql}");
+            let text = DisplayableExecutionPlan::with_metrics(plan.as_ref())
+                .indent(true)
+                .to_string();
+            assert!(text.contains(shown), "{sql}\n{text}");
+        }
+    });
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_months_share_their_calendar() {
+    months(Executor::new(cubecl::Device::cpu().unwrap().client()).unwrap());
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_months_share_their_calendar() {
+    let client = cubecl::Device::metal(Default::default()).unwrap().client();
+    months(Executor::new(client).unwrap());
 }

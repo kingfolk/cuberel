@@ -23,6 +23,8 @@ fn rewrites(options: AdapterOptions) -> AdapterOptions {
         .with_min_device_rows(0)
         .with_key_bitmaps(1)
         .with_late_columns(1)
+        .with_early_groups(1)
+        .with_balanced_scans(1)
         .with_key_filtered_builds(1)
         .with_radix_aggregates(1)
         .with_radix_sorts(1)
@@ -95,6 +97,8 @@ pub fn limited(name: &str, megabytes: u64, builder: SessionStateBuilder) -> Sess
 pub const OFF: &[(&str, Set)] = &[
     ("key_bitmaps", |o| o.with_key_bitmaps(0)),
     ("late_columns", |o| o.with_late_columns(0)),
+    ("early_groups", |o| o.with_early_groups(0)),
+    ("balanced_scans", |o| o.with_balanced_scans(0)),
     ("key_filtered_builds", |o| o.with_key_filtered_builds(0)),
     ("radix_aggregates", |o| o.with_radix_aggregates(0)),
     ("radix_sorts", |o| o.with_radix_sorts(0)),

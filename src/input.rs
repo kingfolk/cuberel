@@ -259,7 +259,24 @@ pub enum ScalarValue {
     NullableI64(Option<i64>),
 }
 
+/// The type, whether it is NULL, and the bits of a [`ScalarValue`].
+pub(crate) type ScalarBits = (DataType, bool, u64);
+
 impl ScalarValue {
+    /// Equal only for the same value, also of floats.
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn bits(self) -> ScalarBits {
+        let float = |v: f32| u64::from(v.to_bits());
+        let (null, bits) = match self {
+            Self::F32(v) => (false, float(v)),
+            Self::I32(v) => (false, v as u64),
+            Self::I64(v) => (false, v as u64),
+            Self::NullableF32(v) => (v.is_none(), v.map_or(0, float)),
+            Self::NullableI32(v) => (v.is_none(), v.unwrap_or(0) as u64),
+            Self::NullableI64(v) => (v.is_none(), v.unwrap_or(0) as u64),
+        };
+        (self.data_type(), null, bits)
+    }
     pub fn data_type(self) -> DataType {
         match self {
             Self::F32(_) | Self::NullableF32(_) => DataType::F32,

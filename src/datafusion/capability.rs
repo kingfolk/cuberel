@@ -135,6 +135,8 @@ pub struct TranslatedExpression {
     pub(crate) range: Option<Interval>,
     /// Of a key read as its steps, see [`translate_key`].
     pub(crate) steps: Option<KeySteps>,
+    /// How many values such a key has at most, when its range has more.
+    pub(crate) periods: Option<u128>,
     /// Whether evaluation can raise a row error (checked arithmetic).
     pub(crate) effect: bool,
 }
@@ -254,9 +256,10 @@ fn translate_pass(
         undecided: false,
     };
     let sql_type = translator.sql_type(expr)?;
-    let mut steps = None;
+    let (mut steps, mut periods) = (None, None);
     let value = match key.then(|| translator.steps(expr, 0, true)).transpose()? {
         Some(Some(found)) if !found.wide => {
+            periods = found.periods;
             steps = Some(match found.listed {
                 Some(values) => KeySteps::Listed(values),
                 None => KeySteps::Every {
@@ -322,6 +325,7 @@ fn translate_pass(
         dictionaries: translator.dictionaries.into_iter().collect(),
         range: value.range,
         steps,
+        periods,
         effect: value.effect,
     }))
 }
@@ -354,6 +358,7 @@ pub(crate) fn translate_dictionary_column(
         dictionaries: vec![(index, dictionary)],
         range: None,
         steps: None,
+        periods: None,
         effect: false,
     })
 }
@@ -409,6 +414,8 @@ struct Steps {
     step: i128,
     /// Only for a key: the values, instead of the origin and the step.
     listed: Option<Vec<i128>>,
+    /// How many values there are at most, when fewer than the steps.
+    periods: Option<u128>,
 }
 
 /// The values of a key that is read as the numbers of its steps.
@@ -1184,6 +1191,7 @@ impl Translator<'_> {
             origin,
             step,
             listed: None,
+            periods: None,
         })
     }
 
@@ -1314,6 +1322,7 @@ impl Translator<'_> {
             .ok_or_else(outside)?;
         // The first day of the period of each day, by its number of days or
         // weeks since the first of them.
+        let mut periods = None;
         let (index, origin, step) = match part {
             "day" => (days, range.lo, 1),
             "week" => {
@@ -1322,7 +1331,8 @@ impl Translator<'_> {
                 (days, monday, 7)
             }
             "month" | "quarter" | "year" => {
-                let (start, listed) = self.period(days, part, key)?;
+                let (start, listed, count) = self.period(days, part, key)?;
+                periods = u128::try_from(count).ok();
                 if let Some(firsts) = listed {
                     let day = DAY / unit;
                     return Ok(Steps {
@@ -1331,6 +1341,7 @@ impl Translator<'_> {
                         origin: 0,
                         step: 1,
                         listed: Some(firsts.into_iter().map(|first| first * day).collect()),
+                        periods: None,
                     });
                 }
                 let first = start.range.expect("the range of its table").lo;
@@ -1352,18 +1363,20 @@ impl Translator<'_> {
             origin: origin * day,
             step: step * day,
             listed: None,
+            periods,
         })
     }
 
     /// The first day of the month, quarter or year of a day. If it is
     /// `numbered` and there are few, its number, and the first days: the
-    /// groups of 12 numbers fit where those of 365 days do not.
+    /// groups of 12 numbers fit where those of 365 days do not. Last, how many
+    /// periods there are.
     fn period(
         &mut self,
         days: Value,
         part: &str,
         numbered: bool,
-    ) -> Result<(Value, Option<Vec<i128>>), Unsupported> {
+    ) -> Result<(Value, Option<Vec<i128>>, i128), Unsupported> {
         let range = days.range.expect("a proven range");
         let months = match part {
             "month" => 1,
@@ -1409,7 +1422,8 @@ impl Translator<'_> {
             effect: days.effect,
             range: Some(if numbered { numbers } else { starts }),
         };
-        Ok((value, numbered.then(|| (from..=to).map(first).collect())))
+        let listed = numbered.then(|| (from..=to).map(first).collect());
+        Ok((value, listed, to - from + 1))
     }
 
     /// `value`, NULL where `input` is.

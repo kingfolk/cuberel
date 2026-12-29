@@ -148,6 +148,7 @@ fn flat(device_ms: f64, cpu_ms: f64) -> CostModel {
         snapshot_global: scan,
         star: scan,
         device_margin: 1.0,
+        device_gain_ms: 0.0,
         partitions: 1,
     }
 }

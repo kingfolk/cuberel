@@ -5,6 +5,7 @@
 
 mod admission;
 pub use admission::{AdmissionExec, TimeLimit};
+mod balanced;
 mod batch_policy;
 mod capability;
 mod capture;
@@ -21,6 +22,7 @@ mod direct_join;
 pub use direct_join::DirectBuildExec;
 mod dictionary;
 mod distinct;
+mod early_groups;
 mod estimate;
 mod exec;
 mod filter_order;
@@ -78,6 +80,7 @@ mod semi_pushdown;
 mod semijoin;
 mod shared;
 pub use crate::profiling::ProfilingMode;
+pub use balanced::BalancedScanExec;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
 pub use capability::{TranslatedExpression, Unsupported, translate_expression};
 pub use capture::{CapturedPartition, SubmittedStageGraph};
@@ -163,6 +166,8 @@ impl AdapterOptions {
             .with_direct_join_density(THROUGHPUT_DIRECT_JOIN_DENSITY)
             .with_key_bitmaps(THROUGHPUT_KEY_BITMAP_ROWS)
             .with_late_columns(THROUGHPUT_LATE_COLUMN_ROWS)
+            .with_early_groups(THROUGHPUT_EARLY_GROUP_ROWS)
+            .with_balanced_scans(THROUGHPUT_BALANCED_SCAN_ROWS)
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
             .with_direct_windows(true)
@@ -229,6 +234,12 @@ impl AdapterOptions {
     /// - GROUP BY over [`THROUGHPUT_LATE_COLUMN_ROWS`] rows or more below a
     ///   limit on the key alone, where it determines string columns that are
     ///   looked up after the limit ([`Self::with_late_columns`]);
+    /// - GROUP BY the strings of one side of a join over
+    ///   [`THROUGHPUT_EARLY_GROUP_ROWS`] rows or more of the other one after
+    ///   those are added up by the join's key ([`Self::with_early_groups`]);
+    /// - the partitions of memory scans of [`THROUGHPUT_BALANCED_SCAN_ROWS`]
+    ///   rows or more take their rows from one list
+    ///   ([`Self::with_balanced_scans`]);
     /// - CPU GROUP BY over a million rows or more as a
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - sorts that keep many rows as radix sorts ([`Self::with_radix_sorts`]);
@@ -697,6 +708,28 @@ impl AdapterOptions {
         self.rewrites.late_columns = min_rows;
         self
     }
+    /// Have the partitions of a memory scan of `min_rows` rows or more
+    /// (default: 0, never) take their rows from one list ([`BalancedScanExec`]).
+    /// Rebuild queries to apply it.
+    pub fn with_balanced_scans(mut self, min_rows: u64) -> Self {
+        self.rewrites.balanced_scans = min_rows;
+        self
+    }
+    /// Add up the rows of a join's large input by the integers the join
+    /// compares, before it, when a GROUP BY of `min_rows` estimated input rows
+    /// or more (default: 0, never) groups them by strings of its other input
+    /// (orders by the name and address of their customer), and merge the sums
+    /// of each group after the join. Needs four rows or more per key, at least
+    /// half of which find a partner, `sum`, `count`, `avg`, `min` and `max`
+    /// of arguments that cannot fail, no checked sum of 64-bit integers, and
+    /// thousands of groups. Where it does not apply to so many groups, a build
+    /// that has their strings is not collected
+    /// ([`Self::with_collected_builds`]). Applies to sessions registered with
+    /// these options.
+    pub fn with_early_groups(mut self, min_rows: u64) -> Self {
+        self.rewrites.early_groups = min_rows;
+        self
+    }
     /// Evaluate the conjuncts of a CPU filter over a memory snapshot of
     /// `min_rows` rows or more (default: 0, never) as a chain of filters,
     /// cheap conjuncts that drop most rows first, each stage keeping only the
@@ -854,6 +887,15 @@ pub const THROUGHPUT_KEY_BITMAP_ROWS: u64 = 1 << 20;
 /// ([`AdapterOptions::with_late_columns`]).
 pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 
+/// Rows from which [`AdapterOptions::throughput`] has the partitions of a
+/// memory scan share them ([`AdapterOptions::with_balanced_scans`]).
+pub const THROUGHPUT_BALANCED_SCAN_ROWS: u64 = 1 << 17;
+
+/// Estimated GROUP BY input rows from which [`AdapterOptions::throughput`]
+/// adds up a join's large input before it
+/// ([`AdapterOptions::with_early_groups`]).
+pub const THROUGHPUT_EARLY_GROUP_ROWS: u64 = 1 << 17;
+
 /// Build rows per key value from which [`AdapterOptions::throughput`]
 /// addresses a CPU hash join build directly
 /// ([`AdapterOptions::with_direct_join_density`]): at most 100 bytes of table
@@ -956,6 +998,10 @@ pub fn register(
     if rewrites.late_columns > 0 {
         builder = late_columns::install(builder, rewrites.late_columns);
     }
+    // After that one, whose aggregates group by fewer strings.
+    if rewrites.early_groups > 0 {
+        builder = early_groups::install(builder, rewrites.early_groups);
+    }
     if rewrites.collected_builds > 0 {
         builder = collected::install(
             builder,
@@ -968,6 +1014,7 @@ pub fn register(
                     .is_some_and(|e| e.joins == Placement::Device)
             }),
             rewrites.direct_join_density,
+            rewrites.early_groups,
         );
     }
     if rewrites.direct_join_density > 0.0 {
@@ -1201,6 +1248,11 @@ mod preset_tests {
         );
         assert_eq!(rewrites.key_bitmaps, super::THROUGHPUT_KEY_BITMAP_ROWS);
         assert_eq!(rewrites.late_columns, super::THROUGHPUT_LATE_COLUMN_ROWS);
+        assert_eq!(rewrites.early_groups, super::THROUGHPUT_EARLY_GROUP_ROWS);
+        assert_eq!(
+            rewrites.balanced_scans,
+            super::THROUGHPUT_BALANCED_SCAN_ROWS
+        );
         assert_eq!(rewrites.radix_sorts, super::THROUGHPUT_RADIX_SORT_ROWS);
         assert!(rewrites.direct_windows);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
