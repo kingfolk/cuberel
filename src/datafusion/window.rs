@@ -24,7 +24,11 @@ use super::{
 use ::datafusion::{
     arrow::{
         array::{ArrayData, NullBufferBuilder, make_array},
-        compute::{concat, interleave, partition, sum},
+        compute::{
+            concat, interleave,
+            kernels::numeric::{add, sub},
+            partition, sum,
+        },
         datatypes::ArrowNativeTypeOp,
     },
     common::{
@@ -38,10 +42,13 @@ use ::datafusion::{
         min_max::{Max, Min},
         sum::Sum,
     },
-    functions_window::{lead_lag::WindowShift, rank::Rank, row_number::RowNumber},
+    functions_window::{
+        cume_dist::CumeDist, lead_lag::WindowShift, nth_value::NthValue, ntile::Ntile, rank::Rank,
+        row_number::RowNumber,
+    },
     logical_expr::{WindowFrame, WindowFrameBound, WindowFrameUnits},
     physical_expr::{
-        PhysicalExpr,
+        PhysicalExpr, PhysicalSortExpr,
         expressions::Literal,
         window::{
             PlainAggregateWindowExpr, SlidingAggregateWindowExpr, StandardWindowExpr, WindowExpr,
@@ -58,7 +65,7 @@ use ::datafusion::{
 };
 use arrow_array::{Array, ArrayRef, Float64Array, RecordBatch, new_null_array};
 use arrow_buffer::{ArrowNativeType, Buffer, NullBuffer};
-use arrow_schema::{DataType, Schema, SchemaRef};
+use arrow_schema::{DataType, Schema, SchemaRef, SortOptions};
 use futures::StreamExt;
 use std::{borrow::Cow, collections::VecDeque, fmt, ops::Range, sync::Arc};
 
@@ -100,67 +107,144 @@ enum Kind {
     RowNumber,
     Rank,
     DenseRank,
+    PercentRank,
+    CumeDist,
+    /// The number of one of so many parts of the partition.
+    Ntile(u64),
     /// The value so many rows after this one, or before it if negative.
     Shift(isize),
+    /// The value of a row of the frame: 1 is its first, and -1 its last.
+    Nth(i64),
 }
 
-/// The rows of a partition that a result is about. The row itself always is
-/// among them.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Frame {
-    /// Those up to the row.
-    Rows,
-    /// Those up to its last peer.
+/// The rows of a partition that a result is about.
+#[derive(Clone, Debug, PartialEq)]
+struct Frame {
+    start: Edge,
+    end: Edge,
+}
+
+/// Where the frame of a row starts or ends.
+#[derive(Clone, Debug, PartialEq)]
+enum Edge {
+    /// With the partition.
+    Far,
+    /// So many rows after the row, or before it if negative.
+    Row(isize),
+    /// With the peers of the row.
     Peers,
-    All,
-    /// So many before the row, and so many after it.
-    Near {
-        before: usize,
-        after: usize,
-    },
+    /// Where the ORDER BY has a value so far from that of the row.
+    Value(Distance),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Distance {
+    by: ScalarValue,
+    /// Whether to a later row.
+    after: bool,
+    order: SortOptions,
 }
 
 impl Frame {
-    fn new(frame: &WindowFrame, ordered: bool) -> Option<Self> {
-        let rows = |bound: &WindowFrameBound| match bound {
-            WindowFrameBound::Preceding(ScalarValue::UInt64(rows))
-            | WindowFrameBound::Following(ScalarValue::UInt64(rows)) => {
-                Some(rows.map_or(usize::MAX, |rows| {
-                    usize::try_from(rows).unwrap_or(usize::MAX)
-                }))
-            }
-            WindowFrameBound::CurrentRow => Some(0),
-            _ => None,
-        };
-        let (start, end) = (&frame.start_bound, &frame.end_bound);
-        let from_first = matches!(start, WindowFrameBound::Preceding(_)) && start.is_unbounded();
-        let to_last = matches!(end, WindowFrameBound::Following(_)) && end.is_unbounded();
-        if from_first && to_last {
-            return Some(Self::All);
-        }
-        if frame.units != WindowFrameUnits::Rows {
-            // Without an ORDER BY, all rows are peers.
-            let first = from_first || !ordered && *start == WindowFrameBound::CurrentRow;
-            let last = to_last || !ordered && *end == WindowFrameBound::CurrentRow;
-            return match (first, last) {
-                (true, true) => Some(Self::All),
-                (true, false) if *end == WindowFrameBound::CurrentRow => Some(Self::Peers),
-                _ => None,
+    const ALL: Self = Self {
+        start: Edge::Far,
+        end: Edge::Far,
+    };
+
+    fn new(frame: &WindowFrame, order_by: &[PhysicalSortExpr], input: &Schema) -> Option<Self> {
+        let edge = |bound: &WindowFrameBound, starts: bool| {
+            let (by, after) = match bound {
+                WindowFrameBound::CurrentRow => {
+                    return Some(match frame.units {
+                        WindowFrameUnits::Rows => Edge::Row(0),
+                        // All rows are peers.
+                        _ if order_by.is_empty() => Edge::Far,
+                        _ => Edge::Peers,
+                    });
+                }
+                WindowFrameBound::Preceding(by) => (by, false),
+                WindowFrameBound::Following(by) => (by, true),
             };
-        }
-        if from_first && *end == WindowFrameBound::CurrentRow {
-            return Some(Self::Rows);
-        }
-        // Others can be without the row, or empty.
-        if matches!(start, WindowFrameBound::Following(_))
-            || matches!(end, WindowFrameBound::Preceding(_))
-        {
-            return None;
-        }
-        Some(Self::Near {
-            before: rows(start)?,
-            after: rows(end)?,
+            if by.is_null() {
+                return (after != starts).then_some(Edge::Far);
+            }
+            match frame.units {
+                WindowFrameUnits::Rows => {
+                    let &ScalarValue::UInt64(Some(rows)) = by else {
+                        return None;
+                    };
+                    let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+                    Some(Edge::Row(if after { rows } else { -rows }))
+                }
+                WindowFrameUnits::Range => {
+                    let [order] = order_by else {
+                        return None;
+                    };
+                    let distance = Distance {
+                        by: by.clone(),
+                        after,
+                        order: order.options,
+                    };
+                    let known = distance.known(&order.expr.data_type(input).ok()?);
+                    known.then_some(Edge::Value(distance))
+                }
+                WindowFrameUnits::Groups => None,
+            }
+        };
+        Some(Self {
+            start: edge(&frame.start_bound, true)?,
+            end: edge(&frame.end_bound, false)?,
         })
+    }
+}
+
+impl Distance {
+    /// Whether this can be added to values of the type, and the result is
+    /// another one.
+    fn known(&self, of: &DataType) -> bool {
+        let zero = ScalarValue::new_default(of);
+        zero.and_then(|zero| {
+            let same = match (zero.add_checked(&self.by)?.data_type(), of) {
+                // A sum has a digit more, in front.
+                (DataType::Decimal128(_, a), DataType::Decimal128(_, b)) => a == *b,
+                (far, of) => far == *of,
+            };
+            Ok(same && ordinals(&zero.to_array()?, self.order).is_some())
+        })
+        .unwrap_or(false)
+    }
+
+    /// The [`ordinals`] that are so far from those of `keys`.
+    fn from(&self, keys: &ArrayRef) -> Result<Vec<i128>> {
+        let more = self.after != self.order.descending;
+        let ordinals = |values: &ArrayRef| {
+            ordinals(values, self.order)
+                .ok_or_else(|| exec_datafusion_err!("RANGE of another type"))
+        };
+        let by = self.by.to_scalar()?;
+        if let Ok(far) = if more { add(keys, &by) } else { sub(keys, &by) } {
+            return ordinals(&far);
+        }
+        // Some are outside of the type: a frame goes on up to the end of the
+        // partition there, but only down to zero for a type without a sign.
+        let far = |row| {
+            let value = ScalarValue::try_from_array(keys, row)?;
+            let far = if value.is_null() {
+                Ok(value)
+            } else if more {
+                value.add_checked(&self.by)
+            } else if value.is_unsigned() && value < self.by {
+                value.sub(&value)
+            } else {
+                value.sub_checked(&self.by)
+            };
+            Ok(match far {
+                Ok(far) => ordinals(&far.to_array()?)?[0],
+                Err(_) if self.after => i128::MAX,
+                Err(_) => i128::MIN,
+            })
+        };
+        (0..keys.len()).map(far).collect()
     }
 }
 
@@ -194,18 +278,51 @@ macro_rules! with_native {
     }};
 }
 
+/// Integers in the order of `values`, NULL among them. None is the least or
+/// the greatest there is. `None` for a type without.
+fn ordinals(values: &ArrayRef, order: SortOptions) -> Option<Vec<i128>> {
+    let data = values.to_data();
+    let mut all: Vec<i128> = with_native!(values.data_type(), N => {
+        <N as Value>::all(&data).iter().map(|value| value.ordinal()).collect()
+    });
+    if order.descending {
+        all.iter_mut().for_each(|ordinal| *ordinal = !*ordinal);
+    }
+    if let Some(nulls) = values.nulls().filter(|nulls| nulls.null_count() > 0) {
+        let null = if order.nulls_first {
+            i128::MIN + 1
+        } else {
+            i128::MAX - 1
+        };
+        for (ordinal, valid) in all.iter_mut().zip(nulls) {
+            if !valid {
+                *ordinal = null;
+            }
+        }
+    }
+    Some(all)
+}
+
 impl Call {
     /// `None` for a function that this cannot compute.
     fn new(expr: &Arc<dyn WindowExpr>, input: &Schema) -> Option<Self> {
         let returns = expr.field().ok()?.data_type().clone();
-        let mut frame = Frame::new(expr.get_window_frame(), !expr.order_by().is_empty());
+        let mut frame = Frame::new(expr.get_window_frame(), expr.order_by(), input);
         let mut arguments = expr.expressions();
         let any = expr.as_any();
         let kind = if let Some(standard) = any.downcast_ref::<StandardWindowExpr>() {
             let function = standard.get_standard_func_expr();
-            // Their results do not depend on the frame.
-            frame = Some(Frame::All);
-            numbering(function.as_any().downcast_ref()?)?
+            let kind = numbering(function.as_any().downcast_ref()?)?;
+            match kind {
+                Kind::Nth(_) => arguments.truncate(1),
+                Kind::Ntile(_) => arguments.clear(),
+                _ => {}
+            }
+            // Other results do not depend on the frame.
+            if !matches!(kind, Kind::Nth(_)) {
+                frame = Some(Frame::ALL);
+            }
+            kind
         } else {
             let aggregate = match any.downcast_ref::<PlainAggregateWindowExpr>() {
                 Some(plain) => plain.get_aggregate_expr(),
@@ -262,29 +379,26 @@ impl Call {
     /// `None` if the types or the frame are not supported.
     fn start(&self) -> Option<Box<dyn Function>> {
         /// For the frames that rows never leave.
-        fn growing<A: Aggregate>(frame: Frame, aggregate: A) -> Box<dyn Function> {
-            match frame {
-                Frame::Rows => Box::new(Running { aggregate }),
-                _ => Box::new(Grouped {
+        fn growing<A: Aggregate>(frame: &Frame, aggregate: A) -> Option<Box<dyn Function>> {
+            Some(match (&frame.start, &frame.end) {
+                (Edge::Far, Edge::Row(0)) => Box::new(Running { aggregate }),
+                (Edge::Far, end @ (Edge::Peers | Edge::Far)) => Box::new(Grouped {
                     aggregate,
-                    peers: frame == Frame::Peers,
+                    peers: *end == Edge::Peers,
                     waiting: 0,
                 }),
-            }
+                _ => return None,
+            })
         }
-        fn framed<A: Removes>(frame: Frame, aggregate: A) -> Box<dyn Function> {
-            match frame {
-                Frame::Near { before, after } => Box::new(Near::new(aggregate, before, after)),
-                _ => growing(frame, aggregate),
-            }
+        fn framed<A: Removes + Clone>(frame: &Frame, aggregate: A) -> Box<dyn Function> {
+            let growing = growing(frame, aggregate.clone());
+            growing.unwrap_or_else(|| Box::new(Framed::new(aggregate, frame)))
         }
-        fn extreme<N: Native, const MAX: bool>(frame: Frame) -> Box<dyn Function> {
-            match frame {
-                Frame::Near { .. } => framed(frame, Moving::<N, MAX>::default()),
-                _ => growing(frame, Extreme::<N, MAX>::default()),
-            }
+        fn extreme<N: Native, const MAX: bool>(frame: &Frame) -> Box<dyn Function> {
+            growing(frame, Extreme::<N, MAX>::default())
+                .unwrap_or_else(|| Box::new(Framed::new(Moving::<N, MAX>::default(), frame)))
         }
-        let (frame, reads, returns) = (self.frame, &self.reads, &self.returns);
+        let (frame, reads, returns) = (&self.frame, &self.reads, &self.returns);
         Some(match self.kind {
             Kind::Sum { checked } => match (reads, returns) {
                 (DataType::Int64, DataType::Int64) if checked => {
@@ -332,7 +446,19 @@ impl Call {
                     result: 0,
                 })
             }
+            Kind::PercentRank if *returns == DataType::Float64 => {
+                Box::new(Shares::new(PercentRank))
+            }
+            Kind::CumeDist if *returns == DataType::Float64 => Box::new(Shares::new(Cumulative)),
+            Kind::Ntile(parts) if *returns == DataType::UInt64 => {
+                Box::new(Shares::new(Parts(parts)))
+            }
             Kind::Shift(by) if reads == returns => Box::new(Shift::new(by, reads)),
+            Kind::Nth(at) if reads == returns => Box::new(Nth {
+                at,
+                frames: Frames::new(frame),
+                values: Taken::new(reads),
+            }),
             _ => return None,
         })
     }
@@ -358,16 +484,43 @@ fn numbering(function: &WindowUDFExpr) -> Option<Kind> {
         return match function.fun().name() {
             "rank" => Some(Kind::Rank),
             "dense_rank" => Some(Kind::DenseRank),
+            "percent_rank" => Some(Kind::PercentRank),
+            _ => None,
+        };
+    }
+    if inner.is::<CumeDist>() {
+        return Some(Kind::CumeDist);
+    }
+    let literal = |at: usize| match function.args().get(at) {
+        Some(argument) => argument.downcast_ref::<Literal>().map(Literal::value),
+        None => Some(&ScalarValue::Null),
+    };
+    if inner.is::<Ntile>() {
+        // DataFusion says what is wrong with others.
+        return match literal(0)?.cast_to(&DataType::UInt64).ok()? {
+            ScalarValue::UInt64(Some(parts @ 1..)) => Some(Kind::Ntile(parts)),
+            _ => None,
+        };
+    }
+    if inner.is::<NthValue>() {
+        if function.ignore_nulls() {
+            return None;
+        }
+        return match function.fun().name() {
+            "first_value" => Some(Kind::Nth(1)),
+            "last_value" => Some(Kind::Nth(-1)),
+            "nth_value" => match literal(1)? {
+                &ScalarValue::Int64(Some(at)) if at != 0 && at != i64::MIN => {
+                    Some(Kind::Nth(if function.is_reversed() { -at } else { at }))
+                }
+                _ => None,
+            },
             _ => None,
         };
     }
     if !inner.is::<WindowShift>() {
         return None;
     }
-    let literal = |at: usize| match function.args().get(at) {
-        Some(argument) => argument.downcast_ref::<Literal>().map(Literal::value),
-        None => Some(&ScalarValue::Null),
-    };
     if !literal(2)?.is_null() {
         return None;
     }
@@ -665,6 +818,8 @@ struct Rows {
     /// The first rows that are not equal to the one before by the PARTITION BY
     /// and ORDER BY. All of `partitions` are among them.
     peers: Vec<usize>,
+    /// The first expression of the ORDER BY.
+    order: Option<ArrayRef>,
 }
 
 impl Starts {
@@ -701,6 +856,7 @@ impl Starts {
             count,
             partitions: starts(0..split, &columns, last)?,
             peers: starts(0..columns.len(), &columns, last)?,
+            order: columns.get(split).cloned(),
         };
         // A copy: a slice would hold the columns of the whole batch.
         let row = |column: &ArrayRef| interleave(&[column.as_ref()], &[(0, count - 1)]);
@@ -802,10 +958,13 @@ impl Value for () {
     }
 }
 
-trait Native: ArrowNativeTypeOp + ArrowNativeType + Value {}
+trait Native: ArrowNativeTypeOp + ArrowNativeType + Value {
+    /// An integer in the order of the type.
+    fn ordinal(self) -> i128;
+}
 
 macro_rules! native {
-    ($($type:ty),*) => {$(
+    ($($type:ty: $value:ident => $ordinal:expr),*) => {$(
         impl Value for $type {
             fn all(argument: &ArrayData) -> &[Self] {
                 &argument.buffer::<Self>(0)[..argument.len()]
@@ -814,10 +973,28 @@ macro_rules! native {
                 vec![Self::default(); rows]
             }
         }
-        impl Native for $type {}
+        impl Native for $type {
+            #[inline(always)]
+            fn ordinal(self) -> i128 {
+                let $value = self;
+                $ordinal
+            }
+        }
     )*};
 }
-native!(i8, i16, i32, i64, i128, u8, u16, u32, u64, f32, f64);
+native!(
+    i8: v => v.into(), i16: v => v.into(), i32: v => v.into(), i64: v => v.into(), i128: v => v,
+    u8: v => v.into(), u16: v => v.into(), u32: v => v.into(), u64: v => v.into(),
+    // As `total_cmp` orders them.
+    f32: v => {
+        let bits = v.to_bits() as i32;
+        (bits ^ ((bits >> 31) as u32 >> 1) as i32).into()
+    },
+    f64: v => {
+        let bits = v.to_bits() as i64;
+        (bits ^ ((bits >> 63) as u64 >> 1) as i64).into()
+    }
+);
 
 /// `argument` as the rows of `$values`, each `None` or with a value.
 macro_rules! values {
@@ -852,9 +1029,13 @@ trait Aggregate: Send + 'static {
 /// One that can also remove the row that was added first.
 trait Removes: Aggregate {
     fn remove(&mut self, value: Self::Value);
+    /// Removes rows that leave the frame together.
+    fn remove_all(&mut self, values: impl ExactSizeIterator<Item = Option<Self::Value>>) {
+        values.flatten().for_each(|value| self.remove(value));
+    }
 }
 
-/// [`Frame::Rows`].
+/// Frames from the first row of the partition to the row.
 struct Running<A> {
     aggregate: A,
 }
@@ -881,7 +1062,8 @@ impl<A: Aggregate> Function for Running<A> {
     }
 }
 
-/// [`Frame::Peers`] and [`Frame::All`], where rows have the same result.
+/// Frames of all rows of the partition, or of those up to the last peer, where
+/// rows have the same result.
 struct Grouped<A> {
     aggregate: A,
     peers: bool,
@@ -928,99 +1110,378 @@ impl<A: Aggregate> Function for Grouped<A> {
     }
 }
 
-/// [`Frame::Near`].
-struct Near<A: Aggregate> {
-    aggregate: A,
-    before: usize,
-    after: usize,
-    /// Rows of the partition that will enter or leave a frame, and maybe some
-    /// before them.
-    values: Vec<Option<A::Value>>,
-    /// The first of `values`. This and the following are rows of the partition.
-    base: usize,
-    /// The first row that is not in a frame yet.
-    enters: usize,
-    /// The first row in the frame.
-    leaves: usize,
-    /// The first row without a result.
+/// Finds the frame of one row after the other. Here all rows of the plan's
+/// partition are numbered.
+struct Frames {
+    frame: Frame,
+    /// The first row of the partition.
+    first: usize,
+    /// The rows so far.
+    rows: usize,
+    /// The first row without a frame.
     next: usize,
+    /// The frame of the row before, or what is known of that of the next.
+    start: usize,
+    end: usize,
+    /// Where peers start: first those of the next row, or some before them.
+    /// Only for [`Edge::Peers`].
+    peers: VecDeque<usize>,
+    /// By the ORDER BY, the rows from `base` on, and where an [`Edge::Value`]
+    /// is looked for among them.
+    base: usize,
+    keys: Vec<i128>,
+    starts: Vec<i128>,
+    ends: Vec<i128>,
 }
 
-impl<A: Removes> Near<A> {
-    fn new(aggregate: A, before: usize, after: usize) -> Self {
+impl Frames {
+    fn new(frame: &Frame) -> Self {
+        Self {
+            frame: frame.clone(),
+            first: 0,
+            rows: 0,
+            next: 0,
+            start: 0,
+            end: 0,
+            peers: VecDeque::new(),
+            base: 0,
+            keys: vec![],
+            starts: vec![],
+            ends: vec![],
+        }
+    }
+
+    /// Adds the rows of a batch.
+    fn extend(&mut self, rows: &Rows) -> Result<()> {
+        let edges = [&self.frame.start, &self.frame.end];
+        if edges.contains(&&Edge::Peers) {
+            let peers = rows.peers.iter().map(|peers| self.rows + peers);
+            self.peers.extend(peers);
+        }
+        let mut order = None;
+        for (edge, places) in edges.into_iter().zip([&mut self.starts, &mut self.ends]) {
+            if let Edge::Value(distance) = edge {
+                let keys = rows.order.as_ref();
+                let keys = keys.ok_or_else(|| exec_datafusion_err!("RANGE without an order"))?;
+                places.extend(distance.from(keys)?);
+                order = Some((keys, distance.order));
+            }
+        }
+        if let Some((keys, order)) = order {
+            self.keys.extend(ordinals(keys, order).unwrap_or_default());
+        }
+        self.rows += rows.count;
+        Ok(())
+    }
+
+    /// From how many rows after a row to before how many its frame goes, if
+    /// that is all there is to it.
+    fn by_rows(&self) -> Option<(isize, isize)> {
+        let from = match self.frame.start {
+            Edge::Far => isize::MIN,
+            Edge::Row(by) => by,
+            _ => return None,
+        };
+        let to = match self.frame.end {
+            Edge::Far => isize::MAX,
+            Edge::Row(by) => by.saturating_add(1),
+            _ => return None,
+        };
+        Some((from, to))
+    }
+
+    /// The next frame, if there is a row before `until`, and its frame is
+    /// known from those. They are all of the partition if it `ended`.
+    #[inline(always)]
+    fn next(&mut self, until: usize, ended: bool) -> Option<Range<usize>> {
+        let row = self.next;
+        if row >= until {
+            return None;
+        }
+        let near = |by: isize, first| {
+            let at = row.saturating_add_signed(by).max(first);
+            (at <= until || ended).then_some(at.min(until))
+        };
+        self.start = match self.frame.start {
+            Edge::Far => self.first,
+            Edge::Row(by) => near(by, self.first)?,
+            Edge::Peers => {
+                self.at_peers(row);
+                self.peers[0]
+            }
+            Edge::Value(_) => {
+                let place = self.starts[row - self.base];
+                while self.start < until && self.keys[self.start - self.base] < place {
+                    self.start += 1;
+                }
+                (self.start < until || ended).then_some(self.start)?
+            }
+        };
+        self.end = match self.frame.end {
+            Edge::Far => ended.then_some(until)?,
+            Edge::Row(by) => near(by.saturating_add(1), self.first)?,
+            Edge::Peers => {
+                self.at_peers(row);
+                match self.peers.get(1) {
+                    Some(&next) => next,
+                    None => ended.then_some(until)?,
+                }
+            }
+            Edge::Value(_) => {
+                let place = self.ends[row - self.base];
+                while self.end < until && self.keys[self.end - self.base] <= place {
+                    self.end += 1;
+                }
+                (self.end < until || ended).then_some(self.end)?
+            }
+        };
+        self.next += 1;
+        Some(self.start..self.end.max(self.start))
+    }
+
+    fn at_peers(&mut self, row: usize) {
+        while self.peers.get(1).is_some_and(|&next| next <= row) {
+            self.peers.pop_front();
+        }
+    }
+
+    /// The partition ended before `row`.
+    fn restart(&mut self, row: usize) {
+        (self.first, self.start, self.end) = (row, row, row);
+    }
+
+    /// Frees rows that no frame needs.
+    fn forget(&mut self) {
+        let mut needed = self.next.min(self.end);
+        if matches!(self.frame.start, Edge::Value(_)) {
+            needed = needed.min(self.start);
+        }
+        let old = needed - self.base;
+        if old > self.keys.len() / 2 {
+            for rows in [&mut self.keys, &mut self.starts, &mut self.ends] {
+                rows.drain(..old.min(rows.len()));
+            }
+            self.base = needed;
+        }
+    }
+}
+
+/// Frames that rows also leave.
+struct Framed<A: Aggregate> {
+    aggregate: A,
+    frames: Frames,
+    /// Of the rows from `base` on.
+    values: Vec<Option<A::Value>>,
+    base: usize,
+    /// The rows that were added and not removed.
+    added: Range<usize>,
+}
+
+impl<A: Removes> Framed<A> {
+    fn new(aggregate: A, frame: &Frame) -> Self {
         Self {
             aggregate,
-            before,
-            after,
+            frames: Frames::new(frame),
             values: vec![],
             base: 0,
-            enters: 0,
-            leaves: 0,
-            next: 0,
+            added: 0..0,
         }
     }
 
     /// The results of the rows whose frame is known.
-    fn give(&mut self, ended: bool, results: &mut Builder<A::Result>) -> Result<()> {
-        let (rows, base) = (self.base + self.values.len(), self.base);
-        while self.next < rows {
-            let end = self.next.saturating_add(self.after).saturating_add(1);
-            if end > rows && !ended {
+    fn give(&mut self, until: usize, ended: bool, results: &mut Builder<A::Result>) -> Result<()> {
+        let Some((from, to)) = self.frames.by_rows() else {
+            while let Some(frame) = self.frames.next(until, ended) {
+                self.step(frame, results)?;
+            }
+            return Ok(());
+        };
+        // The same without a look at the frame for each row.
+        let first = self.frames.first;
+        for row in self.frames.next..until {
+            let start = row.saturating_add_signed(from).max(first);
+            let end = row.saturating_add_signed(to).max(start);
+            if end > until && !ended {
                 break;
             }
-            let end = end.min(rows);
-            if self.enters < end {
-                let enter = &self.values[self.enters - base..end - base];
-                self.aggregate.add_all(enter.iter().copied());
-                self.enters = end;
-            }
-            let start = self.next.saturating_sub(self.before);
-            while self.leaves < start {
-                if let Some(value) = self.values[self.leaves - base] {
-                    self.aggregate.remove(value);
-                }
-                self.leaves += 1;
-            }
-            results.push(self.aggregate.result()?);
-            self.next += 1;
-        }
-        let needed = match self.before {
-            usize::MAX => self.enters,
-            _ => self.leaves,
-        };
-        if needed - base > self.values.len() / 2 {
-            self.values.drain(..needed - base);
-            self.base = needed;
+            self.step(start.min(until)..end.min(until), results)?;
+            self.frames.next = row + 1;
         }
         Ok(())
     }
 
-    fn restart(&mut self) {
+    /// The result for `frame`. As DataFusion, for the same sum of floats: the
+    /// rows that enter are added together, and then those that leave removed.
+    #[inline(always)]
+    fn step(&mut self, frame: Range<usize>, results: &mut Builder<A::Result>) -> Result<()> {
+        let (base, all) = (self.base, &self.values);
+        let values = |rows: Range<usize>| all[rows.start - base..rows.end - base].iter().copied();
+        let added = self.added.clone();
+        if frame.is_empty() {
+            self.aggregate.remove_all(values(added));
+        } else {
+            // Mostly, it is one row.
+            if frame.end == added.end + 1 {
+                if let Some(value) = all[added.end - base] {
+                    self.aggregate.add(value);
+                }
+            } else if frame.end > added.end {
+                self.aggregate.add_all(values(added.end..frame.end));
+            }
+            if frame.start == added.start + 1 {
+                if let Some(value) = all[added.start - base] {
+                    self.aggregate.remove(value);
+                }
+            } else if frame.start > added.start {
+                self.aggregate.remove_all(values(added.start..frame.start));
+            }
+        }
+        self.added = frame;
+        results.push(self.aggregate.result()?);
+        Ok(())
+    }
+
+    fn restart(&mut self, row: usize) {
+        self.frames.restart(row);
         self.aggregate.clear();
-        self.values.clear();
-        (self.base, self.enters, self.leaves, self.next) = (0, 0, 0, 0);
+        self.added = row..row;
     }
 }
 
-impl<A: Removes> Function for Near<A> {
+impl<A: Removes> Function for Framed<A> {
     fn read(&mut self, argument: Argument, rows: &Rows) -> Result<Results> {
         values!(values: A::Value = argument, rows.count);
+        let before = self.frames.rows;
+        self.values.extend((0..rows.count).map(values));
+        self.frames.extend(rows)?;
         let mut results = Builder::new(rows.count);
-        for (piece, starts) in pieces(&rows.partitions, rows.count) {
-            if starts {
-                self.give(true, &mut results)?;
-                self.restart();
-            }
-            self.values.extend(piece.map(&values));
+        for &start in &rows.partitions {
+            self.give(before + start, true, &mut results)?;
+            self.restart(before + start);
         }
-        self.give(false, &mut results)?;
+        self.give(self.frames.rows, false, &mut results)?;
+        self.frames.forget();
+        let needed = match self.frames.frame.start {
+            // They never leave.
+            Edge::Far => self.added.end,
+            _ => self.added.start,
+        };
+        if needed - self.base > self.values.len() / 2 {
+            self.values.drain(..needed - self.base);
+            self.base = needed;
+        }
         Ok(results.finish())
     }
     fn finish(&mut self) -> Result<Results> {
         let mut results = Builder::new(0);
-        self.give(true, &mut results)?;
-        self.restart();
+        self.give(self.frames.rows, true, &mut results)?;
         Ok(results.finish())
+    }
+}
+
+/// `first_value`, `last_value` and `nth_value`.
+struct Nth {
+    at: i64,
+    frames: Frames,
+    values: Taken,
+}
+
+impl Nth {
+    fn give(&mut self, until: usize, ended: bool, places: &mut Vec<(usize, usize)>) {
+        let mut place = self.values.first();
+        let by = usize::try_from(self.at.unsigned_abs()).unwrap_or(usize::MAX);
+        while let Some(frame) = self.frames.next(until, ended) {
+            let row = if self.at > 0 {
+                frame.start.checked_add(by - 1)
+            } else {
+                frame.end.checked_sub(by)
+            };
+            let row = row.filter(|row| frame.contains(row));
+            places.push(row.map_or(Taken::NULL, |row| self.values.find(&mut place, row)));
+        }
+    }
+
+    fn results(&mut self, places: &[(usize, usize)]) -> Result<Results> {
+        let results = self.values.take(places)?;
+        self.frames.forget();
+        let frames = &self.frames;
+        let by = usize::try_from(self.at.unsigned_abs()).unwrap_or(usize::MAX);
+        self.values.forget(if self.at > 0 {
+            frames.start
+        } else {
+            frames.end.saturating_sub(by)
+        });
+        Ok(Results::Array(results))
+    }
+}
+
+impl Function for Nth {
+    fn read(&mut self, argument: Argument, rows: &Rows) -> Result<Results> {
+        let before = self.frames.rows;
+        self.values.extend(argument.array);
+        self.frames.extend(rows)?;
+        let mut places = Vec::with_capacity(rows.count);
+        for &start in &rows.partitions {
+            self.give(before + start, true, &mut places);
+            self.frames.restart(before + start);
+        }
+        self.give(self.frames.rows, false, &mut places);
+        self.results(&places)
+    }
+    fn finish(&mut self) -> Result<Results> {
+        let mut places = vec![];
+        self.give(self.frames.rows, true, &mut places);
+        self.results(&places)
+    }
+}
+
+/// The arrays of a column with the rows that are still needed.
+struct Taken {
+    /// A NULL first.
+    arrays: VecDeque<ArrayRef>,
+    /// The first row of the others.
+    base: usize,
+}
+
+impl Taken {
+    /// Where a NULL is.
+    const NULL: (usize, usize) = (0, 0);
+
+    fn new(data_type: &DataType) -> Self {
+        Self {
+            arrays: VecDeque::from([new_null_array(data_type, 1)]),
+            base: 0,
+        }
+    }
+    fn extend(&mut self, array: Option<ArrayRef>) {
+        self.arrays.extend(array);
+    }
+    /// Where [`Self::find`] starts: an array and its first row.
+    fn first(&self) -> (usize, usize) {
+        (1, self.base)
+    }
+    /// The array of `row` and its place in it. `from` moves there.
+    #[inline(always)]
+    fn find(&self, from: &mut (usize, usize), row: usize) -> (usize, usize) {
+        let (array, first) = from;
+        while row - *first >= self.arrays[*array].len() {
+            *first += self.arrays[*array].len();
+            *array += 1;
+        }
+        (*array, row - *first)
+    }
+    fn take(&self, places: &[(usize, usize)]) -> Result<ArrayRef> {
+        let arrays: Vec<&dyn Array> = self.arrays.iter().map(|array| array.as_ref()).collect();
+        Ok(interleave(&arrays, places)?)
+    }
+    /// Frees arrays with rows before `needed` only.
+    fn forget(&mut self, needed: usize) {
+        while let Some(first) = self.arrays.get(1)
+            && self.base + first.len() <= needed
+        {
+            self.base += first.len();
+            self.arrays.remove(1);
+        }
     }
 }
 
@@ -1064,13 +1525,96 @@ impl Function for Numbers {
     }
 }
 
+/// Functions of the place of a row and the number of rows in its partition.
+struct Shares<S> {
+    share: S,
+    /// The rows of the partition so far.
+    rows: usize,
+    /// Where peers start in it.
+    peers: Vec<usize>,
+}
+
+trait Share: Send {
+    type Result: ArrowNativeType;
+    /// Adds the results of all rows of a partition.
+    fn give(&self, rows: usize, peers: &[usize], results: &mut Builder<Self::Result>);
+}
+
+impl<S: Share> Shares<S> {
+    fn new(share: S) -> Self {
+        Self {
+            share,
+            rows: 0,
+            peers: vec![],
+        }
+    }
+    fn give(&mut self, results: &mut Builder<S::Result>) {
+        self.share.give(self.rows, &self.peers, results);
+        self.rows = 0;
+        self.peers.clear();
+    }
+}
+
+impl<S: Share> Function for Shares<S> {
+    fn read(&mut self, _: Argument, rows: &Rows) -> Result<Results> {
+        let mut results = Builder::new(self.rows + rows.count);
+        let mut partitions = rows.partitions.iter().copied().peekable();
+        for (piece, starts) in pieces(&rows.peers, rows.count) {
+            if starts {
+                if partitions.next_if_eq(&piece.start).is_some() {
+                    self.give(&mut results);
+                }
+                self.peers.push(self.rows);
+            }
+            self.rows += piece.len();
+        }
+        Ok(results.finish())
+    }
+    fn finish(&mut self) -> Result<Results> {
+        let mut results = Builder::new(self.rows);
+        self.give(&mut results);
+        Ok(results.finish())
+    }
+}
+
+struct PercentRank;
+impl Share for PercentRank {
+    type Result = f64;
+    fn give(&self, rows: usize, peers: &[usize], results: &mut Builder<f64>) {
+        let others = (rows as f64 - 1.0).max(1.0);
+        for (piece, _) in pieces(peers, rows) {
+            results.repeat(Some(piece.start as f64 / others), piece.len());
+        }
+    }
+}
+
+struct Cumulative;
+impl Share for Cumulative {
+    type Result = f64;
+    fn give(&self, rows: usize, peers: &[usize], results: &mut Builder<f64>) {
+        for (piece, _) in pieces(peers, rows) {
+            results.repeat(Some(piece.end as f64 / rows as f64), piece.len());
+        }
+    }
+}
+
+/// `ntile`: the first parts have one row more if it takes that.
+struct Parts(u64);
+impl Share for Parts {
+    type Result = u64;
+    fn give(&self, rows: usize, _: &[usize], results: &mut Builder<u64>) {
+        let (each, more) = (rows as u64 / self.0, rows as u64 % self.0);
+        for part in 0..self.0.min(rows as u64) {
+            let rows = each + u64::from(part < more);
+            results.repeat(Some(part + 1), rows as usize);
+        }
+    }
+}
+
 /// `lag` and `lead`. All rows of the plan's partition are numbered.
 struct Shift {
     by: isize,
-    /// A NULL, and then the arrays with rows that are needed.
-    arrays: VecDeque<ArrayRef>,
-    /// The first row of the arrays.
-    base: usize,
+    values: Taken,
     /// The first row of the partition.
     start: usize,
     /// The rows so far.
@@ -1083,8 +1627,7 @@ impl Shift {
     fn new(by: isize, data_type: &DataType) -> Self {
         Self {
             by,
-            arrays: VecDeque::from([new_null_array(data_type, 1)]),
-            base: 0,
+            values: Taken::new(data_type),
             start: 0,
             rows: 0,
             next: 0,
@@ -1094,41 +1637,29 @@ impl Shift {
     /// Where the results of the rows before `end` are, which is that of the
     /// partition if it `ended`.
     fn give(&mut self, end: usize, ended: bool, places: &mut Vec<(usize, usize)>) {
-        let (mut array, mut first) = (1, self.base);
+        let mut place = self.values.first();
         while self.next < end {
             let from = self.next.checked_add_signed(self.by);
             match from.filter(|from| (self.start..end).contains(from)) {
-                Some(from) => {
-                    while from - first >= self.arrays[array].len() {
-                        first += self.arrays[array].len();
-                        array += 1;
-                    }
-                    places.push((array, from - first));
-                }
+                Some(from) => places.push(self.values.find(&mut place, from)),
                 None if self.by > 0 && !ended => break,
-                None => places.push((0, 0)),
+                None => places.push(Taken::NULL),
             }
             self.next += 1;
         }
     }
 
     fn results(&mut self, places: &[(usize, usize)]) -> Result<Results> {
-        let arrays: Vec<&dyn Array> = self.arrays.iter().map(|array| array.as_ref()).collect();
-        let results = interleave(&arrays, places)?;
+        let results = self.values.take(places)?;
         let needed = self.next.saturating_add_signed(self.by);
-        while let Some(first) = self.arrays.get(1)
-            && self.base + first.len() <= needed
-        {
-            self.base += first.len();
-            self.arrays.remove(1);
-        }
+        self.values.forget(needed);
         Ok(Results::Array(results))
     }
 }
 
 impl Function for Shift {
     fn read(&mut self, argument: Argument, rows: &Rows) -> Result<Results> {
-        self.arrays.extend(argument.array);
+        self.values.extend(argument.array);
         let before = self.rows;
         self.rows += rows.count;
         let mut places = Vec::with_capacity(rows.count);
@@ -1147,7 +1678,7 @@ impl Function for Shift {
 }
 
 /// A sum that wraps around, as DataFusion's.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Total<N> {
     sum: N,
     count: u64,
@@ -1208,10 +1739,17 @@ impl<N: Summed> Removes for Total<N> {
         self.sum = self.sum.sub_wrapping(value);
         self.count -= 1;
     }
+    fn remove_all(&mut self, values: impl ExactSizeIterator<Item = Option<N>>) {
+        let (sum, count) = N::sum(values);
+        if count > 0 {
+            self.sum = self.sum.sub_wrapping(sum);
+            self.count -= count;
+        }
+    }
 }
 
 /// A sum of 64-bit integers that fails if it does not fit them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Exact<N> {
     sum: i128,
     count: u64,
@@ -1257,7 +1795,7 @@ impl<N: Word> Removes for Exact<N> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mean(Total<f64>);
 
 impl Aggregate for Mean {
@@ -1285,8 +1823,12 @@ impl Removes for Mean {
     fn remove(&mut self, value: f64) {
         self.0.remove(value);
     }
+    fn remove_all(&mut self, values: impl ExactSizeIterator<Item = Option<f64>>) {
+        self.0.remove_all(values);
+    }
 }
 
+#[derive(Clone)]
 struct DecimalMean {
     total: Total<i128>,
     /// What gives a sum the scale of the result.
@@ -1331,7 +1873,7 @@ impl Removes for DecimalMean {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Counted(i64);
 
 impl Aggregate for Counted {

@@ -203,6 +203,20 @@ const OTHERS: &[&str] = &[
     "lead(d, 200)",
     "lag(x, 150)",
     "lag(i, -2)",
+    "percent_rank()",
+    "cume_dist()",
+    "ntile(1)",
+    "ntile(4)",
+    "ntile(5000)",
+];
+
+/// Functions for any frame whose results depend on the order of its rows.
+const PLACES: &[&str] = &[
+    "first_value(i)",
+    "last_value(s)",
+    "nth_value(m, 2)",
+    "nth_value(d, 40)",
+    "nth_value(i, -3)",
 ];
 
 /// Each list of functions is one operator.
@@ -219,6 +233,12 @@ fn queries() -> Vec<String> {
         "ROWS BETWEEN UNBOUNDED PRECEDING AND 5 FOLLOWING",
         "ROWS BETWEEN 5 PRECEDING AND UNBOUNDED FOLLOWING",
         "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+        "ROWS BETWEEN 4 PRECEDING AND 2 PRECEDING",
+        "ROWS BETWEEN UNBOUNDED PRECEDING AND 3 PRECEDING",
+        "ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING",
+        "ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING",
+        "RANGE BETWEEN CURRENT ROW AND CURRENT ROW",
+        "RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
         "",
     ];
     let mut add = |functions: &[&str], over: &str| {
@@ -230,6 +250,7 @@ fn queries() -> Vec<String> {
         for order in &orders[1..] {
             for frame in frames {
                 add(AGGREGATES, &format!("{by} {order} {frame}"));
+                add(PLACES, &format!("{by} {order} {frame}"));
             }
             add(OTHERS, &format!("{by} {order}"));
         }
@@ -251,12 +272,74 @@ fn queries() -> Vec<String> {
     queries
 }
 
+/// Frames by the values of the ORDER BY.
+fn ranges(orders: usize) -> Vec<String> {
+    let mut queries = vec![];
+    // A key, and a small and a large distance.
+    let keys = [
+        ("o", "2", "7"),
+        ("id", "3", "90"),
+        ("i", "1000000", "90000000"),
+        // Some are outside of the type.
+        ("w", "1", "9223372036854775807"),
+        ("i8", "3", "120"),
+        ("u", "1000000", "900000000"),
+        ("u32", "4000000", "4000000000"),
+        ("m", "10.25", "3000"),
+        ("n", "1000000.5", "90000000000"),
+        ("f", "0.25", "40"),
+        ("x", "0", "2.5"),
+        ("y", "1", "3"),
+        ("d", "INTERVAL '3 days'", "INTERVAL '2 months 1 day'"),
+        ("t", "INTERVAL '1 second'", "INTERVAL '3 minutes'"),
+    ];
+    for (i, (key, near, far)) in keys.into_iter().enumerate() {
+        let all = ["", "DESC", "NULLS FIRST", "DESC NULLS LAST"];
+        for order in all.into_iter().cycle().skip(i).take(orders) {
+            for frame in [
+                format!("{near} PRECEDING AND CURRENT ROW"),
+                format!("{far} PRECEDING AND {near} PRECEDING"),
+                format!("{far} PRECEDING AND {near} FOLLOWING"),
+                format!("CURRENT ROW AND {far} FOLLOWING"),
+                format!("{near} FOLLOWING AND {far} FOLLOWING"),
+                format!("UNBOUNDED PRECEDING AND {near} PRECEDING"),
+                format!("UNBOUNDED PRECEDING AND {far} FOLLOWING"),
+                format!("{near} PRECEDING AND UNBOUNDED FOLLOWING"),
+            ] {
+                let over = format!("PARTITION BY p ORDER BY {key} {order} RANGE BETWEEN {frame}");
+                // Rows with the same key come in any order.
+                let calls = [
+                    "sum(i)",
+                    "avg(f)",
+                    "sum(f)",
+                    "count(*)",
+                    "count(s)",
+                    "min(i)",
+                    "max(x)",
+                    &format!("first_value({key})"),
+                    &format!("last_value({key})"),
+                ]
+                .map(|call| format!("{call} OVER ({over})"));
+                queries.push(format!("SELECT id, {} FROM t", calls.join(", ")));
+            }
+        }
+    }
+    queries
+}
+
 async fn compare(rows: i64, shapes: &[(usize, usize)]) {
     let table = table(rows);
-    for &(partitions, batch) in shapes {
+    for (i, &(partitions, batch)) in shapes.iter().enumerate() {
         let own = context(&table, partitions, batch, true);
         let datafusion = context(&table, partitions, batch, false);
-        for sql in queries() {
+        // These are many, and slow in DataFusion.
+        let orders = match (i, rows) {
+            (0, 9..1000) => 4,
+            (0, 1000..) => 1,
+            _ => 0,
+        };
+        let ranges = ranges(orders);
+        for sql in queries().into_iter().chain(ranges) {
             let plan = shown(&planned(&own, &sql).await);
             assert!(plan.contains("DirectWindowExec"), "{sql}\n{plan}");
             assert!(!plan.contains("WindowAggExec"), "{sql}\n{plan}");
@@ -294,6 +377,40 @@ async fn many_rows_have_datafusions_results() {
     compare(9000, &[(1, 1000), (4, 8192)]).await;
 }
 
+/// Windows of opposite orders share a sort, and one of them runs backwards.
+#[tokio::test]
+async fn windows_that_run_backwards_have_datafusions_results() {
+    let table = table(700);
+    let own = context(&table, 3, 100, true);
+    let datafusion = context(&table, 3, 100, false);
+    for frame in [
+        "ROWS 3 PRECEDING",
+        "RANGE BETWEEN 5 PRECEDING AND 40 FOLLOWING",
+    ] {
+        for by in ["", "PARTITION BY p"] {
+            let calls = |order: &str| {
+                let calls = [
+                    "first_value(i)",
+                    "last_value(s)",
+                    "nth_value(m, 2)",
+                    "sum(i)",
+                ];
+                let calls =
+                    calls.map(|call| format!("{call} OVER ({by} ORDER BY {order} {frame})"));
+                calls.join(", ")
+            };
+            let (up, down) = (calls("id"), calls("id DESC"));
+            let sql =
+                format!("SELECT id, lag(d, 2) OVER ({by} ORDER BY id DESC), {up}, {down} FROM t");
+            let plan = shown(&planned(&own, &sql).await);
+            assert_eq!(plan.matches("SortExec").count(), 1, "{sql}\n{plan}");
+            assert!(!plan.contains("WindowAggExec"), "{sql}\n{plan}");
+            let expected = answer(&datafusion, &sql).await.unwrap();
+            assert_eq!(answer(&own, &sql).await.unwrap(), expected, "{sql}");
+        }
+    }
+}
+
 /// Only what has the same results is replaced.
 #[tokio::test]
 async fn other_functions_and_frames_are_left_to_datafusion() {
@@ -305,9 +422,6 @@ async fn other_functions_and_frames_are_left_to_datafusion() {
         "count(*) FILTER (WHERE o > 3) OVER (PARTITION BY p)",
         "sum(i) FILTER (WHERE o > 3) OVER (ORDER BY id ROWS 3 PRECEDING)",
         "count(DISTINCT o) OVER (PARTITION BY p)",
-        "sum(i) OVER (ORDER BY id ROWS BETWEEN 4 PRECEDING AND 2 PRECEDING)",
-        "sum(i) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)",
-        "sum(i) OVER (ORDER BY id RANGE BETWEEN 4 PRECEDING AND CURRENT ROW)",
         "sum(i) OVER (ORDER BY o, id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW)",
         "avg(n) OVER (PARTITION BY p)",
         "min(s) OVER (PARTITION BY p)",
@@ -316,9 +430,9 @@ async fn other_functions_and_frames_are_left_to_datafusion() {
         "lead(i) IGNORE NULLS OVER (ORDER BY id)",
         "lead(i, 0) OVER (ORDER BY id)",
         "lag(i, 0) IGNORE NULLS OVER (ORDER BY id)",
-        "ntile(4) OVER (ORDER BY id)",
-        "percent_rank() OVER (ORDER BY id)",
-        "first_value(i) OVER (ORDER BY id)",
+        "first_value(i) IGNORE NULLS OVER (ORDER BY id)",
+        "last_value(i) IGNORE NULLS OVER (ORDER BY id)",
+        "nth_value(i, 2) IGNORE NULLS OVER (ORDER BY id)",
         // One that it knows does not bring the other along.
         "sum(i) OVER (PARTITION BY p), stddev(o) OVER (PARTITION BY p)",
     ] {

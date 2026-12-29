@@ -47,8 +47,10 @@ The first version. DataFusion 56.1, Arrow 60.3, Rust 1.95 or newer.
   that to be faster.
 - `ORDER BY` without `LIMIT` or with a large `OFFSET`, and the sorts of window
   functions, are a radix sort on all threads, with no merge at the end.
-- `sum`, `avg`, `count`, `min`, `max`, `lag`, `lead`, `row_number`, `rank` and
-  `dense_rank` over a window work on whole columns instead of row by row.
+- Window functions work on whole columns instead of row by row, with frames of
+  `ROWS` and of `RANGE`, such as the last 30 days: `sum`, `avg`, `count`, `min`,
+  `max`, `first_value`, `last_value`, `nth_value`, `lag`, `lead`, `ntile`,
+  `row_number` and the ranks.
 - Integer `+`, `-`, `*`, unary `-` and `sum` fail when they overflow, where
   DataFusion wraps. `sum(BIGINT)` stays a `BIGINT`; cast its argument to
   `DECIMAL(38, 0)` for larger totals.
