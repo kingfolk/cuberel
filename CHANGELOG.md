@@ -41,6 +41,9 @@ The first version. DataFusion 56.1, Arrow 60.3, Rust 1.95 or newer.
 - `WITH RECURSIVE` whose recursive term filters, computes and joins runs without
   a new plan for each level, and reads the tables that it joins once.
 - `avg`, `stddev` and variances with many groups run twice as fast.
+- `cuberel::Allocator` avoids the long pauses of macOS when several threads grow
+  large buffers, as in a `string_agg` with many groups. The command and the Python
+  package use it; other programs choose it with two lines.
 - Bytes that a Parquet file does not call text are checked to be UTF-8 when they
   are read as text, where DataFusion takes them as they are.
 - Metal on a Mac where it is faster. The first run of a query is on the CPU

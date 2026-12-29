@@ -165,6 +165,10 @@ async fn into_memory(
     Ok(())
 }
 
+// As the product has.
+#[global_allocator]
+static ALLOCATOR: cuberel::Allocator = cuberel::Allocator;
+
 /// Total and planning milliseconds from SQL text to the last batch.
 struct Timing {
     total_ms: f64,

@@ -82,6 +82,8 @@
 - [`string_agg`、`DISTINCT ON` 和读两次的子查询（2026-12-29）](experiments/slow-aggregates-2026-12-29.md)
 - [递归查询：不再为每一层重新执行计划（2026-12-29）](experiments/recursion-2026-12-29.md)
 - [多组的平均值和方差（2026-12-29）](experiments/many-group-means-2026-12-29.md)
+- [取每组首行和 `string_agg`（2026-12-29）](experiments/text-aggregates-2026-12-29.md)
+- [macOS 上放大内存块时的停顿（2026-12-29）](experiments/realloc-pauses-2026-12-29.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
 - [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)

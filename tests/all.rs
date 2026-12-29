@@ -107,6 +107,10 @@ mod tpch;
 mod tpch_q1;
 mod tpch_q6;
 
+// As the programs of this repository have.
+#[global_allocator]
+static ALLOCATOR: cuberel::Allocator = cuberel::Allocator;
+
 /// Cargo no longer finds the files of this directory itself.
 #[test]
 fn every_file_is_listed() {
