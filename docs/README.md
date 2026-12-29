@@ -98,6 +98,7 @@
 - [F5 final timeline-integration verification: 2026-12-06](experiments/integer-multirow-timeline-verification.md)
 - [P1: bounded Metal integer-aggregate performance closure](experiments/metal-performance-milestone.md)
 - [P1 后续：当前瓶颈与下一阶段性能计划](experiments/metal-performance-next-stage.md)
+- [Metal 输入零拷贝可行性评估（2026-12-08）](experiments/benchmarks/zero-copy-feasibility.md)
 - [Cuberel 路线图（2026-12，依据三层对比）](experiments/roadmap-2026-12.md)
 - [Reproducible SQL workload profiles](experiments/sql-acceptance-profiles.md)
 - [SQL acceptance and end-to-end measurements](experiments/sql-acceptance.md)

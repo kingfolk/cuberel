@@ -1,0 +1,16 @@
+[package]
+name = "nocopy"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+objc2 = "=0.6.5"
+block2 = "=0.6.2"
+objc2-foundation = { version = "=0.3.2" }
+objc2-metal = { version = "=0.3.2", features = ["MTLDevice","MTLBuffer","MTLResource","MTLAllocation","MTLCommandQueue","MTLCommandBuffer","MTLBlitCommandEncoder","MTLCommandEncoder","block2","std"] }
+arrow-buffer = "=59.2.0"
+arrow-array = { version = "=59.2.0", default-features = false }
+libc = "0.2"
+
+[profile.release]
+debug = false
