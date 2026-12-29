@@ -679,12 +679,9 @@ impl Layout {
                 break;
             }
         }
-        let bits = fields
-            .iter()
-            .map(|f| f.bits + u32::from(f.nulls_first.is_some()));
         let layout = Self {
             start,
-            bits: bits.sum(),
+            bits: fields.iter().map(Field::width).sum(),
             fields,
             row_bits,
             chunk_bits,
@@ -696,6 +693,14 @@ impl Layout {
     /// Bits of the number of a row.
     pub(super) fn number_bits(&self) -> u32 {
         self.row_bits + self.chunk_bits
+    }
+
+    /// The bits below the first `count` sort expressions, if rows that are equal
+    /// above them have equal values of these.
+    pub(super) fn below(&self, count: usize) -> Option<u32> {
+        let whole = self.tied.is_none_or(|tied| tied.column >= count);
+        let others = self.fields.get(count..).filter(|_| whole)?;
+        Some(self.number_bits() + others.iter().map(Field::width).sum::<u32>())
     }
 
     /// The chunk of a row, and where it is there.
@@ -809,6 +814,10 @@ fn encoding(
 }
 
 impl Field {
+    fn width(&self) -> u32 {
+        self.bits + u32::from(self.nulls_first.is_some())
+    }
+
     /// Put `values` behind the bits of `keys`.
     fn push<K: Key>(
         &self,

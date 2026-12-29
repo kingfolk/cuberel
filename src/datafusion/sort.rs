@@ -20,13 +20,16 @@
 //! a heap for each partition, which is faster while they are few: see
 //! [`MOST_PER_ROW`].
 //!
+//! [`super::first_rows`] only wants the first row of every group. Then the
+//! others are left out of the buckets, see [`RadixSortExec::first_of`].
+//!
 //! Without further threads, as in a browser, the same steps run one after the
 //! other, with a pause after each piece of work.
 //!
 //! The rows are held in memory, reserved in the query's pool. If they do not
 //! fit, they are handed on to the operators that this one replaces, which can
 //! spill.
-use super::{exec::with_children, scan::pause};
+use super::{exec::with_children, first_rows::FirstRowsExec, scan::pause};
 use ::datafusion::{
     arrow::{
         compute::{LexicographicalComparator, SortColumn, concat, interleave, take_record_batch},
@@ -119,6 +122,9 @@ pub(crate) struct RadixSortExec {
     merges: bool,
     /// Which of the sorted rows are returned.
     kept: Range<usize>,
+    /// If not 0, a row may be left out when the one before it has equal values
+    /// of so many first sort expressions.
+    groups: usize,
     metrics: ExecutionPlanMetricsSet,
 }
 
@@ -160,7 +166,24 @@ impl RadixSortExec {
             by: by.clone(),
             merges: merge.is_some(),
             kept: start.min(end)..end,
+            groups: 0,
             metrics: ExecutionPlanMetricsSet::new(),
+        })
+    }
+
+    /// `plan` for a parent that only looks at the first of all rows that are
+    /// equal by the first `groups` sort expressions. It gets each of these, and
+    /// maybe others. `None` if `plan` is no sort that this module does.
+    pub(super) fn first_of(
+        plan: &Arc<dyn ExecutionPlan>,
+        groups: usize,
+        min_rows: u64,
+    ) -> Option<Self> {
+        let sort = Self::try_new(plan).filter(|sort| sort.pays(min_rows))?;
+        let all = sort.kept == (0..usize::MAX) && groups <= sort.by.len();
+        Some(Self {
+            groups: if all { groups } else { 0 },
+            ..sort
         })
     }
 
@@ -197,6 +220,7 @@ impl RadixSortExec {
             by: self.by.clone(),
             merges: self.merges,
             kept: self.kept.clone(),
+            groups: self.groups,
             metrics: ExecutionPlanMetricsSet::new(),
         }
     }
@@ -236,6 +260,9 @@ impl DisplayAs for RadixSortExec {
             !merges
         )?;
         let (skip, fetch) = self.limit();
+        if self.groups > 0 {
+            write!(f, ", first of groups by {}", self.groups)?;
+        }
         if skip > 0 {
             write!(f, ", skip={skip}")?;
         }
@@ -274,7 +301,10 @@ impl ExecutionPlan for RadixSortExec {
         let source = self.source_above(children.swap_remove(0))?;
         // An input that has the order needs no sort.
         Ok(match Self::try_new(&source) {
-            Some(exec) => Arc::new(exec),
+            Some(exec) => Arc::new(Self {
+                groups: self.groups,
+                ..exec
+            }),
             None => source,
         })
     }
@@ -312,14 +342,18 @@ impl ExecutionPlan for RadixSortExec {
     ) -> Result<Arc<Statistics>> {
         let (skip, fetch) = self.limit();
         let rows = Statistics::clone(&inputs[0]);
-        Ok(Arc::new(rows.with_fetch(fetch, skip, 1)?))
+        let rows = rows.with_fetch(fetch, skip, 1)?;
+        Ok(Arc::new(match self.groups {
+            0 => rows,
+            _ => rows.to_inexact(),
+        }))
     }
     fn fetch(&self) -> Option<usize> {
         self.limit().1
     }
     fn cardinality_effect(&self) -> CardinalityEffect {
         match self.limit() {
-            (0, None) => CardinalityEffect::Equal,
+            (0, None) if self.groups == 0 => CardinalityEffect::Equal,
             _ => CardinalityEffect::LowerEqual,
         }
     }
@@ -1001,7 +1035,15 @@ impl<K: Key> Buckets<K> {
             self.settle(keys, other)?;
         }
         rows.clear();
-        rows.extend(keys[within].iter().map(|&key| self.layout.row(key)));
+        let groups = Some(self.sort.groups).filter(|&groups| groups > 0);
+        match groups.and_then(|groups| self.layout.below(groups)) {
+            None => rows.extend(keys[within].iter().map(|&key| self.layout.row(key))),
+            Some(below) => {
+                let first = |at: &usize| *at == 0 || keys[*at] >> below != keys[*at - 1] >> below;
+                let firsts = within.filter(first);
+                rows.extend(firsts.map(|at| self.layout.row(keys[at])));
+            }
+        }
         let schema = self.sort.schema();
         let columns: Vec<Vec<&dyn Array>> = (0..schema.fields().len())
             .map(|at| {
@@ -1243,6 +1285,11 @@ pub(super) fn rewrite(
     let sorted = plan.transform_down(|plan| {
         if let Some(plan) = projected_last(&plan, min_rows) {
             return Ok(Transformed::yes(plan));
+        }
+        if let Some(first) = plan.downcast_ref::<FirstRowsExec>()
+            && let Some(sort) = RadixSortExec::first_of(first.sorted(), first.groups(), min_rows)
+        {
+            return with_children(plan, vec![Arc::new(sort)]).map(Transformed::yes);
         }
         Ok(match RadixSortExec::try_new(&plan) {
             Some(exec) if exec.pays(min_rows) => {
@@ -1567,6 +1614,72 @@ mod tests {
         assert!(RadixSortExec::try_new(&plan).is_none());
     }
 
+    /// Every row that differs from the one before in the first columns, and few
+    /// others if these fit into an integer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn first_rows_of_groups_are_returned() {
+        let all = rows(200_000);
+        for (by, groups, whole) in [
+            (&["day", "i32", "row"][..], 1, true),
+            (&["i8", "day", "i64", "row"], 2, true),
+            (&["bool", "f64", "i64", "u64", "row"], 2, true),
+            (&["null", "u16", "row"], 2, true),
+            (&["null", "row"], 1, true),
+            (&["large", "view", "price", "row"], 2, true),
+            (&["long", "i32", "row"], 1, true),
+            (&["row"], 1, true),
+            (&["i64", "u64", "day", "row"], 3, false),
+            (&["huge", "i64", "row"], 2, false),
+            (&["deep", "row"], 1, false),
+        ] {
+            let options = |at| SortOptions::new(at % 2 == 1, at % 3 == 0);
+            let order = by.iter().enumerate().map(|(at, n)| (*n, options(at)));
+            let order: Vec<_> = order.collect();
+            let sorted = run(Arc::new(sort_by(order.clone(), input(&all, 1))), None).await;
+            let sorted = sorted.unwrap();
+            let columns = by[..groups].iter().map(|name| SortColumn {
+                values: sorted[*name].clone(),
+                options: None,
+            });
+            let columns: Vec<_> = columns.collect();
+            let same = LexicographicalComparator::try_new(&columns).unwrap();
+            let first = |row: &usize| *row == 0 || same.compare(*row - 1, *row).is_ne();
+            let firsts: Vec<_> = (0..sorted.num_rows()).filter(first).collect();
+            let rows = |batch: &RecordBatch| {
+                let rows = batch["row"].as_any().downcast_ref::<UInt32Array>().unwrap();
+                rows.values().to_vec()
+            };
+            let places = rows(&sorted);
+            let mut place = vec![0; places.len()];
+            (places.iter().enumerate()).for_each(|(at, &row)| place[row as usize] = at);
+
+            let plan: Arc<dyn ExecutionPlan> = Arc::new(sort_by(order, input(&all, 1)));
+            let radix = RadixSortExec::first_of(&plan, groups, 1).unwrap();
+            let radix: Arc<dyn ExecutionPlan> = Arc::new(radix);
+            let again = radix.clone().reset_state().unwrap();
+            let again = with_children(again, vec![input(&all, 1)]).unwrap();
+            for plan in [radix, again] {
+                let found = run(plan, None).await.unwrap();
+                let numbers = rows(&found);
+                let at: Vec<_> = numbers.iter().map(|&row| place[row as usize]).collect();
+                assert!(at.is_sorted(), "{by:?}");
+                assert!(firsts.iter().all(|first| at.binary_search(first).is_ok()));
+                let rows = UInt32Array::from_iter_values(at.iter().map(|&at| at as u32));
+                assert!(
+                    found == take_record_batch(&sorted, &rows).unwrap(),
+                    "{by:?}"
+                );
+                // A group can begin again in every bucket.
+                let few = at.len() <= firsts.len() + 100;
+                assert_eq!(few, whole, "{by:?}: {}", at.len());
+            }
+        }
+        // All rows are needed for a limit.
+        let sort = sort_by(vec![("day", SortOptions::default())], input(&all, 1));
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(sort.with_fetch(Some(150_000)));
+        assert_eq!(RadixSortExec::first_of(&plan, 1, 1).unwrap().groups, 0);
+    }
+
     /// Rows that come about in the order go to the heap of DataFusion, if there
     /// are not too many to keep.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1707,7 +1820,10 @@ mod tests {
         let input = MemorySourceConfig::try_new_exec(&[batches], rows.schema(), None);
         let plan: Arc<dyn ExecutionPlan> = Arc::new(sort_by(order(), input.unwrap()));
         let radix = Arc::new(RadixSortExec::try_new(&plan).unwrap());
-        let mut spilled = 0;
+        // DataFusion does not leave rows out.
+        let first = RadixSortExec::first_of(&plan, 1, 1).unwrap();
+        let first: Arc<dyn ExecutionPlan> = Arc::new(first);
+        let (mut spilled, mut all) = (0, 0);
         for kilobytes in [100, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 100_000] {
             let memory = Some(kilobytes << 10);
             let found = run(radix.clone(), memory).await;
@@ -1716,12 +1832,18 @@ mod tests {
                     assert!(sorted == expected, "DataFusion with {kilobytes} kB");
                     let found = found.unwrap_or_else(|e| panic!("{kilobytes} kB: {e}"));
                     assert!(found == expected, "{kilobytes} kB");
+                    let found = run(first.clone().reset_state().unwrap(), memory).await;
+                    let found = found.unwrap_or_else(|e| panic!("{kilobytes} kB: {e}"));
+                    all += u32::from(found == expected);
                     spilled += u32::from(kilobytes << 10 < needed);
                 }
                 Err(e) => assert!(e.to_string().contains("Resources exhausted"), "{e}"),
             }
         }
         assert!(spilled > 1, "{spilled} of those below {needed} bytes");
+        assert!(all > 1, "{all} of those below {needed} bytes");
+        let few = run(first, None).await.unwrap().num_rows();
+        assert!((10_000..20_000).contains(&few), "{few}");
     }
 
     /// Integers that do not tell most rows apart are no order for a radix
