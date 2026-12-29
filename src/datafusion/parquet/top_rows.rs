@@ -619,6 +619,7 @@ fn in_one(batches: &[RecordBatch], field: &Field) -> Result<ArrayRef> {
 }
 
 /// `plan`, and if it is to read rows of files, with `held` until it is gone.
+#[cfg(feature = "database")]
 pub(crate) fn holding(
     plan: Arc<dyn ExecutionPlan>,
     held: Arc<dyn Any + Send + Sync>,
