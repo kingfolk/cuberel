@@ -651,6 +651,15 @@ pub(super) fn few_groups(
     keys: &[Arc<dyn PhysicalExpr>],
     most: f64,
 ) -> bool {
+    up_to(input, keys, most) == Some(true)
+}
+
+/// As [`few_groups`], but `None` when the samples do not tell.
+pub(super) fn up_to(
+    input: &Arc<dyn ExecutionPlan>,
+    keys: &[Arc<dyn PhysicalExpr>],
+    most: f64,
+) -> Option<bool> {
     let mut tables = Tables::default();
     let sources = tables.trace(input, 0);
     let mut of_table: BTreeMap<usize, Vec<Arc<dyn PhysicalExpr>>> = BTreeMap::new();
@@ -658,32 +667,28 @@ pub(super) fn few_groups(
         let mut table = None;
         let mut places = vec![usize::MAX; sources.len()];
         for column in dictionary::columns(key) {
-            let Some((of, source)) = sources[column].filter(|s| *table.get_or_insert(s.0) == s.0)
-            else {
-                return false;
-            };
+            let source = sources[column].filter(|s| *table.get_or_insert(s.0) == s.0);
+            let (of, source) = source?;
             places[column] = source;
             table = Some(of);
         }
         let Some(table) = table else { continue };
         let schema = tables.scans[table].schema();
-        let Some(key) = remap(key, &places, &schema).filter(dictionary::deterministic) else {
-            return false;
-        };
+        let key = remap(key, &places, &schema).filter(dictionary::deterministic)?;
         of_table.entry(table).or_default().push(key);
     }
     let mut groups = 1.0;
     for (table, keys) in of_table {
-        match combinations(&tables.scans[table], &keys, most / groups) {
-            Some(found) => groups *= found,
-            None => return false,
+        groups *= combinations(&tables.scans[table], &keys, most / groups)?;
+        if groups > most {
+            return Some(false);
         }
     }
-    true
+    Some(true)
 }
 
-/// An estimate of how many values `keys` have together in a `table`, if it is
-/// up to `most`.
+/// An estimate of how many values `keys` have together in a `table`. Beyond
+/// `most` it may be too low.
 fn combinations(
     table: &Arc<dyn ExecutionPlan>,
     keys: &[Arc<dyn PhysicalExpr>],
@@ -725,7 +730,7 @@ fn combinations(
         }
         // The estimate is not below what was seen.
         if seen.len() as f64 > most {
-            return None;
+            return Some(seen.len() as f64);
         }
     }
     let found = seen.len() as f64;
@@ -742,7 +747,7 @@ fn combinations(
     } else {
         once * (once - 1.0).max(0.0) / 2.0
     };
-    Some(found + unseen * (count - 1) as f64 / count as f64).filter(|&groups| groups <= most)
+    Some(found + unseen * (count - 1) as f64 / count as f64)
 }
 
 fn hashes(batch: &RecordBatch) -> Result<Vec<u64>> {

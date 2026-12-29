@@ -163,6 +163,7 @@ impl Rewrites {
         // After that one, which looks for sorts with a limit.
         if self.radix_sorts > 0 {
             let _span = planning_span("radix_sorts");
+            plan = super::first_rows::rewrite(plan, self.radix_sorts)?;
             plan = super::sort::rewrite(plan, self.radix_sorts)?;
         }
         if self.direct_windows {

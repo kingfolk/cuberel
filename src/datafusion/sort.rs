@@ -77,6 +77,8 @@ use std::{
     },
 };
 
+pub(super) use keys::has_order;
+
 mod keys;
 
 /// Rows of a bucket, whose integers then fit the L2 cache.
@@ -143,7 +145,7 @@ impl RadixSortExec {
             || each < end
             || input.boundedness().is_unbounded()
             || ordered.unwrap_or(true)
-            || !keys::has_order(&first)
+            || !has_order(&first)
         {
             return None;
         }

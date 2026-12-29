@@ -60,7 +60,11 @@ use ::datafusion::{
     },
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::TaskContext,
-    physical_expr::{PhysicalExpr, aggregate::AggregateFunctionExpr},
+    physical_expr::{
+        PhysicalExpr,
+        aggregate::AggregateFunctionExpr,
+        expressions::{Column, Literal},
+    },
     physical_plan::{
         DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         SendableRecordBatchStream,
@@ -295,6 +299,22 @@ impl FusedAggregateExec {
         groups
             .product::<Option<f64>>()
             .is_some_and(|groups| groups <= groups::MAX_GROUPS as f64)
+    }
+
+    /// Whether DataFusion's operators do the same work faster: one aggregate
+    /// of a plain column or of no column, without groups. On an M1 and 6
+    /// million rows, they counted those a filter keeps in 3.0 ms instead of
+    /// 4.1 and averaged a decimal of them in 5.0 instead of 5.6. Narrow
+    /// columns would have to be widened for them.
+    fn does_too_little(&self) -> bool {
+        let program = &self.program;
+        let read = |arg: &&Arc<dyn PhysicalExpr>| !arg.is::<Literal>();
+        let mut read = program.args.iter().filter(read);
+        program.keys.is_empty()
+            && program.lookups.is_empty()
+            && read.next().is_none_or(|arg| arg.is::<Column>())
+            && read.next().is_none()
+            && NarrowSource::of(&self.input).is_none()
     }
 
     /// Whether a sample of the snapshot shows few groups.
@@ -616,7 +636,7 @@ fn fused(
     let fused = FusedAggregateExec::try_new(plan)
         .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
         .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
-        .filter(|f| !f.builds_too_much())
+        .filter(|f| !f.builds_too_much() && !f.does_too_little())
         .filter(FusedAggregateExec::few_groups)?;
     Some(Arc::new(fused))
 }

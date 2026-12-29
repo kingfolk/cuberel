@@ -78,6 +78,7 @@
 - [没调过的查询：不慢于原版 DataFusion（2026-12-28）](experiments/heldout-2026-12.md)
 - [升级到 DataFusion 56.1（2026-12-29）](experiments/datafusion-56-2026-12-29.md)
 - [按值取范围的窗口和更多窗口函数（2026-12-29）](experiments/window-frames-2026-12-29.md)
+- [`string_agg`、`DISTINCT ON` 和读两次的子查询（2026-12-29）](experiments/slow-aggregates-2026-12-29.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
 - [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)

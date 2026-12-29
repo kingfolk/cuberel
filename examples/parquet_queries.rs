@@ -77,6 +77,7 @@ fn without(options: AdapterOptions, name: &str) -> Result<AdapterOptions> {
         "radix_aggregates" => options.with_radix_aggregates(0),
         "radix_sorts" => options.with_radix_sorts(0),
         "scalar_joins" => options.with_scalar_subquery_joins(false),
+        "shared_subplans" => options.with_shared_subplans(0),
         _ => return Err(format!("--without: no rewrite is called {name}").into()),
     })
 }
@@ -322,6 +323,9 @@ async fn main() -> Result<()> {
             Some(executor) => AdapterOptions::throughput(executor).with_input_cache(inputs),
             None => AdapterOptions::throughput_cpu(),
         };
+        // As a connection does.
+        let limit = if memory > 0 { memory << 20 } else { u64::MAX };
+        options = options.with_shared_subplans((64 << 20).min(limit / 16));
         if profile {
             options = options.with_profiling_mode(ProfilingMode::Host);
         }

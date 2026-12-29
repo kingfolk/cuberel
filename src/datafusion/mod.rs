@@ -26,6 +26,7 @@ mod early_groups;
 mod estimate;
 mod exec;
 mod filter_order;
+mod first_rows;
 mod fixes;
 mod fragment;
 mod fused;
@@ -65,6 +66,7 @@ mod scan;
 mod snapshot;
 mod sort;
 mod star;
+mod string_agg;
 mod task;
 #[cfg(feature = "parquet")]
 mod text;
@@ -787,17 +789,21 @@ impl AdapterOptions {
     /// spill. The first sort expression must be a number, a Boolean, a date, a
     /// timestamp or a string. Rows that are equal by all of them can come in
     /// another order than with DataFusion, and a limit can keep others of them.
+    ///
+    /// Also sort for a GROUP BY that only computes `first_value` or
+    /// `last_value` by one order, as `DISTINCT ON` does, when a sample shows
+    /// many groups for its rows.
     pub fn with_radix_sorts(mut self, min_rows: u64) -> Self {
         self.rewrites.radix_sorts = min_rows;
         self
     }
     /// Compute window functions on whole columns instead of one row at a time
     /// (default: off), where all functions of an operator are `sum`, `avg`,
-    /// `count`, `min` or `max` of numbers, dates or times, `row_number`, `rank`,
-    /// `dense_rank`, or `lag` or `lead` without a default value. Their frames
-    /// must contain the row itself: ROWS with any other bounds, or RANGE from
-    /// the start of the partition. The results are those of DataFusion, which
-    /// computes all others.
+    /// `count`, `min` or `max` of numbers, dates or times, `first_value`,
+    /// `last_value` or `nth_value`, `row_number`, `rank`, `dense_rank`,
+    /// `percent_rank`, `cume_dist`, `ntile`, or `lag` or `lead` without a
+    /// default value. Their frames are ROWS or RANGE with any bounds. The
+    /// results are those of DataFusion, which computes all others.
     pub fn with_direct_windows(mut self, enabled: bool) -> Self {
         self.rewrites.direct_windows = enabled;
         self
@@ -976,7 +982,7 @@ pub fn register(
     if !(pool.is_some() || unlimited_memory(&mut builder)) || own_direct_joins(&mut builder) {
         options = options.with_direct_join_density(0.0);
     }
-    builder = fixes::install(builder);
+    builder = string_agg::install(fixes::install(builder));
     builder = builder.with_physical_optimizer_rule(Arc::new(yields::YieldRule));
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
