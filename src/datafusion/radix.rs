@@ -947,7 +947,7 @@ pub(crate) struct RadixAggregateExec {
 }
 
 /// The partial aggregate below `last`'s hash repartition.
-fn partial(last: &AggregateExec) -> Option<&AggregateExec> {
+pub(super) fn partial(last: &AggregateExec) -> Option<&AggregateExec> {
     let exchange = last.input().downcast_ref::<RepartitionExec>()?;
     if !matches!(exchange.partitioning(), Partitioning::Hash(..)) || exchange.preserve_order() {
         return None;
@@ -1362,7 +1362,7 @@ impl ExecutionPlan for RadixAggregateExec {
 }
 
 /// `batch` with string views over only their own bytes.
-fn compact(batch: RecordBatch) -> Result<RecordBatch> {
+pub(super) fn compact(batch: RecordBatch) -> Result<RecordBatch> {
     let columns = batch.columns().iter().map(|c| match c.data_type() {
         DataType::Utf8View => Arc::new(StringViewArray::gc(c.as_string_view())),
         _ => c.clone(),

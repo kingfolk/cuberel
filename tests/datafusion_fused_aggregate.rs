@@ -396,9 +396,9 @@ async fn wide_values_are_computed_by_datafusion() {
         context(None, PARTITIONS),
     );
     for (sum, some, all) in [
-        ("sum(rare)", true, false),
+        ("sum(rare), min(discount)", true, false),
         ("sum(rare * discount)", true, false),
-        ("sum(wide)", true, true),
+        ("sum(wide), min(discount)", true, true),
         // Wraps at 32 bits.
         ("sum(i32 * i32)", true, true),
         ("sum(price * price * price)", true, true),
@@ -406,7 +406,7 @@ async fn wide_values_are_computed_by_datafusion() {
         // Its bound does not, though its values would.
         ("sum(huge - 9000000000000000000)", true, true),
         // NULLs do not count, whatever is under them.
-        ("sum(under)", false, false),
+        ("sum(under), min(discount)", false, false),
         ("sum(under * discount)", false, false),
     ] {
         for (filter, group) in [("true", ""), ("quantity < 9", "GROUP BY flag")] {
@@ -426,6 +426,23 @@ async fn wide_values_are_computed_by_datafusion() {
     }
 }
 
+/// One aggregate of a plain column costs little already.
+#[tokio::test]
+async fn single_aggregates_of_plain_columns_are_left() {
+    let ctx = context(Some(fused()), PARTITIONS);
+    for (what, times) in [
+        ("count(*)", 0),
+        ("avg(discount)", 0),
+        ("max(i64), count(*)", 0),
+        ("sum(price * discount)", 1),
+        ("sum(price), max(i64)", 1),
+    ] {
+        let sql = format!("SELECT {what} FROM line WHERE quantity < 9");
+        let plan = plan(&ctx, &sql).await;
+        assert_eq!(operators(&plan, "FusedAggregateExec").len(), times, "{sql}");
+    }
+}
+
 /// Integer arithmetic and sums fail where they overflow, on the rows that pass
 /// the filters only, and exactly as without the operator.
 #[tokio::test]
@@ -436,18 +453,18 @@ async fn overflow_fails_as_without_it() {
     );
     let (mut failed, mut passed) = (0, 0);
     for what in [
-        "sum(i64)",
+        "sum(i64), min(i8)",
         "sum(i64 * 3 - i32), avg(i8), max(i64 - 1)",
         "sum(i8), sum(i16 + i32), min(i8 * i8 - i8)",
         "sum(i32 * i32)",
-        "sum(huge)",
+        "sum(huge), min(i8)",
         // The two parts alone do not fit.
         "sum(huge - 9000000000000000000), count(*)",
         "sum(huge + many)",
         "min(huge + 100)",
         "sum(CAST(huge AS DECIMAL(19, 0)))",
         "sum(price * (1 - discount))",
-        "sum(none)",
+        "sum(none), min(i8)",
     ] {
         for filter in ["true", "many < 200", "many > 200 AND i8 = 4", "i8 > 200"] {
             for group in ["", " GROUP BY flag, status"] {

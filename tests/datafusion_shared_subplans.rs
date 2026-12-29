@@ -220,6 +220,15 @@ const QUERIES: &[(&str, bool)] = &[
          UNION ALL SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 900",
         true,
     ),
+    // The optimizer computes the casts below each aggregate, and numbers
+    // them through the query. The second reader drops most columns.
+    (
+        "WITH m AS (SELECT o_cust, stddev(CAST(o_price AS DOUBLE)) AS sd, \
+         avg(CAST(o_price AS DOUBLE)) AS mean FROM ord GROUP BY o_cust) \
+         SELECT x.o_cust, round(x.sd / x.mean, 6), y.o_cust FROM m x \
+         JOIN m y ON x.o_cust = y.o_cust + 1 WHERE x.sd > 1 AND y.sd / y.mean > 0.5",
+        true,
+    ),
     // Different filters: nothing to share.
     (
         "SELECT c_key, o_price FROM cust JOIN ord ON c_key = o_cust WHERE o_price > 900 \

@@ -158,7 +158,7 @@ fn read<R: Reader>(array: &dyn Array, reader: R) -> R::Out {
 
 /// Whether values of this type have integers in their order, if only for what
 /// they start with.
-pub(super) fn has_order(ty: &DataType) -> bool {
+pub(in crate::datafusion) fn has_order(ty: &DataType) -> bool {
     struct Has;
     impl Reader for Has {
         type Out = bool;

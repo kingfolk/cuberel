@@ -22,7 +22,10 @@ use super::{
     shared::SharedSubplanExec,
 };
 use ::datafusion::{
-    common::{Result, tree_node::TreeNodeRecursion},
+    common::{
+        Result,
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+    },
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::TaskContext,
     functions_aggregate::{
@@ -30,7 +33,9 @@ use ::datafusion::{
         bool_and_or::{BoolAnd, BoolOr},
         count::Count,
         min_max::{Max, Min},
+        stddev::{Stddev, StddevPop},
         sum::Sum,
+        variance::{VariancePopulation, VarianceSample},
     },
     logical_expr::{JoinType, Volatility},
     physical_expr::{
@@ -54,7 +59,7 @@ use ::datafusion::{
     },
 };
 use arrow_array::{Array, RecordBatch};
-use arrow_schema::{DataType, SchemaRef};
+use arrow_schema::{DataType, FieldRef, Schema, SchemaRef};
 use futures::StreamExt;
 use std::{
     fmt,
@@ -306,6 +311,35 @@ fn scalar_join(plan: &Arc<dyn ExecutionPlan>) -> bool {
     })
 }
 
+/// What the optimizer calls an expression that it computes once, before a
+/// number that differs between two copies of a subquery.
+const COMMON: &str = "__common_expr_";
+
+fn without_numbers(expr: Arc<dyn PhysicalExpr>) -> Option<Arc<dyn PhysicalExpr>> {
+    let renamed = expr.transform(|expr| {
+        Ok(match expr.downcast_ref::<Column>() {
+            Some(column) if column.name().starts_with(COMMON) => {
+                Transformed::yes(Arc::new(Column::new(COMMON, column.index())))
+            }
+            _ => Transformed::no(expr),
+        })
+    });
+    Some(renamed.ok()?.data)
+}
+
+fn schema_without_numbers(schema: SchemaRef) -> SchemaRef {
+    let common = |field: &FieldRef| field.name().starts_with(COMMON);
+    if !schema.fields().iter().any(common) {
+        return schema;
+    }
+    let fields = schema.fields().iter().map(|field| match common(field) {
+        true => Arc::new(field.as_ref().clone().with_name(COMMON)),
+        false => field.clone(),
+    });
+    let fields: Vec<_> = fields.collect();
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
+}
+
 struct Builder {
     prepared: bool,
     parts: Vec<Part>,
@@ -316,12 +350,12 @@ impl Builder {
         if self.parts.len() >= MAX_PARTS {
             return None;
         }
-        if let Part::Expr(e) = &part
-            && !pure(e)
-        {
-            return None;
-        }
-        self.parts.push(part);
+        self.parts.push(match part {
+            Part::Expr(e) if !pure(&e) => return None,
+            Part::Expr(e) => Part::Expr(without_numbers(e)?),
+            Part::Schema(schema) => Part::Schema(schema_without_numbers(schema)),
+            part => part,
+        });
         Some(())
     }
     fn exprs<'a>(
@@ -358,7 +392,11 @@ impl Builder {
                 || implementation.is::<Max>()
                 || implementation.is::<Avg>()
                 || implementation.is::<BoolAnd>()
-                || implementation.is::<BoolOr>())
+                || implementation.is::<BoolOr>()
+                || implementation.is::<Stddev>()
+                || implementation.is::<StddevPop>()
+                || implementation.is::<VarianceSample>()
+                || implementation.is::<VariancePopulation>())
                 || !f.order_bys().is_empty()
             {
                 return None;
@@ -527,6 +565,10 @@ impl Builder {
             self.push(Part::Tag("radix_aggregate"))?;
             self.walk(&r.source_plan())?;
             return Some(false);
+        } else if let Some(f) = plan.downcast_ref::<super::first_rows::FirstRowsExec>() {
+            self.push(Part::Tag("first_rows"))?;
+            self.walk(&f.source_plan())?;
+            return Some(false);
         } else if let Some(f) = plan.downcast_ref::<super::fused::FusedAggregateExec>() {
             self.push(Part::Tag("fused_aggregate"))?;
             self.walk(&f.source_plan())?;
@@ -693,7 +735,8 @@ fn replay_key(plan: &Arc<dyn ExecutionPlan>, cache: &JoinResultCache) -> Option<
 pub(crate) fn subtree_key(plan: &Arc<dyn ExecutionPlan>) -> Option<Key> {
     let mut builder = Builder {
         prepared: false,
-        parts: vec![],
+        // Those who read the result know its columns by their names.
+        parts: vec![Part::Schema(plan.schema())],
     };
     builder.walk(plan)?;
     Some(Key {

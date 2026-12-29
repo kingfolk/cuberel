@@ -366,6 +366,8 @@ impl ProfiledQuery {
                 "radix_aggregate"
             } else if plan.is::<super::sort::RadixSortExec>() {
                 "radix_sort"
+            } else if plan.is::<super::first_rows::FirstRowsExec>() {
+                "first_rows"
             } else if plan.is::<super::window::DirectWindowExec>() {
                 "direct_window"
             } else if plan.is::<super::fused::FusedAggregateExec>() {

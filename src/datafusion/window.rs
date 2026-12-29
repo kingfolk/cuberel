@@ -650,11 +650,7 @@ impl ExecutionPlan for DirectWindowExec {
         });
         let run = Run {
             input: Some(self.input.execute(partition, context)?),
-            starts: Starts {
-                partition_by: self.partition_by.clone(),
-                order_by: self.order_by.clone(),
-                last: None,
-            },
+            starts: Starts::new(self.partition_by.clone(), self.order_by.clone()),
             functions: functions.collect(),
             waiting: VecDeque::new(),
             schema: self.schema(),
@@ -803,7 +799,7 @@ impl Computed {
 }
 
 /// Finds the rows of a batch where partitions and peers start.
-struct Starts {
+pub(super) struct Starts {
     partition_by: Vec<Arc<dyn PhysicalExpr>>,
     order_by: Vec<Arc<dyn PhysicalExpr>>,
     /// Both expressions for the last row before the batch.
@@ -823,6 +819,22 @@ struct Rows {
 }
 
 impl Starts {
+    pub(super) fn new(
+        partition_by: Vec<Arc<dyn PhysicalExpr>>,
+        order_by: Vec<Arc<dyn PhysicalExpr>>,
+    ) -> Self {
+        Self {
+            partition_by,
+            order_by,
+            last: None,
+        }
+    }
+
+    /// The first rows of partitions in the next batch, which has rows.
+    pub(super) fn partitions(&mut self, batch: &RecordBatch) -> Result<Vec<usize>> {
+        Ok(self.of(batch)?.partitions)
+    }
+
     fn of(&mut self, batch: &RecordBatch) -> Result<Rows> {
         let count = batch.num_rows();
         let by = self.partition_by.iter().chain(&self.order_by);
