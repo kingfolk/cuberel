@@ -35,9 +35,25 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 `EXPLAIN` 也算一条用到这些列的查询。首次扫描没有不可变的列，因此不会上设备。
 
+## 只取几行的宽查询
+
+`SELECT * FROM t WHERE … ORDER BY … LIMIT 10` 要读全部列，最后只显示 10 行。这些列多半放不进缓存，整张表却要每次重新解码。这样的查询分两步：
+
+1. **先找行。** 只用过滤和排序的列，从内存里找出前几行的位置。这几列第一次就缓存，即使是大列。
+2. **再取列。** 其余的列只从文件里读这几行，跳过不相关的页。已经缓存的列从内存取。
+
+条件是：
+
+- `ORDER BY` 带 `LIMIT`，与表之间只隔着过滤、投影和别名；
+- 过滤和排序的表达式里没有整数运算、子查询和 `random()` 一类的函数；
+- 过滤和排序的列放得进缓存；
+- 其余还没缓存的列预计解码后达到 16 MiB，而且按 `LIMIT` 估计，要解码的页不超过它们的四分之三。
+
+`EXPLAIN` 里是 `TopRowsExec`，它写明几列要从文件读。文件在规划之后被替换时，查询报错。
+
 ## 何时直接扫描文件
 
-首次扫描之外，以下情况也改用 DataFusion 自己的扫描，有谓词下推和 row group 剪枝，但没有上面那些优化：
+首次扫描和[只取几行的宽查询](#只取几行的宽查询)之外，以下情况也改用 DataFusion 自己的扫描，有谓词下推和 row group 剪枝，但没有上面那些优化：
 
 - 查询需要的列预计放不进缓存；
 - 带 `LIMIT` 且列还没缓存；
@@ -52,7 +68,7 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 ## 没有标注的文本
 
-有些文件不注明哪些字节列是文本（例如 ClickBench），`SET datafusion.execution.parquet.binary_as_string = true` 把它们当文本读。DataFusion 自己的扫描不检查这些字节是不是 UTF-8；Cuberel 两种扫描都检查，不是就报错。
+有些文件不注明哪些字节列是文本（例如 ClickBench），`SET datafusion.execution.parquet.binary_as_string = true` 把它们当文本读。DataFusion 自己的扫描不检查这些字节是不是 UTF-8；Cuberel 两种扫描都检查，不是就报错。[只取几行的宽查询](#只取几行的宽查询)只检查读到的行。
 
 ## 限制
 
@@ -62,7 +78,7 @@ register_parquet(&ctx, "hits", "data/hits/", &cache).await?;
 
 ## 验证
 
-- `tests/datafusion_parquet.rs`：缓存、淘汰、文件替换、缺列、列默认值、SQL 入口、不是 UTF-8 的文本。首次扫描的规则在 `src/datafusion/parquet.rs` 里测。
+- `tests/datafusion_parquet.rs`：缓存、淘汰、文件替换、缺列、列默认值、SQL 入口、不是 UTF-8 的文本。首次扫描的规则在 `src/datafusion/parquet.rs` 里测，只取几行的宽查询在 `src/datafusion/parquet/top_rows.rs` 里测。
 - `tests/datafusion_parquet_queries.rs`：TPC-H 22 题和 ClickBench 43 题（合成数据），所有适配器设置，缓存和直接扫描各一遍，与 DataFusion 逐行比对。
 - `scripts/run_datafusion_slt.sh`：DataFusion 的全部 SQL 用例，外部 Parquet 表都经过列缓存。
 

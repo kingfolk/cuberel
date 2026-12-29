@@ -40,7 +40,7 @@ mod tests;
 mod write;
 
 use super::{Error, Result, change::Editable};
-use crate::datafusion::{ColumnCache, ParquetTable, unmarked};
+use crate::datafusion::{ColumnCache, ParquetTable, holding, unmarked};
 use ::datafusion::{
     arrow::ipc::{reader::StreamReader, writer::StreamWriter},
     catalog::{SchemaProvider, Session, TableProvider},
@@ -1116,8 +1116,9 @@ impl Stored {
         let scan = plan.downcast_ref::<DataSourceExec>();
         let files = scan.and_then(|s| s.data_source().downcast_ref::<FileScanConfig>());
         let Some(mut scan) = files.cloned() else {
-            // The columns are in memory, or there is nothing to read.
-            return plan;
+            // The columns are in memory, there is nothing to read, or only the
+            // rows that the query shows.
+            return holding(plan, self.table.clone());
         };
         for group in &mut scan.file_groups {
             let held = std::mem::take(group)
