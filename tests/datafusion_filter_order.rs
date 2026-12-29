@@ -217,22 +217,26 @@ async fn same_rows_as_datafusion() {
     }
 }
 
-/// Q12's strings come last.
+/// Q12's strings come last. The conjuncts are timed for real, and on a busy
+/// machine about one timing in a hundred is off, so new tables, which are
+/// timed again, get a few attempts. `filter_order.rs` tests the choice itself
+/// with fixed timings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cheap_conjuncts_first() {
-    let staged = context(Some(AdapterOptions::throughput_cpu().with_filter_order(1)));
-    let (plan, _) = run(
-        &staged,
-        &format!("SELECT k, mode FROM line WHERE {Q12} ORDER BY k"),
-    )
-    .await;
-    let stages: Vec<&str> = plan.lines().filter(|l| l.contains("FilterExec:")).collect();
-    // The plan lists the last stage first.
-    assert!(stages[0].contains("mode@"), "{plan}");
-    assert!(stages.len() > 1, "{plan}");
-    for stage in &stages[1..] {
-        assert!(!stage.contains("MAIL"), "{plan}");
+    let mut shown = String::new();
+    for _ in 0..5 {
+        let staged = context(Some(AdapterOptions::throughput_cpu().with_filter_order(1)));
+        let sql = format!("SELECT k, mode FROM line WHERE {Q12} ORDER BY k");
+        let (plan, _) = run(&staged, &sql).await;
+        let stages: Vec<&str> = plan.lines().filter(|l| l.contains("FilterExec:")).collect();
+        assert!(stages.len() > 1, "{plan}");
+        // The plan lists the last stage first.
+        if stages[0].contains("mode@") && stages[1..].iter().all(|s| !s.contains("MAIL")) {
+            return;
+        }
+        shown = plan;
     }
+    panic!("{shown}");
 }
 
 /// A join's key test, which drops most rows, comes before every stage, as it
