@@ -46,6 +46,8 @@ use ::datafusion::{
         average::Avg,
         count::Count,
         min_max::{Max, Min},
+        stddev::{Stddev, StddevPop},
+        variance::{VariancePopulation, VarianceSample},
     },
     physical_expr::{PhysicalExpr, expressions::CastExpr},
     physical_plan::{
@@ -62,7 +64,7 @@ use arrow_array::{
     Array, ArrayRef, ArrowPrimitiveType, Date32Array, Decimal128Array, Float64Array, Int8Array,
     Int16Array, Int32Array, Int64Array, RecordBatch, RecordBatchOptions, StringViewArray,
     cast::AsArray,
-    types::{Date32Type, Decimal128Type, Int8Type, Int16Type, Int32Type, Int64Type},
+    types::{Date32Type, Decimal128Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type},
 };
 use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::{DataType, SchemaRef};
@@ -102,6 +104,10 @@ enum Kind {
     WrappingSum,
     /// Int64, exact, and an error if the total does not fit.
     CheckedSum,
+    /// Float64, whose word has the bits.
+    FloatSum,
+    /// What the variance of Float64 needs, in [`States::moments`].
+    Moments,
     Min,
     Max,
 }
@@ -121,6 +127,17 @@ enum Output {
     Aggregate(usize),
     /// The mean of integers, from their sum and their count.
     Mean(usize, usize),
+    /// The same of Float64.
+    FloatMean(usize, usize),
+    /// The same of decimals, cut off after so many more digits.
+    DecimalMean(usize, usize, u32),
+    Spread {
+        moments: usize,
+        /// Of a sample, or else of all there is.
+        sample: bool,
+        /// The standard deviation, or else the variance.
+        root: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -153,6 +170,10 @@ fn words(array: &dyn Array, out: &mut Vec<i64>) -> Result<()> {
         DataType::Int32 => extend::<Int32Type>(array, out),
         DataType::Date32 => extend::<Date32Type>(array, out),
         DataType::Int64 => out.extend_from_slice(array.as_primitive::<Int64Type>().values()),
+        DataType::Float64 => {
+            let values = array.as_primitive::<Float64Type>().values();
+            out.extend(values.iter().map(|v| v.to_bits() as i64));
+        }
         DataType::Decimal128(..) => {
             let values = array.as_primitive::<Decimal128Type>().values();
             out.extend(values.iter().map(|&v| v as i64));
@@ -182,6 +203,10 @@ pub(super) fn array(
 ) -> Result<ArrayRef> {
     Ok(match data_type {
         DataType::Int64 => Arc::new(Int64Array::try_new(words.into(), nulls)?),
+        DataType::Float64 => {
+            let values: Vec<f64> = words.iter().map(|&v| float(v)).collect();
+            Arc::new(Float64Array::try_new(values.into(), nulls)?)
+        }
         DataType::Int8 => {
             let values: Vec<i8> = words.iter().map(|&v| v as i8).collect();
             Arc::new(Int8Array::try_new(values.into(), nulls)?)
@@ -208,6 +233,50 @@ pub(super) fn array(
     })
 }
 
+fn float(word: i64) -> f64 {
+    f64::from_bits(word as u64)
+}
+
+/// What some values leave for their variance, by Welford's method as in
+/// DataFusion.
+#[derive(Clone, Copy, Default)]
+struct Moments {
+    count: f64,
+    mean: f64,
+    /// The sum of the squared distances from the mean.
+    squares: f64,
+}
+
+impl Moments {
+    fn add(&mut self, value: f64) {
+        let distance = value - self.mean;
+        self.count += 1.0;
+        self.mean += distance / self.count;
+        self.squares += distance * (value - self.mean);
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if self.count == 0.0 || other.count == 0.0 {
+            if self.count == 0.0 {
+                *self = *other;
+            }
+            return;
+        }
+        let count = self.count + other.count;
+        let distance = self.mean - other.mean;
+        self.mean = self.mean * self.count / count + other.mean * other.count / count;
+        self.squares += other.squares + distance * distance * self.count * other.count / count;
+        self.count = count;
+    }
+
+    /// NULL without enough values.
+    fn spread(&self, sample: bool, root: bool) -> Option<f64> {
+        let count = self.count - f64::from(u8::from(sample));
+        let variance = self.squares / count;
+        (count > 0.0).then(|| if root { variance.sqrt() } else { variance })
+    }
+}
+
 /// Whether each group saw a non-NULL argument; `None`: all did.
 type Seen = Option<Vec<bool>>;
 
@@ -218,6 +287,8 @@ struct States {
     /// How often each checked sum's word wrapped around upwards, if any did.
     high: Option<Vec<i64>>,
     seen: Seen,
+    /// Instead of the others, for [`Kind::Moments`].
+    moments: Vec<Moments>,
 }
 
 /// Partial groups ordered by part.
@@ -246,10 +317,15 @@ struct Recent {
     group: u32,
 }
 
-/// Groups up to which DataFusion's two phases are faster: on an Apple M1, 6M
-/// rows took 23 ms here and 15 ms there with 32,000 groups, and 24 ms and 52 ms
-/// with 128,000. With a lower least number of rows, a part of that.
+/// Groups up to which DataFusion's two phases are faster, from here to twice as
+/// many with more rows. On an Apple M1, the mean of doubles over 6M rows took
+/// 31 ms here and 22 ms there with 50,000 groups, and 33 ms and 36 ms with
+/// 70,000. Over 900,000 rows, both took 10 ms with 33,000. No more than that
+/// for strings: often most rows have the same one, such as the empty one, and
+/// samples then show far fewer groups than there are.
 const FEW_GROUPS: f64 = (1 << 15) as f64;
+/// Rows for each of them, between those two.
+const FEW_ROWS: f64 = 96.0;
 const NONE: Recent = Recent {
     hash: 0,
     group: EMPTY,
@@ -422,8 +498,10 @@ impl<'a, const N: usize> Builder<'a, N> {
                     words: scatter(&s.words, &targets, 0),
                     high: s.high.take().map(|high| scatter(&high, &targets, 0)),
                     seen: s.seen.take().map(|seen| scatter(&seen, &targets, false)),
+                    moments: scatter(&s.moments, &targets, Moments::default()),
                 };
                 s.words.clear();
+                s.moments.clear();
                 states
             })
             .collect();
@@ -511,6 +589,10 @@ impl<'a, const N: usize> Builder<'a, N> {
             for (i, aggregate) in self.aggregates.iter().enumerate() {
                 let parts = self.merger.states(&slices, i);
                 let states = &mut merged.states[i];
+                if aggregate.kind == Kind::Moments {
+                    states.moments.extend(merge_moments(parts, keys.len()));
+                    continue;
+                }
                 let seen = if aggregate.kind == Kind::CheckedSum {
                     let (sums, seen) = merge_sums(parts, keys.len());
                     states.words.extend(sums.iter().map(|&sum| sum as i64));
@@ -564,6 +646,19 @@ impl States {
         words: &[i64],
         nulls: Option<&NullBuffer>,
     ) {
+        if kind == Kind::Moments {
+            self.moments.resize(total, Moments::default());
+            let rows = groups.iter().zip(words);
+            let mut add = |(&g, &v)| self.moments[g as usize].add(float(v));
+            match nulls {
+                None => rows.for_each(add),
+                Some(nulls) => {
+                    let rows = rows.zip(nulls).filter(|(_, valid)| *valid);
+                    rows.for_each(|(row, _)| add(row));
+                }
+            }
+            return;
+        }
         let before = self.words.len();
         self.words.resize(total, initial(kind));
         if let Some(high) = &mut self.high {
@@ -628,6 +723,10 @@ impl States {
                         let s = &mut states[g as usize];
                         *s = (*s).max(v);
                     }),
+                    Kind::FloatSum => rows.for_each(|(&g, &v)| {
+                        let s = &mut states[g as usize];
+                        *s = combine(kind, *s, v);
+                    }),
                     _ => rows.for_each(|(&g, &v)| {
                         let s = &mut states[g as usize];
                         *s = s.wrapping_add(v);
@@ -658,6 +757,7 @@ fn combine(kind: Kind, a: i64, b: i64) -> i64 {
     match kind {
         Kind::Min => a.min(b),
         Kind::Max => a.max(b),
+        Kind::FloatSum => (float(a) + float(b)).to_bits() as i64,
         _ => a.wrapping_add(b),
     }
 }
@@ -733,22 +833,49 @@ impl<const N: usize> Parts for Partials<N> {
             return Ok(None);
         }
         let mut columns = self.layout.decode(keys, null, &self.buffers)?;
+        let words = |i: usize| {
+            let kind = aggregates.states[i].kind;
+            merge_words(kind, merger.states(&slices, i), total).0
+        };
+        let means = |means: Vec<f64>, counts: &[i64]| -> ArrayRef {
+            Arc::new(Float64Array::new(means.into(), counted(counts)))
+        };
         for output in &aggregates.outputs {
             columns.push(match *output {
                 Output::Aggregate(i) => {
                     merge_states(&aggregates.states[i], || merger.states(&slices, i), total)?
                 }
                 Output::Mean(sum, count) => {
-                    let words = |i: usize| {
-                        let kind = aggregates.states[i].kind;
-                        merge_words(kind, merger.states(&slices, i), total).0
-                    };
                     let (sums, counts) = (words(sum), words(count));
                     // Exact while a sum stays below 2^53, like DataFusion's.
-                    let means = sums.iter().zip(&counts).map(|(&s, &n)| s as f64 / n as f64);
-                    let nulls: NullBuffer = counts.iter().map(|&n| n > 0).collect();
-                    let nulls = Some(nulls).filter(|n| n.null_count() > 0);
-                    Arc::new(Float64Array::new(means.collect(), nulls))
+                    let rows = sums.iter().zip(&counts);
+                    means(rows.map(|(&s, &n)| s as f64 / n as f64).collect(), &counts)
+                }
+                Output::FloatMean(sum, count) => {
+                    let (sums, counts) = (words(sum), words(count));
+                    let rows = sums.iter().zip(&counts);
+                    means(rows.map(|(&s, &n)| float(s) / n as f64).collect(), &counts)
+                }
+                Output::DecimalMean(sum, count, digits) => {
+                    let (sums, _) = merge_sums(merger.states(&slices, sum), total);
+                    let counts = words(count);
+                    // Neither the product nor the mean can be too large: the sum
+                    // is one of 18 digits for each of far fewer than 10^16 rows.
+                    let rows = sums.iter().zip(&counts);
+                    let scale = 10i128.pow(digits);
+                    let means = rows.map(|(&s, &n)| s * scale / i128::from(n.max(1)));
+                    let means = Decimal128Array::new(means.collect(), counted(&counts));
+                    let output = &aggregates.states[sum].output;
+                    Arc::new(means.with_data_type(output.clone()))
+                }
+                Output::Spread {
+                    moments,
+                    sample,
+                    root,
+                } => {
+                    let groups = merge_moments(merger.states(&slices, moments), total);
+                    let spreads = groups.iter().map(|group| group.spread(sample, root));
+                    Arc::new(spreads.collect::<Float64Array>())
                 }
             });
         }
@@ -842,6 +969,25 @@ fn merge_words<'a>(
         seen.add(states, range, groups);
     }
     (values, seen.finish())
+}
+
+fn merge_moments<'a>(
+    parts: impl Iterator<Item = (&'a States, Range<usize>, &'a [u32])>,
+    total: usize,
+) -> Vec<Moments> {
+    let mut moments = vec![Moments::default(); total];
+    for (states, range, groups) in parts {
+        for (&g, other) in groups.iter().zip(&states.moments[range]) {
+            moments[g as usize].merge(other);
+        }
+    }
+    moments
+}
+
+/// NULL for the groups without a value.
+fn counted(counts: &[i64]) -> Option<NullBuffer> {
+    let nulls: NullBuffer = counts.iter().map(|&n| n > 0).collect();
+    Some(nulls).filter(|n| n.null_count() > 0)
 }
 
 /// [`merge_words`] of exact sums.
@@ -1002,6 +1148,12 @@ impl RadixAggregateExec {
                 let output = a.field().data_type().clone();
                 let input = arg.data_type(&schema).ok()?;
                 let mut add = |kind, arg: Option<&Arc<dyn PhysicalExpr>>, output| {
+                    let same = |s: &Aggregate| {
+                        s.kind == kind && s.arg.as_ref() == arg && s.output == output
+                    };
+                    if let Some(known) = states.iter().position(same) {
+                        return known;
+                    }
                     states.push(Aggregate {
                         kind,
                         arg: arg.cloned(),
@@ -1009,21 +1161,58 @@ impl RadixAggregateExec {
                     });
                     states.len() - 1
                 };
+                let floats = (&input, &output) == (&DataType::Float64, &DataType::Float64);
+                let counted = arg.nullable(&schema).ok()?.then_some(arg);
                 if udf.is::<Avg>() {
-                    let cast = arg.downcast_ref::<CastExpr>()?;
-                    let integer = cast.expr();
-                    if (&input, &output) != (&DataType::Float64, &DataType::Float64)
-                        || !matches!(
-                            integer.data_type(&schema).ok()?,
-                            DataType::Int8 | DataType::Int16 | DataType::Int32
-                        )
+                    if let (DataType::Decimal128(p, s), DataType::Decimal128(_, t)) =
+                        (&input, &output)
                     {
+                        let digits = u32::try_from(t.checked_sub(*s)?).ok()?;
+                        return (*p <= 18 && digits <= 4).then(|| {
+                            Output::DecimalMean(
+                                // The sum is only used for the mean, which has this type.
+                                add(Kind::Sum, Some(arg), output.clone()),
+                                add(Kind::Count, counted, DataType::Int64),
+                                digits,
+                            )
+                        });
+                    }
+                    if !floats {
                         return None;
                     }
-                    return Some(Output::Mean(
-                        add(Kind::WrappingSum, Some(integer), DataType::Int64),
-                        add(Kind::Count, Some(integer), DataType::Int64),
-                    ));
+                    let integer = arg.downcast_ref::<CastExpr>().map(CastExpr::expr);
+                    let integer = integer.filter(|e| {
+                        let kind = e.data_type(&schema);
+                        matches!(kind, Ok(DataType::Int8 | DataType::Int16 | DataType::Int32))
+                    });
+                    return Some(match integer {
+                        Some(integer) => Output::Mean(
+                            add(Kind::WrappingSum, Some(integer), DataType::Int64),
+                            add(Kind::Count, counted.map(|_| integer), DataType::Int64),
+                        ),
+                        None => Output::FloatMean(
+                            add(Kind::FloatSum, Some(arg), DataType::Float64),
+                            add(Kind::Count, counted, DataType::Int64),
+                        ),
+                    });
+                }
+                let spread = if udf.is::<Stddev>() {
+                    Some((true, true))
+                } else if udf.is::<StddevPop>() {
+                    Some((false, true))
+                } else if udf.is::<VarianceSample>() {
+                    Some((true, false))
+                } else if udf.is::<VariancePopulation>() {
+                    Some((false, false))
+                } else {
+                    None
+                };
+                if let Some((sample, root)) = spread {
+                    return floats.then(|| Output::Spread {
+                        moments: add(Kind::Moments, Some(arg), DataType::Float64),
+                        sample,
+                        root,
+                    });
                 }
                 let kind = if udf.is::<Count>() {
                     Kind::Count
@@ -1037,6 +1226,7 @@ impl RadixAggregateExec {
                             Kind::CheckedSum
                         }
                         (DataType::Int64, DataType::Int64) => Kind::WrappingSum,
+                        (DataType::Float64, DataType::Float64) => Kind::FloatSum,
                         (DataType::Decimal128(p, s), DataType::Decimal128(_, t))
                             if *p <= 18 && s == t =>
                         {
@@ -1053,11 +1243,22 @@ impl RadixAggregateExec {
             })
             .collect::<Option<Vec<_>>>()?;
         // A guess for the bytes of a long string.
-        let width = (layout.words() * 8 + layout.texts() * 32 + 9 * states.len()) as u64;
+        let bytes = |s: &Aggregate| if s.kind == Kind::Moments { 24 } else { 9 };
+        let bytes: usize = states.iter().map(bytes).sum();
+        let width = (layout.words() * 8 + layout.texts() * 32 + bytes) as u64;
         let rows = super::global::row_bound(first.input(), 0).ok();
-        if rows.is_some_and(|rows| rows < min_rows)
-            || few_groups(first.input(), &keys, FEW_GROUPS.min((min_rows / 32) as f64))
-        {
+        if rows.is_some_and(|rows| rows < min_rows) {
+            return None;
+        }
+        let likely = super::estimate::rows(first.input());
+        let few = match likely {
+            Some(rows) if layout.texts() == 0 => rows / FEW_ROWS,
+            _ => FEW_GROUPS,
+        };
+        let few = few.clamp(FEW_GROUPS, 2.0 * FEW_GROUPS);
+        // With a lower least number of rows, a part of that.
+        let part = min_rows as f64 / super::THROUGHPUT_RADIX_AGGREGATE_ROWS as f64;
+        if few_groups(first.input(), &keys, (few * part.min(1.0)).floor()) {
             return None;
         }
         Some(Self {
@@ -1067,7 +1268,7 @@ impl RadixAggregateExec {
             bytes: rows
                 .filter(|_| layout.texts() == 0)
                 .and_then(|rows| rows.checked_mul(width)),
-            likely: super::estimate::rows(first.input()).map(|rows| rows * width as f64),
+            likely: likely.map(|rows| rows * width as f64),
             keys,
             layout: Arc::new(layout),
             aggregates: Arc::new(Aggregates { states, outputs }),
@@ -1258,6 +1459,7 @@ impl<const N: usize> Block<N> {
         let states = |s: &States| {
             (s.words.len() + s.high.as_ref().map_or(0, Vec::len)) * 8
                 + s.seen.as_ref().map_or(0, Vec::len)
+                + size_of_val(&s.moments[..])
         };
         self.keys.len() * N * 8
             + self.offsets.len() * 4
