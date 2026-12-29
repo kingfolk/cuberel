@@ -15,6 +15,9 @@
 # Made by scripts/third_party_licenses.py for the wheel
 /python/THIRD-PARTY-LICENSES.txt
 
+# Built from the lasso prototype
+/benchmarks/lasso/lasso.wasm
+
 # Local Python bytecode caches
 __pycache__/
 
