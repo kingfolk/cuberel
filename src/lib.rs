@@ -66,6 +66,7 @@ pub mod abi;
 pub mod cubecl_abi;
 
 mod aggregate;
+mod allocator;
 mod backing;
 mod budget;
 mod completion;
@@ -100,6 +101,7 @@ pub use aggregate::{
     Aggregate, AggregateReadbackMode, AggregateResult, AggregateStats, AggregateValue,
     DeviceAggregates,
 };
+pub use allocator::Allocator;
 pub use budget::{BudgetError, BudgetResource, ResourceBudget, ResourceEstimate};
 pub use emitter::{CODEGEN_VERSION, ExpressionIdentity};
 pub use error::{Error, InputKind};

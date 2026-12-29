@@ -1,0 +1,344 @@
+{"round": 0, "build": "before", "name": "a_last_text", "times_ms": [290.573, 73.007, 46.424, 48.288, 46.937, 48.266, 49.61, 49.059, 50.782, 47.597], "scale": 1}
+{"round": 0, "build": "before", "name": "b_last_three", "times_ms": [535.643, 97.187, 72.129, 71.394, 72.181, 72.557, 72.878, 72.86, 74.898, 75.849], "scale": 1}
+{"round": 0, "build": "before", "name": "c_distinct_on", "times_ms": [270.172, 73.766, 52.498, 50.712, 53.502, 52.591, 51.236, 51.222, 50.054, 53.316], "scale": 1}
+{"round": 0, "build": "before", "name": "d_last_number", "times_ms": [131.884, 51.5, 43.59, 41.331, 38.959, 38.645, 41.63, 42.042, 39.591, 38.969], "scale": 1}
+{"round": 0, "build": "before", "name": "e_first_lineitem", "times_ms": [1794.793, 186.851, 127.613, 127.785, 133.963, 131.488, 130.332, 131.808, 125.139, 123.496], "scale": 1}
+{"round": 0, "build": "before", "name": "h_distinct_on_wide", "times_ms": [488.369, 87.532, 64.883, 60.561, 62.816, 60.883, 61.718, 61.03, 66.161, 60.741], "scale": 1}
+{"round": 0, "build": "before", "name": "h_latest_per_key", "times_ms": [153.877, 45.748, 37.737, 37.506, 38.116, 42.129, 40.448, 40.756, 35.433, 37.307], "scale": 1}
+{"round": 0, "build": "before", "name": "h_string_agg", "times_ms": [46.817, 43.545, 30.091, 33.28, 38.602, 32.058, 30.381, 32.199, 32.034, 34.401], "scale": 1}
+{"round": 0, "build": "before", "name": "h_string_agg_few", "times_ms": [28.757, 28.526, 23.03, 24.308, 24.021, 21.612, 25.813, 26.453, 20.82, 30.62], "scale": 1}
+{"round": 0, "build": "before", "name": "m_mean_per_order", "times_ms": [52.592, 53.118, 28.953, 27.389, 28.368, 28.229, 31.69, 26.317, 28.393, 31.075], "scale": 1}
+{"round": 0, "build": "before", "name": "s_a_few", "times_ms": [27.116, 30.7, 28.413, 23.771, 25.604, 22.137, 25.261, 26.302, 25.199, 26.798], "scale": 1}
+{"round": 0, "build": "before", "name": "s_b_many", "times_ms": [39.564, 43.426, 34.854, 34.13, 37.273, 37.609, 34.219, 34.865, 36.379, 36.522], "scale": 1}
+{"round": 0, "build": "before", "name": "s_c_1000", "times_ms": [32.026, 27.145, 23.468, 21.696, 23.554, 21.995, 20.947, 19.621, 21.687, 20.126], "scale": 1}
+{"round": 0, "build": "before", "name": "s_d_long", "times_ms": [62.528, 64.283, 40.096, 40.659, 40.446, 40.082, 41.18, 42.193, 40.286, 41.665], "scale": 1}
+{"round": 0, "build": "before", "name": "s_e_filter", "times_ms": [20.327, 23.028, 11.621, 13.548, 11.858, 10.4, 10.829, 9.995, 10.975, 10.64], "scale": 1}
+{"round": 0, "build": "before", "name": "s_f_orders", "times_ms": [2869.015, 901.502, 1549.978, 1207.811, 1363.584, 885.143, 2789.738, 1275.621, 1432.431, 1066.474], "scale": 1}
+{"round": 0, "build": "operators", "name": "a_last_text", "times_ms": [257.68, 56.259, 32.232, 32.717, 36.398, 34.753, 33.871, 32.494, 34.409, 34.979], "scale": 1}
+{"round": 0, "build": "operators", "name": "b_last_three", "times_ms": [550.587, 73.949, 44.448, 43.334, 42.075, 44.076, 46.883, 45.005, 45.514, 45.446], "scale": 1}
+{"round": 0, "build": "operators", "name": "c_distinct_on", "times_ms": [255.986, 57.128, 35.794, 34.366, 31.966, 33.306, 32.846, 32.539, 34.156, 33.911], "scale": 1}
+{"round": 0, "build": "operators", "name": "d_last_number", "times_ms": [114.372, 48.433, 30.196, 26.353, 25.641, 24.364, 25.193, 26.862, 32.405, 25.089], "scale": 1}
+{"round": 0, "build": "operators", "name": "e_first_lineitem", "times_ms": [1270.338, 181.884, 130.155, 124.097, 121.802, 130.046, 121.936, 122.043, 122.937, 119.676], "scale": 1}
+{"round": 0, "build": "operators", "name": "h_distinct_on_wide", "times_ms": [469.347, 64.492, 41.566, 43.53, 40.846, 42.711, 41.009, 42.187, 43.203, 41.111], "scale": 1}
+{"round": 0, "build": "operators", "name": "h_latest_per_key", "times_ms": [148.424, 38.121, 30.872, 29.282, 32.909, 28.182, 24.878, 28.096, 25.155, 26.601], "scale": 1}
+{"round": 0, "build": "operators", "name": "h_string_agg", "times_ms": [45.496, 43.349, 34.779, 32.813, 32.105, 34.746, 32.885, 31.123, 34.723, 32.964], "scale": 1}
+{"round": 0, "build": "operators", "name": "h_string_agg_few", "times_ms": [26.702, 29.467, 21.842, 22.387, 21.255, 21.994, 20.821, 21.3, 26.072, 19.446], "scale": 1}
+{"round": 0, "build": "operators", "name": "m_mean_per_order", "times_ms": [51.827, 55.271, 26.544, 27.197, 27.476, 29.141, 28.169, 27.952, 27.012, 29.555], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_a_few", "times_ms": [28.539, 30.033, 19.737, 24.609, 23.248, 26.897, 22.994, 20.617, 27.338, 22.9], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_b_many", "times_ms": [38.718, 41.659, 37.067, 35.513, 38.304, 36.624, 36.828, 33.202, 35.145, 32.448], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_c_1000", "times_ms": [25.812, 25.895, 18.933, 21.699, 19.025, 18.449, 20.407, 18.52, 18.04, 19.725], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_d_long", "times_ms": [62.624, 58.015, 37.576, 37.263, 36.875, 36.575, 35.904, 36.83, 40.246, 38.74], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_e_filter", "times_ms": [17.896, 23.345, 10.923, 11.059, 10.649, 11.844, 9.736, 10.452, 9.534, 9.397], "scale": 1}
+{"round": 0, "build": "operators", "name": "s_f_orders", "times_ms": [661.979, 588.159, 1021.796, 338.063, 90.539, 485.313, 85.958, 1923.028, 325.567, 1336.861], "scale": 1}
+{"round": 0, "build": "after", "name": "a_last_text", "times_ms": [228.303, 57.781, 33.15, 32.627, 34.555, 34.472, 33.52, 33.458, 32.766, 33.91], "scale": 1}
+{"round": 0, "build": "after", "name": "b_last_three", "times_ms": [522.132, 71.408, 46.499, 45.363, 44.686, 43.428, 47.033, 45.745, 46.536, 46.597], "scale": 1}
+{"round": 0, "build": "after", "name": "c_distinct_on", "times_ms": [271.817, 57.869, 33.839, 34.982, 34.023, 33.891, 36.76, 34.362, 35.853, 33.413], "scale": 1}
+{"round": 0, "build": "after", "name": "d_last_number", "times_ms": [127.428, 39.501, 22.974, 26.162, 23.762, 23.515, 24.508, 24.468, 26.227, 24.999], "scale": 1}
+{"round": 0, "build": "after", "name": "e_first_lineitem", "times_ms": [874.995, 186.59, 131.892, 124.769, 125.485, 129.844, 133.171, 128.884, 130.808, 118.567], "scale": 1}
+{"round": 0, "build": "after", "name": "h_distinct_on_wide", "times_ms": [482.24, 67.251, 44.564, 44.339, 40.929, 43.988, 44.418, 46.104, 43.437, 41.836], "scale": 1}
+{"round": 0, "build": "after", "name": "h_latest_per_key", "times_ms": [143.803, 39.597, 31.009, 29.827, 33.167, 25.883, 33.631, 27.866, 31.921, 30.942], "scale": 1}
+{"round": 0, "build": "after", "name": "h_string_agg", "times_ms": [41.883, 43.753, 35.508, 30.63, 34.612, 34.524, 35.52, 34.088, 32.647, 35.414], "scale": 1}
+{"round": 0, "build": "after", "name": "h_string_agg_few", "times_ms": [21.725, 25.498, 21.771, 18.301, 19.79, 18.152, 21.83, 20.975, 19.834, 18.63], "scale": 1}
+{"round": 0, "build": "after", "name": "m_mean_per_order", "times_ms": [48.899, 51.235, 29.046, 27.769, 26.304, 25.111, 27.41, 26.905, 27.27, 24.909], "scale": 1}
+{"round": 0, "build": "after", "name": "s_a_few", "times_ms": [22.952, 25.099, 21.633, 20.847, 19.93, 18.299, 18.276, 18.31, 18.981, 20.403], "scale": 1}
+{"round": 0, "build": "after", "name": "s_b_many", "times_ms": [36.232, 42.132, 32.874, 34.724, 33.375, 32.686, 34.768, 34.582, 31.698, 35.693], "scale": 1}
+{"round": 0, "build": "after", "name": "s_c_1000", "times_ms": [27.779, 26.74, 20.329, 19.343, 18.812, 19.438, 17.605, 17.216, 18.947, 18.32], "scale": 1}
+{"round": 0, "build": "after", "name": "s_d_long", "times_ms": [58.443, 58.454, 35.813, 36.128, 35.242, 35.7, 36.4, 35.979, 37.34, 36.548], "scale": 1}
+{"round": 0, "build": "after", "name": "s_e_filter", "times_ms": [15.848, 20.656, 9.86, 8.813, 9.627, 10.299, 11.968, 10.933, 10.451, 11.011], "scale": 1}
+{"round": 0, "build": "after", "name": "s_f_orders", "times_ms": [93.128, 96.859, 80.271, 83.707, 83.365, 82.554, 81.233, 79.879, 81.683, 78.853], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "a_last_text", "times_ms": [238.905, 239.547, 233.948, 266.111, 242.407, 247.554, 232.652, 244.011, 231.662, 240.823], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "b_last_three", "times_ms": [563.939, 551.773, 588.239, 537.71, 561.863, 553.784, 560.417, 525.374, 546.177, 575.449], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "c_distinct_on", "times_ms": [260.838, 266.229, 251.488, 257.867, 275.382, 257.322, 285.574, 285.462, 271.69, 258.118], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "d_last_number", "times_ms": [114.803, 125.432, 122.899, 123.012, 121.66, 135.96, 138.842, 138.878, 158.467, 124.5], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "e_first_lineitem", "times_ms": [2361.108, 2407.395, 1533.6, 1854.95, 2400.313, 2167.394, 1713.036, 2954.114, 3271.204, 1285.714], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "h_distinct_on_wide", "times_ms": [477.466, 450.172, 467.443, 502.443, 509.963, 458.539, 447.068, 489.173, 473.938, 473.422], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "h_latest_per_key", "times_ms": [150.404, 152.362, 157.326, 153.526, 157.02, 162.261, 139.914, 155.624, 147.692, 163.111], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "h_string_agg", "times_ms": [188.42, 181.187, 206.755, 156.058, 166.417, 172.996, 200.659, 190.059, 179.696, 180.909], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "h_string_agg_few", "times_ms": [25.198, 32.098, 28.719, 41.231, 39.363, 23.654, 23.487, 33.678, 28.651, 34.801], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "m_mean_per_order", "times_ms": [84.569, 80.123, 83.562, 82.033, 86.269, 76.164, 84.45, 76.8, 75.457, 78.597], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_a_few", "times_ms": [26.617, 32.418, 37.079, 31.188, 29.774, 40.495, 384.815, 37.759, 28.729, 33.771], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_b_many", "times_ms": [220.086, 239.356, 247.096, 242.344, 239.113, 265.501, 249.37, 233.047, 230.651, 255.714], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_c_1000", "times_ms": [34.895, 33.435, 34.32, 29.02, 32.75, 31.28, 33.801, 35.208, 37.341, 33.942], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_d_long", "times_ms": [860.809, 286.35, 313.896, 99.847, 96.041, 117.712, 116.528, 1103.213, 90.172, 227.356], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_e_filter", "times_ms": [28.8, 22.173, 18.421, 20.373, 20.114, 21.295, 19.694, 24.52, 18.916, 29.154], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "s_f_orders", "times_ms": [524.073, 790.158, 888.513, 1629.257, 462.581, 1669.124, 801.512, 1300.043, 1233.233, 402.811], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "a_last_text", "times_ms": [261.926, 257.657, 252.466, 238.125, 267.645, 267.546, 244.505, 260.682, 236.37, 266.643], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "b_last_three", "times_ms": [558.041, 502.894, 543.881, 592.749, 567.639, 546.03, 562.63, 564.601, 545.648, 549.725], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "c_distinct_on", "times_ms": [278.06, 277.501, 274.09, 274.298, 257.377, 269.104, 266.049, 263.5, 261.323, 263.523], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "d_last_number", "times_ms": [116.055, 123.974, 112.294, 127.179, 132.076, 131.927, 116.985, 129.92, 125.335, 118.748], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "e_first_lineitem", "times_ms": [884.973, 811.379, 871.347, 626.829, 965.825, 887.839, 983.979, 914.929, 877.705, 907.103], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "h_distinct_on_wide", "times_ms": [485.353, 457.093, 476.536, 482.479, 477.728, 448.124, 487.396, 468.1, 472.944, 455.635], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "h_latest_per_key", "times_ms": [136.737, 145.038, 141.802, 150.176, 141.402, 148.631, 145.764, 143.161, 148.336, 147.93], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "h_string_agg", "times_ms": [189.312, 173.312, 195.055, 173.617, 174.013, 161.864, 178.269, 189.381, 194.994, 174.647], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "h_string_agg_few", "times_ms": [25.126, 24.111, 22.547, 22.025, 22.638, 23.231, 22.846, 21.942, 21.989, 21.695], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "m_mean_per_order", "times_ms": [73.898, 71.308, 72.839, 76.816, 79.3, 73.992, 77.329, 79.643, 75.704, 73.341], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_a_few", "times_ms": [24.818, 29.16, 24.726, 26.707, 29.972, 24.011, 26.358, 26.412, 24.821, 26.098], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_b_many", "times_ms": [236.981, 248.551, 245.033, 243.855, 218.834, 224.402, 262.626, 249.111, 218.053, 228.938], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_c_1000", "times_ms": [38.617, 30.658, 28.73, 30.776, 33.727, 28.08, 27.562, 32.667, 32.664, 29.515], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_d_long", "times_ms": [75.005, 70.604, 69.467, 71.234, 69.79, 71.407, 69.978, 70.436, 71.771, 74.759], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_e_filter", "times_ms": [20.014, 17.906, 20.282, 21.366, 18.362, 20.711, 20.595, 18.099, 17.404, 23.678], "scale": 1}
+{"round": 0, "build": "datafusion with allocator", "name": "s_f_orders", "times_ms": [457.101, 467.13, 385.297, 415.136, 399.67, 443.913, 524.845, 424.917, 407.751, 412.079], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "a_last_text", "times_ms": [44.886, 35.801, 35.958, 35.615, 36.137, 35.817, 36.585, 35.268, 35.931], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "b_last_three", "times_ms": [75.265, 72.916, 70.645, 74.64, 75.122, 72.954, 72.934, 74.487, 74.479], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "c_distinct_on", "times_ms": [69.128, 67.944, 73.879, 64.273, 64.646, 70.564, 64.08, 64.573, 63.385], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "d_last_number", "times_ms": [28.057, 27.125, 26.702, 26.633, 27.569, 25.956, 27.058, 25.951, 25.973], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "e_first_lineitem", "times_ms": [101.845, 100.725, 100.265, 105.039, 100.533, 102.526, 100.465, 101.424, 102.688], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "h_distinct_on_wide", "times_ms": [100.481, 100.78, 98.57, 99.055, 89.419, 98.767, 102.163, 100.203, 99.274], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "h_latest_per_key", "times_ms": [52.187, 50.451, 58.953, 50.029, 53.517, 52.054, 51.921, 48.696, 49.623], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "h_string_agg", "times_ms": [32.762, 35.13, 33.684, 34.104, 32.007, 33.471, 34.04, 34.275, 34.083], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "h_string_agg_few", "times_ms": [15.856, 16.844, 16.806, 17.97, 16.681, 16.723, 17.423, 17.105, 17.214], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "m_mean_per_order", "times_ms": [36.255, 35.292, 35.172, 34.743, 35.434, 35.038, 35.78, 34.809, 34.77], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_a_few", "times_ms": [15.875, 17.527, 16.344, 17.155, 16.762, 17.023, 16.288, 16.39, 16.486], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_b_many", "times_ms": [40.458, 33.903, 38.257, 34.503, 35.82, 34.786, 36.415, 35.783, 34.738], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_c_1000", "times_ms": [16.766, 16.841, 15.9, 16.158, 16.051, 17.033, 16.099, 16.882, 16.695], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_d_long", "times_ms": [49.113, 47.035, 46.282, 44.77, 48.277, 47.599, 46.648, 45.739, 44.767], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_e_filter", "times_ms": [12.939, 9.892, 12.642, 10.7, 11.373, 10.261, 11.569, 12.467, 12.815], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "s_f_orders", "times_ms": [81.035, 79.733, 82.347, 82.529, 81.401, 80.364, 81.774, 82.05, 80.288], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "a_last_text", "times_ms": [242.344, 244.051, 248.804, 247.728, 250.464, 247.573, 248.538, 239.481, 245.849, 249.068], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "b_last_three", "times_ms": [536.367, 547.468, 530.554, 585.078, 541.444, 534.681, 593.349, 517.912, 539.301, 521.496], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "c_distinct_on", "times_ms": [266.962, 296.356, 269.141, 276.344, 271.948, 270.194, 278.564, 264.458, 282.91, 252.626], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "d_last_number", "times_ms": [130.11, 117.935, 130.041, 113.185, 126.263, 123.62, 120.149, 126.313, 127.999, 129.653], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "e_first_lineitem", "times_ms": [835.51, 801.817, 913.084, 893.702, 912.216, 833.021, 884.452, 956.474, 807.045, 900.943], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "h_distinct_on_wide", "times_ms": [473.672, 454.879, 484.253, 488.063, 501.14, 468.155, 476.919, 455.808, 474.46, 462.361], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "h_latest_per_key", "times_ms": [143.315, 148.722, 145.55, 145.224, 144.775, 141.346, 145.648, 152.2, 144.528, 156.651], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "h_string_agg", "times_ms": [192.629, 179.162, 196.974, 176.217, 175.071, 191.306, 173.659, 209.128, 188.719, 202.26], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "h_string_agg_few", "times_ms": [24.002, 25.768, 27.988, 25.085, 25.1, 22.662, 21.981, 25.576, 24.865, 24.774], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "m_mean_per_order", "times_ms": [71.408, 76.977, 74.385, 72.685, 73.703, 76.129, 74.249, 76.088, 73.493, 73.279], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_a_few", "times_ms": [23.096, 26.093, 25.768, 22.696, 25.268, 24.509, 23.902, 28.011, 25.608, 22.467], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_b_many", "times_ms": [228.969, 237.019, 254.37, 233.727, 230.568, 234.65, 232.285, 216.669, 220.598, 232.154], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_c_1000", "times_ms": [30.258, 30.356, 31.283, 32.59, 31.838, 29.713, 32.814, 31.064, 33.104, 31.037], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_d_long", "times_ms": [76.886, 67.627, 68.202, 69.6, 69.183, 69.475, 66.399, 69.542, 68.62, 71.554], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_e_filter", "times_ms": [20.792, 17.957, 19.263, 19.34, 20.346, 19.564, 19.895, 19.148, 19.044, 20.128], "scale": 1}
+{"round": 1, "build": "datafusion with allocator", "name": "s_f_orders", "times_ms": [411.994, 401.64, 387.605, 345.747, 444.52, 424.249, 456.589, 394.226, 429.915, 462.27], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "a_last_text", "times_ms": [242.08, 253.518, 241.919, 238.174, 243.794, 233.471, 246.551, 243.58, 244.06, 241.452], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "b_last_three", "times_ms": [584.33, 526.623, 510.0, 573.695, 534.253, 604.3, 533.174, 578.887, 533.566, 539.796], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "c_distinct_on", "times_ms": [292.056, 253.09, 266.55, 252.784, 265.386, 254.734, 278.705, 259.302, 257.678, 257.169], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "d_last_number", "times_ms": [127.3, 120.434, 119.385, 127.04, 121.418, 123.062, 125.523, 120.346, 124.212, 128.601], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "e_first_lineitem", "times_ms": [3208.642, 2655.307, 2528.484, 2074.101, 1527.144, 2906.881, 1530.929, 1938.486, 2140.894, 1123.464], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "h_distinct_on_wide", "times_ms": [463.785, 472.269, 432.391, 488.724, 488.077, 472.761, 466.466, 452.952, 533.825, 451.03], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "h_latest_per_key", "times_ms": [154.596, 161.917, 142.024, 172.864, 165.751, 155.985, 155.614, 162.196, 146.698, 158.452], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "h_string_agg", "times_ms": [191.981, 199.684, 187.191, 193.247, 192.351, 202.048, 192.964, 186.354, 183.648, 186.549], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "h_string_agg_few", "times_ms": [34.078, 49.205, 83.353, 34.356, 39.246, 39.582, 741.568, 48.281, 33.071, 51.345], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "m_mean_per_order", "times_ms": [86.501, 90.651, 82.782, 76.988, 75.512, 75.809, 75.636, 79.329, 77.904, 75.255], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_a_few", "times_ms": [28.848, 102.016, 40.916, 35.48, 24.171, 34.357, 26.261, 34.242, 29.723, 35.494], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_b_many", "times_ms": [245.931, 253.656, 213.051, 263.749, 237.912, 234.236, 239.667, 256.738, 232.458, 250.364], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_c_1000", "times_ms": [34.772, 31.502, 32.85, 40.084, 31.272, 34.74, 29.427, 31.692, 35.09, 41.173], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_d_long", "times_ms": [326.536, 196.456, 135.805, 653.839, 254.507, 262.471, 581.981, 482.929, 1276.925, 742.537], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_e_filter", "times_ms": [22.465, 20.125, 18.915, 16.1, 19.092, 17.648, 19.148, 20.199, 21.222, 23.967], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "s_f_orders", "times_ms": [842.269, 1512.213, 745.678, 2718.324, 1062.019, 1755.529, 1119.536, 999.691, 1104.621, 669.693], "scale": 1}
+{"round": 1, "build": "after", "name": "a_last_text", "times_ms": [250.562, 55.515, 33.808, 33.807, 33.98, 32.83, 33.501, 32.525, 33.158, 33.084], "scale": 1}
+{"round": 1, "build": "after", "name": "b_last_three", "times_ms": [556.525, 72.848, 42.451, 42.049, 44.648, 45.418, 48.551, 49.794, 46.22, 49.469], "scale": 1}
+{"round": 1, "build": "after", "name": "c_distinct_on", "times_ms": [258.626, 59.14, 33.237, 36.052, 34.371, 34.712, 35.629, 37.2, 35.684, 35.945], "scale": 1}
+{"round": 1, "build": "after", "name": "d_last_number", "times_ms": [132.186, 41.179, 23.488, 29.303, 24.578, 26.757, 26.405, 28.883, 26.229, 26.448], "scale": 1}
+{"round": 1, "build": "after", "name": "e_first_lineitem", "times_ms": [838.498, 178.277, 122.55, 123.51, 115.62, 122.902, 125.923, 118.855, 124.027, 126.84], "scale": 1}
+{"round": 1, "build": "after", "name": "h_distinct_on_wide", "times_ms": [477.342, 67.778, 39.714, 39.444, 40.965, 43.316, 42.093, 43.62, 41.583, 38.566], "scale": 1}
+{"round": 1, "build": "after", "name": "h_latest_per_key", "times_ms": [141.526, 34.715, 23.432, 27.427, 22.876, 24.015, 24.032, 22.295, 27.335, 29.077], "scale": 1}
+{"round": 1, "build": "after", "name": "h_string_agg", "times_ms": [40.193, 36.115, 31.958, 32.203, 31.99, 32.194, 31.588, 32.129, 30.307, 33.866], "scale": 1}
+{"round": 1, "build": "after", "name": "h_string_agg_few", "times_ms": [23.939, 26.181, 20.233, 19.236, 18.524, 22.161, 18.534, 19.645, 19.026, 17.847], "scale": 1}
+{"round": 1, "build": "after", "name": "m_mean_per_order", "times_ms": [52.265, 50.157, 26.305, 26.786, 26.769, 28.553, 24.107, 27.207, 27.623, 26.263], "scale": 1}
+{"round": 1, "build": "after", "name": "s_a_few", "times_ms": [21.759, 28.333, 18.383, 19.793, 20.407, 19.219, 17.938, 18.599, 19.785, 20.086], "scale": 1}
+{"round": 1, "build": "after", "name": "s_b_many", "times_ms": [37.449, 41.819, 32.806, 31.057, 33.234, 36.418, 32.427, 35.459, 35.528, 31.864], "scale": 1}
+{"round": 1, "build": "after", "name": "s_c_1000", "times_ms": [24.744, 24.061, 18.352, 17.87, 19.669, 18.186, 20.165, 18.131, 19.725, 18.725], "scale": 1}
+{"round": 1, "build": "after", "name": "s_d_long", "times_ms": [63.374, 57.496, 35.99, 36.973, 37.61, 36.643, 35.7, 36.427, 36.71, 36.227], "scale": 1}
+{"round": 1, "build": "after", "name": "s_e_filter", "times_ms": [17.636, 17.504, 10.265, 9.92, 9.955, 9.764, 8.922, 10.24, 9.762, 9.279], "scale": 1}
+{"round": 1, "build": "after", "name": "s_f_orders", "times_ms": [92.351, 91.785, 84.085, 81.806, 80.804, 80.37, 81.572, 81.938, 82.215, 79.173], "scale": 1}
+{"round": 1, "build": "operators", "name": "a_last_text", "times_ms": [257.494, 54.972, 33.459, 32.477, 33.152, 32.309, 34.405, 33.376, 35.703, 33.464], "scale": 1}
+{"round": 1, "build": "operators", "name": "b_last_three", "times_ms": [486.467, 74.168, 46.666, 45.064, 44.235, 45.77, 45.354, 42.826, 43.991, 44.428], "scale": 1}
+{"round": 1, "build": "operators", "name": "c_distinct_on", "times_ms": [277.2, 60.32, 35.071, 33.785, 34.273, 34.609, 33.287, 34.09, 36.266, 37.591], "scale": 1}
+{"round": 1, "build": "operators", "name": "d_last_number", "times_ms": [123.393, 47.85, 28.535, 25.241, 32.24, 30.476, 27.252, 29.197, 27.905, 25.253], "scale": 1}
+{"round": 1, "build": "operators", "name": "e_first_lineitem", "times_ms": [2287.225, 176.941, 119.891, 126.573, 116.261, 130.357, 125.866, 125.995, 120.694, 117.421], "scale": 1}
+{"round": 1, "build": "operators", "name": "h_distinct_on_wide", "times_ms": [463.176, 65.857, 42.343, 41.542, 41.795, 40.607, 41.917, 39.75, 40.496, 45.313], "scale": 1}
+{"round": 1, "build": "operators", "name": "h_latest_per_key", "times_ms": [157.093, 36.552, 28.798, 32.425, 32.026, 34.47, 32.814, 35.327, 30.08, 30.517], "scale": 1}
+{"round": 1, "build": "operators", "name": "h_string_agg", "times_ms": [44.307, 43.155, 36.57, 31.833, 35.361, 31.388, 38.042, 35.344, 34.138, 33.206], "scale": 1}
+{"round": 1, "build": "operators", "name": "h_string_agg_few", "times_ms": [25.424, 26.966, 19.464, 26.221, 20.392, 20.964, 22.192, 23.392, 22.699, 24.72], "scale": 1}
+{"round": 1, "build": "operators", "name": "m_mean_per_order", "times_ms": [54.288, 52.709, 26.729, 29.578, 28.437, 30.602, 30.067, 26.501, 26.451, 28.518], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_a_few", "times_ms": [24.577, 27.958, 23.185, 21.506, 23.222, 23.304, 27.747, 23.511, 23.731, 20.47], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_b_many", "times_ms": [40.189, 42.052, 31.259, 35.027, 34.664, 33.227, 33.043, 36.549, 36.141, 45.184], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_c_1000", "times_ms": [25.409, 30.146, 22.454, 23.45, 20.732, 21.881, 21.344, 19.334, 19.651, 18.221], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_d_long", "times_ms": [57.855, 56.356, 37.097, 34.329, 39.423, 40.562, 34.855, 35.783, 33.478, 34.221], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_e_filter", "times_ms": [16.462, 20.774, 11.216, 10.408, 10.718, 11.51, 12.706, 10.756, 10.234, 13.397], "scale": 1}
+{"round": 1, "build": "operators", "name": "s_f_orders", "times_ms": [92.683, 465.596, 87.228, 85.417, 323.152, 832.908, 1384.294, 911.917, 828.452, 1332.756], "scale": 1}
+{"round": 1, "build": "before", "name": "a_last_text", "times_ms": [273.064, 70.395, 49.534, 47.22, 47.143, 49.466, 48.711, 48.173, 49.831, 50.066], "scale": 1}
+{"round": 1, "build": "before", "name": "b_last_three", "times_ms": [550.779, 101.868, 74.328, 72.607, 76.77, 74.538, 76.12, 72.854, 70.99, 75.604], "scale": 1}
+{"round": 1, "build": "before", "name": "c_distinct_on", "times_ms": [272.396, 72.017, 53.382, 48.975, 52.22, 50.804, 51.93, 50.204, 48.405, 50.435], "scale": 1}
+{"round": 1, "build": "before", "name": "d_last_number", "times_ms": [125.628, 52.003, 45.216, 34.768, 38.195, 39.236, 37.729, 36.766, 36.821, 36.89], "scale": 1}
+{"round": 1, "build": "before", "name": "e_first_lineitem", "times_ms": [2851.057, 185.497, 126.097, 130.745, 124.779, 138.563, 134.783, 134.918, 135.927, 139.28], "scale": 1}
+{"round": 1, "build": "before", "name": "h_distinct_on_wide", "times_ms": [478.526, 85.943, 61.462, 66.076, 65.178, 63.079, 63.782, 70.847, 65.006, 62.168], "scale": 1}
+{"round": 1, "build": "before", "name": "h_latest_per_key", "times_ms": [146.535, 48.742, 45.524, 39.33, 36.688, 43.681, 38.157, 45.662, 40.241, 44.198], "scale": 1}
+{"round": 1, "build": "before", "name": "h_string_agg", "times_ms": [43.815, 42.628, 37.763, 36.788, 38.695, 40.611, 34.311, 35.704, 34.995, 39.081], "scale": 1}
+{"round": 1, "build": "before", "name": "h_string_agg_few", "times_ms": [26.864, 31.828, 29.198, 24.76, 23.544, 24.388, 26.053, 27.099, 27.462, 28.388], "scale": 1}
+{"round": 1, "build": "before", "name": "m_mean_per_order", "times_ms": [54.898, 53.241, 25.268, 27.751, 26.121, 28.428, 27.607, 26.947, 27.248, 27.206], "scale": 1}
+{"round": 1, "build": "before", "name": "s_a_few", "times_ms": [26.735, 29.454, 24.169, 26.431, 22.77, 25.737, 22.097, 22.096, 26.733, 27.647], "scale": 1}
+{"round": 1, "build": "before", "name": "s_b_many", "times_ms": [43.132, 41.131, 34.136, 36.889, 36.223, 35.559, 34.455, 35.353, 35.06, 32.873], "scale": 1}
+{"round": 1, "build": "before", "name": "s_c_1000", "times_ms": [29.994, 29.354, 22.171, 24.017, 20.598, 23.567, 22.724, 23.72, 21.386, 22.348], "scale": 1}
+{"round": 1, "build": "before", "name": "s_d_long", "times_ms": [62.274, 65.869, 43.248, 44.871, 43.505, 40.48, 45.273, 44.1, 44.34, 46.262], "scale": 1}
+{"round": 1, "build": "before", "name": "s_e_filter", "times_ms": [20.675, 21.576, 11.911, 11.987, 9.928, 11.012, 11.017, 10.198, 10.11, 9.392], "scale": 1}
+{"round": 1, "build": "before", "name": "s_f_orders", "times_ms": [777.914, 1546.34, 85.262, 1880.388, 1923.812, 2324.339, 1396.232, 92.623, 559.687, 83.806], "scale": 1}
+{"round": 2, "build": "before", "name": "a_last_text", "times_ms": [259.408, 71.516, 49.02, 47.684, 50.031, 49.413, 49.541, 51.419, 51.073, 51.362], "scale": 1}
+{"round": 2, "build": "before", "name": "b_last_three", "times_ms": [532.921, 97.976, 71.51, 73.934, 74.675, 74.713, 75.079, 71.532, 69.419, 71.616], "scale": 1}
+{"round": 2, "build": "before", "name": "c_distinct_on", "times_ms": [266.837, 74.613, 51.931, 48.814, 49.23, 51.888, 51.745, 63.386, 56.581, 50.239], "scale": 1}
+{"round": 2, "build": "before", "name": "d_last_number", "times_ms": [119.665, 48.513, 38.553, 42.073, 41.649, 39.348, 37.899, 38.256, 42.947, 44.012], "scale": 1}
+{"round": 2, "build": "before", "name": "e_first_lineitem", "times_ms": [3586.778, 183.697, 130.697, 122.502, 126.561, 127.153, 125.088, 122.893, 123.134, 135.349], "scale": 1}
+{"round": 2, "build": "before", "name": "h_distinct_on_wide", "times_ms": [460.091, 85.074, 64.476, 68.14, 62.032, 64.972, 63.666, 66.687, 67.833, 62.785], "scale": 1}
+{"round": 2, "build": "before", "name": "h_latest_per_key", "times_ms": [163.977, 50.727, 44.003, 44.317, 38.833, 43.988, 43.734, 44.38, 38.784, 46.921], "scale": 1}
+{"round": 2, "build": "before", "name": "h_string_agg", "times_ms": [40.085, 37.536, 30.461, 35.342, 36.093, 33.084, 33.519, 33.975, 33.992, 34.008], "scale": 1}
+{"round": 2, "build": "before", "name": "h_string_agg_few", "times_ms": [23.903, 31.763, 25.351, 22.763, 27.901, 28.805, 25.801, 22.938, 27.442, 25.709], "scale": 1}
+{"round": 2, "build": "before", "name": "m_mean_per_order", "times_ms": [55.849, 52.89, 27.504, 29.601, 28.883, 27.025, 26.677, 27.205, 30.017, 27.594], "scale": 1}
+{"round": 2, "build": "before", "name": "s_a_few", "times_ms": [26.434, 27.348, 22.487, 22.645, 21.551, 22.7, 23.526, 25.381, 25.885, 25.898], "scale": 1}
+{"round": 2, "build": "before", "name": "s_b_many", "times_ms": [42.185, 41.795, 38.217, 35.408, 34.477, 35.005, 33.671, 36.244, 40.382, 34.154], "scale": 1}
+{"round": 2, "build": "before", "name": "s_c_1000", "times_ms": [25.327, 26.208, 21.119, 21.149, 20.33, 21.124, 21.887, 22.819, 21.258, 21.797], "scale": 1}
+{"round": 2, "build": "before", "name": "s_d_long", "times_ms": [63.844, 61.186, 40.059, 39.602, 41.285, 41.888, 44.009, 42.472, 42.709, 39.523], "scale": 1}
+{"round": 2, "build": "before", "name": "s_e_filter", "times_ms": [15.0, 23.497, 13.241, 10.126, 11.47, 10.392, 10.07, 12.148, 10.715, 11.946], "scale": 1}
+{"round": 2, "build": "before", "name": "s_f_orders", "times_ms": [176.436, 1013.262, 485.015, 1777.104, 974.351, 2307.013, 86.064, 1720.549, 1458.323, 1758.378], "scale": 1}
+{"round": 2, "build": "operators", "name": "a_last_text", "times_ms": [248.7, 54.742, 31.913, 33.036, 32.462, 33.016, 33.376, 32.585, 33.517, 32.006], "scale": 1}
+{"round": 2, "build": "operators", "name": "b_last_three", "times_ms": [524.926, 72.524, 45.204, 45.335, 42.456, 46.13, 47.069, 43.207, 42.267, 42.269], "scale": 1}
+{"round": 2, "build": "operators", "name": "c_distinct_on", "times_ms": [266.69, 56.096, 35.18, 34.162, 33.751, 34.541, 34.555, 35.689, 33.093, 34.422], "scale": 1}
+{"round": 2, "build": "operators", "name": "d_last_number", "times_ms": [127.139, 35.448, 25.108, 26.26, 29.871, 28.742, 25.639, 27.157, 29.247, 28.614], "scale": 1}
+{"round": 2, "build": "operators", "name": "e_first_lineitem", "times_ms": [2583.55, 182.634, 119.706, 126.383, 120.775, 116.01, 125.562, 123.992, 117.435, 119.793], "scale": 1}
+{"round": 2, "build": "operators", "name": "h_distinct_on_wide", "times_ms": [502.517, 71.767, 44.555, 48.602, 42.993, 45.072, 47.962, 44.423, 48.861, 44.997], "scale": 1}
+{"round": 2, "build": "operators", "name": "h_latest_per_key", "times_ms": [170.587, 41.012, 26.858, 32.945, 35.449, 31.715, 30.493, 29.156, 30.765, 32.691], "scale": 1}
+{"round": 2, "build": "operators", "name": "h_string_agg", "times_ms": [39.802, 40.346, 32.128, 33.128, 33.078, 35.008, 35.711, 32.451, 33.604, 32.918], "scale": 1}
+{"round": 2, "build": "operators", "name": "h_string_agg_few", "times_ms": [23.019, 28.236, 20.285, 19.281, 25.242, 21.681, 21.719, 23.877, 20.293, 26.244], "scale": 1}
+{"round": 2, "build": "operators", "name": "m_mean_per_order", "times_ms": [55.783, 56.464, 28.993, 27.358, 27.309, 28.366, 28.64, 27.079, 29.167, 27.133], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_a_few", "times_ms": [23.057, 28.841, 25.493, 21.557, 23.524, 21.73, 22.319, 23.487, 22.505, 22.003], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_b_many", "times_ms": [40.414, 43.363, 34.274, 37.851, 36.531, 34.32, 35.806, 35.716, 34.544, 38.425], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_c_1000", "times_ms": [25.723, 28.25, 20.7, 19.299, 18.586, 18.955, 21.648, 22.632, 23.602, 17.184], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_d_long", "times_ms": [59.571, 60.688, 38.089, 37.91, 37.078, 38.851, 39.234, 36.055, 38.649, 37.864], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_e_filter", "times_ms": [15.639, 22.389, 10.404, 9.465, 12.097, 11.604, 11.162, 10.918, 10.81, 11.292], "scale": 1}
+{"round": 2, "build": "operators", "name": "s_f_orders", "times_ms": [92.756, 2621.002, 1670.874, 988.814, 338.312, 1097.435, 1992.943, 86.811, 1407.955, 1847.335], "scale": 1}
+{"round": 2, "build": "after", "name": "a_last_text", "times_ms": [254.013, 56.081, 35.36, 34.824, 35.32, 32.598, 33.66, 35.12, 33.257, 32.451], "scale": 1}
+{"round": 2, "build": "after", "name": "b_last_three", "times_ms": [549.127, 72.929, 46.475, 43.624, 45.701, 44.281, 43.59, 43.858, 43.992, 44.776], "scale": 1}
+{"round": 2, "build": "after", "name": "c_distinct_on", "times_ms": [268.974, 57.498, 34.693, 36.265, 35.113, 36.445, 34.134, 35.216, 32.688, 34.156], "scale": 1}
+{"round": 2, "build": "after", "name": "d_last_number", "times_ms": [122.792, 35.585, 24.76, 26.81, 23.399, 21.563, 23.619, 23.421, 24.944, 25.561], "scale": 1}
+{"round": 2, "build": "after", "name": "e_first_lineitem", "times_ms": [824.053, 177.647, 129.122, 123.58, 117.865, 127.19, 119.732, 123.443, 121.661, 122.61], "scale": 1}
+{"round": 2, "build": "after", "name": "h_distinct_on_wide", "times_ms": [459.338, 65.801, 42.539, 42.864, 44.074, 43.004, 46.1, 44.67, 45.5, 42.515], "scale": 1}
+{"round": 2, "build": "after", "name": "h_latest_per_key", "times_ms": [146.841, 40.89, 29.965, 31.072, 26.476, 26.195, 30.483, 32.449, 37.723, 29.848], "scale": 1}
+{"round": 2, "build": "after", "name": "h_string_agg", "times_ms": [40.605, 37.895, 34.863, 31.354, 31.442, 32.63, 33.481, 31.605, 31.689, 31.729], "scale": 1}
+{"round": 2, "build": "after", "name": "h_string_agg_few", "times_ms": [24.225, 30.304, 19.492, 19.446, 19.114, 20.061, 20.692, 21.329, 21.284, 19.107], "scale": 1}
+{"round": 2, "build": "after", "name": "m_mean_per_order", "times_ms": [51.47, 52.322, 26.744, 25.597, 26.91, 26.969, 27.575, 28.183, 28.099, 26.493], "scale": 1}
+{"round": 2, "build": "after", "name": "s_a_few", "times_ms": [23.084, 28.139, 21.187, 17.952, 20.505, 18.251, 17.072, 18.869, 18.817, 18.125], "scale": 1}
+{"round": 2, "build": "after", "name": "s_b_many", "times_ms": [38.316, 38.381, 32.26, 31.221, 31.545, 32.395, 30.911, 34.518, 31.878, 34.216], "scale": 1}
+{"round": 2, "build": "after", "name": "s_c_1000", "times_ms": [24.378, 28.357, 19.48, 21.136, 19.768, 19.687, 20.045, 19.466, 23.855, 19.751], "scale": 1}
+{"round": 2, "build": "after", "name": "s_d_long", "times_ms": [60.396, 61.007, 36.894, 36.089, 35.905, 36.348, 37.999, 38.42, 37.768, 37.123], "scale": 1}
+{"round": 2, "build": "after", "name": "s_e_filter", "times_ms": [19.352, 22.969, 11.177, 9.873, 9.316, 9.51, 9.523, 9.011, 7.777, 11.287], "scale": 1}
+{"round": 2, "build": "after", "name": "s_f_orders", "times_ms": [102.311, 91.481, 79.228, 81.15, 78.942, 79.748, 81.385, 79.231, 78.008, 80.778], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "a_last_text", "times_ms": [241.589, 252.764, 263.193, 233.303, 225.725, 245.904, 228.004, 249.649, 234.262, 235.771], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "b_last_three", "times_ms": [556.828, 550.338, 544.303, 503.994, 577.806, 568.219, 519.409, 562.63, 572.442, 561.472], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "c_distinct_on", "times_ms": [243.748, 268.175, 266.599, 262.584, 244.257, 257.508, 285.667, 260.651, 259.622, 265.071], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "d_last_number", "times_ms": [124.42, 125.699, 125.733, 119.696, 118.406, 112.353, 128.406, 122.618, 124.919, 121.207], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "e_first_lineitem", "times_ms": [2394.105, 2702.145, 2421.237, 1982.819, 1972.663, 2093.34, 1613.366, 1909.565, 2722.953, 3569.843], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "h_distinct_on_wide", "times_ms": [440.179, 497.706, 458.904, 471.455, 458.054, 475.944, 469.075, 451.323, 478.058, 457.923], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "h_latest_per_key", "times_ms": [181.083, 157.431, 149.66, 153.17, 159.428, 165.452, 148.03, 152.709, 151.576, 163.033], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "h_string_agg", "times_ms": [178.365, 182.996, 180.368, 166.848, 164.401, 180.745, 178.74, 191.943, 168.533, 184.124], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "h_string_agg_few", "times_ms": [70.063, 27.84, 39.568, 193.974, 33.652, 132.82, 46.346, 27.884, 116.043, 29.611], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "m_mean_per_order", "times_ms": [78.686, 84.614, 75.691, 79.668, 80.786, 76.411, 76.556, 79.615, 82.167, 80.004], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_a_few", "times_ms": [245.407, 29.995, 25.533, 37.222, 32.394, 29.744, 34.231, 30.552, 36.201, 30.579], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_b_many", "times_ms": [228.541, 244.786, 257.455, 222.517, 249.866, 231.544, 232.044, 212.204, 250.729, 244.695], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_c_1000", "times_ms": [34.331, 34.975, 33.772, 37.344, 33.917, 36.278, 33.751, 38.517, 40.554, 34.825], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_d_long", "times_ms": [366.48, 1934.759, 477.82, 213.188, 1197.213, 630.417, 196.954, 100.805, 95.96, 84.816], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_e_filter", "times_ms": [19.835, 17.186, 21.047, 21.893, 26.663, 18.523, 20.095, 16.728, 19.173, 20.341], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "s_f_orders", "times_ms": [1349.595, 1087.052, 1663.057, 2154.997, 547.795, 624.145, 658.307, 605.392, 963.56, 887.133], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "a_last_text", "times_ms": [249.657, 251.199, 248.036, 253.001, 248.22, 260.901, 250.541, 229.07, 249.715, 261.047], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "b_last_three", "times_ms": [552.465, 548.039, 561.651, 502.222, 540.627, 544.484, 540.008, 557.054, 533.525, 564.478], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "c_distinct_on", "times_ms": [252.088, 264.275, 273.581, 276.153, 291.544, 260.406, 270.585, 259.685, 258.278, 269.555], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "d_last_number", "times_ms": [127.449, 120.411, 119.469, 126.064, 127.23, 122.26, 124.306, 121.405, 132.472, 127.5], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "e_first_lineitem", "times_ms": [925.96, 810.213, 801.986, 828.435, 848.071, 816.81, 872.989, 878.376, 736.912, 912.044], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "h_distinct_on_wide", "times_ms": [456.693, 461.431, 472.829, 457.285, 494.477, 495.6, 454.117, 500.894, 437.022, 468.912], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "h_latest_per_key", "times_ms": [152.966, 139.358, 141.934, 150.549, 142.782, 144.065, 153.94, 151.595, 152.189, 150.388], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "h_string_agg", "times_ms": [185.156, 170.6, 168.79, 178.079, 191.049, 179.989, 160.865, 174.767, 183.489, 169.429], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "h_string_agg_few", "times_ms": [26.302, 26.246, 26.906, 27.516, 24.626, 22.324, 26.735, 26.46, 24.824, 25.698], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "m_mean_per_order", "times_ms": [73.083, 75.565, 76.475, 74.55, 76.978, 70.331, 73.828, 74.439, 75.305, 73.67], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_a_few", "times_ms": [25.399, 23.819, 26.259, 26.587, 28.615, 24.95, 23.694, 28.612, 25.252, 25.269], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_b_many", "times_ms": [238.415, 237.064, 236.355, 246.065, 245.761, 228.208, 249.852, 233.378, 233.588, 219.263], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_c_1000", "times_ms": [33.91, 36.913, 29.626, 32.708, 32.347, 32.07, 31.729, 31.864, 30.128, 31.573], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_d_long", "times_ms": [76.19, 68.743, 67.325, 68.978, 71.308, 66.271, 71.983, 71.07, 70.332, 71.575], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_e_filter", "times_ms": [20.891, 22.218, 20.101, 19.022, 20.056, 20.975, 22.125, 20.089, 23.844, 17.276], "scale": 1}
+{"round": 2, "build": "datafusion with allocator", "name": "s_f_orders", "times_ms": [373.236, 442.699, 452.187, 435.899, 432.504, 436.276, 484.582, 471.015, 467.355, 372.647], "scale": 1}
+{"round": 0, "build": "before", "name": "a_last_text", "times_ms": [1962.013, 814.172, 576.136, 578.811, 576.638, 620.505], "scale": 10}
+{"round": 0, "build": "before", "name": "b_last_three", "times_ms": [4078.418, 7224.946, 5970.981, 6159.745, 3560.79, 2721.563], "scale": 10}
+{"round": 0, "build": "before", "name": "c_distinct_on", "times_ms": [1892.089, 837.48, 576.778, 568.921, 590.813, 595.273], "scale": 10}
+{"round": 0, "build": "before", "name": "d_last_number", "times_ms": [1011.36, 545.559, 434.662, 433.108, 440.837, 445.567], "scale": 10}
+{"round": 0, "build": "before", "name": "m_mean_per_order", "times_ms": [507.404, 473.566, 227.095, 232.879, 231.62, 235.249], "scale": 10}
+{"round": 0, "build": "before", "name": "s_a_few", "times_ms": [1886.242, 2049.812, 1194.278, 1490.064, 1929.832, 1401.268], "scale": 10}
+{"round": 0, "build": "before", "name": "s_b_many", "times_ms": [629.034, 3127.173, 2054.301, 837.653, 1914.791, 918.414], "scale": 10}
+{"round": 0, "build": "before", "name": "s_f_orders", "times_ms": [4775.736, 5073.594, 2494.83, 4104.38, 3107.152, 2032.727], "scale": 10}
+{"round": 0, "build": "operators", "name": "a_last_text", "times_ms": [1822.549, 683.223, 388.129, 384.465, 395.093, 374.079], "scale": 10}
+{"round": 0, "build": "operators", "name": "b_last_three", "times_ms": [3594.743, 6781.474, 2535.279, 3048.775, 1936.332, 1979.61], "scale": 10}
+{"round": 0, "build": "operators", "name": "c_distinct_on", "times_ms": [1863.13, 600.504, 380.221, 383.321, 391.962, 395.815], "scale": 10}
+{"round": 0, "build": "operators", "name": "d_last_number", "times_ms": [1027.67, 367.238, 262.509, 266.445, 268.706, 284.834], "scale": 10}
+{"round": 0, "build": "operators", "name": "m_mean_per_order", "times_ms": [538.556, 506.15, 228.685, 257.245, 257.91, 242.507], "scale": 10}
+{"round": 0, "build": "operators", "name": "s_a_few", "times_ms": [185.725, 1169.452, 1690.563, 1529.277, 2455.99, 1544.405], "scale": 10}
+{"round": 0, "build": "operators", "name": "s_b_many", "times_ms": [4124.007, 1953.834, 2053.494, 2225.522, 2177.927, 1033.238], "scale": 10}
+{"round": 0, "build": "operators", "name": "s_f_orders", "times_ms": [2739.864, 2797.693, 3131.827, 2892.983, 4120.692, 5330.159], "scale": 10}
+{"round": 0, "build": "after", "name": "a_last_text", "times_ms": [1908.591, 620.71, 381.743, 372.795, 375.877, 370.182], "scale": 10}
+{"round": 0, "build": "after", "name": "b_last_three", "times_ms": [4095.192, 2123.388, 1957.614, 2149.662, 2450.387, 3437.627], "scale": 10}
+{"round": 0, "build": "after", "name": "c_distinct_on", "times_ms": [1993.085, 617.087, 391.655, 389.977, 388.457, 373.352], "scale": 10}
+{"round": 0, "build": "after", "name": "d_last_number", "times_ms": [985.68, 335.838, 237.645, 236.792, 260.633, 253.343], "scale": 10}
+{"round": 0, "build": "after", "name": "m_mean_per_order", "times_ms": [460.283, 462.529, 234.134, 235.035, 227.313, 227.587], "scale": 10}
+{"round": 0, "build": "after", "name": "s_a_few", "times_ms": [171.025, 197.4, 141.667, 139.678, 138.49, 141.209], "scale": 10}
+{"round": 0, "build": "after", "name": "s_b_many", "times_ms": [390.779, 389.27, 336.625, 339.175, 337.365, 340.961], "scale": 10}
+{"round": 0, "build": "after", "name": "s_f_orders", "times_ms": [1081.484, 1123.865, 982.207, 976.135, 994.792, 1012.004], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "a_last_text", "times_ms": [1786.169, 1816.035, 1956.6, 1847.045, 1758.792, 1766.934], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "b_last_three", "times_ms": [3863.279, 4019.14, 4115.345, 4035.99, 3979.169, 3905.852], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "c_distinct_on", "times_ms": [1806.684, 1836.267, 1820.736, 1814.016, 1784.586, 1811.355], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "d_last_number", "times_ms": [966.29, 1009.396, 975.347, 1008.541, 1002.673, 998.543], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "m_mean_per_order", "times_ms": [3320.667, 3792.932, 3593.885, 3231.037, 1940.84, 4966.724], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "s_a_few", "times_ms": [2131.94, 3553.266, 3501.219, 1003.737, 1086.542, 1614.826], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "s_b_many", "times_ms": [1476.758, 1517.184, 1509.521, 1541.629, 1498.502, 1535.205], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "s_f_orders", "times_ms": [5027.64, 5114.958, 5354.151, 5072.723, 4947.613, 5372.986], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "a_last_text", "times_ms": [1792.967, 1789.998, 1727.859, 1815.965, 1809.461, 1779.449], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "b_last_three", "times_ms": [4070.996, 3940.808, 3944.361, 4236.878, 4029.189, 4190.305], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "c_distinct_on", "times_ms": [1848.538, 1877.15, 1859.218, 1811.507, 1843.686, 1845.181], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "d_last_number", "times_ms": [1067.612, 996.449, 995.111, 991.761, 1015.452, 1003.65], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "m_mean_per_order", "times_ms": [1031.222, 988.646, 983.655, 979.221, 963.332, 973.406], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "s_a_few", "times_ms": [196.377, 186.949, 194.25, 197.519, 193.655, 194.775], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "s_b_many", "times_ms": [1504.987, 1496.072, 1475.096, 1514.872, 1516.03, 1490.289], "scale": 10}
+{"round": 0, "build": "datafusion with allocator", "name": "s_f_orders", "times_ms": [5260.748, 5063.298, 5159.197, 5322.335, 4968.474, 4702.954], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "a_last_text", "times_ms": [726.818, 725.28, 712.878, 728.347, 727.602], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "b_last_three", "times_ms": [1188.879, 1181.709, 1194.485, 1185.358, 1217.642], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "c_distinct_on", "times_ms": [1031.702, 982.489, 986.762, 990.481, 993.926], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "d_last_number", "times_ms": [428.217, 429.955, 428.133, 432.509, 430.07], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "m_mean_per_order", "times_ms": [623.224, 598.966, 607.385, 604.629, 605.092], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "s_a_few", "times_ms": [163.106, 173.281, 160.474, 164.208, 157.557], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "s_b_many", "times_ms": [532.47, 539.019, 533.248, 532.298, 534.153], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "s_f_orders", "times_ms": [914.581, 897.48, 903.573, 903.172, 900.253], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "a_last_text", "times_ms": [1861.067, 1758.358, 1839.941, 1833.002, 1802.206, 1745.27], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "b_last_three", "times_ms": [4031.725, 4169.184, 4180.216, 4149.147, 3963.642, 4084.926], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "c_distinct_on", "times_ms": [1912.55, 1922.898, 1941.769, 1951.008, 1914.36, 1948.048], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "d_last_number", "times_ms": [1098.259, 1086.316, 1104.39, 1095.335, 1031.514, 1030.086], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "m_mean_per_order", "times_ms": [1014.615, 1039.907, 1023.579, 1038.235, 1022.767, 1022.707], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "s_a_few", "times_ms": [202.184, 199.106, 183.995, 177.022, 193.95, 192.742], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "s_b_many", "times_ms": [1484.198, 1479.271, 1507.018, 1482.546, 1510.005, 1458.386], "scale": 10}
+{"round": 1, "build": "datafusion with allocator", "name": "s_f_orders", "times_ms": [5320.961, 5378.746, 5392.899, 5729.505, 5440.508, 5533.578], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "a_last_text", "times_ms": [1879.615, 1818.432, 1862.017, 1875.116, 1781.172, 1790.485], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "b_last_three", "times_ms": [3955.923, 4063.622, 4000.685, 3811.597, 4147.889, 4087.87], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "c_distinct_on", "times_ms": [1911.852, 1816.259, 1874.085, 1864.53, 1839.737, 1830.808], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "d_last_number", "times_ms": [984.297, 1002.683, 965.343, 1008.507, 995.289, 957.551], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "m_mean_per_order", "times_ms": [4802.998, 4210.873, 5039.264, 3831.481, 5441.521, 3604.774], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "s_a_few", "times_ms": [3281.887, 2862.061, 4554.953, 2763.663, 3740.524, 4515.808], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "s_b_many", "times_ms": [1497.635, 1534.929, 1556.782, 1523.243, 1565.478, 1570.258], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "s_f_orders", "times_ms": [5652.83, 5418.691, 5206.588, 5848.373, 5255.387, 5242.83], "scale": 10}
+{"round": 1, "build": "after", "name": "a_last_text", "times_ms": [1846.535, 615.351, 384.016, 379.525, 375.923, 379.746], "scale": 10}
+{"round": 1, "build": "after", "name": "b_last_three", "times_ms": [4162.062, 2822.081, 5715.414, 2089.789, 5651.01, 1882.724], "scale": 10}
+{"round": 1, "build": "after", "name": "c_distinct_on", "times_ms": [1929.731, 609.737, 376.442, 377.393, 380.813, 379.384], "scale": 10}
+{"round": 1, "build": "after", "name": "d_last_number", "times_ms": [1048.321, 338.222, 232.87, 246.928, 263.059, 259.093], "scale": 10}
+{"round": 1, "build": "after", "name": "m_mean_per_order", "times_ms": [532.874, 473.627, 227.406, 232.514, 229.503, 234.736], "scale": 10}
+{"round": 1, "build": "after", "name": "s_a_few", "times_ms": [176.457, 200.721, 146.721, 139.88, 141.244, 138.15], "scale": 10}
+{"round": 1, "build": "after", "name": "s_b_many", "times_ms": [393.58, 391.328, 340.412, 335.56, 333.405, 336.823], "scale": 10}
+{"round": 1, "build": "after", "name": "s_f_orders", "times_ms": [1107.772, 1111.39, 986.436, 976.081, 980.156, 998.469], "scale": 10}
+{"round": 1, "build": "operators", "name": "a_last_text", "times_ms": [1718.97, 622.592, 376.211, 379.697, 374.265, 376.511], "scale": 10}
+{"round": 1, "build": "operators", "name": "b_last_three", "times_ms": [3888.071, 2197.603, 2693.903, 6135.916, 1938.938, 2088.458], "scale": 10}
+{"round": 1, "build": "operators", "name": "c_distinct_on", "times_ms": [1837.516, 639.036, 405.039, 396.746, 377.117, 390.828], "scale": 10}
+{"round": 1, "build": "operators", "name": "d_last_number", "times_ms": [1043.585, 363.704, 254.454, 263.959, 255.527, 270.698], "scale": 10}
+{"round": 1, "build": "operators", "name": "m_mean_per_order", "times_ms": [524.727, 480.2, 241.665, 227.349, 236.837, 231.957], "scale": 10}
+{"round": 1, "build": "operators", "name": "s_a_few", "times_ms": [877.981, 2265.407, 2522.721, 179.557, 175.264, 174.856], "scale": 10}
+{"round": 1, "build": "operators", "name": "s_b_many", "times_ms": [2103.093, 2362.87, 3372.404, 2694.222, 2204.451, 2363.628], "scale": 10}
+{"round": 1, "build": "operators", "name": "s_f_orders", "times_ms": [3167.847, 1817.951, 2554.846, 5851.16, 4625.64, 3505.229], "scale": 10}
+{"round": 1, "build": "before", "name": "a_last_text", "times_ms": [1807.065, 834.494, 594.006, 594.18, 583.239, 583.935], "scale": 10}
+{"round": 1, "build": "before", "name": "b_last_three", "times_ms": [3942.277, 2154.77, 1971.055, 2104.782, 5837.619, 2133.989], "scale": 10}
+{"round": 1, "build": "before", "name": "c_distinct_on", "times_ms": [1890.118, 802.501, 575.849, 596.804, 566.796, 571.823], "scale": 10}
+{"round": 1, "build": "before", "name": "d_last_number", "times_ms": [1013.416, 544.396, 427.47, 433.521, 440.538, 455.554], "scale": 10}
+{"round": 1, "build": "before", "name": "m_mean_per_order", "times_ms": [525.699, 474.226, 229.95, 235.733, 244.45, 236.939], "scale": 10}
+{"round": 1, "build": "before", "name": "s_a_few", "times_ms": [1792.909, 2813.454, 3014.602, 1909.473, 204.871, 1339.841], "scale": 10}
+{"round": 1, "build": "before", "name": "s_b_many", "times_ms": [1242.305, 3226.833, 1936.039, 1684.183, 2685.326, 2027.069], "scale": 10}
+{"round": 1, "build": "before", "name": "s_f_orders", "times_ms": [5026.739, 1741.761, 2777.042, 1965.925, 2715.518, 5600.082], "scale": 10}

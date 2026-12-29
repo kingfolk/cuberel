@@ -72,7 +72,7 @@ Apple M1，16 GB，8 线程，release 程序，持有计时锁。改动前是 `m
 ## 没有处理
 
 - **仍慢于 DuckDB 的算子：** 带 `RANGE INTERVAL` 的窗口、`first_value`、`ntile`、`percent_rank`、`string_agg`、`stddev`、`DISTINCT ON`，慢 3 到 7 倍。它们与 DataFusion 持平，所以检查不会报。
-- **内存分配器。** 第 2 条里保留分区的聚合，换一个多线程分配器可能更快。那要新增依赖，没有试。
+- **内存分配器。** 第 2 条里保留分区的聚合，换一个多线程分配器可能更快。那要新增依赖，没有试。后来发现 [macOS 上放大内存块会停顿](realloc-pauses-2026-12-29.md)，不用新依赖就能避开。
 - 一次执行里，各分区要用同一个 `TaskContext`，平衡扫描才知道它们属于同一次执行。DataFusion 自己总是这样做；直接调用 `execute` 并给每个分区新建上下文的程序，会从每个分区读到全部行。融合聚合早就有同样的要求。
 
 原始计时：[benchmarks/heldout-2026-12.jsonl](benchmarks/heldout-2026-12.jsonl)。

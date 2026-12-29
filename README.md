@@ -36,6 +36,9 @@ for batch in db.sql_with("SELECT * FROM people WHERE age > $1", vec![ScalarValue
 # Ok::<(), cuberel::db::Error>(())
 ```
 
+On a Mac, also make [`cuberel::Allocator`](docs/database.md#在-mac-上) the global
+allocator of the program: without it, large aggregates can pause for seconds.
+
 **Command line**
 
 ```sh

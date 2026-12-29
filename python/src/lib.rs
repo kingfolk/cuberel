@@ -27,6 +27,10 @@ use std::{
 };
 use wait::wait;
 
+// Of the blocks that Rust allocates in this module, not of Python's.
+#[global_allocator]
+static ALLOCATOR: ::cuberel::Allocator = ::cuberel::Allocator;
+
 const STREAM: &CStr = c"arrow_array_stream";
 /// Rows shown by `print(result)`.
 const SHOWN: usize = 20;

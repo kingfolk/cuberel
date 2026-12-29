@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+#[global_allocator]
+static ALLOCATOR: cuberel::Allocator = cuberel::Allocator;
+
 const USAGE: &str = "\
 Run SQL over files and tables.
 

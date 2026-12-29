@@ -9,7 +9,7 @@
 |查询|原因|
 |---|---|
 |`string_agg`，组多|DataFusion 给每组一个 `String`，各自分配、各自变长|
-|`string_agg`，组少|字符串长到几 MB，每次变长都要搬动。在 macOS 上偶尔一次要几百毫秒|
+|`string_agg`，组少|字符串长到几 MB，每次变长都要搬动。在 macOS 上偶尔一次要几百毫秒，[原因在这里](realloc-pauses-2026-12-29.md)|
 |`DISTINCT ON`|计划成每列一个 `first_value(列 ORDER BY …)`。每列都把所有行的顺序再比一遍，字符串逐行复制|
 |`stddev_self_join`|同一个 CTE 读两次，但两份的中间列名不同（`__common_expr_1` 和 `__common_expr_2`），没有认出是同一个|
 
@@ -59,7 +59,7 @@ Apple M1 8 核，TPC-H SF1，8 线程，`--release`，列已在内存里。改�
 
 ## 还落后 DuckDB 的
 
-`stddev_self_join`、5 组的 `string_agg` 和文本的 `last_value` 仍慢 1.3 到 1.7 倍。其中 `stddev_self_join` 后来[又快了四分之一](many-group-means-2026-12-29.md)。留出查询里还有 `recursive`，后来在[递归查询](recursion-2026-12-29.md)里解决了。这里原来还列了 `minmax_strings`，那是写错了：它用 209 到 217 ms，DuckDB 要 645 到 706 ms。
+`stddev_self_join`、5 组的 `string_agg` 和文本的 `last_value` 仍慢 1.3 到 1.7 倍。其中 `stddev_self_join` 后来[又快了四分之一](many-group-means-2026-12-29.md)，后两个见[取每组首行和 `string_agg`](text-aggregates-2026-12-29.md)。留出查询里还有 `recursive`，后来在[递归查询](recursion-2026-12-29.md)里解决了。这里原来还列了 `minmax_strings`，那是写错了：它用 209 到 217 ms，DuckDB 要 645 到 706 ms。
 
 ## 核对
 

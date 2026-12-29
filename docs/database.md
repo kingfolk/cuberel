@@ -55,6 +55,17 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 
 后台的工作计入内存上限，查询要用内存时停止，关闭连接或调用 `interrupt()` 时也停止。`EXPLAIN` 显示的是设备准备好之后的计划。要跳过这个准备过程、直接用设备，设 `DeviceChoice::Metal`（`--device metal`、`device="metal"`）。无论哪种设置，只读一张表的查询第一次用到磁盘表或 Parquet 文件里的大列时，[可能直接扫描文件](parquet.md#首次扫描)，那一次在 CPU 上。测量数据见[首次运行](experiments/first-run-2026-12-23.md)。
 
+## 在 Mac 上
+
+在程序里加两行，可以避开 macOS 分配器的停顿。没有它们，组很多或文本很长的聚合偶尔会慢十倍以上，见[测量](experiments/realloc-pauses-2026-12-29.md)：
+
+```rust
+#[global_allocator]
+static ALLOCATOR: cuberel::Allocator = cuberel::Allocator;
+```
+
+一个程序只能有一个全局分配器，所以库不替你决定。停顿来自系统分配器，已经换了分配器的程序不需要它。命令行程序和 Python 包自带。
+
 ## 错误
 
 `Error::kind()` 说明谁能处理：

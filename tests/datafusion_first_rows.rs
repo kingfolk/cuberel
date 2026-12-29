@@ -125,7 +125,10 @@ async fn answer(ctx: &SessionContext, sql: &str) -> (bool, Vec<String>) {
         }
     }
     rows.sort_unstable();
-    (shown.contains("FirstRowsExec"), rows)
+    let ours = shown.contains("FirstRowsExec");
+    // Then the sort knows that other rows are not needed.
+    assert_eq!(ours, shown.contains("first of groups by"), "{sql}\n{shown}");
+    (ours, rows)
 }
 
 /// Queries that are run by a sort.

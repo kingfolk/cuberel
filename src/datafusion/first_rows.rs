@@ -121,6 +121,17 @@ impl FirstRowsExec {
     pub(crate) fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
         self.source.clone()
     }
+
+    /// The rows, in the order of the groups and then of the function. Only the
+    /// first ones of groups are needed.
+    pub(super) fn sorted(&self) -> &Arc<dyn ExecutionPlan> {
+        &self.input
+    }
+
+    /// How many expressions a group has.
+    pub(super) fn groups(&self) -> usize {
+        self.groups.len()
+    }
 }
 
 /// `keys` of `input` as expressions of what is below its projections.
@@ -225,8 +236,13 @@ impl ExecutionPlan for FirstRowsExec {
                 return Ok(RecordBatch::new_empty(schema.clone()));
             }
             let _timer = metrics.elapsed_compute().timer();
-            let rows = starts.partitions(&batch)?.into_iter().map(|row| row as u32);
-            let batch = take_record_batch(&batch, &UInt32Array::from_iter_values(rows))?;
+            let rows = starts.partitions(&batch)?;
+            let batch = if rows.len() == batch.num_rows() {
+                batch
+            } else {
+                let rows = rows.into_iter().map(|row| row as u32);
+                take_record_batch(&batch, &UInt32Array::from_iter_values(rows))?
+            };
             let rows = batch.num_rows();
             let columns = values
                 .iter()
