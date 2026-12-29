@@ -45,7 +45,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 - 共享资源默认上限是设备 256 MiB、主机 512 MiB。字节数或请求数超限时立即返回 `SharedResourceError`，不等待，也不退回 CPU（[sql-lifecycle.md](design/sql-lifecycle.md)）。
 - 规划期预算只管单个计划。多个查询并发时仍可能失败，这是[阶段 0 明确保留的边界](experiments/roadmap-2026-12.md#阶段-0-实施记录2026-12-16)。
 - 内存上限分散在好几处：DataFusion 内存池、`SharedLimits`，以及输入、build、结果三个缓存各自的容量。没有一个总数。
-- `RadixAggregateExec` 不能落盘，内存可能不够时改用 DataFusion 的聚合。DataFusion 55.2 的聚合、排序和 sort-merge join 能落盘，但 hash join 不能。
+- `RadixAggregateExec` 不能落盘，内存可能不够时改用 DataFusion 的聚合。DataFusion 的聚合、排序和 sort-merge join 能落盘，但 hash join 不能。
 - 设了内存上限，性能会先降一截：内存池有限时，直接寻址的 join 会整个关闭，radix 聚合在预计放不下时也会改走 DataFusion。
 
 ### 2.3 测试没有守住主干
@@ -80,7 +80,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
    - 每个计划改写单独关闭，便于定位是哪一条规则出错。
 
    DataFusion 自己也错的情况，用 DuckDB 抽查，并人工排除两者的语义差异。
-4. **sqllogictest。** 用注册了适配器的会话跑 DataFusion 55.2 自带的 `.slt` 用例，期望结果不变（EXPLAIN 类用例除外）。
+4. **sqllogictest。** 用注册了适配器的会话跑 DataFusion 自带的 `.slt` 用例，期望结果不变（EXPLAIN 类用例除外）。
 5. **补 `LICENSE-MIT` 和 `LICENSE-APACHE`，更正 README。**
 
 **验收：** 每个 PR 自动跑全量 CPU 测试；差分测试固定种子跑进 CI，随机种子定期跑；累计 10 万条查询没有未解释的差异。故意改坏一条改写规则，测试必须能发现。
@@ -196,7 +196,7 @@ Cuberel 现在是 DataFusion 上的一个查询加速器，输入是内存表。
 |---|---|---|
 |Parquet 的统计比扫描内存表弱|一部分算子退回 CPU，GPU 的收益变小|阶段 1 第 3 步先测 Q1、Q6、Q15；必要时载入后补算统计并缓存|
 |抽象数据源时引入性能回退|TPC-H 已有的成绩变差|第 2 步只重构，用计划逐题对照把关|
-|升级 DataFusion 的成本|依赖大量物理算子细节，版本固定在 55.2.0|阶段 0 的差分测试和 `.slt` 就是升级的安全网|
+|升级 DataFusion 的成本|依赖大量物理算子细节，版本固定在 56.1.0|阶段 0 的差分测试和 `.slt` 就是升级的安全网|
 |两条线改同一批文件|与性能主线冲突|第 2 步尽快单独合并，不与性能 PR 叠在一起|
 |GPU 优势只在少数查询上|定位里的卖点站不住|ClickBench 给出第二组证据，再决定宣传和投入|
 

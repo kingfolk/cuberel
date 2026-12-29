@@ -15,7 +15,7 @@ use super::{
     Unsupported,
     cost::{CostEstimate, StarWork},
     estimate,
-    exec::Engine,
+    exec::{Engine, with_children},
     fragment::reject,
     fused::{self, Star, lookup::Lookup, lookup::Table},
     global::{COST, GlobalPlan, KeyOutput, Prune},
@@ -28,7 +28,7 @@ use ::datafusion::{
     execution::TaskContext,
     physical_expr::expressions::Column,
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
+        ExecutionPlan, ExecutionPlanProperties,
         aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::reset_plan_states,
@@ -75,10 +75,9 @@ impl Region {
             plan = plan.children()[0].clone();
         }
         let (partial, star) = fused::with_joins(&plan, min_rows)?;
-        let options = || ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
         let mut root = partial;
         for node in between.into_iter().rev() {
-            root = node.replace_children(vec![root], options()).ok()?;
+            root = with_children(node, vec![root]).ok()?;
         }
         let passing = star.lookups.iter().map(Lookup::passing);
         Some(Self {

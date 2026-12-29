@@ -210,14 +210,15 @@ impl std::hash::Hash for Hashed<'_> {
         state.write_u64(self.0);
     }
 }
+/// Of a map whose keys are hashes already.
 #[derive(Default)]
-struct HashedHasher(u64);
+pub(super) struct HashedHasher(u64);
 impl std::hash::Hasher for HashedHasher {
     fn finish(&self) -> u64 {
         self.0
     }
     fn write(&mut self, _: &[u8]) {
-        unreachable!("only a Hashed value's u64 is hashed");
+        unreachable!("only a u64 is hashed");
     }
     fn write_u64(&mut self, v: u64) {
         self.0 = v;
@@ -1254,12 +1255,11 @@ mod tests {
     #[tokio::test]
     async fn an_untranslatable_predicate_builds_no_dictionary() {
         use crate::datafusion::global::GlobalPlan;
-        // DataFusion calls substr's result nullable even over a column that
-        // is not, which no translation of it can match.
-        let plan = aggregate("select count(*) from t where substr(s, 1, 1) in ('A', 'B')").await;
+        // Refused after its strings were translated.
+        let sql = "select count(*) from t where substr(s, 1, 1) in ('A', 'B') or sqrt(k) > 4";
         let cache = DictionaryCache::default();
-        let refused = GlobalPlan::compile_with(plan, false, Some(&cache)).unwrap_err();
-        assert_eq!(refused.code, "semantic_mismatch");
+        let refused = GlobalPlan::compile_with(aggregate(sql).await, false, Some(&cache));
+        assert_eq!(refused.unwrap_err().code, "unsupported_operator");
         assert!(cache.0.entries.lock().unwrap().is_empty());
     }
 

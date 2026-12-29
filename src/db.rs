@@ -62,7 +62,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use memory::Memory;
-use statements::{alters, defaults, refuse_ignored};
+use statements::{alters, defaults, plan, refuse_ignored};
 use std::{
     fmt,
     panic::AssertUnwindSafe,
@@ -264,7 +264,7 @@ fn context(
         .with_target_partitions(threads)
         .with_information_schema(true);
     // Without one, TIMESTAMPTZ is a timestamp that forgot its zone.
-    config.options_mut().execution.time_zone = Some("UTC".into());
+    config.options_mut().execution.time_zone = Some("UTC".parse()?);
     let builder = SessionStateBuilder::new_with_default_features()
         .with_config(config)
         .with_query_planner(Arc::new(change::Planner))
@@ -628,7 +628,7 @@ async fn answer(
         }
         _ => {
             let defaults = defaults(&statement);
-            let logical = state.statement_to_plan(statement).await;
+            let logical = plan(&state, statement).await;
             let mut logical = logical.map_err(no_such_file)?;
             if let Some(values) = &task.values {
                 logical = logical.with_param_values(values.clone())?;

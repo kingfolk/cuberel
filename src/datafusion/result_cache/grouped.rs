@@ -2,14 +2,13 @@
 //! expressions or device work. A group has one reader of the entire join,
 //! so one decision and one writer cover all its source partitions.
 use super::{Builder, CachedJoinResultExec, JoinResultCache, Key, Part, batch_buffers, detached};
-use crate::datafusion::global::GlobalPlan;
+use crate::datafusion::{exec::with_children, global::GlobalPlan};
 use ::datafusion::{
     common::Result,
     execution::TaskContext,
     physical_plan::{
-        ChildrenPropertiesMode, ReplaceChildrenOptions, SendableRecordBatchStream,
-        coalesce_partitions::CoalescePartitionsExec, metrics::MetricBuilder,
-        stream::RecordBatchStreamAdapter,
+        SendableRecordBatchStream, coalesce_partitions::CoalescePartitionsExec,
+        metrics::MetricBuilder, stream::RecordBatchStreamAdapter,
     },
 };
 use arrow_array::RecordBatch;
@@ -93,10 +92,7 @@ pub(crate) fn open(plan: &GlobalPlan, rows: usize, task: Arc<TaskContext>) -> Re
     // Keep the original coalescing semantics on a miss. Only the group's
     // private copy is collected, never both it and the wide join result.
     let input = if plan.input.is::<CoalescePartitionsExec>() {
-        plan.input.clone().replace_children(
-            vec![join.input().clone()],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )?
+        with_children(plan.input.clone(), vec![join.input().clone()])?
     } else {
         join.input().clone()
     };

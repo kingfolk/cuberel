@@ -231,7 +231,7 @@ fn decode(array: &ArrayRef) -> Result<ArrayRef> {
     Ok(Arc::new(unsafe {
         StringViewArray::new_unchecked(
             views.into(),
-            values.data_buffers().to_vec(),
+            values.data_buffers().clone(),
             codes.nulls().cloned(),
         )
     }))

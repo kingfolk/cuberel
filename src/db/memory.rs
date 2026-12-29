@@ -185,7 +185,7 @@ impl TableProvider for Rows {
     async fn scan(
         &self,
         _: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         _: &[Expr],
         _: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -208,8 +208,11 @@ impl TableProvider for Rows {
             partitions.push(placed);
         }
         *self.memory.seen.lock().unwrap() = seen;
-        let scan =
-            MemorySourceConfig::try_new_exec(&partitions, self.schema.clone(), projection.cloned());
+        let scan = MemorySourceConfig::try_new_exec(
+            &partitions,
+            self.schema.clone(),
+            projection.map(<[usize]>::to_vec),
+        );
         Ok(scan.map_err(|e| exec_datafusion_err!("{}: {e}", self.memory.name))?)
     }
 }

@@ -26,7 +26,7 @@
 //! The rows are held in memory, reserved in the query's pool. If they do not
 //! fit, they are handed on to the operators that this one replaces, which can
 //! spill.
-use super::scan::pause;
+use super::{exec::with_children, scan::pause};
 use ::datafusion::{
     arrow::{
         compute::{LexicographicalComparator, SortColumn, concat, interleave, take_record_batch},
@@ -45,8 +45,7 @@ use ::datafusion::{
     },
     physical_expr::{LexOrdering, PhysicalExpr, PhysicalSortExpr, expressions::Column as ByColumn},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         execution_plan::CardinalityEffect,
         limit::GlobalLimitExec,
         metrics::{
@@ -209,8 +208,7 @@ impl RadixSortExec {
             if !plan.is::<SortExec>() {
                 input = above(plan.children()[0], input)?;
             }
-            let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-            plan.clone().replace_children(vec![input], options)
+            with_children(plan.clone(), vec![input])
         }
         above(&self.source, input)
     }
@@ -292,9 +290,8 @@ impl ExecutionPlan for RadixSortExec {
             if plan.is::<SortExec>() {
                 return plan.clone().reset_state();
             }
-            let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
             let below = reset(plan.children()[0])?;
-            plan.clone().replace_children(vec![below], options)
+            with_children(plan.clone(), vec![below])
         }
         let mut again = self.again();
         again.source = reset(&self.source)?;
@@ -838,7 +835,8 @@ fn joined_views<T: ByteViewType>(arrays: &[&dyn Array], rows: usize) -> ArrayRef
     let all: usize = buffers.iter().map(Buffer::len).sum();
     // SAFETY: every view is one of a valid array, and has the number that the
     // same buffer has here.
-    let array = unsafe { GenericByteViewArray::<T>::new_unchecked(views.into(), buffers, nulls) };
+    let array =
+        unsafe { GenericByteViewArray::<T>::new_unchecked(views.into(), buffers.into(), nulls) };
     Arc::new(match all > 2 * used + (1 << 20) {
         true => array.gc(),
         false => array,
@@ -1183,7 +1181,6 @@ fn sort<K: Key>(keys: &mut Vec<K>, other: &mut Vec<K>, low: u32) {
 /// above both: it would keep them apart. `None` if there is no such projection,
 /// or if [`RadixSortExec`] would not replace a sort with a limit.
 fn projected_last(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Option<Arc<dyn ExecutionPlan>> {
-    let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
     let pays = |plan| RadixSortExec::try_new(plan).is_some_and(|sort| sort.pays(min_rows));
     if let Some(limit) = plan.downcast_ref::<GlobalLimitExec>() {
         let below = projected_last(limit.input(), min_rows);
@@ -1193,7 +1190,7 @@ fn projected_last(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Option<Arc<dy
         let limited: Arc<dyn ExecutionPlan> = Arc::new(limited);
         let projection = below.clone();
         return pays(&limited)
-            .then(|| projection.replace_children(vec![limited], options).ok())
+            .then(|| with_children(projection, vec![limited]).ok())
             .flatten();
     }
     let merge = plan.downcast_ref::<SortPreservingMergeExec>()?;
@@ -1233,7 +1230,7 @@ fn projected_last(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Option<Arc<dy
         return None;
     }
     let projection = merge.input().clone();
-    projection.replace_children(vec![merged], options).ok()
+    with_children(projection, vec![merged]).ok()
 }
 
 /// Replace every sort that this module can do, and probably faster.
@@ -1539,9 +1536,7 @@ mod tests {
                     // Again, as in a recursive query, and with another input.
                     for parts in [3, 3, 2] {
                         let plan = radix.clone().reset_state().unwrap();
-                        let options =
-                            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-                        let plan = plan.replace_children(vec![input(&all, parts)], options);
+                        let plan = with_children(plan, vec![input(&all, parts)]);
                         let plan = plan.unwrap();
                         assert!(plan.is::<RadixSortExec>());
                         let found = run(plan, None).await.unwrap();
@@ -1662,8 +1657,7 @@ mod tests {
         let twice = SortPreservingMergeExec::new(by, sort.clone()).with_fetch(Some(60_010));
         for below in [sort, Arc::new(twice)] {
             let columns = plan.children()[0].clone();
-            let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-            let columns = columns.replace_children(vec![below], options).unwrap();
+            let columns = with_children(columns, vec![below]).unwrap();
             let by = plan
                 .downcast_ref::<SortPreservingMergeExec>()
                 .unwrap()

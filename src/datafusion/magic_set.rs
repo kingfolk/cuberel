@@ -21,6 +21,7 @@
 //!
 //! Every rebuilt node keeps its schema and output partitioning; anything
 //! else leaves the plan unchanged.
+use super::exec::with_children;
 use super::lineage::{Origin, join_origins};
 use super::semi_pushdown::{Set, changes_between_reads, reduces, same_shape, sink};
 use ::datafusion::{
@@ -30,7 +31,7 @@ use ::datafusion::{
     },
     physical_expr::expressions::Column,
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
+        ExecutionPlan, ExecutionPlanProperties,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::reset_plan_states,
@@ -67,10 +68,7 @@ fn rebuild(
     plan: &Arc<dyn ExecutionPlan>,
     child: Arc<dyn ExecutionPlan>,
 ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
-    let rebuilt = plan.clone().replace_children(
-        vec![child],
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )?;
+    let rebuilt = with_children(plan.clone(), vec![child])?;
     Ok(same_shape(&rebuilt, plan).then_some(rebuilt))
 }
 
@@ -271,10 +269,7 @@ fn push(plan: Arc<dyn ExecutionPlan>) -> Result<Transformed<Arc<dyn ExecutionPla
             } else {
                 vec![join.left().clone(), filtered]
             };
-            let rebuilt = plan.clone().replace_children(
-                children,
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            let rebuilt = with_children(plan.clone(), children)?;
             if same_shape(&rebuilt, &plan) && rebuilt.output_ordering() == plan.output_ordering() {
                 // A join rewritten once is not rewritten again on the way up.
                 return Ok(Transformed::new(rebuilt, true, TreeNodeRecursion::Jump));

@@ -9,7 +9,7 @@
 
 ## 基准自身的错误
 
-DataFusion 55.2 有两条规则会让部分查询返回错误的行：过滤下推在列名重复时认错列，排序键去重误删还需要的键。适配器注册时会修正它们（`src/datafusion/fixes.rs`），所以作基准的 DataFusion 关掉这两条规则（`settings::sound`），不带适配器的原版 DataFusion 仍会答错。升级 DataFusion 时，先去掉这些修正，看 `FOUND` 里的对应查询是否仍然失败。
+DataFusion 56.1 有一条规则会让部分查询返回错误的行：排序键去重误删还需要的键。适配器注册时会修正它（`src/datafusion/fixes.rs`），所以作基准的 DataFusion 关掉这条规则（`settings::sound`），不带适配器的原版 DataFusion 仍会答错。升级 DataFusion 时，先去掉这些修正，看 `FOUND` 里的对应查询是否仍然失败。
 
 ## 设置
 
@@ -53,9 +53,9 @@ DataFusion 自己在不同分区数下结果不一致的查询会单独打印，
 
 每个文件的语句在有、无适配器的会话里各跑一遍，两边必须给出相同的行，或者都报错。比的是 DataFusion 本身而不是文件里的期望文本，所以这个构建没有带上的函数和格式不会误报，`EXPLAIN` 也可以不同。浮点列比较前 12 位有效数字，因为末位取决于求和顺序。
 
-有意与 DataFusion 不同的语句逐条列在 `tests/datafusion_slt.rs` 的 `INTENDED` 里，并写明 Cuberel 应该给出什么，目前是一处整数溢出、一处 DataFusion 不支持的滑动窗口，一处排序和三处带 `LIMIT` 的排序：其中一些行的排序键全部相等，哪一行在前、留下哪几行都对；其余不同（包括别处的溢出）都算失败。溢出本身由 `tests/datafusion_checked_integers.rs` 用 128 位整数独立核对。
+有意与 DataFusion 不同的语句逐条列在 `tests/datafusion_slt.rs` 的 `INTENDED` 里，并写明 Cuberel 应该给出什么，目前是九处整数溢出、一处 DataFusion 不支持的滑动窗口，一处排序和三处带 `LIMIT` 的排序：其中一些行的排序键全部相等，哪一行在前、留下哪几行都对；其余不同（包括别处的溢出）都算失败。溢出本身由 `tests/datafusion_checked_integers.rs` 用 128 位整数独立核对。
 
-语句超过 60 秒算超时，并打印位置。`aggregate_memory_spill.slt` 的两条语句偶尔超时或报内存不足，不带适配器时也一样：各分区共用文件里设的小内存上限，DataFusion 55.2 在这种情况下落盘时会死锁，或抢不到内存。所以适配器这边内存不足或超时的查询，用同样的设置把文件再跑最多三次，每次都不一致才算失败，匹配上的单独计数。行不同的结果不重跑。
+语句超过 60 秒算超时，并打印位置。`aggregate_memory_spill.slt` 的两条语句偶尔超时或报内存不足，不带适配器时也一样：各分区共用文件里设的小内存上限，先开始的分区占住内存，后面的就抢不到。DataFusion 55.2 在这种情况下落盘时还会死锁，56.0 已修复。所以适配器这边内存不足或超时的查询，用同样的设置把文件再跑最多三次，每次都不一致才算失败，匹配上的单独计数。行不同的结果不重跑。
 
 用例需要同版本的 DataFusion 仓库：
 

@@ -16,7 +16,7 @@ doctest = false
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 cuberel = { path = "..", default-features = false, features = ["parquet", "webgpu"] }
 cubecl = { git = "https://github.com/kingfolk/cubecl.git", rev = "19d4dd5dacf00a37356777a46734ee088f37dd87", default-features = false, features = ["std", "wgpu"] }
-datafusion = { version = "=55.2.0", default-features = false }
+datafusion = { version = "=56.1.0", default-features = false }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false }
 futures = "0.3"

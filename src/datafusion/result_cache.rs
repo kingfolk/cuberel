@@ -11,6 +11,7 @@ use super::{
     CubeExec,
     checked::{CheckedSum, is_sum},
     clustered::ClusteredAggregateExec,
+    exec::with_children,
     global::CubeAggregateExec,
     group::CubeGroupAggregateExec,
     join::CubeHashJoinExec,
@@ -40,9 +41,8 @@ use ::datafusion::{
         },
     },
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
-        SendableRecordBatchStream,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+        PlanProperties, SendableRecordBatchStream,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
@@ -385,11 +385,12 @@ impl Builder {
 
     fn join(&mut self, j: &HashJoinExec) -> Option<()> {
         self.push(Part::Text(format!(
-            "{:?}|{:?}|{:?}|{}|{:?}",
+            "{:?}|{:?}|{:?}|{}|{}|{:?}",
             j.join_type(),
             j.partition_mode(),
             j.null_equality(),
             j.null_aware,
+            j.null_aware_value_keys,
             j.projection
         )))?;
         self.push(Part::Num(j.on().len() as u64))?;
@@ -758,13 +759,7 @@ fn wrap_at(
     }
     // A device parent re-validates its input; one that cannot read through
     // the wrapper keeps its original, uncached subtree.
-    Ok(plan
-        .clone()
-        .replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )
-        .unwrap_or(plan))
+    Ok(with_children(plan.clone(), children).unwrap_or(plan))
 }
 
 impl JoinResultCache {

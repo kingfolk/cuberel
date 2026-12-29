@@ -131,13 +131,13 @@ async fn a_large_build_for_few_rows_is_not_fused() {
 async fn marked_builds_keep_their_partitions() {
     let customer: &[(&str, Of)] = &[("c_key", |i| i)];
     let orders: &[(&str, Of)] = &[
-        ("o_cust", |i| random(i) % 300_000),
+        ("o_cust", |i| random(i) % 900_000),
         ("o_day", |i| random(i + 3) % 100),
     ];
     let tables = [
-        // More rows than DataFusion itself collects.
-        ("customer", table(200_000, customer)),
-        ("orders", table(1 << 20, orders)),
+        // More than DataFusion itself collects.
+        ("customer", table(600_000, customer)),
+        ("orders", table(3 << 20, orders)),
     ];
     let of = |days: &str| format!("EXISTS (SELECT 1 FROM orders WHERE o_cust = c_key AND {days})");
     let sql = |filter| format!("SELECT count(*), sum(c_key) FROM customer WHERE {filter}");

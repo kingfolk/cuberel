@@ -640,7 +640,7 @@ impl ParquetTable {
     async fn listed(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
     ) -> Result<Option<Listed>> {
         let schema = self.files.schema();
         let projected: SchemaRef = match projection {
@@ -785,7 +785,7 @@ impl ParquetTable {
     async fn cached(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         limit: Option<usize>,
         summary: Option<Summary>,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
@@ -834,7 +834,7 @@ impl ParquetTable {
     async fn unchecked(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
     ) -> Result<HashSet<String>> {
         let schema = self.files.schema();
         let fields = schema.fields().iter().enumerate();
@@ -1398,7 +1398,7 @@ impl TableProvider for ParquetTable {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1857,7 +1857,7 @@ impl TableProvider for Marked {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {

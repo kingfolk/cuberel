@@ -12,7 +12,7 @@
 //! join it hands down a task context with that setting, around the join's
 //! inputs the original one, by whose identity shared subplans and the caches
 //! recognize one execution.
-use super::{estimate, task::configured};
+use super::{estimate, exec::with_children, task::configured};
 use ::datafusion::{
     common::{
         JoinType, NullEquality, Result,
@@ -21,8 +21,7 @@ use ::datafusion::{
     execution::{SendableRecordBatchStream, TaskContext},
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
-        ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
         joins::{HashJoinExec, PartitionMode},
     },
 };
@@ -102,9 +101,8 @@ pub(super) fn rewrite(
     if !changed {
         return Ok(plan);
     }
-    let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
     // A device parent that cannot read through the wrapper keeps its input.
-    let Ok(rebuilt) = plan.clone().replace_children(children, options) else {
+    let Ok(rebuilt) = with_children(plan.clone(), children) else {
         return Ok(plan);
     };
     Ok(if direct {

@@ -9,6 +9,7 @@ use ::datafusion::{
     physical_plan::{
         ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
         ReplaceChildrenOptions, SendableRecordBatchStream,
+        execution_plan::has_same_children_properties,
         metrics::{ExecutionPlanMetricsSet, MetricsSet},
         stream::RecordBatchStreamAdapter,
     },
@@ -1172,10 +1173,7 @@ fn rewrite_at(
         let exec = if same {
             exec
         } else {
-            exec.replace_children(
-                vec![input],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?
+            with_children(exec, vec![input])?
         };
         return keep_hash_partitioning(&plan, exec);
     }
@@ -1225,10 +1223,7 @@ fn rewrite_at(
         return if same {
             Ok(exec)
         } else {
-            exec.replace_children(
-                vec![input],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )
+            with_children(exec, vec![input])
         };
     }
     if (plan.is::<FilterExec>() || plan.is::<ProjectionExec>())
@@ -1296,10 +1291,7 @@ fn rewrite_at(
         {
             Ok(exec)
         } else {
-            exec.replace_children(
-                children,
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )
+            with_children(exec, children)
         };
     }
     rewrite_children(plan, engine, cache, id, budget, capture)
@@ -1468,6 +1460,20 @@ fn keep_hash_partitioning(
     )?))
 }
 
+/// `plan` over `children`: another instance even over its own ones, whose
+/// properties are only computed again where those of a child are not the same.
+pub(super) fn with_children(
+    plan: Arc<dyn ExecutionPlan>,
+    children: Vec<Arc<dyn ExecutionPlan>>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let mode = if has_same_children_properties(plan.as_ref(), &children)? {
+        ChildrenPropertiesMode::Keep
+    } else {
+        ChildrenPropertiesMode::Recompute
+    };
+    plan.replace_children(children, ReplaceChildrenOptions::new(mode))
+}
+
 pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(exec) = plan.downcast_ref::<CubeExec>() {
         return exec.region.rebuild(restore_cpu(exec.input.clone())?);
@@ -1479,10 +1485,7 @@ pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
             .into_iter()
             .map(|child| restore_cpu(child.clone()))
             .collect::<Result<Vec<_>>>()?;
-        return source.replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        );
+        return with_children(source, children);
     }
     if let Some(group) = plan.downcast_ref::<super::group::CubeGroupAggregateExec>() {
         let inputs = (group.children().into_iter())
@@ -1494,10 +1497,7 @@ pub(crate) fn restore_cpu(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
         let region = &exec.plan;
         let mut root = restore_cpu(region.input.clone())?;
         for node in region.nodes.iter().rev() {
-            root = node.clone().replace_children(
-                vec![root],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            root = with_children(node.clone(), vec![root])?;
         }
         return Ok(root);
     }

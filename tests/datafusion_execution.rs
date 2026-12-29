@@ -1,6 +1,6 @@
 #![cfg(all(feature = "datafusion", any(feature = "cpu", feature = "metal")))]
 use arrow_array::{Float32Array, Int32Array, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Metadata, Schema};
 use cuberel::{
     Executor, ResourceBudget,
     datafusion::{AdapterOptions, CubeExec, register},
@@ -29,10 +29,10 @@ fn input(rows: usize) -> RecordBatch {
     let s = Arc::new(
         Schema::new(vec![
             Field::new("x", DataType::Int32, true)
-                .with_metadata([("unit".into(), "items".into())].into()),
+                .with_metadata(Metadata::new().with("unit", "items")),
             Field::new("f", DataType::Float32, true),
         ])
-        .with_metadata([("source".into(), "fixture".into())].into()),
+        .with_metadata(Metadata::new().with("source", "fixture")),
     );
     RecordBatch::try_new(
         s,

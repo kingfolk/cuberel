@@ -264,7 +264,7 @@ impl ParquetTable {
     pub(super) async fn top_rows(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         top: &Top,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         let Some(listed) = self.listed(state, projection).await? else {

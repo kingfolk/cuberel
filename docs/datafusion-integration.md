@@ -6,9 +6,9 @@ CPU SQL and planning. The default DSL build does not depend on DataFusion/Tokio.
 
 ## Dependency contract
 
-DataFusion is pinned to **55.2.0** with default features disabled and SQL enabled.
-Its release uses Arrow 59.2, so the public Arrow adapter moves from 60.0.0 to
-**59.2.0**. Consumers must use the same Arrow major; there is no dual-version
+DataFusion is pinned to **56.1.0** with default features disabled and SQL enabled.
+Its release uses Arrow 60, so the public Arrow adapter is pinned to
+**60.3.0**. Consumers must use the same Arrow major; there is no dual-version
 RecordBatch bridge, unsafe conversion or serialization round trip. The alignment
 is a public Rust type dependency change, not a device ABI or semantic change.
 The CubeCL git revision and declared Rust 1.95 minimum are unchanged; validation
@@ -29,9 +29,9 @@ let context = SessionContext::new_with_state(state);
 ```
 
 Disabled options leave the builder unchanged. Enabled registration appends a
-`cuberel` physical rule and a final `SanityCheckPlan` to the existing rules,
-preserving DataFusion's correctness-critical distribution/ordering enforcement.
-The final sanity check is deliberate: appended custom rules must also be checked.
+`cuberel` physical rule to the existing rules, preserving DataFusion's
+correctness-critical distribution/ordering enforcement. DataFusion's planner
+checks the plan after all rules, appended ones included.
 `planning_only()` preserves the original CPU plan. Use
 `AdapterOptions::with_executor(executor)` to explicitly enable the supported
 filter/project device path. SQL parsing, catalog, binding and optimization remain
@@ -41,7 +41,7 @@ See [SQL semantics](design/sql-semantics.md) and [execution/lifetime limits](des
 ## Integer overflow
 
 Registration also makes integer `+`, `-`, `*`, unary `-` and `sum` fail when
-they overflow. DataFusion 55.2 wraps them, without an option to do otherwise.
+they overflow. DataFusion 56.1 wraps them, without an option to do otherwise.
 Plans show the operators as `checked_add`, `checked_sub`, `checked_mul` and
 `checked_neg`. `sum` adds in 128 bits and checks the total once, so the order of
 the rows and the partitioning do not matter; its partial state is a

@@ -6,7 +6,7 @@ use super::{
     worker::values,
 };
 use crate::{
-    datafusion::{SharedViewsExec, estimate, global::row_bound, lineage},
+    datafusion::{SharedViewsExec, estimate, exec::with_children, global::row_bound, lineage},
     group::Numbers,
 };
 use ::datafusion::{
@@ -14,8 +14,7 @@ use ::datafusion::{
     execution::{TaskContext, memory_pool::MemoryConsumer, memory_pool::MemoryReservation},
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, Partitioning,
-        ReplaceChildrenOptions,
+        ExecutionPlan, ExecutionPlanProperties, Partitioning,
         aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
         common::collect,
@@ -86,10 +85,7 @@ pub(super) fn supported(join: &HashJoinExec) -> Option<usize> {
 /// A join collects the input that is expected to have fewer rows, and with
 /// selective filters that is what is left of the largest table.
 pub(super) fn largest_right(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
-    let over = |children| {
-        let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-        plan.clone().replace_children(children, options).ok()
-    };
+    let over = |children| with_children(plan.clone(), children).ok();
     if plan.is::<AggregateExec>() || plan.is::<FilterExec>() || plan.is::<ProjectionExec>() {
         return over(vec![largest_right(plan.children()[0])?]);
     }

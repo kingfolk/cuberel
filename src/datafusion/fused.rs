@@ -49,6 +49,7 @@
 use super::{
     dictionary::columns,
     estimate,
+    exec::with_children,
     global::row_bound,
     narrow::{Chunk, NarrowSource},
 };
@@ -61,8 +62,8 @@ use ::datafusion::{
     execution::TaskContext,
     physical_expr::{PhysicalExpr, aggregate::AggregateFunctionExpr},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
+        SendableRecordBatchStream,
         aggregates::AggregateExec,
         execution_plan::reset_plan_states,
         metrics::{BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
@@ -601,10 +602,7 @@ pub(crate) fn replace_inputs(
     let children = (plan.children().into_iter())
         .map(|child| replace_inputs(child, old, new))
         .collect::<Result<_>>()?;
-    plan.clone().replace_children(
-        children,
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )
+    with_children(plan.clone(), children)
 }
 
 /// `plan`, a partial aggregate, fused when all of it is supported and its input

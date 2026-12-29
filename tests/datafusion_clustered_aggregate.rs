@@ -263,7 +263,7 @@ async fn semantics(executor: Executor) {
                 let context = format!("{partitions} {partitioned} {layout:?} {sql}\n{shown}");
                 assert_eq!(got, expected, "{context}");
                 let clustered = shown.contains("ClusteredAggregateExec");
-                let sorted = shown.contains("ordering_mode=Sorted");
+                let sorted = shown.contains("group_clustering_mode=Full");
                 match layout {
                     Layout::Disjoint => {
                         // Every CPU aggregate over the fact scan streams;

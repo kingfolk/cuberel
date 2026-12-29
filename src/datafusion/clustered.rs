@@ -22,6 +22,7 @@
 //! TPC-H Q18 groups 6M lineitem rows into 1.5M orders: generated lineitem
 //! partitions are contiguous order key ranges. Unclustered data keeps its
 //! plan.
+use super::exec::with_children;
 use ::datafusion::{
     common::{
         Result,
@@ -31,8 +32,8 @@ use ::datafusion::{
     execution::TaskContext,
     physical_expr::{LexOrdering, PhysicalExpr, PhysicalSortExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning,
-        PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream,
+        DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+        SendableRecordBatchStream,
         aggregates::{AggregateExec, AggregateMode},
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
@@ -230,10 +231,7 @@ fn rebuild(
     plan: &Arc<dyn ExecutionPlan>,
     child: Arc<dyn ExecutionPlan>,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    plan.clone().replace_children(
-        vec![child],
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )
+    with_children(plan.clone(), vec![child])
 }
 
 /// `Final(Repartition(Partial(scan)))` as one streaming aggregate, when the
@@ -338,10 +336,7 @@ impl ExecutionPlan for ClusteredAggregateExec {
         self: Arc<Self>,
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let inner = self.inner.clone().replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )?;
+        let inner = with_children(self.inner.clone(), children)?;
         Ok(Arc::new(Self { inner }))
     }
     fn metrics(&self) -> Option<MetricsSet> {

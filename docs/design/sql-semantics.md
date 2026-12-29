@@ -1,6 +1,6 @@
 # SQL capability profile: df55-i32-v1
 
-Capabilities are checked on bound DataFusion **55.2.0 physical expressions**,
+Capabilities are checked on bound DataFusion **56.1.0 physical expressions**,
 including explicit coercions, not SQL text. Rejected expressions retain the
 original DataFusion plan and semantics. No session arithmetic option is changed.
 

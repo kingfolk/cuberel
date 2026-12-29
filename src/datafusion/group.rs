@@ -7,7 +7,7 @@
 use super::task::Task;
 use super::{
     Unsupported,
-    exec::{CancelOnDrop, Engine, execution},
+    exec::{CancelOnDrop, Engine, execution, with_children},
     fragment::reject,
     global::{GlobalPlan, KeyOutput, Kind, Prune, Snapshot, merge_one},
     group_top::TopOrder,
@@ -661,10 +661,7 @@ impl CubeGroupAggregateExec {
         }
         let mut root = inputs[0].clone();
         for node in self.plan.nodes.iter().rev() {
-            root = node.clone().replace_children(
-                vec![root],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            root = with_children(node.clone(), vec![root])?;
         }
         Ok(root)
     }

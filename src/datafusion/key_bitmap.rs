@@ -21,7 +21,7 @@
 //! match nothing.
 use super::{
     BalancedScanExec, estimate,
-    exec::execution,
+    exec::{execution, with_children},
     lineage::{Origin, join_origins},
     semi_pushdown::{changes_between_reads, reads_dynamic_filter},
 };
@@ -39,8 +39,8 @@ use ::datafusion::{
     },
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, Distribution, ExecutionPlan,
-        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, Distribution, ExecutionPlan, ExecutionPlanProperties,
+        Partitioning, PlanProperties,
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
         joins::{HashJoinExec, PartitionMode},
@@ -330,7 +330,7 @@ impl ExecutionPlan for KeyFilterExec {
             return Err(execution("KeyFilterExec needs one child"));
         }
         if self.filter().is_some() {
-            return self.source.clone().replace_children(children, RECOMPUTE);
+            return with_children(self.source.clone(), children);
         }
         Ok(children.remove(0))
     }
@@ -622,9 +622,6 @@ pub struct KeyBitmapJoinExec {
     join: Arc<dyn ExecutionPlan>,
 }
 
-const RECOMPUTE: ReplaceChildrenOptions =
-    ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-
 fn hash_join(plan: &Arc<dyn ExecutionPlan>) -> &HashJoinExec {
     plan.downcast_ref().expect("a hash join")
 }
@@ -697,12 +694,12 @@ fn push(plan: &Arc<dyn ExecutionPlan>, test: &KeyTest) -> Result<Option<Arc<dyn 
             cell: test.cell.clone(),
         };
         return push(filter.input(), &test)?
-            .map(|child| plan.clone().replace_children(vec![child], RECOMPUTE))
+            .map(|child| with_children(plan.clone(), vec![child]))
             .transpose();
     }
     if plan.is::<CoalescePartitionsExec>() {
         return push(plan.children()[0], test)?
-            .map(|child| plan.clone().replace_children(vec![child], RECOMPUTE))
+            .map(|child| with_children(plan.clone(), vec![child]))
             .transpose();
     }
     let nested = plan.downcast_ref::<KeyBitmapJoinExec>();
@@ -738,7 +735,7 @@ fn push(plan: &Arc<dyn ExecutionPlan>, test: &KeyTest) -> Result<Option<Arc<dyn 
         None => child,
     };
     children[side] = child;
-    let join = join.clone().replace_children(children, RECOMPUTE)?;
+    let join = with_children(join.clone(), children)?;
     Ok(Some(match nested {
         Some(nested) => Arc::new(KeyBitmapJoinExec {
             source: nested.source.clone(),
@@ -768,7 +765,7 @@ fn detached(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if std::iter::zip(plan.children(), &children).all(|(a, b)| Arc::ptr_eq(a, b)) {
         return Ok(plan);
     }
-    plan.replace_children(children, RECOMPUTE)
+    with_children(plan, children)
 }
 
 /// The hash join that `plan` runs on CPU.
@@ -868,7 +865,7 @@ impl ExecutionPlan for KeyBitmapJoinExec {
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let children = children.into_iter().map(detached).collect::<Result<_>>()?;
-        Self::wrap(self.source.clone().replace_children(children, RECOMPUTE)?)
+        Self::wrap(with_children(self.source.clone(), children)?)
     }
     fn metrics(&self) -> Option<MetricsSet> {
         self.join.metrics()
@@ -1008,9 +1005,9 @@ fn turned(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan>
     if inner.schema() != outer.right().schema() || !inner.is::<HashJoinExec>() {
         return Ok(None);
     }
-    Ok(Some(plan.clone().replace_children(
+    Ok(Some(with_children(
+        plan.clone(),
         vec![outer.left().clone(), KeyBitmapJoinExec::wrap(inner)?],
-        RECOMPUTE,
     )?))
 }
 

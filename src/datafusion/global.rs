@@ -8,7 +8,7 @@ use super::{
     checked::{CheckedSum, is_sum, out_of_range},
     cost::Workload,
     dictionary::{Dictionary, DictionaryCache, is_string, snapshot_arrays},
-    exec::{CancelOnDrop, Engine, execution},
+    exec::{CancelOnDrop, Engine, execution, with_children},
     fragment::reject,
     fused::FusedAggregateExec,
     narrow::{Chunk, NarrowSource, widen},
@@ -58,7 +58,7 @@ use arrow_array::{
     types::{Date32Type, Int32Type, Int64Type, UInt8Type, UInt16Type},
 };
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer, NullBufferBuilder};
-use arrow_schema::{DataType as ArrowType, Schema as ArrowSchema, SchemaRef};
+use arrow_schema::{DataType as ArrowType, Metadata, Schema as ArrowSchema, SchemaRef};
 use futures::TryStreamExt;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
@@ -2359,7 +2359,7 @@ impl GlobalPlan {
                 if dictionaries.contains_key(&i) {
                     field
                         .with_data_type(ArrowType::Int32)
-                        .with_metadata(Default::default())
+                        .with_metadata(Metadata::new())
                 } else {
                     field
                 }
@@ -3215,10 +3215,7 @@ impl ExecutionPlan for CubeAggregateExec {
         }
         let mut root = children[0].clone();
         for node in self.plan.nodes.iter().rev() {
-            root = node.clone().replace_children(
-                vec![root],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            root = with_children(node.clone(), vec![root])?;
         }
         if self.plan.needs_groups && !children[0].is::<super::CubeGroupAggregateExec>() {
             return Ok(root);

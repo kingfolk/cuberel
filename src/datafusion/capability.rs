@@ -274,7 +274,7 @@ fn translate_pass(
     if translator.undecided {
         return Ok(None);
     }
-    let value = if key && sql_type == ArrowType::Boolean {
+    let mut value = if key && sql_type == ArrowType::Boolean {
         if expr.is::<Column>() {
             // Its device column.
             let nodes = value.expr.nodes()[..1].to_vec();
@@ -289,23 +289,22 @@ fn translate_pass(
     } else {
         value
     };
-    let columns: Vec<_> = translator.columns.values().cloned().collect();
-    let own_schema = Schema::from_fields(&columns, &translator.fields)
+    let mut program = translator.program(&value.expr)?;
+    // Of two answers to whether it is ever NULL, "no" is the better one.
+    let nullable = expr
+        .nullable(schema)
         .map_err(|e| reject("binding", e.to_string()))?;
-    let program =
-        prepare(&value.expr, &own_schema).map_err(|e| reject("expression_limit", e.to_string()))?;
+    if program.output_nullable() && !nullable {
+        value.expr = translator.never_null(value.expr, program.output_type());
+        program = translator.program(&value.expr)?;
+    }
     debug_assert!(value.effect || !program.has_integer_arithmetic());
     let output = match sql_type {
         _ if steps.is_some() => DataType::I32,
         ArrowType::Boolean if !key => DataType::Bool,
         ref other => device_type(other)?,
     };
-    if output != program.output_type()
-        || expr
-            .nullable(schema)
-            .map_err(|e| reject("binding", e.to_string()))?
-            != program.output_nullable()
-    {
+    if output != program.output_type() || program.output_nullable() && !nullable {
         return Err(reject(
             "semantic_mismatch",
             "output type/nullability differs",
@@ -1426,17 +1425,29 @@ impl Translator<'_> {
         Ok((value, listed, to - from + 1))
     }
 
+    fn program(&self, value: &Expr) -> Result<KernelProgram, Unsupported> {
+        let columns: Vec<_> = self.columns.values().cloned().collect();
+        let schema = Schema::from_fields(&columns, &self.fields)
+            .map_err(|e| reject("binding", e.to_string()))?;
+        prepare(value, &schema).map_err(|e| reject("expression_limit", e.to_string()))
+    }
+
+    /// `value`, which no row makes NULL, in a form that shows it.
+    fn never_null(&mut self, value: Expr, ty: DataType) -> Expr {
+        let zero = self.code_literal(0);
+        match ty {
+            DataType::Bool => {
+                let one = self.code_literal(1);
+                value.select(one, zero.clone()).ne_expr(zero)
+            }
+            DataType::I32 => value.replace_if(Expr::is_null, zero),
+            _ => value.replace_if(Expr::is_null, zero.cast(ty)),
+        }
+    }
+
     /// `value`, NULL where `input` is.
     fn known(&mut self, input: Expr, value: Expr, ty: DataType) -> Result<Expr, Unsupported> {
-        let nullable = {
-            let columns: Vec<_> = self.columns.values().cloned().collect();
-            let schema = Schema::from_fields(&columns, &self.fields)
-                .map_err(|e| reject("binding", e.to_string()))?;
-            prepare(&input, &schema)
-                .map_err(|e| reject("expression_limit", e.to_string()))?
-                .output_nullable()
-        };
-        if !nullable {
+        if !self.program(&input)?.output_nullable() {
             return Ok(value);
         }
         let null = self.null_value(ty)?.expr;

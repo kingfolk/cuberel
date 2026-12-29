@@ -9,7 +9,6 @@ use cuberel::{
 use datafusion::{
     execution::{runtime_env::RuntimeEnvBuilder, session_state::SessionStateBuilder},
     optimizer::Optimizer,
-    physical_optimizer::optimizer::PhysicalOptimizer,
     physical_plan::ExecutionPlan,
 };
 use std::{collections::HashSet, sync::Arc};
@@ -144,20 +143,14 @@ pub fn executors() -> Vec<(&'static str, Executor)> {
     ]
 }
 
-/// DataFusion without the rules that answer some queries wrongly
+/// DataFusion without the rule that answers some queries wrongly
 /// (`src/datafusion/fixes.rs`).
 pub fn sound(builder: SessionStateBuilder) -> SessionStateBuilder {
     let rules = Optimizer::new()
         .rules
         .into_iter()
         .filter(|rule| rule.name() != "eliminate_duplicated_expr");
-    let physical = PhysicalOptimizer::new()
-        .rules
-        .into_iter()
-        .filter(|rule| !rule.name().starts_with("FilterPushdown"));
-    builder
-        .with_optimizer_rules(rules.collect())
-        .with_physical_optimizer_rules(physical.collect())
+    builder.with_optimizer_rules(rules.collect())
 }
 
 /// No operator may be in a plan twice: repartitions, joins and caches of one

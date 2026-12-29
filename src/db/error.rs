@@ -139,7 +139,7 @@ fn kind(error: &DataFusionError) -> ErrorKind {
         E::ParquetError(e) => parquet(e),
         E::External(e) => other(e.as_ref()),
         // A rule made a plan that does not hold together.
-        E::Context(context, _) if context == "SanityCheckPlan" => ErrorKind::Internal,
+        E::Context(context, _) if context.starts_with("SanityCheckPlan") => ErrorKind::Internal,
         E::Context(_, e) | E::Diagnostic(_, e) => kind(e),
         E::Shared(e) => kind(e),
         E::Collection(errors) => worst(errors.iter().map(kind)),
@@ -246,7 +246,7 @@ mod tests {
             ErrorKind::Resource
         );
         assert_eq!(
-            of(DataFusionError::Plan("order".into()).context("SanityCheckPlan")),
+            of(DataFusionError::Plan("order".into()).context("SanityCheckPlan: the plan of")),
             ErrorKind::Internal
         );
         assert_eq!(

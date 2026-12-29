@@ -28,8 +28,8 @@ use ::datafusion::{
         utils::{conjunction, split_conjunction},
     },
     physical_plan::{
-        ExecutionPlan, ExecutionPlanProperties, InputOrderMode,
-        aggregates::{AggregateExec, AggregateMode},
+        ExecutionPlan, ExecutionPlanProperties,
+        aggregates::{AggregateExec, AggregateMode, GroupClusteringMode},
         filter::FilterExec,
         joins::HashJoinExec,
         projection::ProjectionExec,
@@ -297,10 +297,10 @@ impl Region {
 /// in. That a key has a single value is no such order.
 fn ordered(aggregate: &AggregateExec) -> bool {
     let keys = aggregate.group_expr().expr();
-    let sorted = match aggregate.input_order_mode() {
-        InputOrderMode::Linear => return false,
-        InputOrderMode::PartiallySorted(sorted) => sorted.clone(),
-        InputOrderMode::Sorted => (0..keys.len()).collect(),
+    let sorted = match aggregate.group_clustering_mode() {
+        GroupClusteringMode::None => return false,
+        GroupClusteringMode::Partial(sorted) => sorted.clone(),
+        GroupClusteringMode::Full => (0..keys.len()).collect(),
     };
     let input = aggregate.input().equivalence_properties();
     let single = |&key: &usize| {
