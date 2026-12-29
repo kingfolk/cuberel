@@ -65,4 +65,5 @@ Apple M1 8 核，TPC-H SF1，8 线程，`--release`，列已在内存里。改�
 
 - [datafusion_string_agg.rs](../../tests/datafusion_string_agg.rs) 和 [datafusion_first_rows.rs](../../tests/datafusion_first_rows.rs) 逐行比较与 DataFusion 的结果，包括 `NULL`、空字符串、`FILTER`、比内存块长的值，以及提前交出一部分组的情况。
 - 测试发现 DataFusion 分组时把 `0.0` 和 `-0.0` 算作一组，排序却分开它们。所以浮点数的组键仍由 DataFusion 做。
-- DataFusion 56.1 自己的 36 个相关测试文件，在全部设置下比较了 55608 条语句，没有不一致。
+- DataFusion 56.1 自己的全部 547 个 SQL 测试文件，在 CPU 和 Metal 的全部设置下比较了 342312 条语句，没有不一致。先前只跑了 36 个相关文件，漏掉了一处：`DISTINCT ON` 上面再接聚合时，推导行数上界的代码不认识新算子，查询报错。
+- 随机查询现在也生成 `DISTINCT ON` 和 `string_agg`。临时去掉上面那处修正，它们能发现这个错误。

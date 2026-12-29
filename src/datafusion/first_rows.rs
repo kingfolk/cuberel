@@ -51,12 +51,13 @@ const ROWS_PER_GROUP: f64 = 96.0;
 /// See the module documentation.
 #[derive(Debug)]
 pub(crate) struct FirstRowsExec {
+    /// The aggregate it replaced, for what can be told of its rows.
+    source: Arc<dyn ExecutionPlan>,
     /// Rows of a group come one after the other, and its first one first.
     input: Arc<dyn ExecutionPlan>,
     groups: Vec<Arc<dyn PhysicalExpr>>,
     /// What to take from the first rows.
     values: Vec<Arc<dyn PhysicalExpr>>,
-    properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
 }
 
@@ -112,9 +113,13 @@ impl FirstRowsExec {
             input: Arc::new(input),
             values: groups.iter().cloned().chain(values).collect(),
             groups,
-            properties: plan.properties().clone(),
+            source: plan.clone(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
+    }
+
+    pub(crate) fn source_plan(&self) -> Arc<dyn ExecutionPlan> {
+        self.source.clone()
     }
 }
 
@@ -168,7 +173,7 @@ impl ExecutionPlan for FirstRowsExec {
         "FirstRowsExec"
     }
     fn properties(&self) -> &Arc<PlanProperties> {
-        &self.properties
+        self.source.properties()
     }
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
         vec![&self.input]
@@ -198,7 +203,7 @@ impl ExecutionPlan for FirstRowsExec {
             input: children.remove(0),
             groups: self.groups.clone(),
             values: self.values.clone(),
-            properties: self.properties.clone(),
+            source: self.source.clone(),
             metrics: ExecutionPlanMetricsSet::new(),
         }))
     }

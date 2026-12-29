@@ -244,7 +244,8 @@ impl Generator {
         format!("r{}", self.aliases)
     }
 
-    /// A base table, or an aggregate over one, with a fresh alias.
+    /// A base table, an aggregate over one, or the first row of each of its
+    /// groups, with a fresh alias.
     fn relation(&mut self) -> (String, Relation) {
         let (table, rows) = *self.rng.pick(&self.sizes.clone());
         let alias = self.alias();
@@ -269,6 +270,18 @@ impl Generator {
             String::new()
         };
         let i = &inner.alias;
+        if self.rng.one_in(4) {
+            let direction = self.rng.pick(&["", " DESC", " NULLS FIRST"]);
+            let sql = format!(
+                "(SELECT DISTINCT ON ({i}.{key}) {i}.* FROM {table} {i}{filter} \
+                 ORDER BY {i}.{key}, {i}.d{direction}, {i}.id) {alias}"
+            );
+            let relation = Relation {
+                alias,
+                ..inner.clone()
+            };
+            return (sql, relation);
+        }
         let having = match self.rng.below(4) {
             0 => " HAVING COUNT(*) > 1",
             1 => " HAVING SUM(v) > 0",
@@ -514,7 +527,7 @@ impl Generator {
         } else {
             String::new()
         };
-        let call = match self.rng.below(9) {
+        let call = match self.rng.below(10) {
             0 | 1 => "COUNT(*)".into(),
             2 => {
                 let kinds = [Int32, Int64, Decimal, Date, Text, Float, Bool];
@@ -526,13 +539,19 @@ impl Generator {
             }
             4 | 5 => format!("SUM({})", self.number(scope, 2)),
             6 => format!("AVG({})", self.number(scope, 1)),
+            // The order of the values is not known, but how many there are.
+            7 => match self.column(scope, &[Text]) {
+                Some((c, _)) => format!("LENGTH(string_agg({c}, ', ')"),
+                None => "COUNT(*)".into(),
+            },
             _ => {
                 let kinds = [Int32, Int64, Decimal, Date, Text];
                 let (c, _) = self.column(scope, &kinds).unwrap();
                 format!("{}({c})", self.rng.pick(&["MIN", "MAX"]))
             }
         };
-        call + &filter
+        let end = if call.starts_with("LENGTH") { ")" } else { "" };
+        call + &filter + end
     }
 
     /// Rows of one table, each joined to at most one other row and ordered by
@@ -589,7 +608,10 @@ impl Generator {
     }
 
     /// Window functions, next to all columns that they depend on: rows that tie
-    /// are equal, so it does not matter which of them comes first.
+    /// are equal, so it does not matter which of them comes first. With more
+    /// than one function it does, since each may put another one first. So
+    /// those that depend on it are ordered by what is unique as well, or, where
+    /// that takes many columns, there is only one of them.
     fn windows(&mut self, scope: &[Relation]) -> Vec<String> {
         let kinds = [Int32, Int64, Decimal, Date, Text, Bool];
         let columns = (0..self.rng.within(2, 4)).map(|_| self.column(scope, &kinds).unwrap());
@@ -608,7 +630,11 @@ impl Generator {
             format!("PARTITION BY {by} ")
         };
         let mut outputs = names.clone();
-        for _ in 0..self.rng.within(1, 3) {
+        let key = |r: &Relation| format!("{}.{}", r.alias, r.columns[0].0);
+        let unique = scope.iter().map(key).collect::<Vec<_>>().join(", ");
+        let functions = self.rng.within(1, 3);
+        let mut depends = false;
+        for _ in 0..functions {
             let order = names.iter().map(|name| {
                 let direction = self.rng.pick(&["", " DESC", " NULLS FIRST"]);
                 format!("{name}{direction}")
@@ -639,9 +665,17 @@ impl Generator {
                 8 => format!("AVG({})", self.rng.pick(&numbers)),
                 _ => format!("SUM({})", self.rng.pick(&numbers)),
             };
+            let positional = !frame.is_empty() || call.starts_with("row") || call.starts_with('l');
+            if positional && depends && scope.len() > 2 {
+                continue;
+            }
+            depends |= positional;
             // The rows that are equal by fewer columns have one result.
             let order = match self.rng.below(3) {
                 0 if frame.is_empty() && !call.starts_with(['r', 'l']) => names[0].clone(),
+                _ if functions > 1 && positional && scope.len() <= 2 => {
+                    format!("{order}, {unique}")
+                }
                 _ => order,
             };
             outputs.push(format!("{call} OVER ({by}ORDER BY {order} {frame})"));

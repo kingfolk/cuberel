@@ -139,6 +139,9 @@ fn device_source(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>
     if let Some(radix) = plan.downcast_ref::<super::radix::RadixAggregateExec>() {
         return Some(radix.source_plan());
     }
+    if let Some(first) = plan.downcast_ref::<super::first_rows::FirstRowsExec>() {
+        return Some(first.source_plan());
+    }
     if let Some(fused) = plan.downcast_ref::<super::fused::FusedAggregateExec>() {
         return Some(fused.source_plan());
     }
