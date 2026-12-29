@@ -186,6 +186,19 @@ fn table(partitions: usize) -> MemTable {
                 all.clone().map(|i| (i % 9) as f64),
             )),
         ),
+        // Far from zero but close together, and some that are not finite.
+        (
+            "d",
+            Arc::new(Float64Array::from_iter(all.clone().map(|i| {
+                let value = 1e6 + (random(i) % 1000) as f64 / 7.0;
+                (random(i) % 3 != 0).then_some(match i % 30_011 {
+                    1 => f64::NAN,
+                    2 => f64::INFINITY,
+                    3 => f64::NEG_INFINITY,
+                    _ => value,
+                })
+            }))),
+        ),
     ];
     let schema = Arc::new(Schema::new(
         columns
@@ -206,14 +219,14 @@ fn table(partitions: usize) -> MemTable {
 }
 
 fn context(radix: Option<&Executor>, partitions: usize, memory: Option<usize>) -> SessionContext {
-    context_with(radix, partitions, memory, true)
+    context_with(radix, partitions, memory, |options| options)
 }
 
 fn context_with(
     radix: Option<&Executor>,
     partitions: usize,
     memory: Option<usize>,
-    checked: bool,
+    change: fn(AdapterOptions) -> AdapterOptions,
 ) -> SessionContext {
     let mut config = SessionConfig::new().with_target_partitions(partitions);
     // Both join sides repartitioned: the aggregate's partitioning is used.
@@ -237,9 +250,8 @@ fn context_with(
                 .with_collected_builds(0)
                 // It would take the ones with few groups.
                 .with_fused_aggregates(0)
-                .with_radix_aggregates(1)
-                .with_checked_integers(checked);
-        builder = register(builder, options);
+                .with_radix_aggregates(1);
+        builder = register(builder, change(options));
     }
     let ctx = SessionContext::new_with_state(builder.build());
     ctx.register_table("g", Arc::new(table(partitions)))
@@ -290,7 +302,9 @@ async fn same_rows_as_datafusion() {
         let cpu = context(None, partitions, None);
         let checked = context(Some(&executor), partitions, None);
         // As DataFusion, whose sums of `w` wrap.
-        let ctx = context_with(Some(&executor), partitions, None, false);
+        let ctx = context_with(Some(&executor), partitions, None, |options| {
+            options.with_checked_integers(false)
+        });
         for (sql, replaced) in [
             ("SELECT b, sum(p), count(*) FROM g GROUP BY b", 1),
             (
@@ -359,11 +373,19 @@ async fn same_rows_as_datafusion() {
                  JOIN (SELECT l, count(i) AS r FROM g GROUP BY l) y ON x.l = y.l",
                 2,
             ),
+            // Means that are exact: of integers, decimals and whole doubles.
+            ("SELECT b, avg(v), avg(f), sum(f) FROM g GROUP BY b", 1),
+            (
+                "SELECT n, avg(p), avg(m), avg(q), sum(m), count(m), count(*) FROM g GROUP BY n",
+                1,
+            ),
+            ("SELECT a, avg(q), avg(u), avg(u * 2) FROM g GROUP BY a", 0),
+            ("SELECT a, avg(q), avg(u), avg(-m) FROM g GROUP BY a", 1),
             // Not supported: kept.
             ("SELECT f, sum(p) FROM g GROUP BY f", 0),
-            ("SELECT b, avg(v) FROM g GROUP BY b", 0),
             ("SELECT l, o, k, s, count(*) FROM g GROUP BY l, o, k, s", 0),
-            ("SELECT b, avg(p) FROM g GROUP BY b", 0),
+            ("SELECT b, avg(DISTINCT p) FROM g GROUP BY b", 2),
+            ("SELECT b, avg(DISTINCT f) FROM g GROUP BY b", 1),
             ("SELECT b, sum(p) FILTER (WHERE a > 0) FROM g GROUP BY b", 0),
             ("SELECT b, min(s) FROM g GROUP BY b", 0),
         ] {
@@ -399,6 +421,68 @@ async fn same_rows_as_datafusion() {
             }
         }
     }
+}
+
+/// Sums of doubles depend on their order, so the last digits may differ.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doubles_as_datafusion() {
+    let executor = executor();
+    for partitions in [2, 8] {
+        let cpu = context(None, partitions, None);
+        let ctx = context(Some(&executor), partitions, None);
+        // Groups with few rows and with many, and with only NULLs.
+        for keys in ["b", "a", "n", "c", "b, i", "l"] {
+            for of in ["d", "CAST(m AS DOUBLE)", "f"] {
+                let sql = format!(
+                    "SELECT {keys}, count(*), count({of}), sum({of}), avg({of}), stddev({of}), \
+                     stddev_pop({of}), var_samp({of}), var_pop({of}), sum(p) FROM g GROUP BY {keys}"
+                );
+                let expected = collect(plan(&cpu, &sql).await, cpu.task_ctx()).await;
+                let expected = sorted(&expected.unwrap());
+                let plan = plan(&ctx, &sql).await;
+                assert_eq!(radix(&plan), 1, "{sql}");
+                let got = sorted(&collect(plan, ctx.task_ctx()).await.unwrap());
+                assert_eq!(got.len(), expected.len(), "{sql}");
+                for (got, expected) in got.iter().zip(&expected) {
+                    let cells = got.split('|').zip(expected.split('|'));
+                    let same = |(got, expected): (&str, &str)| {
+                        got == expected
+                            || matches!(
+                                (got.parse::<f64>(), expected.parse::<f64>()),
+                                (Ok(a), Ok(b)) if (a - b).abs() <= 1e-6 * b.abs().max(1.0)
+                            )
+                    };
+                    assert!(
+                        cells.into_iter().all(same),
+                        "{partitions} {sql}\n{got}\n{expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two equal aggregates run once, also when only an estimate, and no bound, of
+/// their groups says that they fit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn equal_aggregates_are_shared() {
+    let executor = executor();
+    let cpu = context(None, 4, None);
+    // About 14,000 groups of 25 bytes fit, and one for each row of the table
+    // would not.
+    let ctx = context_with(Some(&executor), 4, None, |options| {
+        options.with_shared_subplans(8 * ROWS as u64)
+    });
+    let sql = "WITH t AS (SELECT b, avg(p) AS x, stddev(p) AS y FROM g WHERE a = 2 AND v > 40 \
+               GROUP BY b) \
+               SELECT s.b, s.x + t.x, round(s.y + t.y, 6) FROM t s JOIN t ON s.b = t.b + 1";
+    let expected = collect(plan(&cpu, sql).await, cpu.task_ctx()).await;
+    let plan = plan(&ctx, sql).await;
+    let shown = displayable(plan.as_ref()).indent(true).to_string();
+    let shared = shown.matches("SharedSubplanExec").count();
+    assert_eq!((radix(&plan), shared), (2, 2), "{shown}");
+    let got = collect(plan, ctx.task_ctx()).await;
+    assert_eq!(sorted(&got.unwrap()), sorted(&expected.unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -609,7 +609,8 @@ impl Generator {
         } else {
             String::new()
         };
-        let call = match self.rng.below(10) {
+        let mut end = "";
+        let call = match self.rng.below(12) {
             0 | 1 => "COUNT(*)".into(),
             2 => {
                 let kinds = [Int32, Int64, Decimal, Date, Text, Float, Bool];
@@ -623,16 +624,36 @@ impl Generator {
             6 => format!("AVG({})", self.number(scope, 1)),
             // The order of the values is not known, but how many there are.
             7 => match self.column(scope, &[Text]) {
-                Some((c, _)) => format!("LENGTH(string_agg({c}, ', ')"),
+                Some((c, _)) => {
+                    end = ")";
+                    format!("LENGTH(string_agg({c}, ', ')")
+                }
                 None => "COUNT(*)".into(),
             },
+            // Exact in any order: all are multiples of a quarter.
+            8 => match self.column(scope, &[Float]) {
+                Some((c, _)) => format!("{}({c})", self.rng.pick(&["SUM", "AVG"])),
+                None => "COUNT(*)".into(),
+            },
+            // The last digits depend on the order. What is added keeps the
+            // values away from the middle between two rounded ones.
+            9 => {
+                let functions = ["STDDEV", "STDDEV_POP", "VAR_SAMP", "VAR_POP"];
+                let function = *self.rng.pick(&functions);
+                match self.column(scope, &[Int32]) {
+                    Some((c, _)) => {
+                        end = " + 0.00000123, 4)";
+                        format!("ROUND({function}({c})")
+                    }
+                    None => "COUNT(*)".into(),
+                }
+            }
             _ => {
                 let kinds = [Int32, Int64, Decimal, Date, Text];
                 let (c, _) = self.column(scope, &kinds).unwrap();
                 format!("{}({c})", self.rng.pick(&["MIN", "MAX"]))
             }
         };
-        let end = if call.starts_with("LENGTH") { ")" } else { "" };
         call + &filter + end
     }
 

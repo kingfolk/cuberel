@@ -1,0 +1,219 @@
+{"round": 0, "build": "before", "name": "a_stddev_self_join", "times_ms": [115.825, 29.243, 29.257, 28.681, 29.29, 29.044, 29.632, 30.42, 29.952, 29.223], "scale": 1}
+{"round": 0, "build": "before", "name": "b_avg_dec_part", "times_ms": [104.787, 100.923, 84.414, 79.902, 80.183, 81.185, 81.931, 82.077, 81.109, 80.589], "scale": 1}
+{"round": 0, "build": "before", "name": "c_avg_dbl_part", "times_ms": [88.318, 93.464, 74.159, 74.093, 74.629, 75.139, 73.021, 74.382, 73.791, 74.558], "scale": 1}
+{"round": 0, "build": "before", "name": "d_std_part", "times_ms": [121.637, 122.404, 100.662, 103.595, 120.841, 121.954, 116.492, 123.644, 114.782, 117.24], "scale": 1}
+{"round": 0, "build": "before", "name": "e_avg_order", "times_ms": [81.215, 70.961, 45.301, 54.702, 45.533, 56.146, 46.782, 50.108, 45.504, 555.91], "scale": 1}
+{"round": 0, "build": "before", "name": "f_std_supp_month", "times_ms": [124.362, 132.165, 106.024, 107.526, 107.574, 105.372, 106.171, 106.202, 103.693, 106.323], "scale": 1}
+{"round": 0, "build": "before", "name": "g_avg_supp", "times_ms": [18.63, 526.26, 8.851, 8.479, 8.587, 8.642, 8.581, 8.585, 8.574, 8.741], "scale": 1}
+{"round": 0, "build": "before", "name": "h_avg_40k", "times_ms": [40.439, 66.544, 10.649, 10.213, 10.431, 10.381, 10.277, 10.277, 10.646, 10.647], "scale": 1}
+{"round": 0, "build": "before", "name": "i_std_40k", "times_ms": [43.87, 46.245, 26.241, 28.092, 27.337, 26.422, 25.796, 25.749, 26.154, 26.762], "scale": 1}
+{"round": 0, "build": "before", "name": "j_avg_100k", "times_ms": [66.709, 65.985, 12.599, 12.152, 12.328, 12.272, 12.386, 12.373, 12.478, 12.305], "scale": 1}
+{"round": 0, "build": "before", "name": "k_deviation_per_part", "times_ms": [204.559, 204.419, 183.543, 185.239, 186.813, 185.828, 183.674, 186.466, 184.232, 185.892], "scale": 1}
+{"round": 0, "build": "before", "name": "l_mean_per_order", "times_ms": [65.57, 70.713, 47.383, 46.779, 47.116, 46.668, 49.456, 48.802, 119.663, 48.953], "scale": 1}
+{"round": 0, "build": "after", "name": "a_stddev_self_join", "times_ms": [101.119, 21.473, 21.655, 22.013, 21.585, 21.967, 22.585, 21.868, 21.79, 21.59], "scale": 1}
+{"round": 0, "build": "after", "name": "b_avg_dec_part", "times_ms": [48.561, 54.744, 29.425, 28.793, 33.257, 32.81, 29.373, 33.659, 35.841, 33.6], "scale": 1}
+{"round": 0, "build": "after", "name": "c_avg_dbl_part", "times_ms": [50.331, 54.078, 34.446, 31.553, 29.773, 34.215, 35.563, 33.757, 35.191, 31.319], "scale": 1}
+{"round": 0, "build": "after", "name": "d_std_part", "times_ms": [50.67, 62.254, 42.77, 37.395, 43.968, 44.915, 42.46, 42.807, 36.515, 43.429], "scale": 1}
+{"round": 0, "build": "after", "name": "e_avg_order", "times_ms": [46.404, 45.804, 21.387, 21.816, 21.954, 21.012, 21.041, 21.633, 22.279, 22.258], "scale": 1}
+{"round": 0, "build": "after", "name": "f_std_supp_month", "times_ms": [70.943, 79.75, 50.767, 55.724, 50.335, 54.627, 52.788, 49.686, 49.302, 55.988], "scale": 1}
+{"round": 0, "build": "after", "name": "g_avg_supp", "times_ms": [21.209, 495.879, 8.896, 8.436, 8.412, 8.559, 8.551, 8.605, 8.683, 8.758], "scale": 1}
+{"round": 0, "build": "after", "name": "h_avg_40k", "times_ms": [44.994, 66.931, 10.727, 10.392, 10.184, 10.401, 10.568, 10.247, 10.418, 10.967], "scale": 1}
+{"round": 0, "build": "after", "name": "i_std_40k", "times_ms": [47.107, 48.812, 26.312, 25.864, 26.139, 27.751, 26.237, 26.456, 25.698, 28.667], "scale": 1}
+{"round": 0, "build": "after", "name": "j_avg_100k", "times_ms": [44.031, 66.125, 12.417, 12.191, 12.157, 12.287, 12.322, 12.338, 12.296, 12.329], "scale": 1}
+{"round": 0, "build": "after", "name": "k_deviation_per_part", "times_ms": [78.578, 91.247, 61.17, 73.036, 60.795, 62.486, 62.904, 70.266, 73.693, 61.575], "scale": 1}
+{"round": 0, "build": "after", "name": "l_mean_per_order", "times_ms": [49.205, 48.163, 24.221, 24.734, 24.879, 23.964, 25.43, 24.838, 24.795, 23.799], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "a_stddev_self_join", "times_ms": [72.459, 66.111, 67.03, 64.901, 67.225, 66.247, 65.524, 64.461, 68.786, 66.296], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "b_avg_dec_part", "times_ms": [96.369, 95.32, 97.345, 95.93, 96.1, 98.09, 97.023, 97.345, 96.487, 97.878], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "c_avg_dbl_part", "times_ms": [90.034, 91.355, 89.533, 89.837, 89.82, 89.617, 88.178, 87.473, 98.852, 89.743], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "d_std_part", "times_ms": [120.506, 118.328, 119.072, 116.395, 120.641, 120.337, 117.346, 118.152, 116.236, 115.282], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "e_avg_order", "times_ms": [65.187, 65.801, 64.938, 64.385, 65.443, 66.659, 64.374, 64.123, 64.283, 64.311], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "f_std_supp_month", "times_ms": [122.801, 122.064, 122.704, 125.046, 122.133, 123.942, 122.954, 125.202, 125.657, 122.89], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "g_avg_supp", "times_ms": [15.358, 15.6, 14.884, 17.126, 16.341, 15.542, 15.388, 15.509, 15.283, 15.855], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "h_avg_40k", "times_ms": [36.328, 38.104, 37.049, 37.297, 37.4, 33.969, 36.94, 37.977, 35.534, 38.415], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "i_std_40k", "times_ms": [46.429, 42.331, 44.126, 44.64, 43.257, 45.273, 41.511, 41.215, 45.876, 40.631], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "j_avg_100k", "times_ms": [67.968, 65.985, 65.55, 67.144, 65.359, 66.958, 68.678, 68.231, 64.977, 65.035], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "k_deviation_per_part", "times_ms": [199.53, 204.51, 203.882, 206.64, 200.962, 202.034, 203.734, 204.899, 200.82, 204.638], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "l_mean_per_order", "times_ms": [70.791, 70.313, 69.919, 69.853, 70.032, 70.438, 70.993, 71.353, 73.552, 69.289], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "a_stddev_self_join", "times_ms": [24.052, 15.907, 16.189, 15.925, 15.707, 15.695, 16.148, 15.734, 15.858], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "b_avg_dec_part", "times_ms": [63.039, 59.965, 59.005, 58.205, 58.702, 57.446, 58.674, 58.458, 59.074], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "c_avg_dbl_part", "times_ms": [49.567, 48.746, 49.01, 48.857, 50.477, 48.398, 47.275, 50.175, 48.765], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "d_std_part", "times_ms": [62.493, 62.082, 62.17, 62.032, 60.571, 61.813, 63.122, 60.207, 62.282], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "e_avg_order", "times_ms": [28.868, 29.711, 29.447, 28.542, 29.746, 29.127, 30.148, 28.939, 29.759], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "f_std_supp_month", "times_ms": [65.546, 66.282, 68.616, 67.421, 65.213, 65.374, 64.622, 65.965, 66.413], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "g_avg_supp", "times_ms": [13.195, 13.057, 12.715, 13.383, 12.661, 12.797, 12.653, 12.69, 12.948], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "h_avg_40k", "times_ms": [57.381, 45.072, 57.316, 57.284, 55.154, 57.21, 45.815, 57.173, 46.372], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "i_std_40k", "times_ms": [59.979, 58.955, 61.274, 48.424, 59.934, 59.547, 59.791, 60.239, 58.953], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "j_avg_100k", "times_ms": [60.416, 63.799, 59.06, 60.936, 62.503, 59.12, 61.478, 60.716, 61.174], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "k_deviation_per_part", "times_ms": [90.277, 92.436, 87.938, 92.685, 88.147, 90.672, 89.949, 89.845, 90.583], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "l_mean_per_order", "times_ms": [37.066, 35.421, 35.138, 35.448, 34.474, 35.535, 35.131, 33.86, 35.438], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "a_stddev_self_join", "times_ms": [67.607, 67.692, 65.84, 65.547, 65.765, 64.582, 69.613, 67.246, 67.657, 65.706], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "b_avg_dec_part", "times_ms": [98.42, 100.078, 98.313, 98.209, 97.544, 96.159, 97.11, 93.968, 96.362, 97.055], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "c_avg_dbl_part", "times_ms": [90.253, 92.014, 88.507, 88.132, 90.041, 91.544, 87.914, 89.282, 89.876, 89.757], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "d_std_part", "times_ms": [118.906, 119.815, 120.385, 121.325, 117.529, 119.515, 116.954, 117.216, 118.326, 120.107], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "e_avg_order", "times_ms": [61.768, 62.208, 62.668, 63.707, 63.784, 64.53, 63.555, 65.283, 63.439, 68.442], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "f_std_supp_month", "times_ms": [121.795, 123.522, 126.294, 125.915, 125.124, 122.384, 124.879, 125.993, 123.446, 125.17], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "g_avg_supp", "times_ms": [15.862, 16.131, 15.442, 16.589, 16.582, 16.036, 15.75, 16.355, 17.503, 15.259], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "h_avg_40k", "times_ms": [37.001, 36.122, 35.477, 37.462, 40.598, 39.137, 37.261, 36.341, 36.762, 39.519], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "i_std_40k", "times_ms": [41.399, 43.849, 43.059, 43.91, 41.709, 45.871, 42.878, 45.14, 44.12, 42.379], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "j_avg_100k", "times_ms": [69.203, 67.759, 67.322, 67.736, 68.645, 68.019, 67.434, 65.536, 66.592, 69.519], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "k_deviation_per_part", "times_ms": [204.628, 201.167, 204.277, 203.221, 201.747, 207.243, 201.991, 205.094, 203.929, 205.48], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "l_mean_per_order", "times_ms": [73.515, 70.84, 72.954, 71.944, 70.541, 69.362, 70.32, 70.747, 69.732, 73.885], "scale": 1}
+{"round": 1, "build": "after", "name": "a_stddev_self_join", "times_ms": [39.129, 22.367, 21.495, 21.632, 21.94, 21.212, 21.863, 21.61, 21.482, 21.82], "scale": 1}
+{"round": 1, "build": "after", "name": "b_avg_dec_part", "times_ms": [46.572, 54.29, 33.392, 34.086, 34.101, 33.964, 34.667, 29.535, 32.293, 33.18], "scale": 1}
+{"round": 1, "build": "after", "name": "c_avg_dbl_part", "times_ms": [49.895, 53.15, 30.039, 30.157, 33.783, 29.898, 30.879, 30.613, 35.507, 35.29], "scale": 1}
+{"round": 1, "build": "after", "name": "d_std_part", "times_ms": [52.565, 61.872, 44.248, 36.293, 43.465, 42.625, 44.474, 44.427, 43.54, 38.567], "scale": 1}
+{"round": 1, "build": "after", "name": "e_avg_order", "times_ms": [47.218, 45.135, 21.008, 21.424, 20.859, 21.771, 23.487, 21.057, 20.748, 21.427], "scale": 1}
+{"round": 1, "build": "after", "name": "f_std_supp_month", "times_ms": [71.5, 80.836, 55.769, 51.806, 50.157, 50.684, 49.187, 50.294, 49.199, 54.242], "scale": 1}
+{"round": 1, "build": "after", "name": "g_avg_supp", "times_ms": [19.758, 476.49, 9.543, 8.519, 9.195, 8.708, 8.551, 9.418, 9.341, 8.815], "scale": 1}
+{"round": 1, "build": "after", "name": "h_avg_40k", "times_ms": [44.966, 65.32, 10.743, 10.156, 10.111, 10.072, 10.223, 10.316, 10.27, 10.658], "scale": 1}
+{"round": 1, "build": "after", "name": "i_std_40k", "times_ms": [48.11, 46.421, 26.913, 25.916, 26.05, 26.065, 26.095, 27.352, 25.78, 26.634], "scale": 1}
+{"round": 1, "build": "after", "name": "j_avg_100k", "times_ms": [44.359, 65.367, 12.665, 12.36, 12.513, 12.547, 12.467, 12.506, 12.573, 12.443], "scale": 1}
+{"round": 1, "build": "after", "name": "k_deviation_per_part", "times_ms": [77.684, 94.052, 74.803, 71.049, 64.615, 70.934, 61.158, 63.229, 69.998, 69.308], "scale": 1}
+{"round": 1, "build": "after", "name": "l_mean_per_order", "times_ms": [46.225, 50.228, 24.084, 23.765, 25.073, 24.223, 25.141, 23.722, 23.895, 23.428], "scale": 1}
+{"round": 1, "build": "before", "name": "a_stddev_self_join", "times_ms": [48.523, 29.519, 29.634, 30.025, 29.63, 29.485, 29.154, 30.708, 29.004, 29.191], "scale": 1}
+{"round": 1, "build": "before", "name": "b_avg_dec_part", "times_ms": [100.644, 99.464, 80.148, 80.257, 81.4, 80.379, 80.303, 79.897, 80.833, 80.436], "scale": 1}
+{"round": 1, "build": "before", "name": "c_avg_dbl_part", "times_ms": [91.292, 93.891, 73.279, 73.289, 74.226, 73.756, 74.312, 74.102, 73.425, 73.253], "scale": 1}
+{"round": 1, "build": "before", "name": "d_std_part", "times_ms": [121.225, 120.609, 104.819, 102.209, 104.36, 103.508, 104.564, 100.88, 104.902, 101.418], "scale": 1}
+{"round": 1, "build": "before", "name": "e_avg_order", "times_ms": [67.179, 66.138, 44.153, 42.82, 42.342, 43.611, 50.601, 43.419, 43.513, 44.574], "scale": 1}
+{"round": 1, "build": "before", "name": "f_std_supp_month", "times_ms": [126.583, 131.219, 108.688, 106.0, 106.949, 108.249, 104.173, 103.907, 106.484, 106.225], "scale": 1}
+{"round": 1, "build": "before", "name": "g_avg_supp", "times_ms": [18.18, 477.742, 9.434, 8.684, 8.924, 8.671, 8.56, 8.705, 9.135, 8.891], "scale": 1}
+{"round": 1, "build": "before", "name": "h_avg_40k", "times_ms": [38.315, 58.415, 10.566, 10.076, 10.053, 10.319, 10.188, 10.131, 10.136, 10.542], "scale": 1}
+{"round": 1, "build": "before", "name": "i_std_40k", "times_ms": [41.903, 44.329, 25.392, 25.407, 25.301, 28.008, 29.039, 26.322, 25.12, 26.647], "scale": 1}
+{"round": 1, "build": "before", "name": "j_avg_100k", "times_ms": [65.424, 66.222, 12.508, 12.065, 12.151, 12.291, 12.374, 12.29, 12.307, 12.15], "scale": 1}
+{"round": 1, "build": "before", "name": "k_deviation_per_part", "times_ms": [201.312, 205.313, 185.116, 184.534, 183.004, 186.655, 186.378, 190.184, 185.167, 187.222], "scale": 1}
+{"round": 1, "build": "before", "name": "l_mean_per_order", "times_ms": [67.887, 74.731, 85.97, 48.23, 49.057, 49.8, 46.886, 48.359, 49.208, 48.041], "scale": 1}
+{"round": 2, "build": "before", "name": "a_stddev_self_join", "times_ms": [47.76, 31.018, 29.321, 30.036, 28.947, 30.106, 28.589, 29.145, 30.285, 30.239], "scale": 1}
+{"round": 2, "build": "before", "name": "b_avg_dec_part", "times_ms": [103.856, 105.515, 82.331, 82.447, 80.819, 80.289, 83.197, 79.895, 80.123, 80.884], "scale": 1}
+{"round": 2, "build": "before", "name": "c_avg_dbl_part", "times_ms": [90.147, 93.218, 75.263, 73.549, 73.469, 74.141, 73.252, 74.205, 73.794, 74.911], "scale": 1}
+{"round": 2, "build": "before", "name": "d_std_part", "times_ms": [119.673, 122.838, 106.45, 116.29, 127.302, 129.619, 123.737, 123.54, 118.555, 118.189], "scale": 1}
+{"round": 2, "build": "before", "name": "e_avg_order", "times_ms": [95.145, 78.695, 44.378, 43.532, 45.537, 44.508, 44.899, 45.408, 43.531, 44.237], "scale": 1}
+{"round": 2, "build": "before", "name": "f_std_supp_month", "times_ms": [126.632, 133.98, 105.424, 105.054, 103.588, 106.152, 105.106, 105.528, 106.524, 107.955], "scale": 1}
+{"round": 2, "build": "before", "name": "g_avg_supp", "times_ms": [20.161, 476.174, 9.631, 8.576, 8.545, 9.195, 9.036, 9.172, 9.303, 9.221], "scale": 1}
+{"round": 2, "build": "before", "name": "h_avg_40k", "times_ms": [37.221, 65.641, 10.449, 9.843, 10.243, 10.185, 10.207, 10.01, 10.372, 10.514], "scale": 1}
+{"round": 2, "build": "before", "name": "i_std_40k", "times_ms": [41.493, 44.206, 25.99, 25.839, 26.682, 25.547, 25.846, 25.299, 26.316, 25.816], "scale": 1}
+{"round": 2, "build": "before", "name": "j_avg_100k", "times_ms": [66.975, 66.962, 12.454, 12.28, 11.914, 12.082, 12.203, 11.975, 12.38, 12.208], "scale": 1}
+{"round": 2, "build": "before", "name": "k_deviation_per_part", "times_ms": [200.544, 221.85, 199.44, 185.324, 188.094, 185.255, 184.361, 187.182, 184.838, 185.326], "scale": 1}
+{"round": 2, "build": "before", "name": "l_mean_per_order", "times_ms": [65.675, 70.704, 48.417, 48.508, 46.704, 49.058, 47.145, 49.201, 49.202, 48.92], "scale": 1}
+{"round": 2, "build": "after", "name": "a_stddev_self_join", "times_ms": [39.272, 24.04, 23.53, 22.095, 21.954, 21.77, 21.96, 21.732, 21.844, 22.021], "scale": 1}
+{"round": 2, "build": "after", "name": "b_avg_dec_part", "times_ms": [46.701, 53.528, 33.258, 34.589, 29.755, 33.798, 33.522, 29.403, 29.281, 33.946], "scale": 1}
+{"round": 2, "build": "after", "name": "c_avg_dbl_part", "times_ms": [47.413, 53.261, 35.419, 36.145, 35.024, 37.485, 35.579, 30.415, 31.417, 30.073], "scale": 1}
+{"round": 2, "build": "after", "name": "d_std_part", "times_ms": [51.451, 63.517, 44.215, 44.193, 43.255, 36.526, 45.057, 43.065, 38.559, 36.599], "scale": 1}
+{"round": 2, "build": "after", "name": "e_avg_order", "times_ms": [45.937, 45.661, 21.824, 20.216, 20.097, 22.54, 20.815, 20.835, 20.456, 21.629], "scale": 1}
+{"round": 2, "build": "after", "name": "f_std_supp_month", "times_ms": [75.257, 78.87, 51.005, 49.073, 49.631, 54.742, 55.888, 49.857, 48.831, 56.585], "scale": 1}
+{"round": 2, "build": "after", "name": "g_avg_supp", "times_ms": [21.243, 517.903, 9.204, 9.024, 10.568, 9.148, 10.78, 19.051, 9.854, 8.944], "scale": 1}
+{"round": 2, "build": "after", "name": "h_avg_40k", "times_ms": [49.809, 65.913, 10.398, 10.28, 10.352, 10.577, 10.65, 10.269, 10.721, 11.121], "scale": 1}
+{"round": 2, "build": "after", "name": "i_std_40k", "times_ms": [46.321, 46.575, 26.832, 25.967, 25.793, 29.002, 28.442, 26.14, 27.955, 25.671], "scale": 1}
+{"round": 2, "build": "after", "name": "j_avg_100k", "times_ms": [44.603, 70.537, 12.966, 12.924, 12.474, 12.869, 12.593, 12.889, 12.772, 12.674], "scale": 1}
+{"round": 2, "build": "after", "name": "k_deviation_per_part", "times_ms": [87.031, 115.344, 72.346, 71.259, 61.446, 142.086, 61.369, 70.906, 71.408, 63.223], "scale": 1}
+{"round": 2, "build": "after", "name": "l_mean_per_order", "times_ms": [49.104, 48.2, 25.797, 24.832, 25.477, 25.063, 25.069, 25.809, 24.293, 24.683], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "a_stddev_self_join", "times_ms": [66.87, 66.766, 65.309, 65.623, 65.837, 65.188, 64.642, 66.237, 65.278, 66.662], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "b_avg_dec_part", "times_ms": [96.346, 94.391, 97.143, 97.427, 95.428, 95.939, 95.895, 98.069, 100.495, 98.168], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "c_avg_dbl_part", "times_ms": [87.899, 88.616, 90.078, 91.791, 89.097, 89.588, 89.15, 90.007, 90.065, 89.817], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "d_std_part", "times_ms": [119.485, 119.922, 119.463, 118.801, 120.843, 119.516, 118.122, 118.846, 117.547, 119.249], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "e_avg_order", "times_ms": [62.262, 61.798, 63.793, 65.309, 63.999, 64.012, 63.281, 68.581, 64.441, 62.877], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "f_std_supp_month", "times_ms": [122.671, 123.693, 123.538, 121.58, 124.139, 123.378, 124.647, 129.023, 121.463, 125.947], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "g_avg_supp", "times_ms": [18.15, 15.847, 16.522, 16.254, 16.578, 16.721, 16.273, 17.859, 16.932, 16.32], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "h_avg_40k", "times_ms": [36.632, 39.893, 37.253, 36.392, 37.702, 37.582, 38.721, 37.933, 36.558, 39.243], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "i_std_40k", "times_ms": [45.593, 49.252, 46.312, 47.941, 45.733, 44.499, 44.633, 44.987, 40.383, 46.368], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "j_avg_100k", "times_ms": [67.506, 75.357, 68.189, 66.899, 68.567, 67.603, 66.814, 67.184, 71.82, 68.286], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "k_deviation_per_part", "times_ms": [206.052, 207.234, 204.467, 200.955, 204.194, 204.875, 201.972, 203.994, 200.942, 201.949], "scale": 1}
+{"round": 2, "build": "datafusion", "name": "l_mean_per_order", "times_ms": [70.202, 71.741, 70.812, 69.787, 70.737, 69.432, 71.21, 70.237, 69.068, 69.931], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_avgdbl_033000", "times_ms": [35.554, 37.179, 18.321, 17.581, 17.733, 18.105, 17.88, 18.004, 18.148], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_avgdbl_050000", "times_ms": [38.638, 40.003, 21.725, 22.107, 21.88, 21.516, 21.681, 21.692, 22.007], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_avgdbl_070000", "times_ms": [49.98, 54.467, 35.76, 35.813, 35.301, 34.969, 35.383, 35.363, 35.867], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_avgdbl_100000", "times_ms": [58.96, 64.755, 45.74, 45.858, 45.773, 45.193, 46.036, 45.5, 45.781], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_avgdbl_140000", "times_ms": [80.418, 86.221, 63.354, 64.61, 63.454, 64.523, 64.061, 63.703, 63.932], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_few_std_033000", "times_ms": [36.163, 36.663, 11.531, 11.468, 11.39, 12.208, 11.666, 12.075, 11.881], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_few_std_060000", "times_ms": [31.629, 36.763, 13.925, 13.914, 13.723, 14.085, 14.452, 14.323, 14.65], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_few_std_080000", "times_ms": [36.739, 39.333, 15.71, 16.266, 15.831, 16.428, 16.963, 15.748, 16.562], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_std_033000", "times_ms": [45.345, 45.156, 28.577, 24.561, 24.022, 22.952, 23.308, 24.008, 26.05], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_std_050000", "times_ms": [48.504, 51.009, 30.305, 30.114, 31.616, 30.826, 33.493, 30.546, 31.763], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_std_070000", "times_ms": [63.169, 68.403, 48.99, 49.598, 49.743, 48.84, 49.179, 49.672, 50.003], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_std_100000", "times_ms": [80.614, 85.876, 70.437, 66.196, 66.825, 66.207, 66.67, 65.967, 65.351], "scale": 1}
+{"round": 0, "build": "before", "name": "groups_std_140000", "times_ms": [111.191, 109.469, 90.057, 87.121, 89.521, 88.963, 89.259, 91.381, 93.581], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_avgdbl_033000", "times_ms": [101.742, 50.878, 30.013, 30.415, 31.139, 33.02, 29.801, 29.177, 30.365], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_avgdbl_050000", "times_ms": [45.564, 49.479, 29.933, 29.857, 29.438, 29.908, 32.084, 30.796, 33.823], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_avgdbl_070000", "times_ms": [46.352, 49.954, 30.096, 31.448, 33.059, 32.105, 31.635, 30.39, 30.214], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_avgdbl_100000", "times_ms": [48.721, 52.841, 30.513, 30.724, 30.577, 34.037, 31.611, 33.67, 30.408], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_avgdbl_140000", "times_ms": [47.916, 51.142, 30.902, 30.421, 30.992, 30.956, 32.445, 34.221, 31.975], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_few_std_033000", "times_ms": [39.045, 36.196, 11.085, 12.284, 12.067, 10.706, 11.597, 11.194, 11.184], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_few_std_060000", "times_ms": [31.591, 35.697, 12.167, 11.98, 11.965, 11.852, 12.178, 11.779, 11.946], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_few_std_080000", "times_ms": [31.045, 36.439, 11.808, 11.872, 12.495, 12.132, 11.732, 12.217, 12.497], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_std_033000", "times_ms": [53.196, 56.926, 37.028, 34.557, 36.343, 36.52, 35.311, 36.156, 34.383], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_std_050000", "times_ms": [53.145, 55.796, 39.68, 35.532, 38.261, 35.126, 37.02, 35.385, 38.94], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_std_070000", "times_ms": [50.973, 58.293, 36.63, 40.501, 36.054, 36.476, 36.401, 39.164, 39.462], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_std_100000", "times_ms": [53.493, 56.57, 37.0, 41.967, 43.537, 36.869, 36.872, 42.792, 36.958], "scale": 1}
+{"round": 0, "build": "radix_from_32768_groups", "name": "groups_std_140000", "times_ms": [55.523, 62.562, 43.254, 41.278, 42.724, 36.798, 41.542, 37.124, 43.148], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_avgdbl_033000", "times_ms": [49.515, 37.848, 18.308, 18.102, 17.994, 18.065, 17.996, 18.094, 17.862], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_avgdbl_050000", "times_ms": [45.548, 41.295, 22.509, 22.137, 21.967, 21.713, 21.607, 21.837, 22.404], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_avgdbl_070000", "times_ms": [51.004, 53.752, 30.309, 30.447, 31.193, 30.703, 33.345, 30.883, 30.144], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_avgdbl_100000", "times_ms": [49.156, 51.828, 32.784, 34.797, 34.034, 33.366, 32.568, 32.255, 30.71], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_avgdbl_140000", "times_ms": [48.172, 55.881, 31.518, 30.52, 30.54, 35.884, 30.96, 31.168, 36.277], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_few_std_033000", "times_ms": [30.587, 36.822, 12.232, 11.96, 11.053, 10.635, 11.337, 11.074, 11.634], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_few_std_060000", "times_ms": [30.753, 36.758, 11.858, 11.954, 11.868, 12.379, 12.426, 11.71, 11.909], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_few_std_080000", "times_ms": [29.901, 34.171, 11.993, 12.449, 11.967, 12.431, 12.383, 12.096, 12.004], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_std_033000", "times_ms": [53.056, 45.317, 24.115, 23.427, 23.879, 24.515, 23.464, 24.02, 24.3], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_std_050000", "times_ms": [52.199, 50.866, 31.153, 32.67, 31.686, 30.634, 31.519, 30.704, 32.084], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_std_070000", "times_ms": [53.296, 60.509, 39.7, 41.618, 37.122, 39.562, 40.334, 38.079, 38.351], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_std_100000", "times_ms": [56.561, 59.476, 37.948, 41.379, 41.113, 41.594, 41.836, 37.819, 43.654], "scale": 1}
+{"round": 0, "build": "after", "name": "groups_std_140000", "times_ms": [57.49, 65.764, 42.459, 44.654, 41.258, 42.11, 43.282, 43.074, 43.075], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_avgdbl_033000", "times_ms": [50.076, 37.259, 17.991, 17.944, 17.98, 18.61, 17.844, 17.474, 17.666], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_avgdbl_050000", "times_ms": [44.72, 41.423, 22.246, 22.413, 22.319, 21.595, 21.654, 21.827, 21.736], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_avgdbl_070000", "times_ms": [48.527, 52.219, 30.157, 29.932, 29.988, 30.556, 33.397, 32.971, 30.071], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_avgdbl_100000", "times_ms": [48.88, 50.933, 33.954, 33.136, 33.697, 30.329, 30.458, 31.748, 30.534], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_avgdbl_140000", "times_ms": [49.154, 56.159, 31.622, 34.752, 32.017, 33.704, 30.325, 32.92, 34.42], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_few_std_033000", "times_ms": [29.809, 35.34, 11.783, 13.418, 11.234, 11.589, 11.733, 13.519, 12.185], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_few_std_060000", "times_ms": [29.033, 37.873, 12.307, 11.637, 11.979, 11.338, 12.046, 12.327, 12.117], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_few_std_080000", "times_ms": [31.573, 35.826, 12.859, 11.527, 11.702, 12.254, 11.912, 12.124, 12.206], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_std_033000", "times_ms": [53.077, 47.187, 22.997, 22.969, 24.321, 25.09, 22.944, 22.383, 23.252], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_std_050000", "times_ms": [52.882, 52.113, 31.65, 31.273, 32.664, 29.993, 32.012, 30.198, 32.693], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_std_070000", "times_ms": [52.11, 58.215, 35.941, 38.276, 40.372, 37.184, 39.02, 36.868, 39.027], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_std_100000", "times_ms": [52.162, 60.383, 36.691, 42.794, 41.418, 40.613, 40.803, 42.348, 36.498], "scale": 1}
+{"round": 1, "build": "after", "name": "groups_std_140000", "times_ms": [53.573, 62.654, 40.927, 41.383, 37.157, 41.84, 41.892, 43.011, 37.921], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_avgdbl_033000", "times_ms": [49.606, 51.513, 31.886, 31.544, 29.68, 31.445, 29.766, 31.101, 30.78], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_avgdbl_050000", "times_ms": [47.798, 49.941, 29.639, 33.089, 30.764, 31.839, 31.797, 30.872, 32.626], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_avgdbl_070000", "times_ms": [50.156, 51.424, 32.009, 32.676, 33.798, 30.169, 30.491, 34.209, 32.809], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_avgdbl_100000", "times_ms": [51.238, 52.754, 31.828, 33.996, 30.733, 30.315, 34.066, 30.504, 30.596], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_avgdbl_140000", "times_ms": [51.776, 50.385, 35.794, 34.488, 33.497, 34.726, 35.948, 35.538, 32.609], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_few_std_033000", "times_ms": [30.038, 35.33, 11.884, 11.606, 10.357, 12.596, 11.763, 11.591, 10.748], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_few_std_060000", "times_ms": [31.535, 35.937, 12.114, 12.299, 12.269, 12.028, 11.923, 12.279, 11.924], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_few_std_080000", "times_ms": [31.307, 35.991, 12.38, 12.114, 11.768, 12.247, 12.044, 12.355, 11.58], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_std_033000", "times_ms": [50.555, 54.029, 36.312, 36.625, 37.234, 34.997, 34.045, 34.494, 35.042], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_std_050000", "times_ms": [51.947, 58.502, 35.445, 37.479, 37.719, 35.639, 35.912, 35.663, 37.497], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_std_070000", "times_ms": [52.264, 58.934, 39.04, 37.68, 39.813, 40.357, 36.814, 39.693, 39.215], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_std_100000", "times_ms": [51.322, 63.184, 38.056, 41.188, 41.384, 37.293, 37.051, 37.1, 40.858], "scale": 1}
+{"round": 1, "build": "radix_from_32768_groups", "name": "groups_std_140000", "times_ms": [53.327, 57.303, 43.278, 41.117, 38.168, 42.882, 37.546, 37.998, 42.496], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_avgdbl_033000", "times_ms": [35.267, 37.03, 17.905, 17.972, 17.618, 17.825, 17.941, 17.82, 17.79], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_avgdbl_050000", "times_ms": [37.27, 40.408, 21.817, 21.442, 21.739, 21.812, 21.467, 21.536, 22.017], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_avgdbl_070000", "times_ms": [50.799, 54.853, 35.705, 36.065, 36.212, 36.387, 36.519, 44.363, 41.222], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_avgdbl_100000", "times_ms": [60.835, 65.574, 46.278, 46.177, 46.075, 46.628, 46.416, 47.076, 46.22], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_avgdbl_140000", "times_ms": [81.469, 83.723, 63.38, 63.923, 65.023, 64.23, 63.896, 64.853, 65.021], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_few_std_033000", "times_ms": [29.983, 34.714, 11.905, 11.774, 11.872, 11.572, 11.788, 11.516, 11.746], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_few_std_060000", "times_ms": [32.175, 37.345, 13.323, 13.846, 13.591, 13.896, 13.967, 14.014, 13.725], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_few_std_080000", "times_ms": [33.718, 39.819, 17.065, 17.021, 16.59, 16.921, 16.223, 16.218, 16.234], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_std_033000", "times_ms": [41.91, 43.461, 23.269, 22.647, 22.959, 22.535, 25.662, 23.723, 22.779], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_std_050000", "times_ms": [50.567, 54.801, 30.775, 32.158, 30.443, 30.499, 33.763, 31.041, 31.556], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_std_070000", "times_ms": [67.747, 78.483, 57.554, 63.834, 52.791, 55.571, 51.622, 50.688, 58.986], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_std_100000", "times_ms": [81.791, 93.034, 72.113, 71.756, 69.382, 70.226, 74.279, 79.423, 76.186], "scale": 1}
+{"round": 1, "build": "before", "name": "groups_std_140000", "times_ms": [107.375, 111.097, 91.227, 90.459, 90.589, 89.721, 90.991, 93.382, 91.724], "scale": 1}
+{"round": 0, "build": "before", "name": "a_stddev_self_join", "times_ms": [940.958, 636.377, 633.949, 624.653, 629.428, 627.184, 628.073], "scale": 10}
+{"round": 0, "build": "before", "name": "k_deviation_per_part", "times_ms": [2416.664, 2401.542, 2224.575, 2241.858, 2223.083, 2223.504, 2308.501], "scale": 10}
+{"round": 0, "build": "before", "name": "l_mean_per_order", "times_ms": [4020.979, 1490.645, 4244.708, 4949.315, 4542.662, 6449.739, 3562.667], "scale": 10}
+{"round": 0, "build": "after", "name": "a_stddev_self_join", "times_ms": [674.333, 324.563, 328.431, 315.233, 316.862, 320.589, 305.946], "scale": 10}
+{"round": 0, "build": "after", "name": "k_deviation_per_part", "times_ms": [1541.004, 1699.323, 879.808, 828.266, 1201.55, 942.203, 1069.425], "scale": 10}
+{"round": 0, "build": "after", "name": "l_mean_per_order", "times_ms": [454.882, 474.89, 232.212, 248.368, 241.645, 233.862, 240.194], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "a_stddev_self_join", "times_ms": [893.087, 870.261, 866.584, 879.25, 852.491, 858.912, 859.417], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "k_deviation_per_part", "times_ms": [2377.544, 2429.488, 2388.809, 2369.692, 2385.029, 2382.476, 2391.558], "scale": 10}
+{"round": 0, "build": "datafusion", "name": "l_mean_per_order", "times_ms": [2442.064, 3401.575, 2152.565, 2305.303, 3521.415, 3355.126, 3104.519], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "a_stddev_self_join", "times_ms": [379.085, 372.014, 379.937, 381.471, 390.206, 375.758], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "k_deviation_per_part", "times_ms": [1524.906, 1426.656, 1445.419, 1420.077, 1416.981, 1473.816], "scale": 10}
+{"round": 0, "build": "duckdb", "name": "l_mean_per_order", "times_ms": [577.501, 566.073, 572.51, 604.934, 589.101, 584.77], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "a_stddev_self_join", "times_ms": [867.403, 859.665, 863.255, 874.232, 872.761, 868.591, 865.809], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "k_deviation_per_part", "times_ms": [2386.083, 2400.448, 2402.715, 2393.038, 2397.691, 2402.334, 2419.938], "scale": 10}
+{"round": 1, "build": "datafusion", "name": "l_mean_per_order", "times_ms": [8210.458, 1250.8, 2858.703, 2123.205, 4496.268, 3303.416, 2690.889], "scale": 10}
+{"round": 1, "build": "after", "name": "a_stddev_self_join", "times_ms": [544.623, 313.118, 315.966, 312.863, 314.136, 322.527, 318.381], "scale": 10}
+{"round": 1, "build": "after", "name": "k_deviation_per_part", "times_ms": [2283.035, 1730.771, 993.583, 836.658, 958.085, 1196.751, 865.412], "scale": 10}
+{"round": 1, "build": "after", "name": "l_mean_per_order", "times_ms": [448.286, 476.52, 241.687, 231.788, 229.795, 232.124, 242.429], "scale": 10}
+{"round": 1, "build": "before", "name": "a_stddev_self_join", "times_ms": [915.921, 629.553, 624.108, 625.123, 624.089, 621.459, 628.966], "scale": 10}
+{"round": 1, "build": "before", "name": "k_deviation_per_part", "times_ms": [2378.033, 2408.366, 2222.642, 2231.387, 2285.757, 2222.14, 2223.228], "scale": 10}
+{"round": 1, "build": "before", "name": "l_mean_per_order", "times_ms": [2059.683, 2971.076, 2563.085, 3990.952, 3674.894, 2292.917, 2704.053], "scale": 10}
