@@ -124,6 +124,9 @@ struct Query {
 pub(crate) enum Rank {
     Upload,
     Join,
+    /// Keeps columns, which are of no use to a query that runs out of memory
+    /// before their dictionaries are gone.
+    Dictionary,
     Column,
 }
 
@@ -258,8 +261,19 @@ impl QueryPool {
 
     /// Whether caches gave anything up to free `bytes`.
     fn evict(&self, bytes: u64) -> bool {
+        self.evict_through(Rank::Column, bytes)
+    }
+
+    /// Whether a cache that keeps decoded columns with its entries gave up its
+    /// oldest one.
+    pub(crate) fn evict_users(&self) -> bool {
+        self.evict_through(Rank::Dictionary, 1)
+    }
+
+    fn evict_through(&self, last: Rank, bytes: u64) -> bool {
         let cached = || self.inner.state.lock().unwrap().cached;
-        let caches: Vec<_> = self.inner.caches.lock().unwrap().clone();
+        let mut caches: Vec<_> = self.inner.caches.lock().unwrap().clone();
+        caches.retain(|(rank, _)| *rank <= last);
         let start = cached();
         for cache in caches.iter().filter_map(|(_, cache)| cache.upgrade()) {
             let freed = start.saturating_sub(cached());
@@ -575,6 +589,7 @@ impl Drop for Admitted {
 pub(super) fn attach(pool: &QueryPool, options: &super::AdapterOptions) {
     if let Some(engine) = &options.engine {
         engine.resources.attach(pool);
+        engine.dictionaries.attach(pool);
         if let Some(cache) = &engine.input_cache {
             cache.attach(pool);
         }

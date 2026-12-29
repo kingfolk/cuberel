@@ -17,7 +17,10 @@
 //! that array's at a whole element, and its value buffers and validity are
 //! the same buffers at the same position. Anything else is encoded by value
 //! (binary search in the dictionary), so a lookup never guesses.
-use super::Unsupported;
+use super::{
+    Unsupported,
+    pool::{Charge, Evict, QueryPool, Rank},
+};
 use ::datafusion::datasource::source::DataSourceExec;
 use ::datafusion::{
     arrow::compute::concat,
@@ -37,7 +40,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -189,7 +192,7 @@ pub(crate) struct Dictionary {
     /// Open-addressing hash index of `values` (code + 1, 0 empty), built on
     /// the first by-value encode: values that pass through joins and other
     /// gathers are not slices of the snapshot (G2).
-    index: std::sync::OnceLock<Vec<u32>>,
+    index: OnceLock<Vec<u32>>,
 }
 
 impl std::fmt::Debug for Dictionary {
@@ -440,12 +443,18 @@ impl Dictionary {
             values,
             encoded,
             misses: AtomicU64::new(0),
-            index: std::sync::OnceLock::new(),
+            index: OnceLock::new(),
         })
     }
 
     pub(crate) fn data_type(&self) -> &ArrowType {
         &self.data_type
+    }
+
+    /// Of the codes and the values, without the arrays they were made from.
+    fn bytes(&self) -> u64 {
+        let codes = self.encoded.iter().map(|e| e.codes.values().inner().len());
+        (codes.sum::<usize>() + self.values.get_buffer_memory_size()) as u64
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -824,8 +833,12 @@ const SEEN_VIEWS: usize = 1024;
 
 /// The value type and the arrays of a snapshot column.
 type Key = (ArrowType, Vec<ArrayKey>);
-/// A cached dictionary, its key and last use.
-type CacheEntry = (Key, Arc<Dictionary>, u64);
+struct CacheEntry {
+    key: Key,
+    dictionary: Arc<Dictionary>,
+    last_use: u64,
+    _charge: Option<Charge>,
+}
 type Building = Pin<Box<dyn Future<Output = Result<Dictionary, Unsupported>> + Send>>;
 
 /// Bounded per-engine cache of snapshot dictionaries. Clones share it.
@@ -835,8 +848,57 @@ pub(crate) struct DictionaryCache(Arc<Cached>);
 struct Cached {
     entries: Mutex<Vec<CacheEntry>>,
     tick: AtomicU64,
+    pool: OnceLock<QueryPool>,
     /// The last dictionary that [`plan_in_steps`] was dropped with.
     unfinished: Mutex<Option<(Key, Building)>>,
+}
+
+impl Cached {
+    fn insert(&self, entries: &mut Vec<CacheEntry>, key: Key, dictionary: &Arc<Dictionary>) {
+        let charge = match self.pool.get().map(|pool| pool.cache(dictionary.bytes())) {
+            None => None,
+            Some(Some(charge)) => Some(charge),
+            // Queries need the memory more.
+            Some(None) => return,
+        };
+        if entries.len() >= CACHE_ENTRIES
+            && let Some(oldest) = oldest(entries, |_| true)
+        {
+            entries.swap_remove(oldest);
+        }
+        entries.push(CacheEntry {
+            key,
+            dictionary: dictionary.clone(),
+            last_use: self.tick.fetch_add(1, Ordering::Relaxed),
+            _charge: charge,
+        });
+    }
+}
+
+/// The entry of those that `may` go which was not used for longest.
+fn oldest(entries: &[CacheEntry], may: impl Fn(&CacheEntry) -> bool) -> Option<usize> {
+    let entries = entries.iter().enumerate().filter(|(_, entry)| may(entry));
+    let oldest = entries.min_by_key(|(_, entry)| entry.last_use);
+    oldest.map(|(i, _)| i)
+}
+
+impl Evict for Cached {
+    fn evict(&self, bytes: u64) {
+        let mut freed = 0;
+        while freed < bytes {
+            // Whoever holds the lock may be encoding a long column.
+            let Ok(mut entries) = self.entries.try_lock() else {
+                return;
+            };
+            let unused = |entry: &CacheEntry| Arc::strong_count(&entry.dictionary) == 1;
+            let Some(oldest) = oldest(&entries, unused) else {
+                return;
+            };
+            let entry = entries.swap_remove(oldest);
+            drop(entries);
+            freed += entry.dictionary.bytes();
+        }
+    }
 }
 impl std::fmt::Debug for DictionaryCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -844,6 +906,14 @@ impl std::fmt::Debug for DictionaryCache {
     }
 }
 impl DictionaryCache {
+    /// Count entries against the limit of `pool`; the first one attached stays.
+    pub(crate) fn attach(&self, pool: &QueryPool) {
+        if self.0.pool.set(pool.clone()).is_ok() {
+            let cache: Weak<dyn Evict> = Arc::downgrade(&self.0) as _;
+            pool.watch(Rank::Dictionary, cache);
+        }
+    }
+
     /// The dictionary of one snapshot column of `data_type`, building it on
     /// first use.
     /// [`get`](Self::get), unless the column looks nearly unique: an uncached
@@ -864,7 +934,7 @@ impl DictionaryCache {
                 .collect::<Option<Vec<_>>>();
             key.is_some_and(|key| {
                 let key = (data_type.clone(), key);
-                entries.iter().any(|(k, ..)| *k == key)
+                entries.iter().any(|entry| entry.key == key)
             })
         };
         if !cached {
@@ -908,11 +978,10 @@ impl DictionaryCache {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| reject("unsupported_type", "not a string snapshot column"))?;
         let key = (data_type.clone(), key);
-        let tick = self.0.tick.fetch_add(1, Ordering::Relaxed);
         let mut entries = self.0.entries.lock().expect("dictionary cache");
-        if let Some(entry) = entries.iter_mut().find(|(k, ..)| *k == key) {
-            entry.2 = tick;
-            return Ok(entry.1.clone());
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) {
+            entry.last_use = self.0.tick.fetch_add(1, Ordering::Relaxed);
+            return Ok(entry.dictionary.clone());
         }
         if Uncoded::found(self, &key, arrays) {
             return Err(reject("dictionary_later", "encoded in steps"));
@@ -921,21 +990,8 @@ impl DictionaryCache {
             .unfinished(&key)
             .unwrap_or_else(|| Box::pin(Dictionary::build(key.0.clone(), arrays.to_vec(), false)));
         let dictionary = Arc::new(super::scan::finish(building.as_mut())?);
-        Self::insert(&mut entries, (key, dictionary.clone(), tick));
+        self.0.insert(&mut entries, key, &dictionary);
         Ok(dictionary)
-    }
-
-    fn insert(entries: &mut Vec<CacheEntry>, entry: CacheEntry) {
-        if entries.len() >= CACHE_ENTRIES
-            && let Some(oldest) = entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.2)
-                .map(|(i, _)| i)
-        {
-            entries.swap_remove(oldest);
-        }
-        entries.push(entry);
     }
 
     /// The dictionary for `key`, as far as it was built.
@@ -991,14 +1047,17 @@ impl Uncoded {
         let built = std::future::poll_fn(|context| building.as_mut().poll(context)).await;
         self.building = None;
         let cached = &self.cache.0;
-        let tick = cached.tick.fetch_add(1, Ordering::Relaxed);
-        let entry = (self.key.clone(), Arc::new(built?), tick);
+        let dictionary = Arc::new(built?);
         let mut entries = cached.entries.lock().expect("dictionary cache");
         // Another query may have needed it in the meantime.
-        if entries.iter().all(|(key, ..)| *key != self.key) {
-            DictionaryCache::insert(&mut entries, entry);
+        if entries.iter().all(|entry| entry.key != self.key) {
+            cached.insert(&mut entries, self.key.clone(), &dictionary);
         }
-        Ok(())
+        // Without room for it, planning would find the column again and again.
+        match entries.iter().any(|entry| entry.key == self.key) {
+            true => Ok(()),
+            false => Err(reject("dictionary_memory", "no memory to keep it")),
+        }
     }
 }
 
@@ -1397,6 +1456,35 @@ mod tests {
             }
             assert_eq!((row, d.misses()), (rows, 0));
         }
+    }
+
+    #[test]
+    fn dictionaries_leave_when_memory_is_needed() {
+        let pool = QueryPool::new(1 << 20);
+        let cache = DictionaryCache::default();
+        cache.attach(&pool);
+        let get = |value: &str| {
+            let column: ArrayRef = Arc::new(StringArray::from(vec![value; 100]));
+            let weak = Arc::downgrade(&column);
+            (cache.get(&ArrowType::Utf8, &[column]).unwrap(), weak)
+        };
+        let (used, _) = get("a");
+        let (dictionary, column) = get("b");
+        let one = dictionary.bytes();
+        assert!(one >= 400);
+        assert_eq!(pool.stats().cached_bytes, 2 * one);
+        drop(dictionary);
+        assert_eq!(column.strong_count(), 1);
+        // The one that a plan uses stays, and a third does not fit next to it.
+        assert!(pool.evict_users());
+        assert_eq!((column.strong_count(), pool.stats().cached_bytes), (0, one));
+        assert!(!pool.evict_users());
+        let _query = pool.cache((1 << 20) - one).unwrap();
+        let (dictionary, column) = get("c");
+        drop(dictionary);
+        assert_eq!(column.strong_count(), 0);
+        assert_eq!(cache.0.entries.lock().unwrap().len(), 1);
+        drop(used);
     }
 
     #[test]
