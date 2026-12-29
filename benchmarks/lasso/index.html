@@ -1,0 +1,216 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lasso: one CPU thread with an index against WebGPU</title>
+<pre id="log"></pre>
+<script type="module">
+const CLASSES = 16;
+const log = text => document.getElementById("log").append(text + "\n");
+
+const shader = (kind, charts, size) => /* wgsl */ `
+struct Frame { rows: u32, grid: u32, since: u32, length: u32, edges: u32, tasks: u32 }
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> at: array<vec2f>;
+@group(0) @binding(2) var<storage, read> time: array<u32>;
+@group(0) @binding(3) var<storage, read> attr: array<u32>;
+@group(0) @binding(4) var<storage, read_write> sums: array<atomic<u32>, ${2 * CLASSES * charts}>;
+@group(0) @binding(5) var<storage, read> lines: array<vec4f>;
+@group(0) @binding(9) var<storage, read> more: array<u32>;
+${kind == "brute" ? "" : `
+@group(0) @binding(6) var<storage, read> bands: array<u32>;
+@group(0) @binding(7) var<storage, read> cells: array<u32>;`}
+${kind == "tasks" ? "@group(0) @binding(8) var<storage, read> tasks: array<vec2u>;" : ""}
+var<workgroup> some: array<atomic<u32>, ${2 * CLASSES * charts}>;
+
+fn within(p: vec2f, first: u32, end: u32) -> bool {
+    var inside = false;
+    for (var i = first; i < end; i++) {
+        let e = lines[i];
+        let crossed = (e.y > p.y) != (e.w > p.y);
+        inside = inside != (crossed && p.x < (e.z - e.x) * (p.y - e.y) / (e.w - e.y) + e.x);
+    }
+    return inside;
+}
+fn selected(p: vec2f) -> bool {
+    ${kind == "brute" ? "return within(p, 0, frame.edges);" : `
+    let cell = vec2u(p * f32(frame.grid));
+    let number = cell.y * frame.grid + cell.x;
+    let kind = (cells[number / 16] >> ((number % 16) * 2)) & 3;
+    if (kind != 2) { return kind == 1; }
+    return within(p, bands[cell.y], bands[cell.y + 1]);`}
+}
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    ${kind == "tasks" ? "let rows = tasks[group.x];" : `
+    let start = group.x * ${size};
+    let rows = vec2u(start, min(${size}, frame.rows - start));`}
+    for (var i = lane; i < rows.y; i += 64) {
+        let row = rows.x + i;
+        if (time[row] - frame.since < frame.length && selected(at[row])) {
+            let a = attr[row];
+            ${charts == 1 ? "" : "let m = more[row];"}
+            ${Array.from({ length: charts }, (_, c) => `{
+                let to = ${c == 0 ? "(a >> 16)" : `((m >> ${c * 8 - 8}) & 0xff)`} + ${2 * CLASSES * c};
+                atomicAdd(&some[to], 1);
+                atomicAdd(&some[to + ${CLASSES}], a & 0xffff);
+            }`).join("\n")}
+        }
+    }
+    workgroupBarrier();
+    for (var i = lane; i < ${2 * CLASSES * charts}; i += 64) {
+        let sum = atomicLoad(&some[i]);
+        if (sum != 0) { atomicAdd(&sums[i], sum); }
+    }
+}`;
+
+const { instance } = await WebAssembly.instantiateStreaming(fetch("lasso.wasm"));
+const cpu = instance.exports;
+const bytes = name => {
+    const packed = BigInt.asUintN(64, cpu[name]());
+    return new Uint8Array(cpu.memory.buffer, Number(packed & 0xffffffffn), Number(packed >> 32n));
+};
+const result = () => { const b = bytes("result"); return new Uint32Array(b.slice().buffer); };
+
+const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+const most = adapter.limits.maxStorageBufferBindingSize;
+const device = await adapter.requestDevice({ requiredLimits: {
+    maxStorageBufferBindingSize: most, maxBufferSize: adapter.limits.maxBufferSize,
+    maxStorageBuffersPerShaderStage: 10 } });
+device.addEventListener("uncapturederror", e => log("GPU: " + e.error.message));
+const { STORAGE, COPY_DST, COPY_SRC, UNIFORM, MAP_READ } = GPUBufferUsage;
+
+class Gpu {
+    static async make(kind, g, charts, size) {
+        const self = new Gpu();
+        const module = device.createShaderModule({ code: shader(kind, charts, size) });
+        self.kind = kind;
+        self.g = g;
+        self.task = size;
+        self.size = 8 * CLASSES * charts;
+        self.pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
+        const buffer = (size, usage) => device.createBuffer({ size: Math.max(16, size), usage });
+        const raw = kind == "tasks" ? "" : "raw_";
+        self.fixed = ["at", "time", "attr", "more"].map(name => {
+            const data = bytes(raw + name), b = buffer(data.length, STORAGE | COPY_DST);
+            for (let i = 0; i < data.length; i += 1 << 26)
+                device.queue.writeBuffer(b, i, data, i, Math.min(1 << 26, data.length - i));
+            return b;
+        });
+        self.rows = bytes("time").length / 4;
+        self.frame = buffer(24, UNIFORM | COPY_DST);
+        self.sums = buffer(self.size, STORAGE | COPY_DST | COPY_SRC);
+        self.back = buffer(self.size, MAP_READ | COPY_DST);
+        self.lines = buffer(1 << 20, STORAGE | COPY_DST);
+        self.changing = kind == "brute" ? [] : ["bands", "packed"].concat(kind == "tasks" ? ["tasks"] : []);
+        self.buffers = self.changing.map(name => buffer(name == "tasks" ? 1 << 20 : bytes(name).length || (g + 1) * 4, STORAGE | COPY_DST));
+        const all = [self.frame, ...self.fixed.slice(0, 3), self.sums, self.lines, ...self.buffers];
+        const entries = all.map((buffer, binding) => ({ binding, resource: { buffer } }));
+        if (charts > 1) entries.push({ binding: 9, resource: { buffer: self.fixed[3] } });
+        self.group = device.createBindGroup({ layout: self.pipeline.getBindGroupLayout(0), entries });
+        return self;
+    }
+    /// From the polygon to the sums on the CPU.
+    async run(polygon, from, length) {
+        const { queue } = device;
+        let groups = Math.ceil(this.rows / this.task), tasks = 0;
+        if (this.kind == "brute") {
+            const m = polygon.length / 2, lines = new Float32Array(4 * m);
+            for (let i = 0; i < m; i++) {
+                const j = (i + 1) % m;
+                lines.set([polygon[2 * i], polygon[2 * i + 1], polygon[2 * j], polygon[2 * j + 1]], 4 * i);
+            }
+            queue.writeBuffer(this.lines, 0, lines);
+        } else {
+            tasks = cpu.classify(this.task);
+            if (this.kind == "tasks") groups = tasks;
+            queue.writeBuffer(this.lines, 0, bytes("lines"));
+            this.changing.forEach((name, i) => queue.writeBuffer(this.buffers[i], 0, bytes(name)));
+        }
+        queue.writeBuffer(this.frame, 0, new Uint32Array([this.rows, this.g, from, length, polygon.length / 2, tasks]));
+        const encoder = device.createCommandEncoder();
+        encoder.clearBuffer(this.sums);
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(this.pipeline);
+        pass.setBindGroup(0, this.group);
+        pass.dispatchWorkgroups(groups);
+        pass.end();
+        encoder.copyBufferToBuffer(this.sums, 0, this.back, 0, this.size);
+        queue.submit([encoder.finish()]);
+        await this.back.mapAsync(GPUMapMode.READ);
+        const sums = new Uint32Array(this.back.getMappedRange().slice(0));
+        this.back.unmap();
+        return sums.map((_, i) => {
+            const chart = i - i % (2 * CLASSES), c = i % (2 * CLASSES);
+            return sums[chart + (c >> 1) + (c % 2 ? CLASSES : 0)];
+        });
+    }
+    destroy() { [...this.fixed, ...this.buffers, this.frame, this.sums, this.back, this.lines].forEach(b => b.destroy()); }
+}
+
+/// A closed line drawn by hand: `m` corners around a center that moves.
+function lasso(m, radius, step) {
+    const p = new Float32Array(2 * m), a = step * 0.05;
+    const x = 0.5 + 0.04 * Math.cos(a), y = 0.5 + 0.04 * Math.sin(a);
+    for (let i = 0; i < m; i++) {
+        const t = i / m * 2 * Math.PI;
+        const r = radius * (1 + 0.25 * Math.sin(3 * t + 1) + 0.12 * Math.sin(7 * t) + 0.03 * Math.sin(31 * t));
+        p[2 * i] = x + r * Math.cos(t);
+        p[2 * i + 1] = y + r * Math.sin(t);
+    }
+    return p;
+}
+const middle = v => v.toSorted((a, b) => a - b)[v.length >> 1];
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+/// Every way on every lasso, in turns.
+window.measure = async ({ n, corners = [64, 512], radii = [0.05, 0.16, 0.36], frames = 40, gap = 0, charts = 1, size = 1024, ways }) => {
+    const lines = [];
+    let start = performance.now();
+    cpu.make(n);
+    const g = 2 ** Math.round(Math.log2(Math.sqrt(n / 10)));
+    const made = performance.now() - start;
+    start = performance.now();
+    cpu.index(g);
+    const indexed = performance.now() - start;
+    new Float32Array(cpu.memory.buffer, cpu.polygon(4), 8).set(lasso(4, 0.1, 0));
+    cpu.classify(256);
+    const gpus = {};
+    for (const kind of ["brute", "cells", "tasks"]) if (!ways || ways.includes("gpu " + kind)) gpus[kind] = await Gpu.make(kind, g, charts, size);
+    log(`${n} points, grid ${g}, made in ${made.toFixed(0)} ms, sorted in ${indexed.toFixed(0)} ms`);
+    const [from, length] = [20_000, 43_200];
+    for (const radius of radii) for (const m of corners) {
+        const times = {}, answers = {}, unequal = {};
+        let wrong = 0, rows = 0;
+        const way = {
+            "cpu index": () => { cpu.classify(0); cpu.indexed(from, length, charts); return result(); },
+            "cpu scan": () => { cpu.classify(0); cpu.scanned(from, length, charts); return result(); },
+        };
+        for (const [kind, gpu] of Object.entries(gpus)) way["gpu " + kind] = polygon => gpu.run(polygon, from, length);
+        for (const [name, run] of Object.entries(way)) {
+            if (ways && !ways.includes(name)) continue;
+            const some = name == "gpu brute" || name == "cpu scan" ? Math.min(frames, 12) : frames;
+            times[name] = [];
+            for (let step = 0; step < some; step++) {
+                const polygon = lasso(m, radius, step);
+                if (gap) await pause(gap);
+                const start = performance.now();
+                new Float32Array(cpu.memory.buffer, cpu.polygon(m), 2 * m).set(polygon);
+                const sums = await run(polygon);
+                times[name].push(performance.now() - start);
+                const count = sums.slice(0, 2 * CLASSES).reduce((all, v, i) => all + (i % 2 ? 0 : v), 0);
+                answers[step] ??= [count, sums.join()];
+                if (answers[step][1] != sums.join()) (unequal[name] ??= 0, unequal[name]++);
+                rows = Math.max(rows, count);
+                wrong = Math.max(wrong, Math.abs(count - answers[step][0]));
+            }
+        }
+        const line = { n, charts, gap, corners: m, radius, rows, differ: wrong, unequal,
+            ...Object.fromEntries(Object.entries(times).map(([k, v]) => [k, +middle(v.slice(Math.min(5, v.length >> 1))).toFixed(2)])) };
+        lines.push(line);
+        log(JSON.stringify(line));
+    }
+    Object.values(gpus).forEach(gpu => gpu.destroy());
+    return lines;
+};
+log("ready " + adapter.info.vendor + " " + adapter.info.architecture);
+window.ready = true;
+</script>
