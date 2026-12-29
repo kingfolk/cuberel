@@ -217,26 +217,36 @@ async fn same_rows_as_datafusion() {
     }
 }
 
-/// Q12's strings come last. The conjuncts are timed for real, and on a busy
-/// machine about one timing in a hundred is off, so new tables, which are
-/// timed again, get a few attempts. `filter_order.rs` tests the choice itself
-/// with fixed timings.
+/// A conjunct that takes far longer than the others comes last, however it is
+/// written. They are timed for real here, so Q12 will not do: where its strings
+/// and dates cost about the same, it has another order. `filter_order.rs` tests
+/// that one with fixed timings. The strings are slow to search, but quick to
+/// copy to a later stage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cheap_conjuncts_first() {
-    let mut shown = String::new();
-    for _ in 0..5 {
-        let staged = context(Some(AdapterOptions::throughput_cpu().with_filter_order(1)));
-        let sql = format!("SELECT k, mode FROM line WHERE {Q12} ORDER BY k");
-        let (plan, _) = run(&staged, &sql).await;
-        let stages: Vec<&str> = plan.lines().filter(|l| l.contains("FilterExec:")).collect();
-        assert!(stages.len() > 1, "{plan}");
-        // The plan lists the last stage first.
-        if stages[0].contains("mode@") && stages[1..].iter().all(|s| !s.contains("MAIL")) {
-            return;
-        }
-        shown = plan;
-    }
-    panic!("{shown}");
+    let staged = context(Some(AdapterOptions::throughput_cpu().with_filter_order(1)));
+    let rows = 0..8000_i64;
+    let text = |k| Some("a".repeat(120) + if k % 3 == 0 { "b" } else { "" });
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        (
+            "k",
+            Arc::new(rows.clone().map(Some).collect::<Int64Array>()),
+        ),
+        (
+            "part",
+            Arc::new(rows.clone().map(|k| Some(k % 9)).collect::<Int64Array>()),
+        ),
+        ("text", Arc::new(rows.map(text).collect::<StringArray>())),
+    ];
+    add(&staged, "pages", columns);
+    let sql = "SELECT count(*) FROM pages WHERE text LIKE '%a_a_a_b%' AND part = 3 AND k > 100";
+    let (plan, rows) = run(&staged, sql).await;
+    assert!(rows.contains("| 878 "), "{rows}");
+    // The plan lists the last stage first.
+    let stages = plan.lines().rev().filter(|l| l.contains("FilterExec:"));
+    let stages: String = stages.collect();
+    let place = |what: &str| stages.find(what).unwrap_or_else(|| panic!("{plan}"));
+    assert!(place("LIKE") > place("part@").max(place("k@")), "{plan}");
 }
 
 /// A join's key test, which drops most rows, comes before every stage, as it
