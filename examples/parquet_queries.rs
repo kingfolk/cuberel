@@ -64,6 +64,7 @@ fn without(options: AdapterOptions, name: &str) -> Result<AdapterOptions> {
         "balanced_scans" => options.with_balanced_scans(0),
         "collected_builds" => options.with_collected_builds(0),
         "direct_joins" => options.with_direct_join_density(0.0),
+        "direct_recursion" => options.with_direct_recursion(false),
         "direct_windows" => options.with_direct_windows(false),
         "early_groups" => options.with_early_groups(0),
         "filter_order" => options.with_filter_order(0),

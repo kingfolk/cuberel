@@ -244,9 +244,91 @@ impl Generator {
         format!("r{}", self.aliases)
     }
 
-    /// A base table, an aggregate over one, or the first row of each of its
-    /// groups, with a fresh alias.
+    /// A recursive query from a few rows of one table, whose levels compute
+    /// from the last one or join it with a table. No level has many rows.
+    fn recursion(&mut self) -> (String, Relation) {
+        let (first, _) = *self.rng.pick(&self.sizes.clone());
+        let (second, _) = *self.rng.pick(&self.sizes.clone());
+        let (alias, level) = (self.alias(), self.alias());
+        let start = Relation {
+            alias: self.alias(),
+            columns: COLUMNS.iter().map(|(c, k)| (c.to_string(), *k)).collect(),
+            rows: 0,
+        };
+        let joined = Relation {
+            alias: self.alias(),
+            ..start.clone()
+        };
+        let columns = [("id", Int64), ("j", Int64), ("k", Int32), ("v", Int64)];
+        let columns = columns.into_iter().chain([("s", Text), ("g", Int64)]);
+        let own = Relation {
+            alias: level.clone(),
+            columns: columns.map(|(c, k)| (c.to_string(), k)).collect(),
+            rows: 0,
+        };
+        let (a, b, w) = (&start.alias, &joined.alias, &level);
+        let mut from = format!("{first} {a} WHERE {a}.id < {}", self.rng.within(-4, 60));
+        if self.rng.one_in(3) {
+            let _ = write!(
+                from,
+                " AND {}",
+                self.predicate(std::slice::from_ref(&start), 0)
+            );
+        }
+        // Each with the most levels that keep the rows few.
+        let (on, most) = match self.rng.below(8) {
+            0 => (None, 40),
+            1 => (Some(format!("{b}.k = {w}.k AND {b}.id < 0")), 2),
+            2 => (Some(format!("{b}.id < {w}.g - 4")), 3),
+            3 => (Some(format!("{b}.id = {w}.id + 1 AND {b}.s <> {w}.s")), 9),
+            4 => (Some(format!("{b}.id = {w}.k")), 5),
+            _ => (Some(format!("{b}.id = {w}.j")), 5),
+        };
+        let mut scope = vec![own.clone()];
+        let mut term = level.clone();
+        let mut next = [
+            format!("{w}.id + 1"),
+            format!("{w}.j"),
+            format!("{w}.k"),
+            format!("{w}.v"),
+            format!("{w}.s"),
+        ];
+        if let Some(mut on) = on {
+            scope.push(joined.clone());
+            if self.rng.one_in(3) {
+                let _ = write!(on, " AND {}", self.predicate(&scope, 0));
+            }
+            term = match self.rng.one_in(2) {
+                true => format!("{level} JOIN {second} {b} ON {on}"),
+                false => format!("{second} {b} JOIN {level} ON {on}"),
+            };
+            for (column, (name, _)) in next.iter_mut().zip(&own.columns) {
+                if !self.rng.one_in(4) {
+                    *column = format!("{b}.{name}");
+                }
+            }
+        }
+        let mut levels = format!("{w}.g < {}", self.rng.within(1, most));
+        if self.rng.one_in(3) {
+            let _ = write!(levels, " AND {}", self.predicate(&scope, 0));
+        }
+        let union = self.rng.pick(&["UNION ALL", "UNION ALL", "UNION"]);
+        let sql = format!(
+            "(WITH RECURSIVE {level}(id, j, k, v, s, g) AS (\
+             SELECT {a}.id AS id, {a}.j AS j, {a}.k AS k, {a}.v AS v, {a}.s AS s, 0 AS g \
+             FROM {from} {union} SELECT {}, {w}.g + 1 FROM {term} WHERE {levels}) \
+             SELECT * FROM {level}) {alias}",
+            next.join(", ")
+        );
+        (sql, Relation { alias, ..own })
+    }
+
+    /// A base table, an aggregate over one, the first row of each of its
+    /// groups, or a recursive query, with a fresh alias.
     fn relation(&mut self) -> (String, Relation) {
+        if self.rng.one_in(16) {
+            return self.recursion();
+        }
         let (table, rows) = *self.rng.pick(&self.sizes.clone());
         let alias = self.alias();
         if !self.rng.one_in(5) {

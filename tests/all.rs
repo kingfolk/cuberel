@@ -63,6 +63,7 @@ mod datafusion_profile;
 mod datafusion_profiling;
 mod datafusion_query_cost;
 mod datafusion_radix_aggregate;
+mod datafusion_recursion;
 mod datafusion_registration;
 mod datafusion_result_cache;
 mod datafusion_scalar_prepared;

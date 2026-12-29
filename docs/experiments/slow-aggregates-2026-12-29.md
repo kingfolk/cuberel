@@ -59,7 +59,7 @@ Apple M1 8 核，TPC-H SF1，8 线程，`--release`，列已在内存里。改�
 
 ## 还落后 DuckDB 的
 
-`stddev_self_join`、5 组的 `string_agg` 和文本的 `last_value` 仍慢 1.3 到 1.7 倍。留出查询里还有 `recursive` 和 `minmax_strings`，这次没有处理。
+`stddev_self_join`、5 组的 `string_agg` 和文本的 `last_value` 仍慢 1.3 到 1.7 倍。留出查询里还有 `recursive`，后来在[递归查询](recursion-2026-12-29.md)里解决了。这里原来还列了 `minmax_strings`，那是写错了：它用 209 到 217 ms，DuckDB 要 645 到 706 ms。
 
 ## 核对
 
