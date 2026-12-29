@@ -1,0 +1,147 @@
+=== run 1 ({ 5.86 18.09 44.99 })
+device: Apple M1  hasUnifiedMemory=true
+
+[A] host allocation alignment (fraction of 40 allocations whose ptr % 16384 == 0)
+       4 KiB  MutableBuffer  4/40   Int32Array::from(Vec)  0/40
+      64 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+     256 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    1024 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    4096 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+   32768 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+
+[B] newBufferWithBytesNoCopy constraints
+  page ptr, len = 4 pages                          wrap ok (MTLBuffer.length=65536), GPU read matches
+  page ptr, len = 4 pages - 100                    wrap ok (MTLBuffer.length=65436), GPU read matches
+  page ptr, len = 12 bytes                         wrap ok (MTLBuffer.length=12), GPU read matches
+  ptr = page + 64, len = 1 page                    wrap ok (MTLBuffer.length=16384), GPU read matches
+  ptr = page + 12 (3-row i32 slice), len 1 page    wrap ok (MTLBuffer.length=16384), GPU read matches
+  Arrow 64 KiB rounded to pages (off 0)            wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 64 KiB slice(12) rounded (off 12)          wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 1024 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 1024 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 4096 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=4194304), GPU read matches
+  Arrow 4096 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=4194304), GPU read matches
+
+[C] deallocator timing
+  after dropping our MTLBuffer, GPU in flight: freed=0
+  after waitUntilCompleted, command buffer still held: freed=1
+  after dropping the command buffer:               freed=1
+
+[E] re-wrapping the same pages, and GPU full-read bandwidth, median µs
+      size |  1st wrap  2nd wrap  3rd wrap |  readPooled readWrapped
+   1024 KiB |     196.9     195.1     195.9 |       225.0       228.5
+   8192 KiB |     336.6     272.3     296.2 |       543.2       514.4
+  32768 KiB |     897.9     653.8     754.5 |      1365.9      1363.9
+
+[D] cost per batch, median µs (fresh producer memory each iteration)
+      size |    memcpy    +touch |      wrap    +touch | wrapCache      +touch |  fullBlit
+     64 KiB |       1.5     198.1 |       6.8     193.4 |         -       164.6 |     190.1
+    256 KiB |       5.7     165.4 |       6.1     166.5 |         -       153.8 |     164.3
+   1024 KiB |      22.8     168.7 |       6.2     159.3 |         -       145.6 |     146.3
+   4096 KiB |     107.0     288.6 |       7.4     224.1 |         -       202.8 |     153.5
+   8192 KiB |     257.7     494.2 |       8.8     314.7 |         -       196.2 |     200.6
+  32768 KiB |    1518.0    1659.9 |      13.7     766.0 |         -       232.2 |     178.8
+  memcpy     = copy fresh producer pages into a resident pooled MTLBuffer (today's write_pitched)
+  +touch     = the same, then a 4-byte GPU blit + wait reading that buffer
+  wrap       = newBufferWithBytesNoCopy over the fresh producer pages, then release
+  +touch     = wrap, 4-byte GPU blit from its last page + wait, release
+  wrapCache  +touch = an already wrapped buffer reused, 4-byte blit + wait
+  fullBlit   = empty-ish GPU round trip baseline (4-byte blit + wait)
+=== run 2 ({ 5.86 18.09 44.99 })
+device: Apple M1  hasUnifiedMemory=true
+
+[A] host allocation alignment (fraction of 40 allocations whose ptr % 16384 == 0)
+       4 KiB  MutableBuffer  0/40   Int32Array::from(Vec)  3/40
+      64 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+     256 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    1024 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    4096 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+   32768 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+
+[B] newBufferWithBytesNoCopy constraints
+  page ptr, len = 4 pages                          wrap ok (MTLBuffer.length=65536), GPU read matches
+  page ptr, len = 4 pages - 100                    wrap ok (MTLBuffer.length=65436), GPU read matches
+  page ptr, len = 12 bytes                         wrap ok (MTLBuffer.length=12), GPU read matches
+  ptr = page + 64, len = 1 page                    wrap ok (MTLBuffer.length=16384), GPU read matches
+  ptr = page + 12 (3-row i32 slice), len 1 page    wrap ok (MTLBuffer.length=16384), GPU read matches
+  Arrow 64 KiB rounded to pages (off 0)            wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 64 KiB slice(12) rounded (off 12)          wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 1024 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 1024 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 4096 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=4194304), GPU read matches
+  Arrow 4096 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=4194304), GPU read matches
+
+[C] deallocator timing
+  after dropping our MTLBuffer, GPU in flight: freed=0
+  after waitUntilCompleted, command buffer still held: freed=1
+  after dropping the command buffer:               freed=1
+
+[E] re-wrapping the same pages, and GPU full-read bandwidth, median µs
+      size |  1st wrap  2nd wrap  3rd wrap |  readPooled readWrapped
+   1024 KiB |     207.2     218.4     225.1 |       259.1       286.0
+   8192 KiB |     310.8     294.6     315.8 |       543.2       522.7
+  32768 KiB |     805.4     688.0     793.2 |      1356.1      1366.7
+
+[D] cost per batch, median µs (fresh producer memory each iteration)
+      size |    memcpy    +touch |      wrap    +touch | wrapCache      +touch |  fullBlit
+     64 KiB |       1.5     206.7 |       6.9     201.2 |         -       213.5 |     201.3
+    256 KiB |       8.2     232.4 |       6.4     215.0 |         -       249.0 |     224.3
+   1024 KiB |      24.3     213.0 |       6.5     195.8 |         -       220.8 |     201.8
+   4096 KiB |     105.5     347.9 |       7.1     227.9 |         -       214.0 |     215.8
+   8192 KiB |     235.7     489.9 |       8.4     272.3 |         -       179.0 |     195.2
+  32768 KiB |    1535.7    1691.4 |      13.9     756.3 |         -       228.3 |     179.6
+  memcpy     = copy fresh producer pages into a resident pooled MTLBuffer (today's write_pitched)
+  +touch     = the same, then a 4-byte GPU blit + wait reading that buffer
+  wrap       = newBufferWithBytesNoCopy over the fresh producer pages, then release
+  +touch     = wrap, 4-byte GPU blit from its last page + wait, release
+  wrapCache  +touch = an already wrapped buffer reused, 4-byte blit + wait
+  fullBlit   = empty-ish GPU round trip baseline (4-byte blit + wait)
+=== run 3 ({ 5.86 18.09 44.99 })
+device: Apple M1  hasUnifiedMemory=true
+
+[A] host allocation alignment (fraction of 40 allocations whose ptr % 16384 == 0)
+       4 KiB  MutableBuffer  0/40   Int32Array::from(Vec)  0/40
+      64 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+     256 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    1024 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+    4096 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+   32768 KiB  MutableBuffer 40/40   Int32Array::from(Vec) 40/40
+
+[B] newBufferWithBytesNoCopy constraints
+  page ptr, len = 4 pages                          wrap ok (MTLBuffer.length=65536), GPU read matches
+  page ptr, len = 4 pages - 100                    wrap ok (MTLBuffer.length=65436), GPU read matches
+  page ptr, len = 12 bytes                         wrap ok (MTLBuffer.length=12), GPU read matches
+  ptr = page + 64, len = 1 page                    wrap ok (MTLBuffer.length=16384), GPU read matches
+  ptr = page + 12 (3-row i32 slice), len 1 page    wrap ok (MTLBuffer.length=16384), GPU read matches
+  Arrow 64 KiB rounded to pages (off 0)            wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 64 KiB slice(12) rounded (off 12)          wrap ok (MTLBuffer.length=65536), GPU read matches
+  Arrow 1024 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 1024 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=1048576), GPU read matches
+  Arrow 4096 KiB rounded to pages (off 0)          wrap ok (MTLBuffer.length=4194304), GPU read matches
+  Arrow 4096 KiB slice(12) rounded (off 12)        wrap ok (MTLBuffer.length=4194304), GPU read matches
+
+[C] deallocator timing
+  after dropping our MTLBuffer, GPU in flight: freed=0
+  after waitUntilCompleted, command buffer still held: freed=1
+  after dropping the command buffer:               freed=1
+
+[E] re-wrapping the same pages, and GPU full-read bandwidth, median µs
+      size |  1st wrap  2nd wrap  3rd wrap |  readPooled readWrapped
+   1024 KiB |     190.0     192.5     198.2 |       213.5       231.4
+   8192 KiB |     289.5     272.2     297.8 |       530.2       502.8
+  32768 KiB |     794.4     687.5     761.4 |      1357.8      1362.4
+
+[D] cost per batch, median µs (fresh producer memory each iteration)
+      size |    memcpy    +touch |      wrap    +touch | wrapCache      +touch |  fullBlit
+     64 KiB |       1.7     223.1 |       6.7     209.8 |         -       226.6 |     225.5
+    256 KiB |       7.9     245.1 |       6.9     221.4 |         -       256.9 |     240.8
+   1024 KiB |      47.1     320.3 |       8.0     278.3 |         -       293.2 |     285.7
+   4096 KiB |     204.0     513.9 |       8.5     307.9 |         -       306.1 |     279.0
+   8192 KiB |     357.5     632.7 |      10.8     364.4 |         -       301.6 |     279.8
+  32768 KiB |    1105.8    1641.2 |      11.9     705.4 |         -       180.3 |     180.8
+  memcpy     = copy fresh producer pages into a resident pooled MTLBuffer (today's write_pitched)
+  +touch     = the same, then a 4-byte GPU blit + wait reading that buffer
+  wrap       = newBufferWithBytesNoCopy over the fresh producer pages, then release
+  +touch     = wrap, 4-byte GPU blit from its last page + wait, release
+  wrapCache  +touch = an already wrapped buffer reused, 4-byte blit + wait
+  fullBlit   = empty-ish GPU round trip baseline (4-byte blit + wait)
