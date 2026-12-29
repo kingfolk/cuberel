@@ -72,8 +72,9 @@ const bytes = await db.query("SELECT * FROM people");   // Arrow IPC
 - **One memory limit** for queries and caches, 60% of the machine by default; larger queries use the disk. See [memory](docs/memory.md).
 - **Speed:** all processors, rewrites of joins and aggregates that DataFusion does not have, and Metal for some aggregates. See [how it compares](docs/experiments/tpch-compare-2026-12-19.md) with DataFusion, DuckDB and a GPU database, and where it loses.
 
-It is not a server, has no transactions over several statements, and cannot
-update or delete single rows.
+It is not a server and has no transactions over several statements. `UPDATE` and
+`DELETE` write each file of a table anew that has a row to change, so many small
+changes belong in one statement.
 
 ## Documentation
 

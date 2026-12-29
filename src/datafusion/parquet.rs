@@ -31,6 +31,11 @@
 //! table is scanned. Other scans of the same column need its SQL type and get
 //! an entry of their own, which is made from the narrow one without reading
 //! the file again, and the other way around.
+//!
+//! # Few rows of many columns
+//!
+//! A query that keeps few rows by some order reads the columns that tell which
+//! ones first, and the others only at these rows ([`top_rows`]).
 use super::{
     QueryPool,
     narrow::{self, Chunk, NarrowSource},
@@ -65,7 +70,7 @@ use ::datafusion::{
     execution::{memory_pool::MemoryPool, session_state::SessionStateBuilder},
     logical_expr::{
         Aggregate, CreateExternalTable, Expr, ExprSchemable, LogicalPlan, Operator,
-        TableProviderFilterPushDown, TableType, dml::InsertOp,
+        TableProviderFilterPushDown, TableSource, TableType, dml::InsertOp,
     },
     object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, path::Path},
     optimizer::{OptimizerConfig, OptimizerRule},
@@ -102,6 +107,11 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
+mod top_rows;
+#[cfg(feature = "database")]
+pub(crate) use top_rows::holding;
+use top_rows::{Top, TopRows};
 
 /// Rows of one decoded batch: large enough that a big table is thousands of
 /// arrays rather than hundreds of thousands. Scans split them again.
@@ -148,6 +158,17 @@ struct Key {
     narrow: bool,
 }
 
+impl Key {
+    fn of(file: &File, field: &Field, narrow: bool) -> Self {
+        Self {
+            file: file.version.clone(),
+            column: field.name().clone(),
+            data_type: field.data_type().clone(),
+            narrow,
+        }
+    }
+}
+
 /// The aggregate a scan is read for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Summary {
@@ -162,6 +183,8 @@ tokio::task_local! {
     static SUMMARY: Summary;
     /// Set if the scan being planned is the only one of its query.
     static ALONE: ();
+    /// The rows of the scan being planned that its query keeps.
+    static TOP: Top;
 }
 
 /// One column of one file: its arrays, in row order.
@@ -459,6 +482,15 @@ struct File {
     metadata: ArrowReaderMetadata,
 }
 
+/// What a scan reads.
+struct Listed {
+    store: Arc<dyn ObjectStore>,
+    files: Vec<File>,
+    /// The columns it returns.
+    schema: SchemaRef,
+    partitions: usize,
+}
+
 /// Parquet files under one URL, read through a [`ColumnCache`].
 pub struct ParquetTable {
     files: ListingTable,
@@ -603,14 +635,13 @@ impl ParquetTable {
         Ok(read)
     }
 
-    /// A memory scan of `projection`, or `None` when it has to read the files.
-    async fn cached(
+    /// The current files for a scan of `projection`, or `None` if its columns
+    /// cannot be kept.
+    async fn listed(
         &self,
         state: &dyn Session,
         projection: Option<&Vec<usize>>,
-        limit: Option<usize>,
-        summary: Option<Summary>,
-    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    ) -> Result<Option<Listed>> {
         let schema = self.files.schema();
         let projected: SchemaRef = match projection {
             Some(p) => Arc::new(schema.project(p)?),
@@ -635,17 +666,35 @@ impl ParquetTable {
         let partitions = state.config().target_partitions().max(1);
         let listed = self.list(store.as_ref(), state).await?;
         let files = self.footers(&store, &name, &listed, partitions * 4).await?;
-        let summary = summary.filter(|s| partitions > 1 && s.fits(&files, &projected));
-        let narrows = |column: usize| {
-            summary.is_some() && narrow::supported(projected.field(column).data_type())
-        };
+        Ok(Some(Listed {
+            store,
+            files,
+            schema: projected,
+            partitions,
+        }))
+    }
 
-        let key = |file: &File, column: usize| Key {
-            file: file.version.clone(),
-            column: projected.field(column).name().clone(),
-            data_type: projected.field(column).data_type().clone(),
-            narrow: narrows(column),
-        };
+    /// Every column of `schema` of each file, decoded now if it is not kept
+    /// yet, or `None` when the query has to read the files. `alone`: it scans
+    /// nothing else.
+    async fn columns(
+        &self,
+        listed: &Listed,
+        projected: &SchemaRef,
+        limit: Option<usize>,
+        summarized: bool,
+        alone: bool,
+    ) -> Result<Option<Vec<Vec<Arc<Column>>>>> {
+        let Listed {
+            store,
+            files,
+            partitions,
+            ..
+        } = listed;
+        let narrows =
+            |column: usize| summarized && narrow::supported(projected.field(column).data_type());
+        let key =
+            |file: &File, column: usize| Key::of(file, projected.field(column), narrows(column));
         let width = projected.fields().len();
         let lookup = |cache: &ColumnCache| -> Vec<Vec<Option<Arc<Column>>>> {
             files
@@ -675,7 +724,7 @@ impl ParquetTable {
             // needs it makes up for that, but the first may be the last. Narrow
             // columns are cheap to keep, and joins gain from what is known
             // about kept ones.
-            let alone = ALONE.try_with(|()| ()).is_ok() && summary.is_none();
+            let alone = alone && !summarized;
             let missing = |f: usize, c: usize| {
                 let key = key(&files[f], c);
                 columns[f][c].is_none()
@@ -718,7 +767,7 @@ impl ParquetTable {
                 };
                 let narrows: Vec<bool> = (0..width).map(narrows).collect();
                 let decoded = self
-                    .decode(&store, &files, &projected, &missing, &narrows, partitions)
+                    .decode(store, files, projected, &missing, &narrows, *partitions)
                     .await?;
                 for ((f, c, _), column) in missing.into_iter().zip(decoded) {
                     let column = self.cache.charged(column, &mut charge)?;
@@ -726,18 +775,36 @@ impl ParquetTable {
                 }
             }
         }
+        let columns = columns
+            .into_iter()
+            .map(|c| c.into_iter().flatten().collect());
+        Ok(Some(columns.collect()))
+    }
+
+    /// A memory scan of `projection`, or `None` when it has to read the files.
+    async fn cached(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        limit: Option<usize>,
+        summary: Option<Summary>,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        let Some(listed) = self.listed(state, projection).await? else {
+            return Ok(None);
+        };
+        let (files, partitions) = (&listed.files, listed.partitions);
+        let projected = listed.schema.clone();
+        let summary = summary.filter(|s| partitions > 1 && s.fits(files, &projected));
+        let alone = ALONE.try_with(|()| ()).is_ok();
+        let columns = self
+            .columns(&listed, &projected, limit, summary.is_some(), alone)
+            .await?;
+        let Some(columns) = columns else {
+            return Ok(None);
+        };
         let mut chunks = Vec::new();
-        for (file, columns) in files.iter().zip(columns) {
-            let columns: Vec<Arc<Column>> = columns.into_iter().flatten().collect();
-            let count = columns[0].arrays.len();
-            if columns.iter().any(|c| c.arrays.len() != count) {
-                return exec_err!("columns of {} do not align", file.version.path);
-            }
-            for i in 0..count {
-                let columns: Vec<ArrayRef> = columns.iter().map(|c| c.arrays[i].clone()).collect();
-                let rows = columns[0].len();
-                chunks.push(Chunk { rows, columns });
-            }
+        for (file, columns) in files.iter().zip(&columns) {
+            chunks.extend(aligned(file, columns)?);
         }
         if let Some(summary) = &summary {
             let wide = |c: usize, chunk: &Chunk| {
@@ -750,31 +817,16 @@ impl ParquetTable {
                     && summary.keys.contains(field.name())
                     && chunks.iter().any(|chunk| wide(c, chunk))
             };
-            if (0..width).any(many) {
+            let mut columns = 0..projected.fields().len();
+            if columns.clone().any(many) {
                 return Box::pin(self.cached(state, projection, limit, None)).await;
             }
-            if (0..width).any(|c| chunks.iter().any(|chunk| !wide(c, chunk))) {
+            if columns.any(|c| chunks.iter().any(|chunk| !wide(c, chunk))) {
                 let source = NarrowSource::new(split(chunks, partitions), projected);
                 return Ok(Some(DataSourceExec::from_data_source(source)));
             }
         }
-        let batches = split(chunks, partitions)
-            .into_iter()
-            .map(|part| {
-                part.into_iter()
-                    .map(|chunk| {
-                        let options = RecordBatchOptions::new();
-                        RecordBatch::try_new_with_options(
-                            projected.clone(),
-                            chunk.columns,
-                            &options,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let plan = MemorySourceConfig::try_new_exec(&batches, projected, None)?;
-        Ok(Some(plan))
+        Ok(Some(in_memory(chunks, partitions, projected)?))
     }
 
     /// The strings of `projection` that some file stores as bytes and does not
@@ -935,11 +987,8 @@ impl ParquetTable {
             .filter(|(_, _, from)| matches!(from, Missing::File))
             .map(|(f, _, _)| *f)
             .collect();
-        for file in read.into_iter().map(|f| &files[f].version) {
-            let now = store.head(&file.path).await?;
-            if Version::of(&file.store, &now) != *file {
-                return exec_err!("{} changed while it was being read", file.path);
-            }
+        for file in read {
+            unchanged(store, &files[file]).await?;
         }
         columns
             .into_iter()
@@ -950,6 +999,50 @@ impl ParquetTable {
             })
             .collect()
     }
+}
+
+/// The rows of one file from its `columns`, as they are stored.
+fn aligned<'a>(
+    file: &File,
+    columns: &'a [Arc<Column>],
+) -> Result<impl Iterator<Item = Chunk> + use<'a>> {
+    let count = columns[0].arrays.len();
+    if columns.iter().any(|c| c.arrays.len() != count) {
+        return exec_err!("columns of {} do not align", file.version.path);
+    }
+    Ok((0..count).map(|i| {
+        let columns: Vec<ArrayRef> = columns.iter().map(|c| c.arrays[i].clone()).collect();
+        let rows = columns[0].len();
+        Chunk { rows, columns }
+    }))
+}
+
+/// A scan of `chunks`, whose columns have the types of `schema`.
+fn in_memory(
+    chunks: Vec<Chunk>,
+    partitions: usize,
+    schema: SchemaRef,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let batch = |chunk: Chunk| {
+        let options = RecordBatchOptions::new();
+        RecordBatch::try_new_with_options(schema.clone(), chunk.columns, &options)
+    };
+    let batches = split(chunks, partitions)
+        .into_iter()
+        .map(|part| part.into_iter().map(batch).collect::<Result<Vec<_>, _>>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let scan: Arc<dyn ExecutionPlan> = MemorySourceConfig::try_new_exec(&batches, schema, None)?;
+    Ok(scan)
+}
+
+/// Fails if `file`, which was just read, is no longer the version it was.
+async fn unchanged(store: &Arc<dyn ObjectStore>, file: &File) -> Result<()> {
+    let version = &file.version;
+    let now = store.head(&version.path).await?;
+    if Version::of(&version.store, &now) != *version {
+        return exec_err!("{} changed while it was being read", version.path);
+    }
+    Ok(())
 }
 
 /// `arrays` with neighbors made into one while they have at most `rows` rows.
@@ -1117,27 +1210,27 @@ async fn decode_group(
     // Each array is stored before the next one is decoded, so that the memory
     // of the wide ones is used again.
     batches
-        .map(|batch| {
-            let batch = batch?;
-            let array = batch.column(0);
-            if array.data_type() == field.data_type() {
-                return Ok(stored(array.clone()));
-            }
-            if let Some(bytes) = array.as_binary_view_opt()
-                && *field.data_type() == DataType::Utf8View
-            {
-                return Ok(stored(Arc::new(text::checked(bytes.clone())?)));
-            }
-            // Not a NULL where the table's type cannot hold the value.
-            let options = CastOptions {
-                safe: false,
-                ..Default::default()
-            };
-            let array = cast_with_options(array, field.data_type(), &options)?;
-            Ok(stored(array))
-        })
+        .map(|batch| Ok(stored(typed(batch?.column(0), field)?)))
         .try_collect()
         .await
+}
+
+/// The values of `field` from how the decoder returns them.
+fn typed(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
+    if array.data_type() == field.data_type() {
+        return Ok(array.clone());
+    }
+    if let Some(bytes) = array.as_binary_view_opt()
+        && *field.data_type() == DataType::Utf8View
+    {
+        return Ok(Arc::new(text::checked(bytes.clone())?));
+    }
+    // Not a NULL where the table's type cannot hold the value.
+    let options = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    Ok(cast_with_options(array, field.data_type(), &options)?)
 }
 
 /// The chunks of column `name`, one per row group.
@@ -1309,6 +1402,12 @@ impl TableProvider for ParquetTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        if limit.is_none()
+            && let Ok(top) = TOP.try_with(Clone::clone)
+            && let Some(plan) = self.top_rows(state, projection, &top).await?
+        {
+            return Ok(plan);
+        }
         let summary = SUMMARY.try_with(Clone::clone).ok();
         if let Some(plan) = self.cached(state, projection, limit, summary).await? {
             return Ok(plan);
@@ -1483,7 +1582,9 @@ impl OptimizerRule for LoneScans {
                 scans += 1;
                 // Not one that this rule marked before.
                 parquet = source_as_provider(&scan.source).is_ok_and(|table| {
-                    !table.is::<Lone>() && reads_parquet(unmarked(table).as_ref())
+                    let marked = table.downcast_ref::<Marked>();
+                    !marked.is_some_and(|marked| matches!(marked.mark, Mark::Alone))
+                        && reads_parquet(unmarked(table).as_ref())
                 });
             }
             Ok(TreeNodeRecursion::Continue)
@@ -1496,7 +1597,7 @@ impl OptimizerRule for LoneScans {
                 return Ok(Transformed::no(node));
             };
             let table = source_as_provider(&scan.source)?;
-            scan.source = provider_as_source(Arc::new(Lone { table }));
+            scan.source = Marked::source(table, Mark::Alone);
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
         })
     }
@@ -1540,7 +1641,7 @@ impl OptimizerRule for FusedScans {
             };
             let table = source_as_provider(&scan.source)?;
             let summary = summary.clone();
-            scan.source = provider_as_source(Arc::new(Summarized { table, summary }));
+            scan.source = Marked::source(table, Mark::Summary(summary));
             Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
         }
         plan.transform_down_with_subqueries(|node| {
@@ -1679,16 +1780,10 @@ fn scanned_keys(aggregate: &Aggregate) -> Result<Option<Vec<String>>> {
 
 /// The table that a rule here marked, for whoever looks for its type.
 pub(crate) fn unmarked(mut table: Arc<dyn TableProvider>) -> Arc<dyn TableProvider> {
-    loop {
-        let inner = match table.downcast_ref::<Summarized>() {
-            Some(marked) => Some(marked.table.clone()),
-            None => table.downcast_ref::<Lone>().map(|lone| lone.table.clone()),
-        };
-        match inner {
-            Some(inner) => table = inner,
-            None => return table,
-        }
+    while let Some(marked) = table.downcast_ref::<Marked>() {
+        table = marked.table.clone();
     }
+    table
 }
 
 /// `plan` with every partition of a scan reading its own files, in order.
@@ -1713,15 +1808,32 @@ fn reads_parquet(table: &dyn TableProvider) -> bool {
     table.is::<ParquetTable>()
 }
 
-/// A table scanned for an aggregate.
+/// What a rule found out about the scan of a table.
 #[derive(Debug)]
-struct Summarized {
+enum Mark {
+    /// Its rows go to an aggregate.
+    Summary(Summary),
+    /// It is the only scan of its query.
+    Alone,
+    /// A sort keeps few of its rows.
+    Top(Top),
+}
+
+/// A table whose scan is told its [`Mark`], however many providers wrap it.
+#[derive(Debug)]
+struct Marked {
     table: Arc<dyn TableProvider>,
-    summary: Summary,
+    mark: Mark,
+}
+
+impl Marked {
+    fn source(table: Arc<dyn TableProvider>, mark: Mark) -> Arc<dyn TableSource> {
+        provider_as_source(Arc::new(Self { table, mark }))
+    }
 }
 
 #[async_trait::async_trait]
-impl TableProvider for Summarized {
+impl TableProvider for Marked {
     fn schema(&self) -> SchemaRef {
         self.table.schema()
     }
@@ -1750,54 +1862,11 @@ impl TableProvider for Summarized {
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let scan = self.table.scan(state, projection, filters, limit);
-        SUMMARY.scope(self.summary.clone(), scan).await
-    }
-
-    fn supports_filters_pushdown(
-        &self,
-        filters: &[&Expr],
-    ) -> Result<Vec<TableProviderFilterPushDown>> {
-        self.table.supports_filters_pushdown(filters)
-    }
-}
-
-/// The only table of a query, scanned once.
-#[derive(Debug)]
-struct Lone {
-    table: Arc<dyn TableProvider>,
-}
-
-#[async_trait::async_trait]
-impl TableProvider for Lone {
-    fn schema(&self) -> SchemaRef {
-        self.table.schema()
-    }
-
-    fn constraints(&self) -> Option<&Constraints> {
-        self.table.constraints()
-    }
-
-    fn table_type(&self) -> TableType {
-        self.table.table_type()
-    }
-
-    fn get_table_definition(&self) -> Option<&str> {
-        self.table.get_table_definition()
-    }
-
-    fn get_column_default(&self, column: &str) -> Option<&Expr> {
-        self.table.get_column_default(column)
-    }
-
-    async fn scan(
-        &self,
-        state: &dyn Session,
-        projection: Option<&Vec<usize>>,
-        filters: &[Expr],
-        limit: Option<usize>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        let scan = self.table.scan(state, projection, filters, limit);
-        ALONE.scope((), scan).await
+        match &self.mark {
+            Mark::Summary(summary) => SUMMARY.scope(summary.clone(), scan).await,
+            Mark::Alone => ALONE.scope((), scan).await,
+            Mark::Top(top) => TOP.scope(top.clone(), scan).await,
+        }
     }
 
     fn supports_filters_pushdown(
@@ -1820,6 +1889,7 @@ pub fn enable_parquet(ctx: SessionContext, cache: &ColumnCache) -> SessionContex
     cache.attach(&ctx.runtime_env().memory_pool);
     // `file_row_index()` and `input_file_name()` exist only in file scans.
     ctx.add_optimizer_rule(Arc::new(SourceFunctions));
+    ctx.add_optimizer_rule(Arc::new(TopRows));
     ctx.add_optimizer_rule(Arc::new(LoneScans));
     let state = ctx.state();
     let catalogs = Arc::new(DynamicFileCatalog::new(

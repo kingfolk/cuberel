@@ -541,6 +541,12 @@ fn check(expr: Expr, schema: &DFSchema, folding: bool) -> Result<Transformed<Exp
     })
 }
 
+/// Whether `expr` has arithmetic that is checked when its plan is made.
+#[cfg(feature = "parquet")]
+pub(super) fn has_arithmetic(expr: &Expr, schema: &DFSchema) -> Result<bool> {
+    Ok(check(expr.clone(), schema, false)?.transformed)
+}
+
 /// Whether `func` is DataFusion's `sum` over 64-bit integers.
 fn wraps(
     func: &::datafusion::logical_expr::AggregateUDF,

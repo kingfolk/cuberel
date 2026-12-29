@@ -1,5 +1,6 @@
 //! Kill the process at every step of writing, and look at what is left.
-use crate::{Config, Connection, db::DeviceChoice};
+use crate::{Config, Connection, datafusion::AdmissionExec, db::DeviceChoice};
+use ::datafusion::{arrow::util::pretty::pretty_format_batches, physical_plan::collect};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -232,4 +233,33 @@ fn crash_everywhere(list: usize) {
     // none; most crashes must be told apart.
     println!("{before} crashes before a commit, {after} after it");
     assert!(before > 50 && after > 20, "{before} {after}");
+}
+
+/// A query that reads only the rows it shows from the files needs them when it
+/// runs, although it holds no scan of them.
+#[test]
+fn rows_read_from_files_outlive_their_table() {
+    let path = place("top-rows");
+    let db = open(&path);
+    db.execute(
+        "CREATE TABLE big AS SELECT value AS id, 'the longer text of row ' || value AS s, \
+         'some more of it, for row ' || value AS more FROM generate_series(1, 400000)",
+    )
+    .unwrap();
+    let top = "SELECT * FROM big ORDER BY id DESC LIMIT 2";
+    let plan = db.sql(&format!("EXPLAIN {top}")).unwrap().table().unwrap();
+    assert!(plan.contains("TopRowsExec"), "{plan}");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let context = db.context();
+    let plan = async { context.sql(top).await?.create_physical_plan().await };
+    let query = runtime.block_on(plan).unwrap();
+    // The node that may start the query over keeps the table, too.
+    let plan = query.downcast_ref::<AdmissionExec>().unwrap().plan();
+    drop(query);
+    db.execute("DROP TABLE big").unwrap();
+    let rows = runtime.block_on(collect(plan, context.task_ctx())).unwrap();
+    let rows = pretty_format_batches(&rows).unwrap().to_string();
+    assert!(rows.contains("the longer text of row 400000"), "{rows}");
+    drop(db);
+    fs::remove_dir_all(path).unwrap();
 }

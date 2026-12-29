@@ -493,12 +493,17 @@ fn prepared_statements_see_new_rows() {
     // Takes effect although nobody reads the count.
     drop(db.sql("EXECUTE more(1)").unwrap());
     // Without a parameter, rules that mark scans can apply when it is prepared.
-    db.execute("PREPARE every AS SELECT count(*), sum(a) FROM t")
-        .unwrap();
+    db.execute(
+        "PREPARE every AS SELECT count(*), sum(a) FROM t;
+         PREPARE top AS SELECT * FROM t ORDER BY a DESC LIMIT 1;",
+    )
+    .unwrap();
     assert_eq!(rows(&db, "EXECUTE every"), ["2 3"]);
+    assert_eq!(rows(&db, "EXECUTE top"), ["2"]);
     db.execute("EXECUTE more(2)").unwrap();
     assert_eq!(rows(&db, "EXECUTE total(10)"), ["10"]);
     assert_eq!(rows(&db, "EXECUTE every"), ["4 10"]);
+    assert_eq!(rows(&db, "EXECUTE top"), ["4"]);
     db.execute("CREATE OR REPLACE TABLE t AS SELECT 5 AS a")
         .unwrap();
     fails(&db, "EXECUTE total(10)", "since the statement was prepared");
