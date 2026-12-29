@@ -30,6 +30,7 @@ use super::{
     QueryPool,
     checked::{CheckedSum, is_sum, out_of_range},
     early_groups::few_groups,
+    exec::with_children,
 };
 use ::datafusion::{
     common::{
@@ -48,10 +49,9 @@ use ::datafusion::{
     },
     physical_expr::{PhysicalExpr, expressions::CastExpr},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, InputOrderMode, Partitioning, PlanProperties,
-        ReplaceChildrenOptions, SendableRecordBatchStream,
-        aggregates::{AggregateExec, AggregateMode},
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+        PlanProperties, SendableRecordBatchStream,
+        aggregates::{AggregateExec, AggregateMode, GroupClusteringMode},
         metrics::{BaselineMetrics, Count as Counter, ExecutionPlanMetricsSet, MetricBuilder},
         metrics::{MetricsSet, Time},
         repartition::RepartitionExec,
@@ -954,7 +954,7 @@ fn partial(last: &AggregateExec) -> Option<&AggregateExec> {
     }
     let partial = exchange.input().downcast_ref::<AggregateExec>()?;
     (*partial.mode() == AggregateMode::Partial
-        && *partial.input_order_mode() == InputOrderMode::Linear)
+        && *partial.group_clustering_mode() == GroupClusteringMode::None)
         .then_some(partial)
 }
 
@@ -1383,10 +1383,7 @@ fn replace_input(
             replace_input(&child, input)?
         }
     };
-    source.clone().replace_children(
-        vec![child],
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )
+    with_children(source.clone(), vec![child])
 }
 
 /// Replace every supported aggregate left on the CPU.

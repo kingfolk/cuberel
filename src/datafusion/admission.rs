@@ -17,10 +17,7 @@
 use super::{QueryPool, SharedResourceError, pool::Admitted, yields::CompactRule};
 use ::datafusion::{
     common::{
-        DataFusionError, Result,
-        config::{ConfigNonZeroUsize, ConfigOptions},
-        internal_err,
-        tree_node::TreeNodeRecursion,
+        DataFusionError, Result, config::ConfigOptions, internal_err, tree_node::TreeNodeRecursion,
     },
     execution::{
         SendableRecordBatchStream, SessionState, SessionStateBuilder, TaskContext,
@@ -63,12 +60,6 @@ pub(super) fn install(mut builder: SessionStateBuilder, pool: QueryPool) -> Sess
     execution.sort_spill_reservation_bytes = execution
         .sort_spill_reservation_bytes
         .min(pool.limit() as usize / 64);
-    // A file of its own for each batch that a repartition spills. Its tasks open
-    // several files when they write at once, and whoever reads one waits for its
-    // end, even if the batch it was told of is in another. If the tasks then wait
-    // for the reader to take batches, the query stands still for good: with four
-    // inputs and two outputs it did in 18 of 20 runs (DataFusion 55.2).
-    execution.max_spill_file_size_bytes = ConfigNonZeroUsize::try_new(1).expect("not zero");
     let builder = builder.with_config(config);
     builder.with_query_planner(Arc::new(Planner { inner, pool }))
 }

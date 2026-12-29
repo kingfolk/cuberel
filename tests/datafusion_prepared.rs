@@ -156,8 +156,8 @@ async fn volatile_or_unsupported_plans_are_rejected() {
     // Default DataFusion settings attach a top-k dynamic filter to this sort;
     // verify the plan really contains dynamic state before checking rejection.
     register(&ctx, "d", batch(&[1, 2], &[0, 0]));
-    let sql =
-        "SELECT t.k, sum(t.v) AS total FROM t JOIN d ON t.k = d.k GROUP BY t.k ORDER BY total DESC";
+    let sql = "SELECT t.k, sum(t.v) AS total FROM t JOIN d ON t.k = d.k GROUP BY t.k \
+               ORDER BY total DESC LIMIT 1";
     let plan = ctx
         .sql(sql)
         .await

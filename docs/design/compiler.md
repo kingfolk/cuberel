@@ -15,7 +15,7 @@ a buffer; it does **not** compile or launch a compute kernel.
 
 ## Optional SQL integration
 
-The `datafusion` feature pins DataFusion 55.2.0 and Arrow 59.2.0. Register the
+The `datafusion` feature pins DataFusion 56.1.0 and Arrow 60.3.0. Register the
 adapter on a default `SessionStateBuilder`. `AdapterOptions::planning_only()`
 keeps DataFusion's CPU plan; `AdapterOptions::with_executor(executor)` opts into
 supported filter/project `CubeExec` fragments. Registration preserves the
@@ -178,7 +178,7 @@ cargo run --locked --no-default-features --features metal --example nullable_pre
 
 ## Arrow arrays and RecordBatch
 
-Enable `arrow` for pinned Arrow 59.2.0 host adapters. Convert a Float32/Int32 schema with
+Enable `arrow` for pinned Arrow 60.3.0 host adapters. Convert a Float32/Int32 schema with
 `cuberel::arrow::schema_from_arrow`, then call `executor.execute_arrow` on a
 RecordBatch to obtain Float32Array, Int32Array or BooleanArray output. `execute_arrow_mask`
 returns an all-valid bit-packed WHERE mask. `ArrowBatch::from_columns` also accepts

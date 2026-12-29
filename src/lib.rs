@@ -32,8 +32,8 @@
 //!   Metal device of a Mac and no CubeCL runtime elsewhere.
 //! - `cpu`: CubeCL's LLVM-based CPU runtime.
 //! - `metal`: CubeCL's native Metal runtime on Apple platforms.
-//! - `arrow`: Arrow 59.2 host array/RecordBatch adapters, independent of runtimes.
-//! - `datafusion`: optional DataFusion 55.2 SQL adapter, implying `arrow`.
+//! - `arrow`: Arrow 60.3 host array/RecordBatch adapters, independent of runtimes.
+//! - `datafusion`: optional DataFusion 56.1 SQL adapter, implying `arrow`.
 //!
 //! `cpu` and `metal` can be enabled together. Backend selection must be explicit in
 //! examples and tests, so a missing GPU cannot silently fall back to the CPU.
@@ -43,7 +43,7 @@
 #[doc = include_str!("../README.md")]
 struct Readme;
 
-/// Host Arrow 59.2 adapters, available with the `arrow` feature.
+/// Host Arrow 60.3 adapters, available with the `arrow` feature.
 #[cfg(feature = "arrow")]
 pub mod arrow;
 

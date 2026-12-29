@@ -20,7 +20,7 @@ use ::datafusion::{
     error::{DataFusionError, Result},
     execution::{SendableRecordBatchStream, TaskContext, context::QueryPlanner},
     logical_expr::{
-        Cast, DmlStatement, Expr, Filter, Limit, LogicalPlan, LogicalPlanBuilder, SubqueryAlias,
+        Cast, DmlStatement, Expr, Filter, LogicalPlan, LogicalPlanBuilder, SubqueryAlias,
         TableSource, TableType, WriteOp, dml::InsertOp,
     },
     physical_expr::{
@@ -208,11 +208,6 @@ fn with_places(plan: LogicalPlan, rows: &Arc<dyn TableSource>) -> Result<Logical
         LogicalPlan::SubqueryAlias(alias) => Ok(LogicalPlan::SubqueryAlias(
             SubqueryAlias::try_new(below(alias.input)?, alias.alias)?,
         )),
-        LogicalPlan::Limit(limit) => Ok(LogicalPlan::Limit(Limit {
-            skip: limit.skip,
-            fetch: limit.fetch,
-            input: below(limit.input)?,
-        })),
         _ => not_impl_err!("UPDATE or DELETE of anything but one table"),
     }
 }
@@ -265,7 +260,7 @@ impl TableProvider for Change {
     async fn scan(
         &self,
         _: &dyn Session,
-        _: Option<&Vec<usize>>,
+        _: Option<&[usize]>,
         _: &[Expr],
         _: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {

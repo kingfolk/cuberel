@@ -40,8 +40,8 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, Mutex, Weak},
 };
 
 type Placement<T> = std::result::Result<T, super::Unsupported>;
@@ -301,83 +301,63 @@ pub(crate) fn unique(plan: &Arc<dyn ExecutionPlan>, cols: &[usize], depth: usize
     false
 }
 
-/// Value intervals of snapshot columns, keyed and pinned like
-/// [`UNIQUE_CACHE`]: every placement attempt of every query asks again, and a
-/// scan of a large snapshot costs as much as running the query on CPU.
-type RangeCache = HashMap<Vec<usize>, (Option<Interval>, Vec<ArrayRef>)>;
-static RANGE_CACHE: Mutex<Option<RangeCache>> = Mutex::new(None);
-const RANGE_CACHE_ENTRIES: usize = 256;
+/// What was proven of snapshot columns, by the addresses of their arrays. Each
+/// placement attempt of each query asks again, and a scan of a large snapshot
+/// costs as much as running the query on the CPU. Arrays do not change, and a
+/// weak handle keeps an address from being used again, but not the memory of
+/// a column that left its cache.
+struct Proofs<T>(Mutex<BTreeMap<Vec<usize>, Proof<T>>>);
+struct Proof<T> {
+    holds: T,
+    arrays: Vec<Weak<dyn Array>>,
+}
+const PROOFS: usize = 256;
+
+static RANGES: Proofs<Option<Interval>> = Proofs(Mutex::new(BTreeMap::new()));
+static UNIQUE: Proofs<bool> = Proofs(Mutex::new(BTreeMap::new()));
+
+impl<T: Copy> Proofs<T> {
+    /// What `prove` finds of the columns `cols` of `batches`, or found before.
+    fn get(&self, batches: &[Stored], cols: &[usize], prove: impl FnOnce() -> T) -> T {
+        let arrays = || batches.iter().flat_map(|b| cols.iter().map(|&c| &b[c]));
+        let key = arrays().map(|array| Arc::as_ptr(array) as *const () as usize);
+        let key: Vec<usize> = key.chain([cols.len()]).collect();
+        if let Some(proof) = self.0.lock().unwrap().get(&key) {
+            return proof.holds;
+        }
+        let proof = Proof {
+            holds: prove(),
+            arrays: arrays().map(Arc::downgrade).collect(),
+        };
+        let holds = proof.holds;
+        let mut proofs = self.0.lock().unwrap();
+        if proofs.len() >= PROOFS {
+            proofs.retain(|_, proof| proof.arrays.iter().all(|a| a.strong_count() > 0));
+        }
+        if proofs.len() >= PROOFS {
+            proofs.clear();
+        }
+        proofs.insert(key, proof);
+        holds
+    }
+}
 
 /// [`super::range::column_range`] of column `c` of `batches`, cached.
 fn snapshot_range(batches: &[Stored], c: usize) -> Option<Interval> {
-    // The batches keep the source arrays alive during lookup. Pin them
-    // only when inserting a new proof, not on every placement attempt.
-    let key: Vec<usize> = batches
-        .iter()
-        .map(|b| Arc::as_ptr(&b[c]) as *const () as usize)
-        .collect();
-    if let Some((range, _)) = RANGE_CACHE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|c| c.get(&key))
-    {
-        return *range;
-    }
-    let arrays: Vec<ArrayRef> = batches.iter().map(|b| b[c].clone()).collect();
-    let _span = super::profile::planning_span("snapshot_range");
-    let range = super::range::column_range(&arrays);
-    let mut cache = RANGE_CACHE.lock().unwrap();
-    let cache = cache.get_or_insert_with(HashMap::new);
-    if cache.len() >= RANGE_CACHE_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(key, (range, arrays));
-    range
+    RANGES.get(batches, &[c], || {
+        let _span = super::profile::planning_span("snapshot_range");
+        let arrays: Vec<ArrayRef> = batches.iter().map(|b| b[c].clone()).collect();
+        super::range::column_range(&arrays)
+    })
 }
 
-/// Proven uniqueness of snapshot column sets, keyed by the identity of the
-/// scanned arrays. Planning asks again for every placement attempt; arrays
-/// are immutable, and each entry holds its arrays so their addresses are
-/// never reused while it lives. Cleared when full.
-type UniqueCache = HashMap<Vec<usize>, (bool, Vec<ArrayRef>)>;
-static UNIQUE_CACHE: Mutex<Option<UniqueCache>> = Mutex::new(None);
-const UNIQUE_CACHE_ENTRIES: usize = 256;
-
-/// Scan `cols` of `batches`, which have `types`, for two valid rows with equal
-/// values.
+/// Whether no two rows of `cols` of `batches`, which have `types`, are valid
+/// and equal, cached.
 fn snapshot_unique(batches: &[Stored], cols: &[usize], types: &[DataType]) -> bool {
-    let key: Vec<usize> = batches
-        .iter()
-        .flat_map(|b| {
-            cols.iter()
-                .map(|&c| Arc::as_ptr(&b[c]) as *const () as usize)
-        })
-        .chain([cols.len()])
-        .collect();
-    if let Some((unique, _)) = UNIQUE_CACHE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|c| c.get(&key))
-    {
-        return *unique;
-    }
-    let unique = {
+    UNIQUE.get(batches, cols, || {
         let _span = super::profile::planning_span("snapshot_unique");
         scan_unique(batches, cols, types)
-    };
-    let arrays: Vec<ArrayRef> = batches
-        .iter()
-        .flat_map(|b| cols.iter().map(|&c| b[c].clone()))
-        .collect();
-    let mut cache = UNIQUE_CACHE.lock().unwrap();
-    let cache = cache.get_or_insert_with(HashMap::new);
-    if cache.len() >= UNIQUE_CACHE_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(key, (unique, arrays));
-    unique
+    })
 }
 
 /// An increasing primary key closes each run permanently, so the secondary
@@ -681,6 +661,20 @@ mod tests {
             ("b", Arc::new(Int64Array::from(b)) as ArrayRef),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn proofs_do_not_keep_columns() {
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![3, 1, 2]));
+        let weak = Arc::downgrade(&column);
+        let rows = [std::slice::from_ref(&column)];
+        assert!(super::snapshot_range(&rows, 0).is_some());
+        assert!(super::snapshot_unique(&rows, &[0], &TYPES[..1]));
+        // Not asked again while the column lives.
+        let known = super::UNIQUE.get(&rows, &[0], || panic!("it was proven"));
+        assert!(known);
+        drop(column);
+        assert_eq!(weak.strong_count(), 0);
     }
 
     #[test]

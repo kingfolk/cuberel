@@ -474,12 +474,22 @@ impl Generator {
         let (outer, _) = self
             .column(scope, &[Int32, Int64])
             .expect("every relation has keys");
-        match self.rng.below(7) {
+        match self.rng.below(8) {
             0 | 1 => format!("EXISTS (SELECT 1 FROM {from} WHERE {key} = {outer}{filter})"),
             2 => format!("NOT EXISTS (SELECT 1 FROM {from} WHERE {key} = {outer}{filter})"),
             3 => format!("{outer} IN (SELECT {key} FROM {from} WHERE TRUE{filter})"),
             4 => format!("{outer} NOT IN (SELECT {key} FROM {from} WHERE TRUE{filter})"),
             5 => {
+                let not = *self.rng.pick(&["NOT ", ""]);
+                let (value, _) = self
+                    .column(scope, &[Int64])
+                    .expect("every relation has values");
+                let inner = format!("{}.v", inner.alias);
+                format!(
+                    "({outer}, {value}) {not}IN (SELECT {key}, {inner} FROM {from} WHERE TRUE{filter})"
+                )
+            }
+            6 => {
                 let (value, _) = self
                     .column(scope, &[Int64, Decimal])
                     .expect("every relation has values");

@@ -26,7 +26,8 @@
 //! and the others read on.
 use super::{
     CubeAggregateExec, CubeGroupAggregateExec, clustered::ClusteredAggregateExec, estimate,
-    join::CubeHashJoinExec, narrow::NarrowSource, radix::RadixAggregateExec, result_cache,
+    exec::with_children, join::CubeHashJoinExec, narrow::NarrowSource, radix::RadixAggregateExec,
+    result_cache,
 };
 use ::datafusion::{
     common::{
@@ -40,9 +41,8 @@ use ::datafusion::{
     },
     physical_expr::{PhysicalExpr, expressions::Column, projection::ProjectionExpr},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
-        SendableRecordBatchStream,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+        PlanProperties, SendableRecordBatchStream,
         aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
         execution_plan::reset_plan_states,
@@ -280,6 +280,7 @@ fn join_cover(
         || x.partition_mode() != y.partition_mode()
         || x.null_equality() != y.null_equality()
         || x.null_aware != y.null_aware
+        || x.null_aware_value_keys != y.null_aware_value_keys
         || x.on().len() != y.on().len()
     {
         return None;
@@ -531,13 +532,7 @@ fn wrap(
         return Ok(plan);
     }
     // A device parent that cannot read through the wrapper keeps its input.
-    Ok(plan
-        .clone()
-        .replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )
-        .unwrap_or(plan))
+    Ok(with_children(plan.clone(), children).unwrap_or(plan))
 }
 
 /// The consumer slots of each group in `plan`.

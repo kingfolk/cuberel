@@ -21,7 +21,9 @@
 //! became 330K behind the 1830 batches of the next join's build, which used
 //! 24 GB on Q18. [`share_views`] puts a [`SharedViewsExec`] under such builds,
 //! which concatenates them itself and lists every buffer once.
-use super::{early_groups, estimate, exec::execution, key_filter, lineage, semijoin};
+use super::{
+    early_groups, estimate, exec::execution, exec::with_children, key_filter, lineage, semijoin,
+};
 use ::datafusion::{
     common::{
         JoinType, Result,
@@ -34,8 +36,7 @@ use ::datafusion::{
     physical_expr::PhysicalExpr,
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         joins::{HashJoinExec, PartitionMode},
         stream::RecordBatchStreamAdapter,
     },
@@ -284,9 +285,9 @@ pub(super) fn share_views(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn Execut
         {
             return Ok(Transformed::no(node));
         }
-        node.replace_children(
+        with_children(
+            node,
             vec![Arc::new(SharedViewsExec { input: build }), probe],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
         )
         .map(Transformed::yes)
     })
@@ -435,7 +436,11 @@ fn concat_views<T: ByteViewType>(parts: &[&dyn Array]) -> ArrayRef {
     // validated, in the same buffer (`index` maps to the buffer's only entry)
     // or in a copy of exactly those bytes; NULL rows hold the empty view.
     Arc::new(unsafe {
-        GenericByteViewArray::<T>::new_unchecked(ScalarBuffer::from(views), buffers, nulls.finish())
+        GenericByteViewArray::<T>::new_unchecked(
+            ScalarBuffer::from(views),
+            buffers.into(),
+            nulls.finish(),
+        )
     })
 }
 

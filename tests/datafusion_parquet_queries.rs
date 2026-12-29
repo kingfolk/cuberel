@@ -201,7 +201,7 @@ async fn tpch_from_parquet_matches_datafusion() {
 }
 
 /// Whether a query runs out of memory at first depends on the timing. Here all
-/// do that need any: something else has most of the limit until they start over.
+/// do that need any: something else has all of the limit until they start over.
 #[tokio::test(flavor = "multi_thread")]
 async fn tpch_queries_that_run_again_match_datafusion() {
     let directory = Directory::new("tpch-again");
@@ -226,7 +226,7 @@ async fn tpch_queries_that_run_again_match_datafusion() {
     for (i, sql) in tpch::QUERIES.iter().enumerate() {
         let before = pool.stats();
         let rest = MemoryConsumer::new("rest").register(&env.memory_pool);
-        rest.grow(before.limit_bytes as usize - (1 << 20));
+        rest.grow(before.limit_bytes as usize);
         let watched = pool.clone();
         let release = tokio::spawn(async move {
             while watched.stats().retried_queries == before.retried_queries {

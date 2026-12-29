@@ -1,5 +1,6 @@
 //! Exact semijoin domains from small immutable memory relations.
 use super::{
+    exec::with_children,
     lineage::{Origin, join_origins},
     semi_pushdown::reduces,
 };
@@ -16,9 +17,8 @@ use ::datafusion::{
         split_conjunction,
     },
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
-        coalesce_partitions::CoalescePartitionsExec, filter::FilterExec, joins::HashJoinExec,
-        projection::ProjectionExec, repartition::RepartitionExec,
+        ExecutionPlan, coalesce_partitions::CoalescePartitionsExec, filter::FilterExec,
+        joins::HashJoinExec, projection::ProjectionExec, repartition::RepartitionExec,
     },
 };
 use arrow_array::{Array, RecordBatch};
@@ -186,10 +186,7 @@ fn push(
                     push(children[1 - side].clone(), b.index(), values, depth + 1)?;
             }
         }
-        return p.replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        );
+        return with_children(p, children);
     }
     if let Some(proj) = p.downcast_ref::<ProjectionExec>() {
         if !proj.expr().iter().all(|e| e.expr.is::<Column>()) {
@@ -199,10 +196,7 @@ fn push(
             return Ok(p);
         };
         let child = push(proj.input().clone(), col.index(), values, depth + 1)?;
-        return p.replace_children(
-            vec![child],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        );
+        return with_children(p, vec![child]);
     }
     if let Some(f) = p.downcast_ref::<FilterExec>() {
         if !pure(f.predicate(), &f.input().schema()) {
@@ -218,10 +212,7 @@ fn push(
             return Ok(p);
         }
         let child = push(f.input().clone(), input_col, values, depth + 1)?;
-        return p.replace_children(
-            vec![child],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        );
+        return with_children(p, vec![child]);
     }
     if let Some(r) = p.downcast_ref::<RepartitionExec>()
         && let ::datafusion::physical_plan::Partitioning::Hash(keys, _) = r.partitioning()
@@ -231,10 +222,7 @@ fn push(
     }
     if p.is::<CoalescePartitionsExec>() || p.is::<RepartitionExec>() || p.is::<FilterExec>() {
         let child = push(p.children()[0].clone(), c, values, depth + 1)?;
-        return p.replace_children(
-            vec![child],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        );
+        return with_children(p, vec![child]);
     }
     if !p.is::<DataSourceExec>() || p.fetch().is_some() {
         return Ok(p);
@@ -301,10 +289,7 @@ pub(super) fn rewrite(p: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan
             }
         }
         if changed {
-            Ok(Transformed::yes(p.replace_children(
-                children,
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?))
+            Ok(Transformed::yes(with_children(p, children)?))
         } else {
             Ok(Transformed::no(p))
         }

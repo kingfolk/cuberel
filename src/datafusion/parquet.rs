@@ -401,11 +401,13 @@ impl ColumnCache {
             return Some(None);
         };
         let missing = || (self.live.load(Ordering::Relaxed) + bytes).saturating_sub(self.limit());
-        if missing() > 0 {
+        while missing() > 0 {
             self.state.evict(missing());
-        }
-        if missing() > 0 {
-            return None;
+            // Uploads, join tables and dictionaries keep the columns they were
+            // made from.
+            if missing() > 0 && !pool.evict_users() {
+                return None;
+            }
         }
         pool.cache_evicting(bytes).map(Some)
     }
@@ -640,7 +642,7 @@ impl ParquetTable {
     async fn listed(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
     ) -> Result<Option<Listed>> {
         let schema = self.files.schema();
         let projected: SchemaRef = match projection {
@@ -785,7 +787,7 @@ impl ParquetTable {
     async fn cached(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         limit: Option<usize>,
         summary: Option<Summary>,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
@@ -834,7 +836,7 @@ impl ParquetTable {
     async fn unchecked(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
     ) -> Result<HashSet<String>> {
         let schema = self.files.schema();
         let fields = schema.fields().iter().enumerate();
@@ -1398,7 +1400,7 @@ impl TableProvider for ParquetTable {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1857,7 +1859,7 @@ impl TableProvider for Marked {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -1922,6 +1924,7 @@ mod tests {
             array::{Int64Array, StringArray},
             util::pretty::pretty_format_batches,
         },
+        execution::runtime_env::RuntimeEnvBuilder,
         parquet::arrow::ArrowWriter,
         prelude::SessionConfig,
     };
@@ -2006,6 +2009,43 @@ mod tests {
             assert_eq!(run(&ctx, &cache, sql).await.1, 0, "{sql}");
             assert!(cache.stats().entries > 0);
         }
+    }
+
+    /// A cache that keeps columns, as those of uploads and join tables do.
+    #[derive(Default)]
+    struct Users(Mutex<Vec<(ArrayRef, Charge)>>);
+
+    impl Evict for Users {
+        fn evict(&self, _: u64) {
+            self.0.lock().unwrap().pop();
+        }
+    }
+
+    #[tokio::test]
+    async fn other_caches_make_room_for_columns() {
+        let (_, cache, file) = table("room", FIRST_SCAN).await;
+        let pool = QueryPool::new(40_000);
+        let env = RuntimeEnvBuilder::new().with_memory_pool(Arc::new(pool.clone()));
+        let config = SessionConfig::new().with_target_partitions(2);
+        let ctx = SessionContext::new_with_config_rt(config, env.build_arc().unwrap());
+        let ctx = enable_parquet(ctx, &cache);
+        let path = file.0.to_str().unwrap();
+        register_parquet(&ctx, "t", path, &cache).await.unwrap();
+        let users = Arc::new(Users::default());
+        let weak: Weak<dyn Evict> = Arc::downgrade(&users) as _;
+        pool.watch(Rank::Upload, weak);
+        // One column fits: 8000 bytes of integers or 16000 of strings.
+        let integers = "SELECT SUM(id), MIN(id) FROM t";
+        let strings = "SELECT MAX(s) FROM t";
+        assert_eq!(run(&ctx, &cache, integers).await.1, 0);
+        for column in cache.state.lock().unwrap().entries.values() {
+            let arrays = column.column.arrays.iter().cloned();
+            let charged = arrays.map(|a| (a, pool.cache(1).unwrap()));
+            users.0.lock().unwrap().extend(charged);
+        }
+        assert_eq!(run(&ctx, &cache, strings).await.1, 0);
+        assert!(users.0.lock().unwrap().is_empty());
+        assert_eq!(cache.stats().entries, 1);
     }
 
     #[tokio::test]

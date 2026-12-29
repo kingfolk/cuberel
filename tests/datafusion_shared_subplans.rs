@@ -439,9 +439,10 @@ async fn errors(executor: Executor) {
     assert!(result.is_err(), "{shown}");
     drop(plan);
     // DataFusion aborts the spawned input tasks of a failed query
-    // asynchronously; their streams end shortly after.
+    // asynchronously; their streams end, and free their memory, shortly after.
+    let pool = &ctx.runtime_env().memory_pool;
     for _ in 0..200 {
-        if resources.snapshot().active_streams == 0 {
+        if resources.snapshot().active_streams == 0 && pool.reserved() == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -452,7 +453,7 @@ async fn errors(executor: Executor) {
         (0, 0, 0),
         "{snap:?}"
     );
-    assert_eq!(ctx.runtime_env().memory_pool.reserved(), 0);
+    assert_eq!(pool.reserved(), 0);
 }
 
 #[cfg(feature = "cpu")]

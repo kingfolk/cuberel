@@ -1,12 +1,22 @@
 # SQL、类型与限制
 
-语法和函数来自 DataFusion 55.2，接近 PostgreSQL。函数清单见 [DataFusion 文档](https://datafusion.apache.org/user-guide/sql/index.html)，`SHOW FUNCTIONS` 也能列出。
+语法和函数来自 DataFusion 56.1，接近 PostgreSQL。函数清单见 [DataFusion 文档](https://datafusion.apache.org/user-guide/sql/index.html)，`SHOW FUNCTIONS` 也能列出。
 
 ## 查询
 
 支持各种连接、相关子查询、`WITH`（含递归）、窗口函数、`QUALIFY`、`GROUP BY ALL`、`ROLLUP`、`CUBE`、`GROUPING SETS`、`FILTER`、`DISTINCT ON`、`SELECT * EXCLUDE / REPLACE`、`unnest`。
 
-**不支持：** `PIVOT`、`ASOF JOIN`、`TABLESAMPLE`、`FETCH ... WITH TIES`、JSON 函数和 `->` 运算符，以及引用外层列的 `LATERAL` 子查询（部分能改写成连接的除外）。
+`ASOF JOIN` 给左表的每一行配上右表里时间最近的一行，找不到时右边的列是 NULL：
+
+```sql
+SELECT * FROM trades t ASOF JOIN quotes q MATCH_CONDITION (t.at >= q.at) ON t.symbol = q.symbol;
+```
+
+`MATCH_CONDITION` 是左右两列之间的一个 `<`、`<=`、`>` 或 `>=`，`ON`（或 `USING`）里只能有等式，也可以省略。左边永远保留；只要配上的行，再加 `WHERE q.at IS NOT NULL`。
+
+`WITH x AS MATERIALIZED (...)` 只算一次 `x`，要先 `SET datafusion.sql_parser.dialect = 'postgres'`。
+
+**不支持：** `PIVOT`、`TABLESAMPLE`、`FETCH ... WITH TIES`、JSON 函数和 `->` 运算符，以及引用外层列的 `LATERAL` 子查询（部分能改写成连接的除外）。
 
 ## 文件
 
@@ -26,7 +36,7 @@ CREATE EXTERNAL TABLE t STORED AS CSV LOCATION 't.tsv' OPTIONS ('format.delimite
 |`CREATE VIEW`、`DROP VIEW`|✓|✓|
 |`INSERT INTO`|✓|✓|
 |`INSERT OVERWRITE`|用 `CREATE OR REPLACE TABLE t AS SELECT ...`|✓|
-|`UPDATE`、`DELETE`|✓|✓|
+|`UPDATE`、`DELETE`（没有 `LIMIT`）|✓|✓|
 |列的 `DEFAULT`|✓|✓|
 |`ALTER TABLE`：加列、删列、改名、改默认值|—|[✓](storage.md#alter-table)|
 |`NOT NULL`|✓|✓|

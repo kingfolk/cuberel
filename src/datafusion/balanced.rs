@@ -11,8 +11,8 @@
 //! table is declared sorted. The adapter's own operators that look at a
 //! snapshot to find out more keep its scan as it is.
 use super::{
-    checked::is_sum, clustered::ClusteredAggregateExec, fused::FusedAggregateExec,
-    radix::RadixAggregateExec,
+    checked::is_sum, clustered::ClusteredAggregateExec, exec::with_children,
+    fused::FusedAggregateExec, radix::RadixAggregateExec,
 };
 use ::datafusion::{
     common::{Result, Statistics, internal_err, tree_node::TreeNodeRecursion},
@@ -25,8 +25,7 @@ use ::datafusion::{
     },
     physical_expr::{PhysicalExpr, aggregate::AggregateFunctionExpr},
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan,
-        ExecutionPlanProperties, PlanProperties, ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         aggregates::AggregateExec,
         coalesce_partitions::CoalescePartitionsExec,
         coop::cooperative,
@@ -296,8 +295,5 @@ fn balance(
     if old.iter().zip(&new).all(|(old, new)| Arc::ptr_eq(old, new)) {
         return Ok(plan);
     }
-    plan.replace_children(
-        new,
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )
+    with_children(plan, new)
 }

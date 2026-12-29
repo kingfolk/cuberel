@@ -1,6 +1,6 @@
 //! Integer arithmetic that fails instead of wrapping.
 //!
-//! DataFusion 55.2 wraps `+`, `-`, `*`, unary `-` and `sum` of integers, and
+//! DataFusion 56.1 wraps `+`, `-`, `*`, unary `-` and `sum` of integers, and
 //! has no option for anything else. Two hooks replace them:
 //!
 //! - [`Planner`] runs before physical planning. It turns integer arithmetic

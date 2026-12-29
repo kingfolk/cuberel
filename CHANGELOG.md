@@ -19,7 +19,7 @@ changes when something below does, and this file says what to do about it.
 
 ## Unreleased: 0.1.0
 
-The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
+The first version. DataFusion 56.1, Arrow 60.3, Rust 1.95 or newer.
 
 - `cuberel::connect()` and `Connection`: SQL over Parquet, CSV, JSON and Arrow
   data, with one memory limit for queries and caches, a time limit, interrupts,
@@ -59,8 +59,15 @@ The first version. DataFusion 55.2, Arrow 59.2, Rust 1.95 or newer.
 
 - `DeviceChoice::Auto` no longer uses the device for the first run of a query.
   `DeviceChoice::Metal` does.
+- DataFusion 56.1 and Arrow 60.3, before 55.2 and 59.2. `ASOF JOIN` and `NOT IN`
+  of several columns are new. `DELETE ... LIMIT` is an error now. A time without
+  a zone that is compared with one that has a zone is a time of the session's
+  zone, and `date_bin` refuses strides that are not positive.
+- Columns that left the cache free their memory, and dictionaries of strings
+  count against the memory limit. Before, they filled it over time, and later
+  queries read their files again on every run.
 - `UPDATE` and `DELETE` of tables in memory no longer leave out conditions.
-  `DELETE ... WHERE false`, `LIMIT` and conditions with subqueries changed too
+  `DELETE ... WHERE false` and conditions with subqueries changed too
   many rows, `EXPLAIN` changed them as well, and a statement that failed could
   leave the table half changed.
 - Databases whose tables have a `DEFAULT`, updated or deleted rows, or renamed

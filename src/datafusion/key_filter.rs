@@ -13,6 +13,7 @@
 //! every `b` is in `S`, and a NULL key joins nothing on either side.
 use super::{
     estimate,
+    exec::with_children,
     global::row_bound,
     magic_set::key_source,
     semi_pushdown::{Set, filter_by},
@@ -22,7 +23,7 @@ use ::datafusion::{
     common::Result,
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
+        ExecutionPlan,
         joins::{HashJoinExec, PartitionMode},
         projection::ProjectionExec,
     },
@@ -118,10 +119,7 @@ pub(super) fn rebuild(
     } else {
         vec![join.left().clone(), filtered]
     };
-    let rebuilt = plan.clone().replace_children(
-        children,
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )?;
+    let rebuilt = with_children(plan.clone(), children)?;
     let join: &HashJoinExec = rebuilt.downcast_ref().expect("the same join");
     if filter_left {
         return Ok(Some(Arc::new(

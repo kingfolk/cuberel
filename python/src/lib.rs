@@ -9,7 +9,7 @@ use ::cuberel::{
 };
 use arrow_array::{
     RecordBatch, RecordBatchIterator, RecordBatchReader,
-    ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream},
+    ffi_stream::{FFI_ArrowArrayStream, RecordBatchStreamReader},
 };
 use arrow_schema::{ArrowError, SchemaRef};
 use pyo3::{
@@ -217,7 +217,7 @@ impl Connection {
 }
 
 /// Batches of any object with the Arrow PyCapsule interface.
-fn reader(data: &Bound<'_, PyAny>) -> PyResult<ArrowArrayStreamReader> {
+fn reader(data: &Bound<'_, PyAny>) -> PyResult<RecordBatchStreamReader> {
     let method = "__arrow_c_stream__";
     let data = match data.hasattr(method)? {
         true => data.clone(),
@@ -241,7 +241,7 @@ fn reader(data: &Bound<'_, PyAny>) -> PyResult<ArrowArrayStreamReader> {
     // SAFETY: a capsule of this name holds an initialized stream, which this
     // moves out, leaving a released one for the capsule's destructor.
     let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream.as_ptr()) };
-    ArrowArrayStreamReader::try_new(stream).map_err(|e| UserError::new_err(e.to_string()))
+    RecordBatchStreamReader::try_new(stream).map_err(|e| UserError::new_err(e.to_string()))
 }
 
 struct State {

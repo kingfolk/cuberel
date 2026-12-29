@@ -50,7 +50,7 @@ use ::datafusion::{
         coalesce_partitions::CoalescePartitionsExec,
         filter::{FilterExec, FilterExecBuilder},
         joins::{
-            HashJoinExec, PartitionMode,
+            HashJoinExec, HashJoinExecBuilder, PartitionMode,
             utils::{ColumnIndex, JoinFilter},
         },
         projection::ProjectionExec,
@@ -421,17 +421,14 @@ fn prune_inputs(
             Origin::Mark => unreachable!("refused above"),
         })
         .collect();
-    Ok(Some(Arc::new(HashJoinExec::try_new(
-        l,
-        r,
-        on,
-        filter,
-        join.join_type(),
-        Some(output),
-        *join.partition_mode(),
-        join.null_equality(),
-        join.null_aware,
-    )?)))
+    let joined = HashJoinExecBuilder::new(l, r, on, *join.join_type())
+        .with_filter(filter)
+        .with_projection(Some(output))
+        .with_partition_mode(*join.partition_mode())
+        .with_null_equality(join.null_equality())
+        .with_null_aware(join.null_aware)
+        .with_null_aware_value_keys(join.null_aware_value_keys);
+    Ok(Some(joined.build_exec()?))
 }
 
 // --- The rewrite -------------------------------------------------------------

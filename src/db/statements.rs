@@ -1,16 +1,19 @@
 use ::datafusion::{
     common::not_impl_err,
     error::Result,
+    execution::session_state::SessionState,
+    logical_expr::{DdlStatement, LogicalPlan},
     sql::{
         parser::{CopyToSource, Statement},
+        planner::object_name_to_table_reference,
         sqlparser::{
-            ast::{self, ColumnOption, TableFactor, Visit, Visitor},
+            ast::{self, ColumnOption, Ident, TableFactor, Visit, Visitor},
             dialect::GenericDialect,
             tokenizer::{Token, Tokenizer},
         },
     },
 };
-use std::ops::ControlFlow;
+use std::{mem, ops::ControlFlow};
 
 /// Refuse what DataFusion would accept and ignore: the rows would be wrong, or
 /// a promise about them not kept.
@@ -28,6 +31,32 @@ pub(super) fn refuse_ignored(statement: &Statement) -> Result<()> {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(what) => not_impl_err!("{what}"),
     }
+}
+
+/// The plan of `statement`. DataFusion looks up everything that it names, which
+/// would be the view that it creates, too: this may not exist, not work any
+/// more, or be what is looked up just now.
+pub(super) async fn plan(state: &SessionState, mut statement: Statement) -> Result<LogicalPlan> {
+    let mut created = None;
+    if let Statement::Statement(inner) = &mut statement
+        && matches!(**inner, ast::Statement::CreateView(_))
+    {
+        let definition = inner.to_string();
+        if let ast::Statement::CreateView(view) = &mut **inner {
+            let nowhere = ["", "", ""].map(Ident::new).to_vec();
+            let name = mem::replace(&mut view.name, nowhere.into());
+            created = Some((name, definition));
+        }
+    }
+    let mut plan = state.statement_to_plan(statement).await?;
+    if let LogicalPlan::Ddl(DdlStatement::CreateView(view)) = &mut plan
+        && let Some((name, definition)) = created
+    {
+        let normalize = state.config_options().sql_parser.enable_ident_normalization;
+        view.name = object_name_to_table_reference(name, normalize)?;
+        view.definition = Some(definition);
+    }
+    Ok(plan)
 }
 
 /// The `ALTER TABLE` that `statement` is.

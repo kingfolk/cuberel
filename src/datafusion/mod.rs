@@ -1,4 +1,4 @@
-//! Optional DataFusion integration, pinned to DataFusion 55.2 / Arrow 59.2.
+//! Optional DataFusion integration, pinned to DataFusion 56.1 / Arrow 60.3.
 //!
 //! Registration preserves DataFusion's default planning pipeline. Only an
 //! explicitly supplied executor enables supported device fragments.
@@ -107,7 +107,7 @@ use std::sync::Arc;
 use ::datafusion::{
     common::{Result, config::ConfigOptions},
     execution::session_state::SessionStateBuilder,
-    physical_optimizer::{PhysicalOptimizerRule, sanity_checker::SanityCheckPlan},
+    physical_optimizer::PhysicalOptimizerRule,
     physical_plan::ExecutionPlan,
 };
 
@@ -1034,7 +1034,7 @@ pub fn register(
     {
         builder = builder.with_physical_optimizer_rule(Arc::new(yields::OneThreadRule));
     }
-    builder.with_physical_optimizer_rule(Arc::new(SanityCheckPlan::new()))
+    builder
 }
 
 /// `state`, whose session was registered with `options`, without their device:

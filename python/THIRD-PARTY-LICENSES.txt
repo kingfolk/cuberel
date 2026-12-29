@@ -4,29 +4,31 @@ addr2line 0.27.1 (Apache-2.0 OR MIT) https://github.com/gimli-rs/addr2line
 adler2 2.0.1 (0BSD OR MIT OR Apache-2.0) https://github.com/oyvindln/adler2
 ahash 0.8.12 (MIT OR Apache-2.0) https://github.com/tkaitchuck/ahash
 aho-corasick 1.1.5 (Unlicense OR MIT) https://github.com/BurntSushi/aho-corasick
-alloc-no-stdlib 2.0.4 (BSD-3-Clause) https://github.com/dropbox/rust-alloc-no-stdlib
-alloc-stdlib 0.2.4 (BSD-3-Clause, no text in its sources) https://github.com/dropbox/rust-alloc-no-stdlib
+alloc-no-stdlib 3.0.0 (BSD-3-Clause) https://github.com/dropbox/rust-alloc-no-stdlib
+alloc-stdlib 0.3.0 (BSD-3-Clause, no text in its sources) https://github.com/dropbox/rust-alloc-no-stdlib
 allocator-api2 0.2.21 (MIT OR Apache-2.0) https://github.com/zakarumych/allocator-api2
 arrayvec 0.7.8 (MIT OR Apache-2.0) https://github.com/bluss/arrayvec
-arrow 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-arith 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-array 59.2.0 (Apache-2.0 AND MIT) https://github.com/apache/arrow-rs
-arrow-buffer 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-cast 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-csv 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-data 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-ipc 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-json 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-ord 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-row 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-schema 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-select 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
-arrow-string 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-arith 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-array 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-bit-utils 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-buffer 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-cast 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-cmp 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-csv 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-data 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-ipc 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-json 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-ord 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-row 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-schema 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-select 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
+arrow-string 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
 ash 0.38.0+1.3.281 (MIT OR Apache-2.0) https://github.com/ash-rs/ash
 async-channel 2.5.0 (Apache-2.0 OR MIT) https://github.com/smol-rs/async-channel
 async-compression 0.4.54 (MIT OR Apache-2.0) https://github.com/Nullus157/async-compression
 async-trait 0.1.92 (MIT OR Apache-2.0) https://github.com/dtolnay/async-trait
-atoi 2.0.0 (MIT) https://github.com/pacman82/atoi-rs
+atoi 3.1.1 (MIT) https://github.com/pacman82/atoi-rs
 awint 0.19.0 (MIT OR Apache-2.0) https://github.com/AaronKutch/awint
 awint_core 0.19.0 (MIT OR Apache-2.0) https://github.com/AaronKutch/awint
 awint_dag 0.19.0 (MIT OR Apache-2.0) https://github.com/AaronKutch/awint
@@ -41,13 +43,12 @@ bigdecimal 0.4.11 (MIT/Apache-2.0) https://github.com/akubera/bigdecimal-rs
 bit-set 0.10.0 (Apache-2.0 OR MIT) https://github.com/contain-rs/bit-set
 bit-vec 0.9.1 (Apache-2.0 OR MIT) https://github.com/contain-rs/bit-vec
 bitflags 2.13.2 (MIT OR Apache-2.0) https://github.com/bitflags/bitflags
-blake2 0.10.6 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes
+blake2 0.11.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes
 blake3 1.8.7 (CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception) https://github.com/BLAKE3-team/BLAKE3
-block-buffer 0.10.4 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils
 block-buffer 0.12.2 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils
 block2 0.6.2 (MIT, no text in its sources) https://github.com/madsmtm/objc2
-brotli 8.0.4 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli
-brotli-decompressor 5.0.3 (BSD-3-Clause/MIT) https://github.com/dropbox/rust-brotli-decompressor
+brotli 9.1.6 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli
+brotli-decompressor 6.4.2 (BSD-3-Clause/MIT) https://github.com/dropbox/rust-brotli-decompressor
 buildid 1.1.0 (MPL-2.0, no text in its sources, unchanged, sources at https://crates.io/crates/buildid/1.1.0) https://github.com/jmesmon/buildid
 bumpalo 3.20.3 (MIT OR Apache-2.0) https://github.com/fitzgen/bumpalo
 bytemuck 1.25.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/Lokathor/bytemuck
@@ -61,9 +62,10 @@ chrono-tz 0.10.4 (MIT OR Apache-2.0) https://github.com/chronotope/chrono-tz
 ciborium 0.2.2 (Apache-2.0) https://github.com/enarx/ciborium
 ciborium-io 0.2.2 (Apache-2.0) https://github.com/enarx/ciborium
 ciborium-ll 0.2.2 (Apache-2.0) https://github.com/enarx/ciborium
+cmov 0.5.4 (Apache-2.0 OR MIT) https://github.com/RustCrypto/utils
 codespan-reporting 0.13.1 (Apache-2.0) https://github.com/brendanzab/codespan
 combine 4.6.9 (MIT) https://github.com/Marwes/combine
-comfy-table 7.2.2 (MIT) https://github.com/nukesor/comfy-table
+comfy-table 8.0.1 (MIT) https://github.com/nukesor/comfy-table
 compression-codecs 0.4.49 (MIT OR Apache-2.0) https://github.com/Nullus157/async-compression
 compression-core 0.4.34 (MIT OR Apache-2.0) https://github.com/Nullus157/async-compression
 concurrent-queue 2.5.0 (Apache-2.0 OR MIT) https://github.com/smol-rs/concurrent-queue
@@ -79,10 +81,10 @@ cpufeatures 0.3.1 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils
 crc32fast 1.5.6 (MIT OR Apache-2.0) https://github.com/srijs/rust-crc32fast
 crossbeam-utils 0.8.23 (MIT OR Apache-2.0) https://github.com/crossbeam-rs/crossbeam
 crunchy 0.2.4 (MIT) https://github.com/eira-fransham/crunchy
-crypto-common 0.1.7 (MIT OR Apache-2.0) https://github.com/RustCrypto/traits
 crypto-common 0.2.2 (MIT OR Apache-2.0) https://github.com/RustCrypto/traits
 csv 1.4.0 (Unlicense/MIT) https://github.com/BurntSushi/rust-csv
 csv-core 0.1.13 (Unlicense/MIT) https://github.com/BurntSushi/rust-csv
+ctutils 0.4.9 (Apache-2.0 OR MIT) https://github.com/RustCrypto/utils
 cubecl 0.12.0-pre.3 (MIT OR Apache-2.0) https://github.com/tracel-ai/cubecl
 cubecl-common 0.12.0-pre.3 (MIT OR Apache-2.0) https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-common
 cubecl-core 0.12.0-pre.3 (MIT OR Apache-2.0) https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-core
@@ -114,41 +116,40 @@ darling_core 0.24.1 (MIT) https://github.com/TedDriggs/darling
 darling_macro 0.20.11 (MIT) https://github.com/TedDriggs/darling
 darling_macro 0.24.1 (MIT) https://github.com/TedDriggs/darling
 dashmap 6.2.1 (MIT) https://github.com/xacrimon/dashmap
-datafusion 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-catalog 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-catalog-listing 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-common 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-common-runtime 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-datasource 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-datasource-arrow 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-datasource-csv 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-datasource-json 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-datasource-parquet 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-doc 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-execution 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-expr 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-expr-common 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-aggregate 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-aggregate-common 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-nested 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-table 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-window 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-functions-window-common 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-macros 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-optimizer 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-physical-expr 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-physical-expr-adapter 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-physical-expr-common 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-physical-optimizer 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-physical-plan 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-pruning 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-session 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
-datafusion-sql 55.2.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-catalog 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-catalog-listing 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-common 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-common-runtime 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-datasource 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-datasource-arrow 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-datasource-csv 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-datasource-json 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-datasource-parquet 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-doc 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-execution 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-expr 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-expr-common 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-aggregate 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-aggregate-common 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-nested 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-table 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-window 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-functions-window-common 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-macros 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-optimizer 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-physical-expr 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-physical-expr-adapter 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-physical-expr-common 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-physical-optimizer 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-physical-plan 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-pruning 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-session 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
+datafusion-sql 56.1.0 (Apache-2.0) https://github.com/apache/datafusion
 derive-new 0.7.0 (MIT) https://github.com/nrc/derive-new
 derive_more 2.1.1 (MIT) https://github.com/JelteF/derive_more
 derive_more-impl 2.1.1 (MIT) https://github.com/JelteF/derive_more
-digest 0.10.7 (MIT OR Apache-2.0) https://github.com/RustCrypto/traits
 digest 0.11.3 (MIT OR Apache-2.0) https://github.com/RustCrypto/traits
 dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT, no text in its sources) https://github.com/madsmtm/objc2
 displaydoc 0.2.7 (MIT OR Apache-2.0) https://github.com/yaahc/displaydoc
@@ -167,7 +168,7 @@ fallible-iterator 0.3.0 (MIT/Apache-2.0) https://github.com/sfackler/rust-fallib
 fallible-streaming-iterator 0.1.9 (MIT/Apache-2.0) https://github.com/sfackler/fallible-streaming-iterator
 fastrand 2.5.0 (Apache-2.0 OR MIT) https://github.com/smol-rs/fastrand
 fixedbitset 0.5.9 (MIT OR Apache-2.0) https://github.com/petgraph/fixedbitset
-flatbuffers 25.12.19 (Apache-2.0, no text in its sources) https://github.com/google/flatbuffers
+flatbuffers 26.12.11 (Apache-2.0, no text in its sources) https://github.com/google/flatbuffers
 flate2 1.1.11 (MIT OR Apache-2.0) https://github.com/rust-lang/flate2-rs
 float-ord 0.3.2 (MIT / Apache-2.0) https://github.com/notriddle/rust-float-ord
 float8 0.7.0 (MIT) https://github.com/EricLBuehler/float8
@@ -185,7 +186,6 @@ futures-macro 0.3.34 (MIT OR Apache-2.0) https://github.com/rust-lang/futures-rs
 futures-sink 0.3.34 (MIT OR Apache-2.0) https://github.com/rust-lang/futures-rs
 futures-task 0.3.34 (MIT OR Apache-2.0) https://github.com/rust-lang/futures-rs
 futures-util 0.3.34 (MIT OR Apache-2.0) https://github.com/rust-lang/futures-rs
-generic-array 0.14.7 (MIT) https://github.com/fizyk20/generic-array.git
 getrandom 0.2.17 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom
 getrandom 0.3.4 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom
 getrandom 0.4.3 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom
@@ -204,7 +204,6 @@ hex 0.4.3 (MIT OR Apache-2.0) https://github.com/KokaKiwi/rust-hex
 hi_sparse_bitset 0.10.0 (MIT OR Apache-2.0) https://github.com/tower120/hi_sparse_bitset
 hi_sparse_bitset 0.9.0 (MIT OR Apache-2.0) https://github.com/tower120/hi_sparse_bitset
 http 1.5.0 (MIT OR Apache-2.0) https://github.com/hyperium/http
-humantime 2.4.0 (MIT OR Apache-2.0) https://github.com/chronotope/humantime
 hybrid-array 0.4.15 (MIT OR Apache-2.0) https://github.com/RustCrypto/hybrid-array
 iana-time-zone 0.1.65 (MIT OR Apache-2.0) https://github.com/strawlab/iana-time-zone
 icu_collections 2.4.0 (Unicode-3.0) https://github.com/unicode-org/icu4x
@@ -220,7 +219,6 @@ idna_adapter 1.2.2 (Apache-2.0 OR MIT) https://github.com/hsivonen/idna_adapter
 indexmap 2.14.2 (Apache-2.0 OR MIT) https://github.com/indexmap-rs/indexmap
 inflections 1.1.1 (MIT) https://docs.rs/inflections
 internment 0.8.6 (MIT OR Apache-2.0) https://github.com/droundy/internment
-itertools 0.14.0 (MIT OR Apache-2.0) https://github.com/rust-itertools/itertools
 itertools 0.15.0 (MIT OR Apache-2.0) https://github.com/rust-itertools/itertools
 itoa 1.0.18 (MIT OR Apache-2.0) https://github.com/dtolnay/itoa
 khronos-egl 6.0.0 (MIT/Apache-2.0) https://github.com/timothee-haudebourg/khronos-egl
@@ -245,6 +243,7 @@ litemap 0.8.3 (Unicode-3.0) https://github.com/unicode-org/icu4x
 litrs 1.0.1 (MIT OR Apache-2.0) https://github.com/LukasKalbertodt/litrs
 llvm-sys 231.0.2 (MIT) https://gitlab.com/taricorp/llvm-sys.rs
 lock_api 0.4.14 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
+lock_api 0.5.0 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
 log 0.4.35 (MIT OR Apache-2.0) https://github.com/rust-lang/log
 lz4_flex 0.14.0 (MIT) https://github.com/pseitz/lz4_flex
 md-5 0.11.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes
@@ -253,6 +252,7 @@ miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0) https://github.com/Frommi/miniz_ox
 mutants 0.0.3 (MIT, no text in its sources) https://github.com/sourcefrog/cargo-mutants
 naga 30.0.1 (MIT OR Apache-2.0) https://github.com/gfx-rs/wgpu
 naga-types 30.0.1 (MIT OR Apache-2.0) https://github.com/gfx-rs/wgpu
+nix 0.32.0 (MIT) https://github.com/nix-rust/nix
 nom 8.0.0 (MIT) https://github.com/rust-bakery/nom
 num-bigint 0.4.8 (MIT OR Apache-2.0) https://github.com/rust-num/num-bigint
 num-bigint 0.5.1 (MIT OR Apache-2.0) https://github.com/rust-num/num-bigint
@@ -272,15 +272,17 @@ objc2-metal 0.3.2 (Zlib OR Apache-2.0 OR MIT, no text in its sources) https://gi
 objc2-open-directory 0.3.2 (Zlib OR Apache-2.0 OR MIT, no text in its sources) https://github.com/madsmtm/objc2
 objc2-quartz-core 0.3.2 (Zlib OR Apache-2.0 OR MIT, no text in its sources) https://github.com/madsmtm/objc2
 object 0.40.0 (Apache-2.0 OR MIT) https://github.com/gimli-rs/object
-object_store 0.13.2 (MIT/Apache-2.0) https://github.com/apache/arrow-rs-object-store
+object_store 0.14.3 (MIT/Apache-2.0) https://github.com/apache/arrow-rs-object-store
 once_cell 1.21.4 (MIT OR Apache-2.0) https://github.com/matklad/once_cell
 once_vec 0.4.0 (Apache-2.0) https://github.com/vaivaswatha/once_vec
 oneshot 0.2.1 (MIT OR Apache-2.0) https://github.com/faern/oneshot
 ordered-float 5.5.1 (MIT) https://github.com/reem/rust-ordered-float
 parking 2.2.1 (Apache-2.0 OR MIT) https://github.com/smol-rs/parking
 parking_lot 0.12.5 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
+parking_lot 0.13.0 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
+parking_lot_core 0.10.0 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
 parking_lot_core 0.9.12 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot
-parquet 59.2.0 (Apache-2.0) https://github.com/apache/arrow-rs
+parquet 60.3.0 (Apache-2.0) https://github.com/apache/arrow-rs
 paste 1.0.15 (MIT OR Apache-2.0) https://github.com/dtolnay/paste
 percent-encoding 2.3.2 (MIT OR Apache-2.0) https://github.com/servo/rust-url/
 petgraph 0.8.3 (MIT OR Apache-2.0) https://github.com/petgraph/petgraph
@@ -311,7 +313,6 @@ rand 0.10.3 (MIT OR Apache-2.0) https://github.com/rust-random/rand
 rand 0.9.5 (MIT OR Apache-2.0) https://github.com/rust-random/rand
 rand_chacha 0.9.0 (MIT OR Apache-2.0) https://github.com/rust-random/rand
 rand_core 0.10.1 (MIT OR Apache-2.0) https://github.com/rust-random/rand_core
-rand_core 0.6.4 (MIT OR Apache-2.0) https://github.com/rust-random/rand
 rand_core 0.9.5 (MIT OR Apache-2.0) https://github.com/rust-random/rand
 raw-window-handle 0.6.2 (MIT OR Apache-2.0 OR Zlib) https://github.com/rust-windowing/raw-window-handle
 raw-window-metal 1.1.0 (MIT OR Apache-2.0) https://github.com/rust-windowing/raw-window-metal
@@ -351,13 +352,12 @@ smallvec 1.16.4 (MIT OR Apache-2.0) https://github.com/servo/rust-smallvec
 snap 1.1.2 (BSD-3-Clause) https://github.com/BurntSushi/rust-snappy
 spin 0.12.3 (MIT) https://codeberg.org/zesterer/spin
 spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0, no text in its sources) https://github.com/gfx-rs/rspirv
-sqlparser 0.62.0 (Apache-2.0) https://github.com/apache/datafusion-sqlparser-rs
-sqlparser_derive 0.5.0 (Apache-2.0) https://github.com/sqlparser-rs/sqlparser-rs
+sqlparser 0.63.0 (Apache-2.0) https://github.com/apache/datafusion-sqlparser-rs
+sqlparser_derive 0.6.0 (Apache-2.0) https://github.com/sqlparser-rs/sqlparser-rs
 stable_deref_trait 1.2.1 (MIT OR Apache-2.0) https://github.com/storyyeller/stable_deref_trait
 stacker 0.1.25 (MIT OR Apache-2.0) https://github.com/rust-lang/stacker
 static_assertions 1.1.0 (MIT OR Apache-2.0) https://github.com/nvzqz/static-assertions-rs
 strsim 0.11.1 (MIT) https://github.com/rapidfuzz/strsim-rs
-subtle 2.6.1 (BSD-3-Clause) https://github.com/dalek-cryptography/subtle
 syn 2.0.119 (MIT OR Apache-2.0) https://github.com/dtolnay/syn
 syn 3.0.9 (MIT OR Apache-2.0) https://github.com/dtolnay/syn
 synstructure 0.14.0 (MIT) https://github.com/mystor/synstructure
@@ -425,15 +425,13 @@ zerovec 0.11.9 (Unicode-3.0) https://github.com/unicode-org/icu4x
 zerovec-derive 0.11.7 (Unicode-3.0) https://github.com/unicode-org/icu4x
 zlib-rs 0.6.9 (Zlib) https://github.com/trifectatechfoundation/zlib-rs
 zmij 1.0.23 (MIT) https://github.com/dtolnay/zmij
-zstd 0.13.4 (BSD-3-Clause) https://github.com/gyscos/zstd-rs
 zstd 0.14.3 (BSD-3-Clause) https://github.com/gyscos/zstd-rs
-zstd-safe 7.4.0 (BSD-3-Clause) https://github.com/gyscos/zstd-rs
 zstd-safe 8.2.0 (BSD-3-Clause) https://github.com/gyscos/zstd-rs
 zstd-sys 2.1.2+zstd.1.5.7 (BSD-3-Clause) https://github.com/gyscos/zstd-rs
 
 ==============================================================================
 
-Of addr2line 0.27.1, ahash 0.8.12, arrayvec 0.7.8, async-channel 2.5.0, async-compression 0.4.54, backtrace 0.3.77, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bumpalo 3.20.3, bzip2 0.6.1, cfg-if 1.0.5, compression-codecs 0.4.49, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.18, const-random-macro 0.1.16, core-foundation-sys 0.8.7, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, futures-lite 2.6.1, gimli 0.34.0, glob 0.3.4, glow 0.17.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.5.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, internment 0.8.6, itertools 0.14.0, itertools 0.15.0, khronos-egl 6.0.0, liblzma 0.4.9, liblzma-sys 0.4.9, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, num-bigint 0.4.8, num-bigint 0.5.1, num-complex 0.4.6, num-integer 0.1.47, num-traits 0.2.19, object 0.40.0, once_cell 1.21.4, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, petgraph 0.8.3, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, rustc-demangle 0.1.28, rustc-hash 1.1.0, rustix 1.1.6, scopeguard 1.2.0, smallvec 1.16.4, sqlparser 0.62.0, sqlparser_derive 0.5.0, stable_deref_trait 1.2.1, stacker 0.1.25, tempfile 3.27.0, unicode-segmentation 1.13.3, unicode-width 0.2.3, unicode-xid 0.2.6, url 2.5.8, uuid 1.29.0:
+Of addr2line 0.27.1, ahash 0.8.12, arrayvec 0.7.8, async-channel 2.5.0, async-compression 0.4.54, backtrace 0.3.77, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bumpalo 3.20.3, bzip2 0.6.1, cfg-if 1.0.5, compression-codecs 0.4.49, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.18, const-random-macro 0.1.16, core-foundation-sys 0.8.7, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.2, futures-lite 2.6.1, gimli 0.34.0, glob 0.3.4, glow 0.17.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.5.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, internment 0.8.6, itertools 0.15.0, khronos-egl 6.0.0, liblzma 0.4.9, liblzma-sys 0.4.9, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, num-bigint 0.4.8, num-bigint 0.5.1, num-complex 0.4.6, num-integer 0.1.47, num-traits 0.2.19, object 0.40.0, once_cell 1.21.4, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, petgraph 0.8.3, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, rustc-demangle 0.1.28, rustc-hash 1.1.0, rustix 1.1.6, scopeguard 1.2.0, smallvec 1.16.4, sqlparser 0.63.0, sqlparser_derive 0.6.0, stable_deref_trait 1.2.1, stacker 0.1.25, tempfile 3.27.0, unicode-segmentation 1.13.3, unicode-width 0.2.3, unicode-xid 0.2.6, url 2.5.8, uuid 1.29.0:
 
 Apache License
                         Version 2.0, January 2004
@@ -1013,7 +1011,7 @@ For more information, please refer to <http://unlicense.org/>
 
 ==============================================================================
 
-Of alloc-no-stdlib 2.0.4, brotli 8.0.4, brotli-decompressor 5.0.3:
+Of alloc-no-stdlib 3.0.0, brotli 9.1.6, brotli-decompressor 6.4.2:
 
 Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
@@ -1241,7 +1239,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of arrow 59.2.0, arrow-arith 59.2.0, arrow-array 59.2.0, arrow-buffer 59.2.0, arrow-cast 59.2.0, arrow-csv 59.2.0, arrow-data 59.2.0, arrow-ipc 59.2.0, arrow-json 59.2.0, arrow-ord 59.2.0, arrow-row 59.2.0, arrow-schema 59.2.0, arrow-select 59.2.0, arrow-string 59.2.0, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, codespan-reporting 0.13.1, object_store 0.13.2, once_vec 0.4.0, parquet 59.2.0, raw-window-metal 1.1.0, siphasher 1.0.4, static_assertions 1.1.0, tynm 0.2.0, unsynn 0.3.0, utf16_iter 1.1.0, utf8_iter 1.1.0, utf_types 1.0.0, write16 1.0.0:
+Of arrow 60.3.0, arrow-arith 60.3.0, arrow-array 60.3.0, arrow-bit-utils 60.3.0, arrow-buffer 60.3.0, arrow-cast 60.3.0, arrow-cmp 60.3.0, arrow-csv 60.3.0, arrow-data 60.3.0, arrow-ipc 60.3.0, arrow-json 60.3.0, arrow-ord 60.3.0, arrow-row 60.3.0, arrow-schema 60.3.0, arrow-select 60.3.0, arrow-string 60.3.0, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, cmov 0.5.4, codespan-reporting 0.13.1, ctutils 0.4.9, object_store 0.14.3, once_vec 0.4.0, parquet 60.3.0, raw-window-metal 1.1.0, siphasher 1.0.4, static_assertions 1.1.0, tynm 0.2.0, unsynn 0.3.0, utf16_iter 1.1.0, utf8_iter 1.1.0, utf_types 1.0.0, write16 1.0.0:
 
 Apache License
                            Version 2.0, January 2004
@@ -1447,7 +1445,7 @@ Apache License
 
 ==============================================================================
 
-Of arrow 59.2.0, arrow-arith 59.2.0, arrow-array 59.2.0, arrow-buffer 59.2.0, arrow-cast 59.2.0, arrow-csv 59.2.0, arrow-data 59.2.0, arrow-ipc 59.2.0, arrow-json 59.2.0, arrow-ord 59.2.0, arrow-row 59.2.0, arrow-schema 59.2.0, arrow-select 59.2.0, arrow-string 59.2.0, parquet 59.2.0:
+Of arrow 60.3.0, arrow-arith 60.3.0, arrow-array 60.3.0, arrow-bit-utils 60.3.0, arrow-buffer 60.3.0, arrow-cast 60.3.0, arrow-cmp 60.3.0, arrow-csv 60.3.0, arrow-data 60.3.0, arrow-ipc 60.3.0, arrow-json 60.3.0, arrow-ord 60.3.0, arrow-row 60.3.0, arrow-schema 60.3.0, arrow-select 60.3.0, arrow-string 60.3.0, parquet 60.3.0:
 
 Apache Arrow
 Copyright 2016-2026 The Apache Software Foundation
@@ -1455,39 +1453,9 @@ Copyright 2016-2026 The Apache Software Foundation
 This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 
-This product includes software from the chronoutil crate (MIT)
- * Copyright (c) 2020-2022 Oliver Margetts
- * https://github.com/olliemath/chronoutil
-
 This product includes software from the compact-thrift project (Apache 2.0)
  * Copyright Jörn Horstmann
  * https://github.com/jhorstmann/compact-thrift
-
-==============================================================================
-
-Of arrow-array 59.2.0:
-
-MIT License
-
-Copyright (c) 2020-2022 Oliver Margetts
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 
@@ -1619,7 +1587,7 @@ SOFTWARE.
 
 ==============================================================================
 
-Of atoi 2.0.0:
+Of atoi 3.1.1:
 
 MIT License
 
@@ -2272,7 +2240,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of blake2 0.10.6, block-buffer 0.10.4, block-buffer 0.12.2, chacha20 0.10.2, const-oid 0.10.3, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hybrid-array 0.4.15, md-5 0.11.0, sha2 0.11.3:
+Of blake2 0.11.0, block-buffer 0.12.2, chacha20 0.10.2, const-oid 0.10.3, cpufeatures 0.3.1, crypto-common 0.2.2, digest 0.11.3, hybrid-array 0.4.15, md-5 0.11.0, sha2 0.11.3:
 
 Apache License
                         Version 2.0, January 2004
@@ -2478,10 +2446,11 @@ limitations under the License.
 
 ==============================================================================
 
-Of blake2 0.10.6:
+Of blake2 0.11.0:
 
-Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+Copyright (c) 2017-2026 The RustCrypto Project Developers
 Copyright (c) 2017 Artyom Pavlov
+Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3064,36 +3033,6 @@ express Statement of Purpose.
 
 ==============================================================================
 
-Of block-buffer 0.10.4:
-
-Copyright (c) 2018-2019 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-
 Of block-buffer 0.12.2:
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
@@ -3124,7 +3063,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of brotli 8.0.4:
+Of brotli 9.1.6:
 
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
 
@@ -3841,6 +3780,36 @@ limitations under the License.
 
 ==============================================================================
 
+Of cmov 0.5.4, hybrid-array 0.4.15:
+
+Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+
 Of combine 4.6.9:
 
 The MIT License (MIT)
@@ -3867,7 +3836,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-Of comfy-table 7.2.2:
+Of comfy-table 8.0.1:
 
 MIT License
 
@@ -4209,7 +4178,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of crc32fast 1.5.6, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, float-ord 0.3.2, hex 0.4.3, humantime 2.4.0, nvml-wrapper 0.13.0, nvml-wrapper-sys 0.10.0, wrapcenum-derive 0.4.1:
+Of crc32fast 1.5.6, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, float-ord 0.3.2, hex 0.4.3, nvml-wrapper 0.13.0, nvml-wrapper-sys 0.10.0, wrapcenum-derive 0.4.1:
 
 Apache License
                            Version 2.0, January 2004
@@ -4499,9 +4468,9 @@ SOFTWARE.
 
 ==============================================================================
 
-Of crypto-common 0.1.7:
+Of crypto-common 0.2.2:
 
-Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4529,9 +4498,9 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of crypto-common 0.2.2:
+Of ctutils 0.4.9:
 
-Copyright (c) 2021-2026 RustCrypto Developers
+Copyright (c) 2025-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4925,7 +4894,7 @@ SOFTWARE.
 
 ==============================================================================
 
-Of datafusion 55.2.0, datafusion-catalog 55.2.0, datafusion-catalog-listing 55.2.0, datafusion-common 55.2.0, datafusion-common-runtime 55.2.0, datafusion-datasource 55.2.0, datafusion-datasource-arrow 55.2.0, datafusion-datasource-csv 55.2.0, datafusion-datasource-json 55.2.0, datafusion-datasource-parquet 55.2.0, datafusion-doc 55.2.0, datafusion-execution 55.2.0, datafusion-expr 55.2.0, datafusion-expr-common 55.2.0, datafusion-functions 55.2.0, datafusion-functions-aggregate 55.2.0, datafusion-functions-aggregate-common 55.2.0, datafusion-functions-nested 55.2.0, datafusion-functions-table 55.2.0, datafusion-functions-window 55.2.0, datafusion-functions-window-common 55.2.0, datafusion-macros 55.2.0, datafusion-optimizer 55.2.0, datafusion-physical-expr 55.2.0, datafusion-physical-expr-adapter 55.2.0, datafusion-physical-expr-common 55.2.0, datafusion-physical-optimizer 55.2.0, datafusion-physical-plan 55.2.0, datafusion-pruning 55.2.0, datafusion-session 55.2.0, datafusion-sql 55.2.0:
+Of datafusion 56.1.0, datafusion-catalog 56.1.0, datafusion-catalog-listing 56.1.0, datafusion-common 56.1.0, datafusion-common-runtime 56.1.0, datafusion-datasource 56.1.0, datafusion-datasource-arrow 56.1.0, datafusion-datasource-csv 56.1.0, datafusion-datasource-json 56.1.0, datafusion-datasource-parquet 56.1.0, datafusion-doc 56.1.0, datafusion-execution 56.1.0, datafusion-expr 56.1.0, datafusion-expr-common 56.1.0, datafusion-functions 56.1.0, datafusion-functions-aggregate 56.1.0, datafusion-functions-aggregate-common 56.1.0, datafusion-functions-nested 56.1.0, datafusion-functions-table 56.1.0, datafusion-functions-window 56.1.0, datafusion-functions-window-common 56.1.0, datafusion-macros 56.1.0, datafusion-optimizer 56.1.0, datafusion-physical-expr 56.1.0, datafusion-physical-expr-adapter 56.1.0, datafusion-physical-expr-common 56.1.0, datafusion-physical-optimizer 56.1.0, datafusion-physical-plan 56.1.0, datafusion-pruning 56.1.0, datafusion-session 56.1.0, datafusion-sql 56.1.0:
 
 Apache License
                            Version 2.0, January 2004
@@ -5141,7 +5110,7 @@ License: http://www.apache.org/licenses/LICENSE-2.0
 
 ==============================================================================
 
-Of datafusion 55.2.0, datafusion-catalog 55.2.0, datafusion-catalog-listing 55.2.0, datafusion-common 55.2.0, datafusion-common-runtime 55.2.0, datafusion-datasource 55.2.0, datafusion-datasource-arrow 55.2.0, datafusion-datasource-csv 55.2.0, datafusion-datasource-json 55.2.0, datafusion-datasource-parquet 55.2.0, datafusion-doc 55.2.0, datafusion-execution 55.2.0, datafusion-expr 55.2.0, datafusion-expr-common 55.2.0, datafusion-functions 55.2.0, datafusion-functions-aggregate 55.2.0, datafusion-functions-aggregate-common 55.2.0, datafusion-functions-nested 55.2.0, datafusion-functions-table 55.2.0, datafusion-functions-window 55.2.0, datafusion-functions-window-common 55.2.0, datafusion-macros 55.2.0, datafusion-optimizer 55.2.0, datafusion-physical-expr 55.2.0, datafusion-physical-expr-adapter 55.2.0, datafusion-physical-expr-common 55.2.0, datafusion-physical-optimizer 55.2.0, datafusion-physical-plan 55.2.0, datafusion-pruning 55.2.0, datafusion-session 55.2.0, datafusion-sql 55.2.0:
+Of datafusion 56.1.0, datafusion-catalog 56.1.0, datafusion-catalog-listing 56.1.0, datafusion-common 56.1.0, datafusion-common-runtime 56.1.0, datafusion-datasource 56.1.0, datafusion-datasource-arrow 56.1.0, datafusion-datasource-csv 56.1.0, datafusion-datasource-json 56.1.0, datafusion-datasource-parquet 56.1.0, datafusion-doc 56.1.0, datafusion-execution 56.1.0, datafusion-expr 56.1.0, datafusion-expr-common 56.1.0, datafusion-functions 56.1.0, datafusion-functions-aggregate 56.1.0, datafusion-functions-aggregate-common 56.1.0, datafusion-functions-nested 56.1.0, datafusion-functions-table 56.1.0, datafusion-functions-window 56.1.0, datafusion-functions-window-common 56.1.0, datafusion-macros 56.1.0, datafusion-optimizer 56.1.0, datafusion-physical-expr 56.1.0, datafusion-physical-expr-adapter 56.1.0, datafusion-physical-expr-common 56.1.0, datafusion-physical-optimizer 56.1.0, datafusion-physical-plan 56.1.0, datafusion-pruning 56.1.0, datafusion-session 56.1.0, datafusion-sql 56.1.0:
 
 Apache DataFusion
 Copyright 2019-2026 The Apache Software Foundation
@@ -5200,36 +5169,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-==============================================================================
-
-Of digest 0.10.7:
-
-Copyright (c) 2017 Artyom Pavlov
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
@@ -5420,7 +5359,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of either 1.19.0, itertools 0.14.0, itertools 0.15.0, petgraph 0.8.3:
+Of either 1.19.0, itertools 0.15.0, petgraph 0.8.3:
 
 Copyright (c) 2015
 
@@ -6037,32 +5976,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-
-Of generic-array 0.14.7:
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 
@@ -7154,67 +7067,6 @@ limitations under the License.
 Of http 1.5.0:
 
 Copyright (c) 2017 http-rs authors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-
-Of humantime 2.4.0:
-
-Copyright (c) 2016 The humantime Developers
-
-Includes parts of http date with the following copyright:
-Copyright (c) 2016 Pyfisch
-
-Includes portions of musl libc with the following copyright:
-Copyright © 2005-2013 Rich Felker
-
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-Of hybrid-array 0.4.15:
-
-Copyright (c) 2022-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -8743,7 +8595,7 @@ SOFTWARE.
 
 ==============================================================================
 
-Of lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12:
+Of lock_api 0.4.14, lock_api 0.5.0, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12:
 
 Copyright (c) 2016 The Rust Project Developers
 
@@ -8935,6 +8787,32 @@ SOFTWARE.
 
 ==============================================================================
 
+Of nix 0.32.0:
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Carl Lerche + nix-rust Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+==============================================================================
+
 Of nom 8.0.0:
 
 Copyright (c) 2014-2019 Geoffroy Couprie
@@ -9016,13 +8894,21 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of object_store 0.13.2:
+Of object_store 0.14.3:
 
 Apache Arrow Object Store
-Copyright 2020-2024 The Apache Software Foundation
+Copyright 2020-2026 The Apache Software Foundation
 
 This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
+
+This product includes software from the humantime project
+(https://github.com/chronotope/humantime), licensed under either the
+MIT license or the Apache License, Version 2.0:
+
+  * Copyright (c) 2016 The humantime Developers
+  * src/config/humantime.rs is derived from src/duration.rs at
+    https://github.com/chronotope/humantime/blob/fc092817fa8689298eaac28ff49bd8bede4ff605/src/duration.rs
 
 ==============================================================================
 
@@ -10017,7 +9903,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-Of rand 0.10.3, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.6.4, rand_core 0.9.5:
+Of rand 0.10.3, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.9.5:
 
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -10215,7 +10101,7 @@ END OF TERMS AND CONDITIONS
 
 ==============================================================================
 
-Of rand 0.10.3, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.6.4, rand_core 0.9.5:
+Of rand 0.10.3, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.9.5:
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -10260,7 +10146,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 ==============================================================================
 
-Of rand_core 0.10.1, rand_core 0.6.4, rand_core 0.9.5:
+Of rand_core 0.10.1, rand_core 0.9.5:
 
 Apache License
                         Version 2.0, January 2004
@@ -11639,40 +11525,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-==============================================================================
-
-Of subtle 2.6.1:
-
-Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
-Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-1. Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-notice, this list of conditions and the following disclaimer in the
-documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
-TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
@@ -13161,7 +13013,7 @@ freely, subject to the following restrictions:
 
 ==============================================================================
 
-Of zstd 0.13.4, zstd 0.14.3, zstd-safe 7.4.0, zstd-safe 8.2.0, zstd-sys 2.1.2+zstd.1.5.7:
+Of zstd 0.14.3, zstd-safe 8.2.0, zstd-sys 2.1.2+zstd.1.5.7:
 
 BSD 3-Clause License
 

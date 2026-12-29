@@ -4,9 +4,9 @@
 use datafusion::{
     common::HashMap,
     object_store::{
-        self, Attributes, CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult,
-        MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload,
-        PutResult, path::Path,
+        self, Attributes, CopyOptions, Extensions, GetOptions, GetResult, GetResultPayload,
+        ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions,
+        PutPayload, PutResult, path::Path,
     },
 };
 use futures::{
@@ -245,6 +245,7 @@ impl ObjectStore for BrowserFiles {
             stream::once(one_thread(read).map_ok(Into::into)).boxed()
         };
         Ok(GetResult {
+            extensions: Extensions::default(),
             payload: GetResultPayload::Stream(payload),
             meta,
             range,
@@ -266,6 +267,7 @@ impl ObjectStore for BrowserFiles {
         // Names have no directories.
         let objects = self.list(prefix).filter_map(|m| async { m.ok() }).collect();
         Ok(ListResult {
+            extensions: Extensions::default(),
             common_prefixes: Vec::new(),
             objects: objects.await,
         })

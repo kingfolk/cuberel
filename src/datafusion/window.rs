@@ -17,7 +17,10 @@
 //! partition at most. DataFusion does not reserve memory for them either.
 //!
 //! A partition here is one of PARTITION BY, and not one of the plan.
-use super::checked::{CheckedSum, out_of_range};
+use super::{
+    checked::{CheckedSum, out_of_range},
+    exec::with_children,
+};
 use ::datafusion::{
     arrow::{
         array::{ArrayData, NullBufferBuilder, make_array},
@@ -45,8 +48,7 @@ use ::datafusion::{
         },
     },
     physical_plan::{
-        ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, InputOrderMode,
-        PlanProperties, ReplaceChildrenOptions,
+        DisplayAs, DisplayFormatType, ExecutionPlan, InputOrderMode, PlanProperties,
         execution_plan::CardinalityEffect,
         metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet},
         statistics::{ChildStats, StatisticsArgs},
@@ -460,8 +462,7 @@ impl ExecutionPlan for DirectWindowExec {
         self: Arc<Self>,
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-        let source = self.source.clone().replace_children(children, options)?;
+        let source = with_children(self.source.clone(), children)?;
         Ok(match Self::try_new(&source) {
             Some(exec) => Arc::new(exec),
             None => source,

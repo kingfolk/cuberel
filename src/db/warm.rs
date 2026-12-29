@@ -328,7 +328,7 @@ pub(super) fn key(
             | LogicalPlan::Statement(_)
             | LogicalPlan::Explain(_)
             | LogicalPlan::Analyze(_)
-            | LogicalPlan::DescribeTable(_)
+            | LogicalPlan::Show(_)
             | LogicalPlan::EmptyRelation(_)
     ) {
         return None;

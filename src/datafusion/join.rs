@@ -1585,7 +1585,7 @@ fn compact_view<T: ByteViewType + ?Sized>(a: &GenericByteViewArray<T>) -> Generi
         .collect();
     // SAFETY: every view points at the same bytes as before, in a buffer
     // equal (same address and length) to the one it referenced.
-    unsafe { GenericByteViewArray::new_unchecked(views, kept, a.nulls().cloned()) }
+    unsafe { GenericByteViewArray::new_unchecked(views, kept.into(), a.nulls().cloned()) }
 }
 
 impl ExecutionPlan for CubeHashJoinExec {

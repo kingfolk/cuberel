@@ -313,6 +313,7 @@ fn what_is_refused() {
         ("INSERT INTO t VALUES ('x')", "x"),
         ("INSERT INTO v VALUES (1)", "not implemented"),
         ("DELETE FROM v", "DELETE"),
+        ("DELETE FROM t LIMIT 1", "limit"),
         ("UPDATE v SET a = 2", "UPDATE"),
         ("UPDATE t SET b = 2", "b"),
         ("UPDATE t SET a = u.a FROM t AS u", "FROM"),
@@ -353,6 +354,10 @@ fn what_is_refused() {
     db.execute("CREATE VIEW x AS SELECT * FROM t; DROP TABLE t")
         .unwrap();
     fails(&db, "SELECT * FROM x", "view 'x'");
+    fails(&db, "CREATE VIEW x AS SELECT 2 AS a", "already exists");
+    db.execute("CREATE OR REPLACE VIEW x AS SELECT 2 AS a")
+        .unwrap();
+    assert_eq!(rows(&db, "SELECT * FROM x"), ["2"]);
     db.execute("DROP VIEW x").unwrap();
     assert_eq!(place.files(), 0);
 }
@@ -919,13 +924,10 @@ fn changes_with_any_expression() {
     db.execute("DELETE FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a AND s = 'two')")
         .unwrap();
     assert_eq!(all(), ["3 21 three"]);
-    // What is never true changes nothing, and a limit is one.
+    // What is never true changes nothing.
     assert_eq!(rows(&db, "DELETE FROM t WHERE false"), ["0"]);
     assert_eq!(rows(&db, "DELETE FROM t WHERE a IN (SELECT 99)"), ["0"]);
     assert_eq!(rows(&db, "UPDATE t SET b = 0 WHERE NULL"), ["0"]);
-    db.execute("INSERT INTO t VALUES (3, 21, 'three')").unwrap();
-    assert_eq!(rows(&db, "DELETE FROM t LIMIT 1"), ["1"]);
-    assert_eq!(all(), ["3 21 three"]);
     // Prepared, they change the rows there are when they run.
     db.execute(
         "PREPARE more AS UPDATE t SET b = b + $1; PREPARE less AS DELETE FROM t WHERE a < $1",

@@ -39,7 +39,7 @@ mod read;
 mod tests;
 mod write;
 
-use super::{Error, Result, change::Editable};
+use super::{Error, Result, change::Editable, statements::plan};
 use crate::datafusion::{ColumnCache, ParquetTable, holding, unmarked};
 use ::datafusion::{
     arrow::ipc::{reader::StreamReader, writer::StreamWriter},
@@ -1148,7 +1148,7 @@ impl TableProvider for Stored {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> DfResult<Arc<dyn ExecutionPlan>> {
@@ -1278,7 +1278,9 @@ impl SchemaProvider for Tables {
             return Ok(store.session.lock().unwrap().get(name).cloned());
         };
         let state = state()?;
-        let plan = Box::pin(state.create_logical_plan(sql))
+        let dialect = state.config_options().sql_parser.dialect;
+        let create = state.sql_to_statement(sql, &dialect)?;
+        let plan = Box::pin(plan(&state, create))
             .await
             .map_err(|e| e.context(format!("the view '{name}' cannot be used")))?;
         let LogicalPlan::Ddl(DdlStatement::CreateView(create)) = plan else {

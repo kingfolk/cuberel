@@ -11,8 +11,8 @@ use ::datafusion::{
     },
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
-        execution_plan::Boundedness, filter::FilterExec, projection::ProjectionExec,
+        ExecutionPlan, ExecutionPlanProperties, execution_plan::Boundedness, filter::FilterExec,
+        projection::ProjectionExec,
     },
 };
 use arrow_array::{
@@ -26,6 +26,7 @@ use super::{
     Unsupported,
     capability::{check_expression_limits, device_type, translate_named, translate_with},
     dictionary::{Dictionary, DictionaryCache, snapshot_arrays},
+    exec::with_children,
     range::SourceRanges,
 };
 use crate::{
@@ -101,10 +102,7 @@ impl Region {
         mut input: Arc<dyn ExecutionPlan>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         for node in self.nodes.iter().rev() {
-            input = node.clone().replace_children(
-                vec![input],
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            input = with_children(node.clone(), vec![input])?;
         }
         Ok(input)
     }
@@ -425,7 +423,7 @@ impl Fragment {
                     != &expr
                         .data_type(&source)
                         .map_err(|e| reject("binding", e.to_string()))?
-                    || field.is_nullable() != t.program.output_nullable()
+                    || t.program.output_nullable() && !field.is_nullable()
                     || field
                         .metadata()
                         .keys()

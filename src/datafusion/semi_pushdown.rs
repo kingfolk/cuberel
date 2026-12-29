@@ -19,6 +19,7 @@
 //! Every rebuilt node must keep its schema and output partitioning, and the
 //! replacement for the outer semi join must keep its schema, partitioning
 //! and ordering; anything else leaves the plan unchanged.
+use super::exec::with_children;
 use super::lineage::{Origin, join_origins};
 use ::datafusion::{
     common::{
@@ -30,8 +31,7 @@ use ::datafusion::{
         expressions::{Column, DynamicFilterPhysicalExpr, UnKnownColumn},
     },
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, Partitioning,
-        ReplaceChildrenOptions,
+        ExecutionPlan, ExecutionPlanProperties, Partitioning,
         coalesce_partitions::CoalescePartitionsExec,
         filter::FilterExec,
         joins::{HashJoinExec, PartitionMode},
@@ -224,10 +224,7 @@ fn descend(
         return Ok(None);
     };
     children[target.0] = lower;
-    let rebuilt = plan.clone().replace_children(
-        children,
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )?;
+    let rebuilt = with_children(plan.clone(), children)?;
     Ok(same_shape(&rebuilt, plan).then_some(rebuilt))
 }
 

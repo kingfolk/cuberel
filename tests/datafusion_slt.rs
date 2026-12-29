@@ -298,6 +298,38 @@ const INTENDED: &[(&str, &str, &str)] = &[
         "SELECT (a + b) AS result FROM ordered_u8 ORDER BY result ASC;",
         "Arithmetic overflow: Overflow happened on: 255 + 10",
     ),
+    // Other integers that DataFusion wraps, on the CPU or on a device.
+    ("order.slt", "SELECT i, -i AS n", "rithmetic overflow"),
+    (
+        "order.slt",
+        "SELECT i FROM negative_values WHERE -i =",
+        "rithmetic overflow",
+    ),
+    (
+        "filter_without_sort_exec.slt",
+        "SELECT a, a * 2::INT FROM wrap_test",
+        "rithmetic overflow",
+    ),
+    (
+        "filter_without_sort_exec.slt",
+        "SELECT a FROM wrap_test WHERE a * 2::INT = 2::INT",
+        "rithmetic overflow",
+    ),
+    (
+        "filter_without_sort_exec.slt",
+        "SELECT a - 2::INT AS x FROM wrap_test",
+        "rithmetic overflow",
+    ),
+    (
+        "filter_without_sort_exec.slt",
+        "SELECT MIN(a), MAX(a) FROM wrap_test WHERE a * 2::INT",
+        "rithmetic overflow",
+    ),
+    (
+        "parquet_statistics.slt",
+        "SELECT a, b, a * b AS x FROM mul_wrap",
+        "rithmetic overflow",
+    ),
     // The checked sum slides over more types than DataFusion's.
     (
         "window.slt",

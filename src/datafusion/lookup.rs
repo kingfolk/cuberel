@@ -7,7 +7,7 @@
 //! ([`InputCache`]), with their keys.
 use super::{
     dictionary::Dictionary,
-    exec::{Engine, execution},
+    exec::{Engine, execution, with_children},
     global::{GlobalPlan, Snapshot, merge},
     group::{accumulates_on, request_bytes},
     input_cache::{InputCache, StreamColumn, StreamKey, WindowCache},
@@ -26,8 +26,7 @@ use ::datafusion::{
     execution::TaskContext,
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions,
-        SendableRecordBatchStream,
+        ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
         filter::FilterExec,
         joins::HashJoinExec,
         projection::{ProjectionExec, ProjectionExpr},
@@ -379,8 +378,7 @@ pub(crate) fn pull_filters(
     let mut root: Arc<dyn ExecutionPlan> =
         Arc::new(ProjectionExec::try_new(output, Arc::new(filtered)).ok()?);
     for node in plan.nodes.iter().rev() {
-        let options = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
-        root = node.clone().replace_children(vec![root], options).ok()?;
+        root = with_children(node.clone(), vec![root]).ok()?;
     }
     Some(root)
 }

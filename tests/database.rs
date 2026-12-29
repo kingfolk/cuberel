@@ -445,7 +445,6 @@ fn changes_in_memory() {
         "DELETE FROM t WHERE NULL",
         "DELETE FROM t WHERE a IN (SELECT 9)",
         "DELETE FROM t WHERE a > 1 AND NOT EXISTS (SELECT 1 FROM t x WHERE x.a = t.a)",
-        "DELETE FROM t LIMIT 0",
         "UPDATE t SET b = 1 WHERE 1 = 0",
         "UPDATE t SET b = 1 WHERE a = 1 AND a IN (SELECT b FROM t)",
     ] {
@@ -487,7 +486,7 @@ fn changes_in_memory() {
     db.execute("INSERT INTO t VALUES (6, NULL); EXECUTE more(8); EXECUTE more(9)")
         .unwrap();
     assert_eq!(all(), "1:7 3:30 6:8 40:4");
-    assert_eq!(count("DELETE FROM t LIMIT 2"), 2);
+    assert_eq!(count("DELETE FROM t WHERE a < 5"), 2);
     assert_eq!(count("DELETE FROM t"), 2);
     db.execute("INSERT INTO t (a) VALUES (1)").unwrap();
     assert_eq!(all(), "1:7");

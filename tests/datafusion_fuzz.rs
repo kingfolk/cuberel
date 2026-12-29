@@ -380,10 +380,80 @@ const FOUND: &[(&str, &[&str], &str)] = &[
     ),
 ];
 
+const QUOTES: &[&str] = &[
+    "CREATE TABLE trades AS SELECT v AS id, v % 7 AS k, to_timestamp(v * 60) AS at, \
+     v % 90 AS n FROM generate_series(1, 2000) t(v)",
+    "CREATE TABLE quotes AS SELECT v % 9 AS k, to_timestamp(v * 97) AS at, v % 31 AS price \
+     FROM generate_series(1, 1200) t(v)",
+];
+const PAIRS: &[&str] = &[
+    // Only this dialect has MATERIALIZED.
+    "SET datafusion.sql_parser.dialect = 'postgres'",
+    "CREATE TABLE a AS SELECT v AS id, v % 50 AS k, nullif(v % 9, 4) AS v \
+     FROM generate_series(1, 3000) t(v)",
+    "CREATE TABLE b AS SELECT v % 40 AS k, v % 7 AS v FROM generate_series(1, 100) t(v)",
+    "CREATE TABLE c AS SELECT v % 40 AS k, nullif(v % 7, 3) AS v FROM generate_series(1, 100) t(v)",
+];
+
+/// Queries of kinds that the generator does not make.
+const OTHERS: &[(&str, &[&str], &str)] = &[
+    (
+        "ASOF JOIN",
+        QUOTES,
+        "SELECT id, t.k, price FROM trades t ASOF JOIN quotes q MATCH_CONDITION (t.at >= q.at) \
+         ON t.k = q.k WHERE n < 40 ORDER BY id",
+    ),
+    (
+        "ASOF JOIN below an aggregate",
+        QUOTES,
+        "SELECT t.k, count(*) AS c, sum(n * price) AS s, count(price) AS p FROM trades t \
+         ASOF JOIN (SELECT * FROM quotes WHERE price > 3) q MATCH_CONDITION (t.at < q.at) \
+         ON t.k = q.k GROUP BY t.k ORDER BY t.k",
+    ),
+    (
+        "ASOF JOIN below another join",
+        QUOTES,
+        "SELECT o.k, sum(price) AS s FROM trades t \
+         ASOF JOIN quotes q MATCH_CONDITION (t.at >= q.at) ON t.k = q.k \
+         JOIN (SELECT k, count(*) AS c FROM quotes GROUP BY k) o ON o.k = t.n \
+         GROUP BY o.k ORDER BY o.k",
+    ),
+    (
+        "a materialized CTE read twice",
+        PAIRS,
+        "WITH x AS MATERIALIZED (SELECT k, sum(v) AS s, count(*) AS c FROM a GROUP BY k) \
+         SELECT p.k, p.s, q.c FROM x p JOIN x q ON p.k = q.c WHERE p.s > 10 ORDER BY 1, 2, 3",
+    ),
+    (
+        "a materialized CTE read with a limit and a filter",
+        PAIRS,
+        "WITH x AS MATERIALIZED (SELECT * FROM a WHERE v < 6) \
+         SELECT count(*) AS n, sum(p.v) AS s, (SELECT max(id) FROM x WHERE k = 3) AS m \
+         FROM (SELECT * FROM x ORDER BY id DESC LIMIT 100) p JOIN b ON p.k = b.k",
+    ),
+    (
+        "NOT IN of two columns",
+        PAIRS,
+        "SELECT id, v FROM a WHERE (k, v) NOT IN (SELECT k, v FROM b) ORDER BY id",
+    ),
+    (
+        "NOT IN of two columns with NULLs on both sides",
+        PAIRS,
+        "SELECT count(*) AS n, sum(id) AS s FROM a WHERE (k, v) NOT IN (SELECT k, v FROM c)",
+    ),
+    (
+        "correlated NOT IN of two columns",
+        PAIRS,
+        "SELECT id FROM a WHERE (k, v) NOT IN (SELECT k, v FROM c WHERE c.k < a.id % 10) \
+         ORDER BY id",
+    ),
+];
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn found_queries_match_datafusion() {
+async fn found_and_other_queries_match_datafusion() {
     let cases = FOUND
         .iter()
+        .chain(OTHERS)
         .flat_map(|case| [(case, 1), (case, PARTITIONS)]);
     for ((what, statements, sql), partitions) in cases {
         let oracle = context(&[], partitions, None);

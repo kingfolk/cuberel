@@ -30,8 +30,7 @@ async fn optional_registration_preserves_sql_and_default_rules() {
             usize::from(enabled)
         );
         if enabled {
-            assert_eq!(names[names.len() - 2], "cuberel");
-            assert_eq!(names.last().copied(), Some("SanityCheckPlan"));
+            assert_eq!(names.last().copied(), Some("cuberel"));
         }
         let ctx = SessionContext::new_with_state(state);
         let batch = RecordBatch::try_new(

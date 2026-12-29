@@ -45,8 +45,7 @@ applying the selection. Bool is an expression output, not a supported input.
 The equivalent original DataFusion region provides ordering, partitioning and
 equivalence properties. Execution preserves per-partition input order and does
 not rebatch across partitions. Replacing a child requires the same schema and
-rebuilds the original region's properties before retranslation. The final
-`SanityCheckPlan` checks distribution/ordering after the custom rule. Statistics
+rebuilds the original region's properties before retranslation. DataFusion's planner checks distribution/ordering after the custom rule. Statistics
 default to unknown rather than advertising unsupported precision.
 
 `EXPLAIN` identifies CubeExec, filter count, physical node count, output count,

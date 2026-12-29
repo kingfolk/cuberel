@@ -33,7 +33,10 @@
 //! groups are added up as they come ([`super::fused`]).
 use super::{
     checked::{CheckedSum, is_sum},
-    dictionary, estimate, filter_order,
+    dictionary::{self, HashedHasher},
+    estimate,
+    exec::with_children,
+    filter_order,
     late_columns::{Tables, column, places, prune, through},
     lineage::{Origin, join_origins},
     shared::remap,
@@ -62,7 +65,7 @@ use ::datafusion::{
     },
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
+        ExecutionPlan,
         aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
         joins::{HashJoinExec, PartitionMode},
         projection::ProjectionExec,
@@ -73,6 +76,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Schema};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    hash::BuildHasherDefault,
     sync::Arc,
 };
 
@@ -670,19 +674,21 @@ pub(super) fn few_groups(
     }
     let mut groups = 1.0;
     for (table, keys) in of_table {
-        match combinations(&tables.scans[table], &keys) {
+        match combinations(&tables.scans[table], &keys, most / groups) {
             Some(found) => groups *= found,
             None => return false,
-        }
-        if groups > most {
-            return false;
         }
     }
     true
 }
 
-/// An estimate of how many values `keys` have together in a `table`.
-fn combinations(table: &Arc<dyn ExecutionPlan>, keys: &[Arc<dyn PhysicalExpr>]) -> Option<f64> {
+/// An estimate of how many values `keys` have together in a `table`, if it is
+/// up to `most`.
+fn combinations(
+    table: &Arc<dyn ExecutionPlan>,
+    keys: &[Arc<dyn PhysicalExpr>],
+    most: f64,
+) -> Option<f64> {
     let read: BTreeSet<usize> = keys.iter().flat_map(dictionary::columns).collect();
     let read: Vec<usize> = read.into_iter().collect();
     let scan = prune(table, &read, 0).ok()?;
@@ -692,7 +698,9 @@ fn combinations(table: &Arc<dyn ExecutionPlan>, keys: &[Arc<dyn PhysicalExpr>]) 
         .collect::<Option<Vec<_>>>()?;
     let (blocks, scale) = estimate::sample(&scan, 0)?;
     // In how many blocks each is, and in which last.
-    let mut seen = HashMap::<u64, (u32, usize)>::new();
+    let rows = blocks.iter().map(|b| b.num_rows().min(BLOCK_ROWS)).sum();
+    let mut seen = HashMap::<u64, (u32, usize), BuildHasherDefault<HashedHasher>>::default();
+    seen.reserve(rows);
     let mut count = 0_usize;
     for block in blocks.iter().filter(|b| b.num_rows() > 0) {
         let some = if scale <= 1.0 { usize::MAX } else { BLOCK_ROWS };
@@ -715,6 +723,10 @@ fn combinations(table: &Arc<dyn ExecutionPlan>, keys: &[Arc<dyn PhysicalExpr>]) 
                 (*blocks, *last) = (*blocks + 1, count);
             }
         }
+        // The estimate is not below what was seen.
+        if seen.len() as f64 > most {
+            return None;
+        }
     }
     let found = seen.len() as f64;
     if scale <= 1.0 {
@@ -730,7 +742,7 @@ fn combinations(table: &Arc<dyn ExecutionPlan>, keys: &[Arc<dyn PhysicalExpr>]) 
     } else {
         once * (once - 1.0).max(0.0) / 2.0
     };
-    Some(found + unseen * (count - 1) as f64 / count as f64)
+    Some(found + unseen * (count - 1) as f64 / count as f64).filter(|&groups| groups <= most)
 }
 
 fn hashes(batch: &RecordBatch) -> Result<Vec<u64>> {
@@ -828,10 +840,7 @@ fn rewrite(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Result<Option<Arc<dy
         });
     }
     let partial = ProjectionExec::try_new(exprs, joined)?;
-    let new = plan.clone().replace_children(
-        vec![Arc::new(partial)],
-        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-    )?;
+    let new = with_children(plan.clone(), vec![Arc::new(partial)])?;
     Ok((new.schema() == plan.schema()).then_some(new))
 }
 
@@ -866,12 +875,7 @@ pub(super) fn partition_groups(
     if many.is_none_or(|groups| groups * partitions as f64 * ROWS_PER_GROUP < rows) {
         return Ok(None);
     }
-    let over = |plan: &Arc<dyn ExecutionPlan>, input| {
-        plan.clone().replace_children(
-            vec![input],
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )
-    };
+    let over = |plan: &Arc<dyn ExecutionPlan>, input| with_children(plan.clone(), vec![input]);
     over(plan, over(last.input(), join)?).map(Some)
 }
 
@@ -886,13 +890,12 @@ fn partitioned(
     if depth > MAX_DEPTH || plan.fetch().is_some() {
         return Ok(None);
     }
-    let mode = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
     if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
         let keys: Vec<usize> = (keys.iter())
             .filter_map(|&k| Some(projection.expr()[k].expr.downcast_ref::<Column>()?.index()))
             .collect();
         return partitioned(projection.input(), &keys, rows, depth + 1)?
-            .map(|input| plan.clone().replace_children(vec![input], mode))
+            .map(|input| with_children(plan.clone(), vec![input]))
             .transpose();
     }
     let Some(join) = plan.downcast_ref::<HashJoinExec>() else {
@@ -915,10 +918,7 @@ fn partitioned(
     // A small build adds nothing to the groups its probe has.
     if build < MANY_GROUPS as f64 {
         return partitioned(join.right(), &probe, rows, depth + 1)?
-            .map(|probe| {
-                plan.clone()
-                    .replace_children(vec![join.left().clone(), probe], mode)
-            })
+            .map(|probe| with_children(plan.clone(), vec![join.left().clone(), probe]))
             .transpose();
     }
     if probe.len() == keys.len()

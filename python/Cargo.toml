@@ -16,9 +16,9 @@ doctest = false
 
 [dependencies]
 cuberel = { path = ".." }
-arrow-array = { version = "=59.2.0", default-features = false, features = ["ffi"] }
-arrow-schema = { version = "=59.2.0", default-features = false }
-datafusion = { version = "=55.2.0", default-features = false }
+arrow-array = { version = "=60.3.0", default-features = false, features = ["ffi"] }
+arrow-schema = { version = "=60.3.0", default-features = false }
+datafusion = { version = "=56.1.0", default-features = false }
 futures = "0.3"
 # One module for every Python from 3.10.
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
