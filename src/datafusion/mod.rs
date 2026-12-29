@@ -59,6 +59,7 @@ pub use profile::{ProfiledQuery, QueryAnalysis, QueryProfile};
 mod query_cost;
 mod radix;
 mod range;
+mod recursion;
 mod resources;
 mod result_cache;
 mod rewrites;
@@ -173,6 +174,7 @@ impl AdapterOptions {
             .with_radix_aggregates(THROUGHPUT_RADIX_AGGREGATE_ROWS)
             .with_radix_sorts(THROUGHPUT_RADIX_SORT_ROWS)
             .with_direct_windows(true)
+            .with_direct_recursion(true)
             .with_fused_aggregates(THROUGHPUT_FUSED_AGGREGATE_ROWS)
             .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
@@ -246,6 +248,8 @@ impl AdapterOptions {
     ///   radix aggregate ([`Self::with_radix_aggregates`]);
     /// - sorts that keep many rows as radix sorts ([`Self::with_radix_sorts`]);
     /// - window functions on whole columns ([`Self::with_direct_windows`]);
+    /// - the levels of a recursive query without a plan for each
+    ///   ([`Self::with_direct_recursion`]);
     /// - CPU aggregates with few groups over
     ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
     ///   filters, projections and joins with small tables below them
@@ -808,6 +812,16 @@ impl AdapterOptions {
         self.rewrites.direct_windows = enabled;
         self
     }
+    /// Compute the levels of `WITH RECURSIVE` without running a plan for each
+    /// (default: off), where the recursive term only filters, computes and
+    /// joins the rows of the last level with others by inner joins. Those are
+    /// read once and kept in memory; if they do not fit, they are read for each
+    /// level. The joins stay with DataFusion's plan, and so can run on the
+    /// device, where joins are placed there without a cost model.
+    pub fn with_direct_recursion(mut self, enabled: bool) -> Self {
+        self.rewrites.direct_recursion = enabled;
+        self
+    }
     /// Run a CPU partial aggregate together with the filters and projections
     /// below it, one block of rows at a time, when its input may have
     /// `min_rows` rows or more (default: 0, never). It computes COUNT, SUM,
@@ -1261,6 +1275,7 @@ mod preset_tests {
         );
         assert_eq!(rewrites.radix_sorts, super::THROUGHPUT_RADIX_SORT_ROWS);
         assert!(rewrites.direct_windows);
+        assert!(rewrites.direct_recursion);
         assert_eq!(rewrites.filter_order, super::THROUGHPUT_FILTER_ORDER_ROWS);
         assert_eq!(
             rewrites.fused_aggregates,

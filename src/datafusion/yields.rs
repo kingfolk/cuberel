@@ -36,6 +36,7 @@ use ::datafusion::{
         display::DisplayableExecutionPlan,
         execution_plan::{CardinalityEffect, replace_children_if_necessary},
         joins::{CrossJoinExec, NestedLoopJoinExec},
+        metrics::Time,
         sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
         statistics::{ChildStats, StatisticsArgs, StatisticsContext},
         stream::RecordBatchStreamAdapter,
@@ -59,6 +60,61 @@ const TURN: Duration = Duration::from_millis(10);
 const LONG_TURN: Duration = Duration::from_millis(250);
 /// The same where it would need several times as long with fewer rows.
 const LONGEST_TURN: Duration = Duration::from_secs(1);
+
+/// The time an operator may keep its thread, for one that does much between two
+/// batches.
+pub(super) struct Turn {
+    start: Option<Instant>,
+    /// Where the time goes.
+    spent: Time,
+}
+
+impl Turn {
+    pub(super) fn new(spent: Time) -> Self {
+        let start = Some(Instant::now());
+        Self { start, spent }
+    }
+
+    /// Give the thread back if it is time to.
+    pub(super) async fn rest(&mut self) {
+        if self.start.is_some_and(|start| start.elapsed() > TURN) {
+            self.pause();
+            let mut gave = false;
+            let turn = |cx: &mut Context<'_>| {
+                if std::mem::replace(&mut gave, true) {
+                    return Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            };
+            std::future::poll_fn(turn).await;
+            self.resume();
+        }
+    }
+
+    /// Before something else is awaited.
+    pub(super) fn pause(&mut self) {
+        if let Some(start) = self.start.take() {
+            self.spent.add_duration(start.elapsed());
+        }
+    }
+
+    pub(super) fn resume(&mut self) {
+        self.start = Some(Instant::now());
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.pause();
+    }
+}
+
+/// Whether `plan` is a [`YieldExec`] with the rows of its input.
+pub(super) fn same_rows(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    let exec = plan.downcast_ref::<YieldExec>();
+    exec.is_some_and(|exec| !matches!(exec.work, Work::Analyze { .. }))
+}
 
 /// Puts a [`YieldExec`] above every join without keys.
 #[derive(Debug)]

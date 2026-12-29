@@ -55,6 +55,7 @@ export async function checkApi() {
   check(same(await db.query(sql), cpu), "another result after a stopped query");
 
   await checkParameters(db, sql, cpu);
+  await checkRecursion(db);
   await db.remove("t");
   await fails(db.query("SELECT * FROM t"), "t' not found");
   await checkDoubles(db);
@@ -63,6 +64,19 @@ export async function checkApi() {
   await fails(last, "closed");
   await fails(db.query("SELECT 1"), "closed");
   await checkStorage(rows);
+}
+
+/** From row 1 of `t` to every seventh after it, in as many levels. */
+async function checkRecursion(db) {
+  const sql = `
+    WITH RECURSIVE r(id) AS (SELECT 1 UNION ALL SELECT t.id + 7 FROM r JOIN t ON t.id = r.id)
+    SELECT count(*) AS n, max(id) AS id, sum(id) AS ids FROM r`;
+  const expected = await db.query(`
+    SELECT count(*) AS n, max(id) AS id, sum(id) AS ids
+    FROM (SELECT value * 7 + 1 AS id FROM generate_series(0, 7143))`);
+  check(same(await db.query(sql), expected), "a recursive query returns other rows");
+  const plan = new TextDecoder().decode(await db.query(`EXPLAIN ${sql}`));
+  check(plan.includes("RecursionExec"), "a plan for each level of a recursive query");
 }
 
 /** `sql` reads `t` and has the rows `expected`. */

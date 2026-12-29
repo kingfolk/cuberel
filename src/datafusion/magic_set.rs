@@ -39,8 +39,10 @@ use ::datafusion::{
         joins::HashJoinExec,
         limit::GlobalLimitExec,
         projection::ProjectionExec,
+        recursive_query::RecursiveQueryExec,
         repartition::RepartitionExec,
         windows::{BoundedWindowAggExec, WindowAggExec},
+        work_table::WorkTableExec,
     },
 };
 use std::sync::Arc;
@@ -188,8 +190,9 @@ pub(super) fn key_source(
 /// reading: a key that only the first one has would lose its group, and with
 /// it the rows that the join must return. So nothing in it may be volatile,
 /// such as a key made by `random()`, or depend on which rows come first, as a
-/// limit and a window's numbering do.
-fn repeatable(plan: &Arc<dyn ExecutionPlan>) -> bool {
+/// limit and a window's numbering do. The rows of a recursion's last level can
+/// be read once only.
+pub(super) fn repeatable(plan: &Arc<dyn ExecutionPlan>) -> bool {
     let changes = plan.exists(|p| {
         let mut changes = p.fetch().is_some()
             || p.is::<GlobalLimitExec>()
@@ -201,7 +204,26 @@ fn repeatable(plan: &Arc<dyn ExecutionPlan>) -> bool {
         })?;
         Ok(changes)
     });
-    !changes.unwrap_or(true)
+    !changes.unwrap_or(true) && !reads_level(plan, &mut vec![])
+}
+
+/// Whether `plan` reads the last level of a recursion that it is only a part
+/// of. `whole`: the names of those around it that it has as a whole.
+fn reads_level(plan: &Arc<dyn ExecutionPlan>, whole: &mut Vec<String>) -> bool {
+    if let Some(level) = plan.downcast_ref::<WorkTableExec>() {
+        return !whole.iter().any(|name| name == level.name());
+    }
+    let Some(recursion) = plan.downcast_ref::<RecursiveQueryExec>() else {
+        let mut children = plan.children().into_iter();
+        return children.any(|child| reads_level(child, whole));
+    };
+    if reads_level(recursion.static_term(), whole) {
+        return true;
+    }
+    whole.push(recursion.name().to_string());
+    let reads = reads_level(recursion.recursive_term(), whole);
+    whole.pop();
+    reads
 }
 
 /// Whether `plan` has a filter and none of its filters is a dynamic filter or

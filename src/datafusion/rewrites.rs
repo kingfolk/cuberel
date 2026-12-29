@@ -56,6 +56,8 @@ pub(crate) struct Rewrites {
     pub(crate) radix_sorts: u64,
     /// Compute window functions on whole columns.
     pub(crate) direct_windows: bool,
+    /// Compute the levels of a recursive query without a plan for each.
+    pub(crate) direct_recursion: bool,
     /// Stream aggregates over clustered memory snapshots (G25).
     pub(crate) clustered_aggregates: bool,
     /// Bytes one shared subplan may buffer; zero disables sharing.
@@ -71,6 +73,14 @@ impl Rewrites {
         engine: Option<&Arc<exec::Engine>>,
         capture: &mut Capture,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        // Before the others, which then see what a recursive term reads once.
+        if self.direct_recursion {
+            let _span = planning_span("direct_recursion");
+            // Without a cost model, joins run where they were placed.
+            let placed = engine
+                .is_some_and(|e| e.joins == super::Placement::Device && e.cost_model.is_none());
+            plan = super::recursion::rewrite(plan, !placed)?;
+        }
         // Scans of narrow columns were made for this operator, and the
         // rewrites below know nothing about them. Placement does: it takes a
         // fused aggregate to the device where the cost model is for that.

@@ -1,0 +1,85 @@
+{"round": 0, "build": "before", "name": "a_recursive", "operators": [], "times_ms": [284.91, 238.681, 242.376, 238.188, 242.379, 242.076, 242.389, 240.848, 241.023, 242.049], "scale": 1}
+{"round": 0, "build": "before", "name": "b_tree_down", "operators": [], "times_ms": [524.56, 17.983, 19.315, 19.221, 19.195, 18.653, 18.315, 18.625, 18.587, 18.296], "scale": 1}
+{"round": 0, "build": "before", "name": "c_chain_up", "operators": [], "times_ms": [242.032, 226.269, 226.683, 231.399, 231.323, 230.997, 227.594, 232.02, 232.275, 237.444], "scale": 1}
+{"round": 0, "build": "before", "name": "d_dates", "operators": [], "times_ms": [308.315, 177.514, 176.587, 181.503, 181.293, 178.225, 179.546, 179.157, 182.214, 177.647], "scale": 1}
+{"round": 0, "build": "before", "name": "e_reach_distinct", "operators": [], "times_ms": [104.008, 99.141, 100.099, 100.368, 99.451, 99.451, 99.469, 98.891, 99.701, 99.548], "scale": 1}
+{"round": 0, "build": "before", "name": "f_wide_step", "operators": [], "times_ms": [36.914, 28.633, 28.369, 28.854, 27.762, 27.957, 28.525, 27.986, 27.895, 28.569], "scale": 1}
+{"round": 0, "build": "before", "name": "g_a_large_table", "operators": [], "times_ms": [35.697, 23.416, 21.925, 24.071, 22.558, 23.259, 21.777, 22.981, 23.679, 22.796], "scale": 1}
+{"round": 0, "build": "before", "name": "g_b_large_both", "operators": [], "times_ms": [56.484, 42.767, 42.019, 42.365, 43.714, 44.053, 42.88, 41.478, 42.559, 41.513], "scale": 1}
+{"round": 0, "build": "before", "name": "g_c_no_keys", "operators": [], "times_ms": [18.49, 11.05, 10.423, 10.851, 11.297, 11.396, 10.792, 10.627, 11.049, 11.144], "scale": 1}
+{"round": 0, "build": "before", "name": "g_d_strings", "operators": [], "times_ms": [44.692, 40.452, 40.811, 42.784, 41.685, 41.19, 40.71, 43.923, 40.258, 41.956], "scale": 1}
+{"round": 0, "build": "after", "name": "a_recursive", "operators": [], "times_ms": [16.786, 6.634, 6.097, 6.231, 6.071, 6.292, 6.324, 6.041, 5.957, 6.039], "scale": 1}
+{"round": 0, "build": "after", "name": "b_tree_down", "operators": [], "times_ms": [9.459, 4.934, 4.724, 4.638, 4.664, 4.752, 4.565, 4.762, 4.533, 4.381], "scale": 1}
+{"round": 0, "build": "after", "name": "c_chain_up", "operators": [], "times_ms": [4.57, 3.112, 3.043, 3.143, 3.133, 3.032, 3.132, 3.163, 3.127, 3.117], "scale": 1}
+{"round": 0, "build": "after", "name": "d_dates", "operators": [], "times_ms": [485.344, 14.73, 13.821, 13.9, 13.713, 13.797, 14.185, 13.816, 14.231, 14.25], "scale": 1}
+{"round": 0, "build": "after", "name": "e_reach_distinct", "operators": [], "times_ms": [4.558, 2.912, 2.921, 2.835, 2.68, 2.795, 2.73, 2.754, 2.688, 2.736], "scale": 1}
+{"round": 0, "build": "after", "name": "f_wide_step", "operators": [], "times_ms": [31.034, 24.269, 24.236, 24.92, 24.35, 24.815, 24.001, 24.586, 24.052, 24.918], "scale": 1}
+{"round": 0, "build": "after", "name": "g_a_large_table", "operators": [], "times_ms": [15.572, 5.79, 5.689, 5.716, 5.635, 5.732, 5.804, 5.793, 5.631, 5.624], "scale": 1}
+{"round": 0, "build": "after", "name": "g_b_large_both", "operators": [], "times_ms": [51.459, 37.823, 38.567, 39.368, 38.525, 37.779, 38.154, 37.616, 38.27, 37.842], "scale": 1}
+{"round": 0, "build": "after", "name": "g_c_no_keys", "operators": [], "times_ms": [11.964, 5.203, 5.567, 5.433, 5.294, 5.344, 5.413, 5.316, 5.187, 5.15], "scale": 1}
+{"round": 0, "build": "after", "name": "g_d_strings", "operators": [], "times_ms": [11.006, 9.499, 9.03, 9.153, 8.505, 9.077, 9.329, 8.63, 9.749, 9.223], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "a_recursive", "operators": null, "times_ms": [232.509, 235.699, 236.26, 238.757, 239.552, 235.691, 229.531, 237.857, 237.177, 237.96], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "b_tree_down", "operators": null, "times_ms": [30.648, 22.961, 22.696, 22.087, 22.367, 22.721, 22.501, 22.538, 22.824, 22.492], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "c_chain_up", "operators": null, "times_ms": [356.378, 356.684, 358.349, 359.237, 358.564, 353.005, 357.783, 370.527, 369.296, 391.987], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "d_dates", "operators": null, "times_ms": [176.833, 173.793, 172.789, 173.199, 177.897, 180.055, 199.265, 178.48, 186.081, 206.079], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "e_reach_distinct", "operators": null, "times_ms": [156.401, 151.253, 156.573, 162.502, 158.941, 158.393, 156.0, 153.315, 149.256, 148.669], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "f_wide_step", "operators": null, "times_ms": [31.926, 31.008, 30.773, 31.19, 33.605, 30.795, 32.989, 32.27, 36.74, 33.548], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "g_a_large_table", "operators": null, "times_ms": [10.551, 9.02, 8.438, 9.262, 8.662, 9.031, 9.055, 8.633, 9.223, 8.884], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "g_b_large_both", "operators": null, "times_ms": [73.404, 73.09, 75.095, 73.646, 73.166, 91.447, 75.916, 71.566, 72.948, 71.256], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "g_c_no_keys", "operators": null, "times_ms": [14.707, 13.978, 13.681, 15.945, 13.781, 14.763, 14.122, 14.42, 14.259, 14.42], "scale": 1}
+{"round": 0, "build": "datafusion", "name": "g_d_strings", "operators": null, "times_ms": [62.41, 59.212, 60.698, 59.635, 57.417, 57.44, 58.688, 57.821, 57.822, 58.829], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "a_recursive", "times_ms": [66.232, 50.9, 64.516, 63.241, 52.215, 63.988, 63.005, 51.698, 63.769], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "b_tree_down", "times_ms": [16.715, 12.816, 12.773, 12.77, 12.534, 12.177, 12.68, 12.962, 12.578], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "c_chain_up", "times_ms": [48.678, 48.559, 42.079, 49.236, 48.734, 49.189, 42.721, 48.073, 48.35], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "d_dates", "times_ms": [41.782, 49.525, 42.37, 50.347, 49.389, 48.788, 48.913, 43.266, 49.919], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "e_reach_distinct", "times_ms": [18.594, 18.908, 18.082, 15.766, 18.065, 18.038, 15.591, 18.115, 23.548], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "f_wide_step", "times_ms": [84.648, 83.008, 82.45, 81.983, 82.843, 82.331, 81.756, 82.779, 80.94], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "g_a_large_table", "times_ms": [1.443, 1.225, 1.137, 1.268, 1.131, 1.162, 1.117, 1.134, 1.138], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "g_b_large_both", "times_ms": [71.61, 69.923, 68.831, 68.548, 67.933, 69.113, 68.267, 69.003, 68.639], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "g_c_no_keys", "times_ms": [1.178, 0.689, 0.659, 1.105, 0.631, 0.616, 0.612, 0.587, 0.583], "scale": 1}
+{"round": 0, "build": "duckdb", "name": "g_d_strings", "times_ms": [21.175, 21.001, 21.289, 22.629, 22.625, 22.105, 22.298, 21.379, 21.626], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "a_recursive", "operators": null, "times_ms": [233.978, 237.411, 236.209, 235.816, 236.884, 236.48, 235.254, 237.097, 239.087, 236.903], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "b_tree_down", "operators": null, "times_ms": [23.898, 22.404, 22.529, 22.319, 22.607, 22.601, 22.519, 22.689, 22.716, 22.701], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "c_chain_up", "operators": null, "times_ms": [351.046, 353.21, 354.326, 357.37, 356.233, 354.313, 355.777, 354.694, 351.374, 352.431], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "d_dates", "operators": null, "times_ms": [172.618, 175.289, 173.825, 173.027, 173.757, 174.549, 172.996, 174.242, 171.699, 171.705], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "e_reach_distinct", "operators": null, "times_ms": [148.207, 148.061, 145.545, 145.989, 143.671, 146.774, 146.126, 147.576, 146.451, 146.936], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "f_wide_step", "operators": null, "times_ms": [29.381, 29.119, 29.493, 29.435, 29.771, 30.258, 29.708, 30.369, 30.721, 30.686], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "g_a_large_table", "operators": null, "times_ms": [8.08, 7.744, 7.905, 7.893, 7.845, 7.673, 7.965, 8.083, 8.178, 7.861], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "g_b_large_both", "operators": null, "times_ms": [66.691, 67.719, 67.195, 68.841, 68.505, 68.156, 67.005, 67.205, 67.401, 66.615], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "g_c_no_keys", "operators": null, "times_ms": [13.62, 13.787, 13.198, 14.085, 13.357, 13.745, 13.072, 13.609, 13.259, 13.689], "scale": 1}
+{"round": 1, "build": "datafusion", "name": "g_d_strings", "operators": null, "times_ms": [56.862, 56.985, 56.382, 56.471, 56.725, 57.135, 56.514, 56.274, 57.422, 57.638], "scale": 1}
+{"round": 1, "build": "after", "name": "a_recursive", "operators": [], "times_ms": [8.643, 7.038, 6.732, 6.397, 6.536, 6.04, 6.02, 6.218, 6.339, 6.079], "scale": 1}
+{"round": 1, "build": "after", "name": "b_tree_down", "operators": [], "times_ms": [6.218, 4.741, 4.704, 4.653, 4.602, 4.568, 4.581, 4.511, 4.449, 4.377], "scale": 1}
+{"round": 1, "build": "after", "name": "c_chain_up", "operators": [], "times_ms": [4.554, 3.17, 3.108, 3.11, 3.164, 3.189, 3.131, 3.155, 3.068, 3.117], "scale": 1}
+{"round": 1, "build": "after", "name": "d_dates", "operators": [], "times_ms": [465.105, 14.518, 14.416, 14.025, 14.218, 13.779, 13.652, 13.403, 14.57, 13.649], "scale": 1}
+{"round": 1, "build": "after", "name": "e_reach_distinct", "operators": [], "times_ms": [4.542, 2.871, 2.808, 2.66, 2.706, 2.607, 2.834, 2.813, 2.717, 2.774], "scale": 1}
+{"round": 1, "build": "after", "name": "f_wide_step", "operators": [], "times_ms": [30.922, 24.032, 24.45, 24.233, 24.438, 23.909, 24.148, 24.704, 24.072, 24.262], "scale": 1}
+{"round": 1, "build": "after", "name": "g_a_large_table", "operators": [], "times_ms": [15.645, 5.592, 5.66, 5.661, 5.589, 5.594, 5.578, 5.572, 5.565, 5.625], "scale": 1}
+{"round": 1, "build": "after", "name": "g_b_large_both", "operators": [], "times_ms": [53.079, 38.36, 39.722, 39.67, 38.363, 39.089, 38.202, 38.1, 39.062, 38.308], "scale": 1}
+{"round": 1, "build": "after", "name": "g_c_no_keys", "operators": [], "times_ms": [11.997, 5.154, 5.195, 5.558, 5.187, 5.238, 5.079, 5.715, 5.205, 5.275], "scale": 1}
+{"round": 1, "build": "after", "name": "g_d_strings", "operators": [], "times_ms": [10.892, 8.623, 8.786, 8.848, 8.323, 8.936, 8.145, 8.574, 8.656, 9.408], "scale": 1}
+{"round": 1, "build": "before", "name": "a_recursive", "operators": [], "times_ms": [242.719, 235.018, 234.646, 244.157, 241.022, 239.929, 246.376, 243.603, 247.942, 242.776], "scale": 1}
+{"round": 1, "build": "before", "name": "b_tree_down", "operators": [], "times_ms": [489.112, 19.252, 18.912, 18.68, 18.888, 19.829, 20.048, 19.596, 19.446, 19.594], "scale": 1}
+{"round": 1, "build": "before", "name": "c_chain_up", "operators": [], "times_ms": [242.65, 226.384, 225.278, 228.723, 227.921, 227.107, 230.182, 230.549, 228.984, 228.408], "scale": 1}
+{"round": 1, "build": "before", "name": "d_dates", "operators": [], "times_ms": [236.799, 173.929, 177.114, 181.751, 182.555, 181.678, 178.837, 179.361, 180.564, 180.226], "scale": 1}
+{"round": 1, "build": "before", "name": "e_reach_distinct", "operators": [], "times_ms": [97.652, 97.423, 97.254, 98.998, 98.041, 98.292, 98.191, 97.264, 98.725, 100.9], "scale": 1}
+{"round": 1, "build": "before", "name": "f_wide_step", "operators": [], "times_ms": [36.331, 28.533, 28.184, 28.374, 27.877, 28.334, 28.273, 28.73, 28.576, 28.331], "scale": 1}
+{"round": 1, "build": "before", "name": "g_a_large_table", "operators": [], "times_ms": [33.903, 23.278, 22.887, 23.098, 22.228, 22.937, 22.517, 22.094, 23.581, 24.763], "scale": 1}
+{"round": 1, "build": "before", "name": "g_b_large_both", "operators": [], "times_ms": [57.613, 42.966, 42.742, 44.034, 43.637, 43.751, 44.088, 44.401, 43.728, 44.215], "scale": 1}
+{"round": 1, "build": "before", "name": "g_c_no_keys", "operators": [], "times_ms": [18.494, 10.073, 10.697, 10.576, 10.688, 10.558, 10.707, 10.23, 11.088, 10.726], "scale": 1}
+{"round": 1, "build": "before", "name": "g_d_strings", "operators": [], "times_ms": [43.692, 43.152, 41.028, 40.628, 40.479, 42.429, 39.672, 40.838, 40.13, 39.732], "scale": 1}
+{"scale": 10, "round": 0, "build": "before", "name": "levels_4", "times_ms": [713.103, 147.135, 150.839, 146.917, 148.07, 146.304, 149.998], "peak_bytes": 1215880664}
+{"scale": 10, "round": 0, "build": "before", "name": "levels_31", "times_ms": [403.941, 296.107, 303.542, 302.008, 301.205, 299.697, 317.706], "peak_bytes": 1216143192}
+{"scale": 10, "round": 0, "build": "before", "name": "all_lines", "times_ms": [690.403, 432.454, 435.692, 438.524, 445.443, 426.781, 419.755], "peak_bytes": 1261503928}
+{"scale": 10, "round": 0, "build": "after", "name": "levels_4", "times_ms": [131.827, 37.828, 37.383, 38.049, 36.836, 36.937, 37.513], "peak_bytes": 1143740984}
+{"scale": 10, "round": 0, "build": "after", "name": "levels_31", "times_ms": [146.711, 47.666, 46.621, 47.866, 46.001, 43.757, 47.635], "peak_bytes": 1143740984}
+{"scale": 10, "round": 0, "build": "after", "name": "all_lines", "times_ms": [285.365, 78.082, 77.647, 78.067, 78.614, 78.202, 77.635], "peak_bytes": 1983518664}
+{"scale": 10, "round": 0, "build": "datafusion", "name": "levels_4", "times_ms": [11.228, 7.478, 7.351, 7.168, 7.122, 7.12, 7.407], "peak_bytes": null}
+{"scale": 10, "round": 0, "build": "datafusion", "name": "levels_31", "times_ms": [15.1, 15.051, 14.994, 15.196, 15.329, 15.033, 15.097], "peak_bytes": null}
+{"scale": 10, "round": 0, "build": "datafusion", "name": "all_lines", "times_ms": [15.551, 15.543, 15.398, 15.464, 15.444, 15.315, 15.636], "peak_bytes": null}
+{"scale": 10, "round": 1, "build": "before", "name": "levels_4", "times_ms": [682.159, 148.422, 144.969, 146.966, 146.757, 149.7, 146.935], "peak_bytes": 1216536776}
+{"scale": 10, "round": 1, "build": "before", "name": "levels_31", "times_ms": [417.332, 314.532, 309.239, 310.108, 312.479, 320.916, 311.968], "peak_bytes": 1216536776}
+{"scale": 10, "round": 1, "build": "before", "name": "all_lines", "times_ms": [623.664, 439.221, 431.971, 438.227, 432.8, 441.086, 472.043], "peak_bytes": 1261503928}
+{"scale": 10, "round": 1, "build": "after", "name": "levels_4", "times_ms": [128.089, 38.889, 39.314, 38.788, 39.373, 39.594, 40.64], "peak_bytes": 1143740984}
+{"scale": 10, "round": 1, "build": "after", "name": "levels_31", "times_ms": [148.463, 41.63, 42.476, 43.458, 42.636, 44.238, 43.277], "peak_bytes": 1143740984}
+{"scale": 10, "round": 1, "build": "after", "name": "all_lines", "times_ms": [271.24, 76.72, 76.734, 76.53, 76.576, 76.941, 76.819], "peak_bytes": 1983518664}
