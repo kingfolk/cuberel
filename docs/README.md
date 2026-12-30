@@ -85,6 +85,7 @@
 - [取每组首行和 `string_agg`（2026-12-29）](experiments/text-aggregates-2026-12-29.md)
 - [macOS 上放大内存块时的停顿（2026-12-29）](experiments/realloc-pauses-2026-12-29.md)
 - [排序把文本的内存算多了三倍（2026-12-29）](experiments/text-memory-2026-12-29.md)
+- [`string_agg`：不再先抄一遍输入（2026-12-29）](experiments/string-agg-2026-12-29.md)
 - [用新的 CPU 路径重测 GPU 的收益（2026-12-23）](experiments/gpu-value-2026-12-23.md)
 - [星型连接融合：CPU 版和设备版，由代价模型选择（2026-12-23）](experiments/star-join-2026-12-23.md)
 - [P1-F3 batched input submission contract](experiments/batched-input-contract.md)
