@@ -692,6 +692,7 @@ impl CubeGroupAggregateExec {
                 self.plan.kinds.len() + 1,
             )
             .unwrap_or(u64::MAX),
+            device_bytes: 0,
         }
     }
 

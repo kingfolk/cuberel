@@ -921,12 +921,21 @@ mod gathered_tests {
         let budget = Budget::new(SharedLimits {
             max_streams: 10,
             max_host_bytes: 100,
+            max_device_bytes: 50,
             ..Default::default()
         });
         let need = |streams, host_bytes| Admission {
             streams,
             host_bytes,
+            device_bytes: 0,
         };
+        let table = |device_bytes| Admission {
+            device_bytes,
+            ..need(0, 0)
+        };
+        assert!(budget.take(table(30)));
+        assert!(!budget.take(table(21)));
+        assert!(budget.take(table(20)));
         assert!(budget.take(need(8, 60)));
         // Neither resource is taken when one does not fit.
         assert!(!budget.take(need(3, 10)));
@@ -1328,8 +1337,11 @@ pub(crate) struct Admission {
     pub(crate) streams: u64,
     /// Host workspace of the requests in flight, all streams together.
     pub(crate) host_bytes: u64,
+    /// Tables of joins on the device. What requests and groups take there is
+    /// left out.
+    pub(crate) device_bytes: u64,
 }
-/// The shared streams and host workspace that the nodes placed in one plan
+/// The shared streams, host workspace and join tables that the nodes placed in one plan
 /// may hold at once. Placement takes from it top-down, and a node that does
 /// not fit stays on CPU: a plan running alone then stays within the shared
 /// limits instead of failing at admission. Plans running concurrently share
@@ -1337,12 +1349,14 @@ pub(crate) struct Admission {
 pub(crate) struct Budget {
     streams: Cell<u64>,
     host_bytes: Cell<u64>,
+    device_bytes: Cell<u64>,
 }
 impl Budget {
     pub(crate) fn new(limits: super::SharedLimits) -> Self {
         Self {
             streams: Cell::new(limits.max_streams),
             host_bytes: Cell::new(limits.max_host_bytes),
+            device_bytes: Cell::new(limits.max_device_bytes),
         }
     }
     /// For a `CollectLeft` hash join: its build side is collected before any
@@ -1363,16 +1377,21 @@ impl Budget {
         Admission {
             streams: self.streams.get(),
             host_bytes: self.host_bytes.get(),
+            device_bytes: self.device_bytes.get(),
         }
     }
     /// Take `need` when it fits what is left.
     pub(crate) fn take(&self, need: Admission) -> bool {
-        let (streams, host) = (self.streams.get(), self.host_bytes.get());
-        if need.streams > streams || need.host_bytes > host {
+        let left = self.remaining();
+        if need.streams > left.streams
+            || need.host_bytes > left.host_bytes
+            || need.device_bytes > left.device_bytes
+        {
             return false;
         }
-        self.streams.set(streams - need.streams);
-        self.host_bytes.set(host - need.host_bytes);
+        self.streams.set(left.streams - need.streams);
+        self.host_bytes.set(left.host_bytes - need.host_bytes);
+        self.device_bytes.set(left.device_bytes - need.device_bytes);
         true
     }
 }
@@ -1425,6 +1444,7 @@ impl CubeExec {
                 .unwrap_or(u64::MAX)
                 .saturating_add(gathered)
                 .saturating_mul(partitions),
+            device_bytes: 0,
         }
     }
 }

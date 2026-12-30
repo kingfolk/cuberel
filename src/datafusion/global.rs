@@ -3102,6 +3102,7 @@ impl CubeAggregateExec {
             )
             .unwrap_or(u64::MAX)
             .saturating_mul(requests),
+            device_bytes: 0,
         }
     }
 
