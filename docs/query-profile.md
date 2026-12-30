@@ -58,8 +58,9 @@ or replaced roots. Prepared plans with cumulative metrics are outside this API.
 | `trace` | Process-local query ID, host spans and completeness counters. Up to 20,000 spans, including planning and collect. A caller-supplied adapter trace retains its worker spans. The offline view draws the first 300 closed spans on a common clock. |
 
 `accepted` records the reservation estimate and budget available immediately
-before admission. `stream_budget_exceeded` and `host_budget_exceeded` show
-the same two quantities on refusal. Policy, minimum rows, group limits and
+before admission. `stream_budget_exceeded`, `host_budget_exceeded` and, for the
+tables of joins, `device_budget_exceeded` show the same two quantities on
+refusal. Policy, minimum rows, group limits and
 translation failures are separate reasons. `native_operator` denotes ordinary
 DataFusion boundaries such as scans, exchanges and sorts. `cpu_only`,
 `planning_only` and `measured_cpu` describe whole-plan choices.

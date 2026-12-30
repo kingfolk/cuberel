@@ -550,7 +550,23 @@ impl CubeHashJoinExec {
         super::exec::Admission {
             streams: probes + builds,
             host_bytes: plain.max(selected).saturating_mul(probes),
+            device_bytes: self.tables_bytes(builds),
         }
+    }
+
+    /// Device bytes of the tables of all `builds`, from the estimated rows:
+    /// each is held until its probe rows are done, and these come in parallel.
+    fn tables_bytes(&self, builds: u64) -> u64 {
+        let join = self.hash_join();
+        let Some(rows) = super::estimate::rows(join.left()) else {
+            return 0;
+        };
+        let filter = DeviceFilter::try_new(join, &self.engine.executor);
+        let marks = device_marks(join, filter.is_some());
+        let columns = filter.map_or(0, |f| f.build.len());
+        // No table holds more rows, and the sizes of these cannot overflow.
+        let rows = (rows / builds as f64).ceil().min(f64::from(u32::MAX)) as u64;
+        table_bytes(join, rows, marks, columns).saturating_mul(builds)
     }
 
     /// Whether probe partition `i` joins build partition `i` alone.
@@ -874,6 +890,22 @@ type DeviceTable = (
     StreamLease,
 );
 
+/// Device bytes of the table of `join` over `rows` build rows, with a mark for
+/// each when it `marks` them, and with `columns` of them for its filter.
+fn table_bytes(join: &HashJoinExec, rows: u64, marks: bool, columns: usize) -> u64 {
+    let left = join.left().schema();
+    let key_bytes = |key: &Arc<dyn PhysicalExpr>| {
+        let ty = key.data_type(&left).expect("checked key type");
+        u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
+    };
+    // Empty key uploads are padded to 8 bytes; next still allocates one word.
+    let keys: u64 = join.on().iter().map(|(l, _)| key_bytes(l).max(8)).sum();
+    let table = (rows * 2).next_power_of_two().max(2) * 4 + keys + 4 * rows.max(1);
+    let marks = u64::from(marks) * rows.max(1) * 4;
+    // Values (up to two words) and validity per column and row.
+    table + marks + rows.max(1) * 12 * columns as u64
+}
+
 /// Build `join`'s device table from `batch`, which holds (at least) the
 /// columns `exprs` (the build keys) and the device filter's build columns
 /// `filter.1` read.
@@ -886,31 +918,9 @@ async fn device_table(
     marks: bool,
     cancel: Arc<AtomicBool>,
 ) -> Result<DeviceTable> {
-    let left = join.left().schema();
-    let rows = batch.num_rows() as u64;
-    let key_bytes: u64 = join
-        .on()
-        .iter()
-        .map(|(l, _)| {
-            let ty = l.data_type(&left).expect("checked key type");
-            if rows == 0 {
-                8
-            } else {
-                u64::from(key_width(&ty).expect("checked key type")) * 4 * rows
-            }
-        })
-        .sum();
-    // Empty key uploads are padded to 8 bytes; next still allocates one word.
-    let table_bytes = (rows * 2).next_power_of_two().max(2) * 4 + key_bytes + 4 * rows.max(1);
+    let columns = filter.as_ref().map_or(0, |(_, columns)| columns.len());
     let mut lease = engine.resources.stream(1)?;
-    lease.device(table_bytes)?;
-    if marks {
-        lease.device(rows.max(1) * 4)?;
-    }
-    if let Some((_, columns)) = &filter {
-        // Values (up to two words) and validity per column and row.
-        lease.device(rows.max(1) * 12 * columns.len() as u64)?;
-    }
+    lease.device(table_bytes(join, batch.num_rows() as u64, marks, columns))?;
     let (table, visited, filter) = engine
         .run_observed(batch, 0, cancel, None, async move |executor, batch, _| {
             let (keys, valid) = evaluate_keys(&exprs, batch)?;

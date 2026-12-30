@@ -125,15 +125,19 @@ async fn placement(executor: cuberel::Executor) {
             .any(|d| d["reason"] == "unsupported_aggregate"),
         "{unsupported}"
     );
-    for (limited, reason) in [
-        (true, "stream_budget_exceeded"),
-        (false, "host_budget_exceeded"),
+    let room = SharedLimits {
+        max_streams: 64,
+        ..Default::default()
+    };
+    let (mut few_streams, mut little_host, mut little_device) = (room, room, room);
+    few_streams.max_streams = 1;
+    little_host.max_host_bytes = 1;
+    little_device.max_device_bytes = 1;
+    for (limits, key, reason) in [
+        (few_streams, "streams", "stream_budget_exceeded"),
+        (little_host, "host_bytes", "host_budget_exceeded"),
+        (little_device, "device_bytes", "device_budget_exceeded"),
     ] {
-        let limits = SharedLimits {
-            max_streams: if limited { 1 } else { 64 },
-            max_host_bytes: if limited { 1 << 28 } else { 1 },
-            ..Default::default()
-        };
         let limited_ctx = context(
             AdapterOptions::with_resources(executor.clone(), SharedResources::new(limits))
                 .with_join_placement(Placement::Device),
@@ -149,7 +153,6 @@ async fn placement(executor: cuberel::Executor) {
             .find(|n| n["name"] == "HashJoinExec")
             .unwrap_or_else(|| panic!("{report}"));
         assert_eq!(join["reason"], reason, "{report}");
-        let key = if limited { "streams" } else { "host_bytes" };
         assert!(
             join["detail"]["required"][key].as_u64().unwrap()
                 > join["detail"]["available"][key].as_u64().unwrap()

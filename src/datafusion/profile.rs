@@ -190,14 +190,18 @@ impl<'a> Candidate<'a> {
             "accepted"
         } else if need.streams > remaining.streams {
             "stream_budget_exceeded"
-        } else {
+        } else if need.host_bytes > remaining.host_bytes {
             "host_budget_exceeded"
+        } else {
+            "device_budget_exceeded"
         };
         let cost = self.cost.take();
         self.record(reason, || {
             json!({
-                "required":{"streams":need.streams,"host_bytes":need.host_bytes},
-                "available":{"streams":remaining.streams,"host_bytes":remaining.host_bytes},
+                "required":{"streams":need.streams,"host_bytes":need.host_bytes,
+                    "device_bytes":need.device_bytes},
+                "available":{"streams":remaining.streams,"host_bytes":remaining.host_bytes,
+                    "device_bytes":remaining.device_bytes},
                 "cost":cost
             })
         });
