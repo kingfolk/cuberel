@@ -1,0 +1,47 @@
+{"set": "before and after", "round": 0, "build": "before", "query": "last_value_text", "times_ms": [1851, 615, 367, 380, 392, 393]}
+{"set": "before and after", "round": 0, "build": "before", "query": "three_last_values", "times_ms": [4073, 6073, 5855, 5991, 6146, 6814]}
+{"set": "before and after", "round": 0, "build": "before", "query": "two_text_last_values", "times_ms": [3182, 2520, 13040, 4420, 4293, 4345]}
+{"set": "before and after", "round": 0, "build": "before", "query": "row_number_with_text", "times_ms": [2288, 2162, 2096, 2391, 2243, 2390]}
+{"set": "before and after", "round": 0, "build": "after", "query": "last_value_text", "times_ms": [2381, 642, 388, 382, 388, 377]}
+{"set": "before and after", "round": 0, "build": "after", "query": "three_last_values", "times_ms": [4089, 831, 587, 578, 555, 561]}
+{"set": "before and after", "round": 0, "build": "after", "query": "two_text_last_values", "times_ms": [3193, 741, 499, 511, 500, 504]}
+{"set": "before and after", "round": 0, "build": "after", "query": "row_number_with_text", "times_ms": [1564, 1578, 1349, 1316, 1397, 1310]}
+{"set": "before and after", "round": 1, "build": "after", "query": "last_value_text", "times_ms": [1796, 622, 387, 395, 384, 377]}
+{"set": "before and after", "round": 1, "build": "after", "query": "three_last_values", "times_ms": [4193, 840, 604, 570, 556, 552]}
+{"set": "before and after", "round": 1, "build": "after", "query": "two_text_last_values", "times_ms": [3180, 773, 513, 497, 504, 509]}
+{"set": "before and after", "round": 1, "build": "after", "query": "row_number_with_text", "times_ms": [1548, 1505, 1363, 1356, 1302, 1293]}
+{"set": "before and after", "round": 1, "build": "before", "query": "last_value_text", "times_ms": [1922, 624, 375, 374, 373, 378]}
+{"set": "before and after", "round": 1, "build": "before", "query": "three_last_values", "times_ms": [4078, 6005, 6579, 11875, 6191, 9009]}
+{"set": "before and after", "round": 1, "build": "before", "query": "two_text_last_values", "times_ms": [4224, 4008, 7293, 3082, 5617, 6517]}
+{"set": "before and after", "round": 1, "build": "before", "query": "row_number_with_text", "times_ms": [2485, 2395, 3828, 2159, 2127, 2217]}
+{"set": "before and after", "round": 0, "build": "before", "query": "distinct_on_wide", "times_ms": [3626.5, 6729.5, 5812.7, 5549.3, 6028.3, 5637.7]}
+{"set": "before and after", "round": 0, "build": "after", "query": "distinct_on_wide", "times_ms": [3708.7, 929.4, 593.5, 576.2, 585.2, 562.5]}
+{"set": "before and after", "round": 1, "build": "after", "query": "distinct_on_wide", "times_ms": [3459.8, 920.9, 611.1, 852.2, 739.5, 700.2]}
+{"set": "before and after", "round": 1, "build": "before", "query": "distinct_on_wide", "times_ms": [3672.1, 2419.6, 4879.8, 7581.7, 14462.1, 6211.8]}
+{"set": "before and after", "round": 2, "build": "before", "query": "distinct_on_wide", "times_ms": [3456.5, 5870.4, 5075.9, 5026.9, 5377.0, 4964.1]}
+{"set": "before and after", "round": 2, "build": "after", "query": "distinct_on_wide", "times_ms": [3423.0, 757.7, 499.8, 505.2, 502.0, 507.5]}
+{"set": "other engines", "round": 0, "build": "datafusion", "query": "last_value_text", "times_ms": [1961.596, 1878.018, 1965.482, 1971.451, 2074.68, 2035.478]}
+{"set": "other engines", "round": 0, "build": "datafusion", "query": "three_last_values", "times_ms": [5118.326, 4257.839, 4068.699, 4539.624, 4142.26, 4261.74]}
+{"set": "other engines", "round": 0, "build": "datafusion", "query": "two_text_last_values", "times_ms": [3499.787, 3434.798, 3468.597, 3551.251, 3689.568, 3606.202]}
+{"set": "other engines", "round": 0, "build": "datafusion", "query": "row_number_with_text", "times_ms": [4071.318, 4108.517, 3922.096, 3507.931, 3505.31, 3535.084]}
+{"set": "other engines", "round": 0, "build": "datafusion", "query": "distinct_on_wide", "times_ms": [3593.142, 3427.92, 3506.609, 3628.038, 3517.2, 4011.821]}
+{"set": "other engines", "round": 0, "build": "duckdb", "query": "last_value_text", "times_ms": [850.659, 1071.606, 892.077, 1050.218, 983.442]}
+{"set": "other engines", "round": 0, "build": "duckdb", "query": "three_last_values", "times_ms": [1993.705, 1492.189, 1477.809, 1443.971, 1672.724]}
+{"set": "other engines", "round": 0, "build": "duckdb", "query": "two_text_last_values", "times_ms": [1252.261, 1155.895, 1238.217, 1495.313, 1383.639]}
+{"set": "other engines", "round": 0, "build": "duckdb", "query": "row_number_with_text", "times_ms": [1366.258, 1359.377, 1287.947, 1108.537, 1164.77]}
+{"set": "other engines", "round": 0, "build": "duckdb", "query": "distinct_on_wide", "times_ms": [1446.555, 1563.379, 1587.963, 1411.729, 1430.189]}
+{"set": "other engines", "round": 0, "build": "after", "query": "last_value_text", "times_ms": [1933.008, 761.153, 457.712, 426.95, 439.426, 528.263]}
+{"set": "other engines", "round": 0, "build": "after", "query": "three_last_values", "times_ms": [4421.472, 1200.56, 755.268, 718.303, 641.41, 634.364]}
+{"set": "other engines", "round": 0, "build": "after", "query": "two_text_last_values", "times_ms": [3217.423, 1015.217, 573.7, 592.781, 570.863, 603.342]}
+{"set": "other engines", "round": 0, "build": "after", "query": "row_number_with_text", "times_ms": [1868.422, 2070.456, 1953.039, 1927.607, 1502.201, 1851.409]}
+{"set": "other engines", "round": 0, "build": "after", "query": "distinct_on_wide", "times_ms": [4293.903, 1163.157, 723.848, 744.62, 580.55, 569.168]}
+{"set": "other engines", "round": 1, "build": "after", "query": "last_value_text", "times_ms": [1962.666, 797.488, 491.002, 512.162, 514.987, 439.197]}
+{"set": "other engines", "round": 1, "build": "after", "query": "three_last_values", "times_ms": [4293.486, 1016.312, 823.154, 793.205, 769.581, 684.263]}
+{"set": "other engines", "round": 1, "build": "after", "query": "two_text_last_values", "times_ms": [3274.118, 859.387, 557.889, 545.825, 497.608, 511.224]}
+{"set": "other engines", "round": 1, "build": "after", "query": "row_number_with_text", "times_ms": [1547.663, 1567.776, 1284.095, 1356.853, 1293.381, 1278.543]}
+{"set": "other engines", "round": 1, "build": "after", "query": "distinct_on_wide", "times_ms": [3506.552, 851.567, 566.027, 574.775, 579.242, 576.021]}
+{"set": "other engines", "round": 1, "build": "datafusion", "query": "last_value_text", "times_ms": [1881.637, 2038.323, 1944.022, 2007.528, 1903.849, 1950.813]}
+{"set": "other engines", "round": 1, "build": "datafusion", "query": "three_last_values", "times_ms": [4091.114, 3820.705, 4050.652, 4072.158, 3973.425, 4140.636]}
+{"set": "other engines", "round": 1, "build": "datafusion", "query": "two_text_last_values", "times_ms": [3324.512, 3433.342, 3324.902, 3372.964, 3448.552, 3383.908]}
+{"set": "other engines", "round": 1, "build": "datafusion", "query": "row_number_with_text", "times_ms": [3252.609, 3387.311, 3280.173, 3230.602, 3237.407, 3220.402]}
+{"set": "other engines", "round": 1, "build": "datafusion", "query": "distinct_on_wide", "times_ms": [3357.188, 3348.314, 3432.309, 3349.586, 3488.458, 3381.483]}
