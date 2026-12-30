@@ -28,6 +28,8 @@ let ctx = SessionContext::new_with_state(register(builder, options).build());
 
 没有 `LIMIT` 的排序，以及要排到很后面的 `LIMIT` 和 `OFFSET`，由基数排序完成（[sort.rs](../src/datafusion/sort.rs)），它把所有行留在内存里。申请不到内存时，它把已经收集的行和剩下的输入一起交给 DataFusion 的排序，由后者落盘，查询不用重跑。
 
+它只为每个批次自己的行记账（[sizes.rs](../src/datafusion/sizes.rs)），不算批次引用的整块缓冲区，因为许多批次会引用同一块，或者只用了其中一小部分。Arrow 60 的 `get_slice_memory_size` 会把这些缓冲区的容量全部算进每个批次，所以这里不用它计算文本。
+
 除此以外，查询不会拿着内存等内存，两条这样的查询会互相等死。做法是：
 
 1. 查询先按原计划运行，同时运行的数量有上限，其余按先后顺序排队。

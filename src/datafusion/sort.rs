@@ -29,7 +29,7 @@
 //! The rows are held in memory, reserved in the query's pool. If they do not
 //! fit, they are handed on to the operators that this one replaces, which can
 //! spill.
-use super::{exec::with_children, first_rows::FirstRowsExec, scan::pause};
+use super::{exec::with_children, first_rows::FirstRowsExec, scan::pause, sizes::own_bytes};
 use ::datafusion::{
     arrow::{
         compute::{LexicographicalComparator, SortColumn, concat, interleave, take_record_batch},
@@ -487,26 +487,9 @@ fn in_order(batch: &RecordBatch, by: &LexOrdering) -> bool {
     compare().is_ok_and(|right| right * 10 >= (COMPARED - 1) * 9)
 }
 
-/// What a sort holds for `batch`. Many batches can be slices of the same
-/// arrays, of which only their own part counts.
+/// What a sort holds for `batch`.
 fn bytes(batch: &RecordBatch) -> usize {
-    fn long<T: ByteViewType>(array: &dyn Array) -> usize {
-        let lengths = array.as_byte_view::<T>().views().iter().map(|&v| v as u32);
-        lengths
-            .filter(|&len| len > INLINE)
-            .map(|len| len as usize)
-            .sum()
-    }
-    let column = |array: &ArrayRef| {
-        let slice = array.to_data().get_slice_memory_size();
-        let strings = match array.data_type() {
-            DataType::Utf8View => long::<StringViewType>(array),
-            DataType::BinaryView => long::<BinaryViewType>(array),
-            _ => 0,
-        };
-        slice.unwrap_or_else(|_| array.get_array_memory_size()) + strings
-    };
-    batch.columns().iter().map(column).sum::<usize>() + batch.num_rows() * ROW_BYTES
+    own_bytes(batch) + batch.num_rows() * ROW_BYTES
 }
 
 /// `work` for each of `items`, on up to `tasks` threads. The results are in
@@ -1844,6 +1827,31 @@ mod tests {
         assert!(all > 1, "{all} of those below {needed} bytes");
         let few = run(first, None).await.unwrap().num_rows();
         assert!((10_000..20_000).contains(&few), "{few}");
+    }
+
+    /// Each batch is a slice of the same large text array.
+    #[tokio::test]
+    async fn rows_of_a_shared_text_array_count_once() {
+        let rows = 100_000;
+        let text = |i: i64| format!("{:0>60}", i * 7919 % rows);
+        let texts: StringViewArray = (0..rows).map(|i| Some(text(i))).collect();
+        let keys = Int64Array::from_iter_values((0..rows).map(|i| i * 7919 % rows));
+        let columns: [(_, ArrayRef); 2] = [("key", Arc::new(keys)), ("text", Arc::new(texts))];
+        let rows = RecordBatch::try_from_iter(columns).unwrap();
+        let slices = (0..rows.num_rows())
+            .step_by(1000)
+            .map(|at| rows.slice(at, 1000));
+        let slices: Vec<_> = slices.collect();
+        let needed: usize = slices.iter().map(bytes).sum();
+        assert_eq!(needed, rows.num_rows() * (8 + 16 + 60 + ROW_BYTES));
+        let input = MemorySourceConfig::try_new_exec(&[slices], rows.schema(), None);
+        let plan = sort_by(vec![("key", SortOptions::default())], input.unwrap());
+        let plan: Arc<dyn ExecutionPlan> = Arc::new(plan);
+        let sort = Arc::new(RadixSortExec::try_new(&plan).unwrap());
+        let sorted = run(sort.clone(), Some(needed + (1 << 20))).await.unwrap();
+        assert_eq!(sorted.num_rows(), rows.num_rows());
+        let handed_on = sort.metrics().unwrap().sum_by_name("handed_on");
+        assert_eq!(handed_on.unwrap().as_usize(), 0);
     }
 
     /// Integers that do not tell most rows apart are no order for a radix

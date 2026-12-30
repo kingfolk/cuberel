@@ -20,6 +20,7 @@ use super::{
     estimate,
     magic_set::repeatable,
     shared::SharedSubplanExec,
+    sizes::own_bytes,
     task::Task,
     yields::{self, Turn},
 };
@@ -625,7 +626,7 @@ impl Table {
             let memory = memory.clone();
             Task::spawn(async move {
                 let rows = rows.and_then(|batch| {
-                    let grown = memory.try_grow(size(&batch));
+                    let grown = memory.try_grow(own_bytes(&batch));
                     futures::future::ready(grown.and_then(|()| match memory.size() <= most {
                         true => Ok(batch),
                         false => resources_err!("a table of a recursive query is too large"),
@@ -807,20 +808,6 @@ async fn index_rows(
         index.push(shelf.outcome().await?);
     }
     Ok(index)
-}
-
-/// The bytes of the rows of `batch`, which can be a part of larger arrays.
-fn size(batch: &RecordBatch) -> usize {
-    let columns = batch.columns().iter().map(|c| {
-        let texts = match c.data_type() {
-            DataType::Utf8View => c.as_string_view().total_buffer_bytes_used(),
-            DataType::BinaryView => c.as_binary_view().total_buffer_bytes_used(),
-            _ => 0,
-        };
-        let size = c.to_data().get_slice_memory_size();
-        size.map_or_else(|_| c.get_array_memory_size(), |size| size + texts)
-    });
-    columns.sum()
 }
 
 fn hashes(keys: &[ArrayRef], rows: usize) -> Result<Vec<u64>> {
@@ -1256,7 +1243,7 @@ impl Keep {
         if self.full.load(Ordering::Relaxed) {
             return false;
         }
-        let fits = self.memory.try_grow(size(batch)).is_ok() && self.memory.size() <= MOST;
+        let fits = self.memory.try_grow(own_bytes(batch)).is_ok() && self.memory.size() <= MOST;
         if !fits {
             self.full.store(true, Ordering::Relaxed);
         }
@@ -1475,7 +1462,7 @@ impl Recursion {
             self.turn.resume();
             match batch {
                 Some(batch) => {
-                    self.memory[1].try_grow(size(&batch))?;
+                    self.memory[1].try_grow(own_bytes(&batch))?;
                     self.add(batch)?;
                 }
                 None => self.first = None,
@@ -1617,7 +1604,7 @@ impl Recursion {
         // Look up the rows of the table in those of the level.
         let flipped = join.flipped();
         let memory = Arc::new(self.memory[0].new_empty());
-        memory.try_grow(rows.iter().map(size).sum())?;
+        memory.try_grow(rows.iter().map(own_bytes).sum())?;
         let level = Table::new(&flipped, rows[0].schema(), rows, memory).await?;
         let scan = Scan {
             table: join.table,

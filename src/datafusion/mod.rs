@@ -82,6 +82,7 @@ mod scalar;
 mod semi_pushdown;
 mod semijoin;
 mod shared;
+mod sizes;
 pub use crate::profiling::ProfilingMode;
 pub use balanced::BalancedScanExec;
 pub use batch_policy::{BatchPolicy, BatchPolicyError};
