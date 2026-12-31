@@ -12,12 +12,14 @@
 //!
 //! [`NarrowSource`] is a scan of such arrays. Its schema has the SQL types,
 //! and any operator can read it: the rows are widened a batch at a time.
-//! [`super::fused`] reads the arrays as they are stored, and so does an
+//! [`super::fused`] reads the arrays as they are stored, and so do an
 //! aggregate on the device, which uploads them in a storage of its own
-//! ([`super::global::Snapshot`]). The adapter's other operators and some of
-//! its proofs look at the arrays of a `MemorySourceConfig`, so only scans below
-//! an aggregate that is likely to be fused are read this way
-//! ([`super::parquet`]).
+//! ([`super::global::Snapshot`]), and [`super::KeyFilterExec`], which widens
+//! only the rows that pass. The adapter's other operators and some of its
+//! proofs look at the arrays of a `MemorySourceConfig`, so only two kinds of
+//! scans are read this way ([`super::parquet`]): those below an aggregate that
+//! is likely to be fused, and for the decimals that a query takes along, those
+//! of joins that drop rows.
 use ::datafusion::{
     common::{ColumnStatistics, Result, Statistics, exec_err, stats::Precision},
     datasource::{
@@ -254,6 +256,23 @@ impl From<&RecordBatch> for Chunk {
 }
 
 impl Chunk {
+    /// Its columns `columns`.
+    pub(crate) fn projected(&self, columns: &[usize]) -> Self {
+        Self {
+            rows: self.rows,
+            columns: columns.iter().map(|&c| self.columns[c].clone()).collect(),
+        }
+    }
+
+    /// The `rows` rows from `start`, as they are stored.
+    pub(crate) fn slice(&self, start: usize, rows: usize) -> Self {
+        let columns = self.columns.iter().map(|c| c.slice(start, rows));
+        Self {
+            rows,
+            columns: columns.collect(),
+        }
+    }
+
     /// The `rows` rows from `start`, whose columns are `schema`.
     pub(crate) fn batch(
         &self,
@@ -325,11 +344,7 @@ impl NarrowSource {
     }
 
     fn projected(&self, chunk: &Chunk) -> Chunk {
-        let columns = self.projection.iter().map(|&c| chunk.columns[c].clone());
-        Chunk {
-            rows: chunk.rows,
-            columns: columns.collect(),
-        }
+        chunk.projected(&self.projection)
     }
 
     fn statistics(&self, partitions: &[Vec<Chunk>]) -> Statistics {
@@ -487,6 +502,36 @@ pub(crate) fn stored(scan: &DataSourceExec) -> Option<(Vec<&[ArrayRef]>, Vec<usi
     let chunks = narrow.partitions.iter().flatten();
     let columns = chunks.map(|chunk| &chunk.columns[..]).collect();
     Some((columns, narrow.projection.clone()))
+}
+
+/// The batch `at` of the partition `part` of the snapshot in memory that
+/// `scan` reads, as it is stored, with the columns the scan outputs.
+pub(crate) fn chunk(scan: &Arc<dyn ExecutionPlan>, part: usize, at: usize) -> Option<Chunk> {
+    let source = scan.downcast_ref::<DataSourceExec>()?.data_source();
+    if let Some(memory) = source.downcast_ref::<MemorySourceConfig>() {
+        let batch = memory.partitions().get(part)?.get(at)?;
+        let columns = match memory.projection() {
+            Some(columns) => columns.iter().map(|&c| batch.column(c).clone()).collect(),
+            None => batch.columns().to_vec(),
+        };
+        let rows = batch.num_rows();
+        return Some(Chunk { rows, columns });
+    }
+    let narrow = source.downcast_ref::<NarrowSource>()?;
+    Some(narrow.projected(narrow.partitions.get(part)?.get(at)?))
+}
+
+/// The rows of every batch of every partition of the snapshot in memory that
+/// `scan` reads.
+pub(crate) fn batch_rows(scan: &Arc<dyn ExecutionPlan>) -> Option<Vec<Vec<usize>>> {
+    let source = scan.downcast_ref::<DataSourceExec>()?.data_source();
+    if let Some(memory) = source.downcast_ref::<MemorySourceConfig>() {
+        let rows = |p: &Vec<RecordBatch>| p.iter().map(RecordBatch::num_rows).collect();
+        return Some(memory.partitions().iter().map(rows).collect());
+    }
+    let narrow = source.downcast_ref::<NarrowSource>()?;
+    let rows = |p: &Vec<Chunk>| p.iter().map(|c| c.rows).collect();
+    Some(narrow.partitions.iter().map(rows).collect())
 }
 
 /// [`stored`], with the rows of each batch, to keep.

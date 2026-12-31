@@ -31,7 +31,7 @@ use ::datafusion::{
         Result,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
-    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    datasource::source::DataSourceExec,
     logical_expr::Operator,
     physical_expr::{
         PhysicalExpr,
@@ -173,13 +173,11 @@ fn snapshot(plan: &Arc<dyn ExecutionPlan>) -> Option<Vec<Weak<dyn Array>>> {
     while plan.is::<RepartitionExec>() || plan.is::<CoalescePartitionsExec>() {
         plan = plan.children()[0];
     }
-    let source = plan.downcast_ref::<DataSourceExec>()?;
-    let memory = source.data_source().downcast_ref::<MemorySourceConfig>()?;
-    let all = || memory.partitions().iter().flatten();
-    let ends = [all().next()?, all().next_back()?];
+    let (batches, _) = super::narrow::stored(plan.downcast_ref::<DataSourceExec>()?)?;
+    let ends = [batches.first()?, batches.last()?];
     Some(
         (ends.iter())
-            .flat_map(|b| b.columns().iter().map(Arc::downgrade))
+            .flat_map(|columns| columns.iter().map(Arc::downgrade))
             .collect(),
     )
 }

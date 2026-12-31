@@ -75,6 +75,7 @@ fn without(options: AdapterOptions, name: &str) -> Result<AdapterOptions> {
         "key_filtered_builds" => options.with_key_filtered_builds(0),
         "late_columns" => options.with_late_columns(0),
         "magic_sets" => options.with_magic_sets(false),
+        "narrow_payloads" => options.with_narrow_payloads(0),
         "radix_aggregates" => options.with_radix_aggregates(0),
         "radix_sorts" => options.with_radix_sorts(0),
         "scalar_joins" => options.with_scalar_subquery_joins(false),

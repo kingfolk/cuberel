@@ -627,14 +627,14 @@ pub(crate) fn replace_inputs(
 
 /// `plan`, a partial aggregate, fused when all of it is supported and its input
 /// may have `min_rows` rows or more, and few groups; with `narrow`, only over
-/// narrow columns.
+/// narrow columns and without joins.
 fn fused(
     plan: &Arc<dyn ExecutionPlan>,
     min_rows: u64,
     narrow: bool,
 ) -> Option<Arc<dyn ExecutionPlan>> {
     let fused = FusedAggregateExec::try_new(plan)
-        .filter(|f| !narrow || NarrowSource::of(&f.input).is_some())
+        .filter(|f| !narrow || f.program.lookups.is_empty() && NarrowSource::of(&f.input).is_some())
         .filter(|f| row_bound(&f.input, 0).is_ok_and(|rows| rows >= min_rows))
         .filter(|f| !f.builds_too_much() && !f.does_too_little())
         .filter(FusedAggregateExec::few_groups)?;
@@ -655,7 +655,8 @@ pub(super) fn with_joins(
 }
 
 /// Replace every supported aggregate left on the CPU whose input may have
-/// `min_rows` rows or more; with `narrow`, only those over narrow columns.
+/// `min_rows` rows or more; with `narrow`, only those over narrow columns and
+/// without joins, whose scans were made for them.
 pub(super) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     min_rows: u64,

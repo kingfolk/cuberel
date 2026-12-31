@@ -19,14 +19,20 @@
 //!
 //! The probe side must not be preserved by the join, and a NULL key must
 //! match nothing.
+//!
+//! [`KeyFilterExec`] also reads columns that are stored narrow
+//! ([`super::narrow`]) as they are, and widens the rows that pass. A filter
+//! over such a scan becomes one without tests: DataFusion's would get every
+//! row widened first.
 use super::{
     BalancedScanExec, estimate,
     exec::{execution, with_children},
     lineage::{Origin, join_origins},
+    narrow::{self, Chunk},
     semi_pushdown::{changes_between_reads, reads_dynamic_filter},
 };
 use ::datafusion::{
-    arrow::compute::{BatchCoalescer, filter_record_batch},
+    arrow::compute::{BatchCoalescer, FilterBuilder, filter_record_batch},
     common::{
         JoinType, NullEquality, Result,
         cast::as_boolean_array,
@@ -54,7 +60,7 @@ use arrow_array::{
     types::{Int32Type, Int64Type},
 };
 use arrow_buffer::{BooleanBuffer, Buffer};
-use arrow_schema::DataType;
+use arrow_schema::{DataType, SchemaRef};
 use futures::TryStreamExt;
 use std::{
     fmt,
@@ -257,7 +263,8 @@ impl ExecutionPlan for NoteKeys {
 }
 
 /// The rows of `source` whose keys pass every test, for the joins above,
-/// each a [`KeyBitmapJoinExec`]. Applies `source` itself if it is a filter.
+/// each a [`KeyBitmapJoinExec`]. Applies `source` itself if it is a filter,
+/// and has no tests when that is all there is to do.
 #[derive(Debug)]
 pub struct KeyFilterExec {
     source: Arc<dyn ExecutionPlan>,
@@ -330,7 +337,11 @@ impl ExecutionPlan for KeyFilterExec {
             return Err(execution("KeyFilterExec needs one child"));
         }
         if self.filter().is_some() {
-            return with_children(self.source.clone(), children);
+            let filter = with_children(self.source.clone(), children)?;
+            return Ok(match &self.tests[..] {
+                [] => Self::over(filter, vec![]),
+                _ => filter,
+            });
         }
         Ok(children.remove(0))
     }
@@ -385,7 +396,6 @@ impl NoteKeys {
 
 /// A filter's predicate.
 struct Predicate {
-    expr: Arc<dyn PhysicalExpr>,
     /// The input columns it reads, and itself over only these.
     columns: Vec<usize>,
     narrow: Arc<dyn PhysicalExpr>,
@@ -405,15 +415,10 @@ impl Predicate {
             .ok()
             .and_then(|schema| super::shared::remap(&expr, &places, &schema));
         match narrow {
-            Some(narrow) => Self {
-                expr,
-                columns,
-                narrow,
-            },
+            Some(narrow) => Self { columns, narrow },
             None => Self {
-                narrow: expr.clone(),
                 columns: (0..schema.fields().len()).collect(),
-                expr,
+                narrow: expr,
             },
         }
     }
@@ -432,15 +437,21 @@ impl Predicate {
         Ok(words.take(rows.div_ceil(64)).collect())
     }
 
-    /// Clear the bits of `selected`, `left` in all, whose row does not pass,
-    /// looking at no other row.
+    /// The columns of `chunk` it reads, in their own types.
+    fn input(&self, chunk: &Chunk, schema: &SchemaRef) -> Result<RecordBatch> {
+        chunk.projected(&self.columns).batch(
+            &Arc::new(schema.project(&self.columns)?),
+            0,
+            chunk.rows,
+        )
+    }
+
+    /// Clear the bits of `selected`, `left` in all, whose row in `batch`, of
+    /// the columns it reads, does not pass, looking at no other row.
     fn retain(&self, batch: &RecordBatch, selected: &mut [u64], left: usize) -> Result<()> {
         let rows = batch.num_rows();
         let mask = BooleanBuffer::new(Buffer::from_vec(selected.to_vec()), 0, rows);
-        let few = filter_record_batch(
-            &batch.project(&self.columns)?,
-            &BooleanArray::new(mask, None),
-        )?;
+        let few = filter_record_batch(batch, &BooleanArray::new(mask, None))?;
         debug_assert_eq!(few.num_rows(), left);
         let passing = Self::passing(&self.narrow, &few)?;
         let mut at = 0;
@@ -459,8 +470,30 @@ impl Predicate {
     }
 }
 
+/// Where a probe gets its rows.
+enum Input {
+    Batches(SendableRecordBatchStream),
+    /// As a snapshot stores them.
+    Stored(Box<dyn Iterator<Item = Chunk> + Send>),
+}
+
+impl Input {
+    async fn next(&mut self) -> Result<Option<Chunk>> {
+        match self {
+            Self::Batches(input) => Ok(input.try_next().await?.as_ref().map(Chunk::from)),
+            Self::Stored(chunks) => {
+                // As a scan does: all of its rows may be dropped here.
+                tokio::task::coop::consume_budget().await;
+                Ok(chunks.next())
+            }
+        }
+    }
+}
+
 struct Probe {
-    input: SendableRecordBatchStream,
+    input: Input,
+    /// Of the input.
+    schema: SchemaRef,
     predicate: Option<Predicate>,
     projection: Option<Vec<usize>>,
     /// With the key's column in the input, and the rows tested and passed.
@@ -472,8 +505,8 @@ struct Probe {
 }
 
 impl Probe {
-    fn push(&mut self, batch: RecordBatch) -> Result<()> {
-        let rows = batch.num_rows();
+    fn push(&mut self, chunk: Chunk) -> Result<()> {
+        let rows = chunk.rows;
         // Once the keys have shown to drop most rows, they are tested first:
         // the predicate's columns are then read for the others only.
         let last = self
@@ -481,7 +514,9 @@ impl Probe {
             .as_ref()
             .filter(|_| self.tests.iter().any(|(_, t, p)| selective(*t, *p)));
         let mut words = match &self.predicate {
-            Some(p) if last.is_none() => Predicate::passing(&p.expr, &batch)?,
+            Some(p) if last.is_none() => {
+                Predicate::passing(&p.narrow, &p.input(&chunk, &self.schema)?)?
+            }
             _ => all(rows),
         };
         let mut left = ones(&words);
@@ -496,7 +531,8 @@ impl Probe {
             let Some(bitmap) = test.cell.get(&self.task) else {
                 continue;
             };
-            let keys = batch.column(test.key);
+            let field = self.schema.field(test.key);
+            let keys = &narrow::widen(&chunk.columns[test.key], field.data_type())?;
             if let Some(nulls) = keys.nulls().filter(|n| n.null_count() > 0) {
                 let valid = nulls.inner().bit_chunks();
                 for (word, valid) in words.iter_mut().zip(valid.iter_padded()) {
@@ -513,22 +549,37 @@ impl Probe {
         if let Some(predicate) = last
             && left > 0
         {
-            predicate.retain(&batch, &mut words, left)?;
+            predicate.retain(&predicate.input(&chunk, &self.schema)?, &mut words, left)?;
             left = ones(&words);
         }
         if left == 0 {
             return Ok(());
         }
-        let batch = match &self.projection {
-            Some(p) => batch.project(p)?,
-            None => batch,
+        let chunk = match &self.projection {
+            Some(p) => chunk.projected(p),
+            None => chunk,
         };
+        let schema = self.output.schema();
         if left == rows {
-            self.output.push_batch(batch)?;
+            self.output.push_batch(chunk.batch(&schema, 0, rows)?)?;
+            return Ok(());
+        }
+        let mask = BooleanBuffer::new(Buffer::from_vec(words), 0, rows);
+        let mask = BooleanArray::new(mask, None);
+        let stored = (chunk.columns.iter().zip(schema.fields()))
+            .any(|(c, field)| narrow::is_narrow(c, field.data_type()));
+        if stored {
+            // Widened after the filter: only the rows that are left.
+            let filter = FilterBuilder::new(&mask).optimize().build();
+            let columns = chunk.columns.iter().map(|c| filter.filter(c));
+            let few = Chunk {
+                rows: left,
+                columns: columns.collect::<Result<_, _>>()?,
+            };
+            self.output.push_batch(few.batch(&schema, 0, left)?)?;
         } else {
-            let mask = BooleanBuffer::new(Buffer::from_vec(words), 0, rows);
-            self.output
-                .push_batch_with_filter(batch, &BooleanArray::new(mask, None))?;
+            let batch = chunk.batch(&schema, 0, rows)?;
+            self.output.push_batch_with_filter(batch, &mask)?;
         }
         Ok(())
     }
@@ -563,7 +614,11 @@ impl KeyFilterExec {
         let projection = filter.and_then(|f| f.projection().as_ref().map(|p| p.to_vec()));
         let size = context.session_config().batch_size();
         let probe = Probe {
-            input: input.execute(partition, context.clone())?,
+            schema: input.schema(),
+            input: match input.downcast_ref::<BalancedScanExec>() {
+                Some(scan) => Input::Stored(Box::new(scan.stored(partition, &context))),
+                None => Input::Batches(input.execute(partition, context.clone())?),
+            },
             predicate: filter.map(Predicate::new),
             tests: self
                 .tests
@@ -591,11 +646,11 @@ impl KeyFilterExec {
                     if done {
                         return Ok(None);
                     }
-                    let next = probe.input.try_next().await?;
+                    let next = probe.input.next().await?;
                     let time = probe.metrics.elapsed_compute().clone();
                     let _timer = time.timer();
                     match next {
-                        Some(batch) => probe.push(batch)?,
+                        Some(chunk) => probe.push(chunk)?,
                         None => {
                             probe.output.finish_buffered_batch()?;
                             done = true;
@@ -748,7 +803,10 @@ fn push(plan: &Arc<dyn ExecutionPlan>, test: &KeyTest) -> Result<Option<Arc<dyn 
 /// `plan` without the tests of joins above it, wherever [`push`] put them.
 fn detached(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(filter) = plan.downcast_ref::<KeyFilterExec>() {
-        return Ok(filter.source.clone());
+        return Ok(match &filter.tests[..] {
+            [] => plan,
+            _ => filter.source.clone(),
+        });
     }
     if let Some(join) = plan.downcast_ref::<KeyBitmapJoinExec>() {
         return KeyBitmapJoinExec::wrap(join.source.clone());
@@ -1011,13 +1069,25 @@ fn turned(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan>
     )?))
 }
 
+/// Whether `plan` is a filter that would have all rows of its scan widened.
+fn widens(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    let filter = plan.downcast_ref::<FilterExec>();
+    filter.is_some_and(|filter| {
+        let scan = filter.input().downcast_ref::<BalancedScanExec>();
+        scan.is_some_and(BalancedScanExec::is_narrow)
+            && filter.fetch().is_none()
+            && !changes_between_reads(filter.predicate())
+    })
+}
+
 /// Replace the collected joins with `min_rows` probe rows or more where a
-/// bitmap is expected to drop many of them.
+/// bitmap is expected to drop many of them, and the filters over narrow
+/// columns.
 pub(super) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     min_rows: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    Ok(plan
+    let plan = plan
         .transform_up(|plan| {
             let Some(join) = plan.downcast_ref::<HashJoinExec>() else {
                 return Ok(Transformed::no(plan));
@@ -1029,5 +1099,45 @@ pub(super) fn rewrite(
             let changed = !Arc::ptr_eq(&join, &plan);
             Ok(Transformed::new_transformed(join, changed))
         })?
+        .data;
+    // After the joins, which look for the filters themselves.
+    narrow_filters(plan)
+}
+
+/// `plan` with the filters that [`widens`] finds as [`KeyFilterExec`]s. A
+/// join above one is rebuilt, and gives its probe side the tests again.
+fn narrow_filters(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+    Ok(plan
+        .transform_up(|plan| {
+            Ok(match widens(&plan) {
+                true => Transformed::yes(KeyFilterExec::over(plan, vec![])),
+                false => Transformed::no(plan),
+            })
+        })?
         .data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::poll_fn, pin::pin};
+
+    /// A query whose rows are all dropped here can be stopped.
+    #[tokio::test]
+    async fn stored_rows_give_the_thread_back() {
+        let chunk = Chunk {
+            rows: 0,
+            columns: vec![],
+        };
+        let mut input = Input::Stored(Box::new(std::iter::repeat_n(chunk, 1000)));
+        let mut all = pin!(async { while input.next().await.unwrap().is_some() {} });
+        let mut given = 0;
+        poll_fn(|cx| {
+            let polled = all.as_mut().poll(cx);
+            given += usize::from(polled.is_pending());
+            polled
+        })
+        .await;
+        assert!(given > 0);
+    }
 }

@@ -11,8 +11,12 @@
 //! table is declared sorted. The adapter's own operators that look at a
 //! snapshot to find out more keep its scan as it is.
 use super::{
-    checked::is_sum, clustered::ClusteredAggregateExec, exec::with_children,
-    fused::FusedAggregateExec, radix::RadixAggregateExec,
+    checked::is_sum,
+    clustered::ClusteredAggregateExec,
+    exec::with_children,
+    fused::FusedAggregateExec,
+    narrow::{self, Chunk, NarrowSource},
+    radix::RadixAggregateExec,
 };
 use ::datafusion::{
     common::{Result, Statistics, internal_err, tree_node::TreeNodeRecursion},
@@ -40,7 +44,6 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::RecordBatch;
 use arrow_schema::DataType;
 use std::{
     fmt,
@@ -88,17 +91,17 @@ impl BalancedScanExec {
     /// `scan`, when it reads `min_rows` rows or more in several partitions
     /// that promise nothing.
     fn try_new(scan: &Arc<dyn ExecutionPlan>, min_rows: usize) -> Option<Self> {
-        let source = memory(scan)?;
+        let partitions = narrow::batch_rows(scan)?;
         if scan.fetch().is_some()
-            || !source.sort_information().is_empty()
-            || source.partitions().len() < 2
+            || memory(scan).is_some_and(|source| !source.sort_information().is_empty())
+            || partitions.len() < 2
         {
             return None;
         }
         let mut pieces = vec![];
         let mut all = 0;
-        for (part, batches) in source.partitions().iter().enumerate() {
-            for (batch, rows) in batches.iter().map(RecordBatch::num_rows).enumerate() {
+        for (part, batches) in partitions.iter().enumerate() {
+            for (batch, &rows) in batches.iter().enumerate() {
                 all += rows;
                 pieces.extend((0..rows).step_by(PIECE).map(|start| Piece {
                     part,
@@ -108,11 +111,33 @@ impl BalancedScanExec {
                 }));
             }
         }
-        (all >= min_rows && pieces.len() > source.partitions().len()).then(|| Self {
+        (all >= min_rows && pieces.len() > partitions.len()).then(|| Self {
             scan: scan.clone(),
             pieces: pieces.into(),
             rounds: Mutex::default(),
             metrics: ExecutionPlanMetricsSet::new(),
+        })
+    }
+
+    /// Whether the snapshot stores some column narrow.
+    pub(super) fn is_narrow(&self) -> bool {
+        NarrowSource::of(&self.scan).is_some()
+    }
+
+    /// The rows of `partition`, as the snapshot stores them.
+    pub(super) fn stored(
+        &self,
+        partition: usize,
+        task: &Arc<TaskContext>,
+    ) -> impl Iterator<Item = Chunk> + Send + use<> {
+        let next = self.open(partition, task);
+        let metrics = BaselineMetrics::new(&self.metrics, partition);
+        let (scan, pieces) = (self.scan.clone(), self.pieces.clone());
+        std::iter::from_fn(move || {
+            let piece = pieces.get(next.fetch_add(1, Ordering::Relaxed))?;
+            let chunk = narrow::chunk(&scan, piece.part, piece.batch)?;
+            metrics.record_output(piece.rows);
+            Some(chunk.slice(piece.start, piece.rows))
         })
     }
 
@@ -185,24 +210,10 @@ impl ExecutionPlan for BalancedScanExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let next = self.open(partition, &context);
-        let metrics = BaselineMetrics::new(&self.metrics, partition);
-        let (scan, pieces) = (self.scan.clone(), self.pieces.clone());
-        let stream = futures::stream::iter(std::iter::from_fn(move || {
-            let piece = pieces.get(next.fetch_add(1, Ordering::Relaxed))?;
-            let source = memory(&scan)?;
-            let batch = &source.partitions()[piece.part][piece.batch];
-            let batch = match source.projection() {
-                Some(columns) => batch.project(columns),
-                None => Ok(batch.clone()),
-            };
-            metrics.record_output(piece.rows);
-            Some(
-                batch
-                    .map(|b| b.slice(piece.start, piece.rows))
-                    .map_err(Into::into),
-            )
-        }));
+        let schema = self.schema();
+        let stored = self.stored(partition, &context);
+        let stream =
+            futures::stream::iter(stored.map(move |chunk| chunk.batch(&schema, 0, chunk.rows)));
         Ok(Box::pin(cooperative(RecordBatchStreamAdapter::new(
             self.schema(),
             stream,
@@ -265,7 +276,7 @@ fn balance(
     kept: bool,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     // A fused aggregate shares the rows of its scan itself.
-    let fused = plan.is::<FusedAggregateExec>() && memory(plan.children()[0]).is_some();
+    let fused = plan.is::<FusedAggregateExec>() && narrow::batch_rows(plan.children()[0]).is_some();
     if fused || plan.name().starts_with("Cube") || plan.is::<ClusteredAggregateExec>() {
         return Ok(plan);
     }

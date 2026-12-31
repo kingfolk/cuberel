@@ -583,7 +583,8 @@ fn a_query_keeps_the_files_it_reads() {
     panic!("the old file is still there");
 }
 
-/// Aggregates with few groups keep a table's columns in fewer bytes.
+/// Aggregates with few groups keep a table's columns in fewer bytes, and joins
+/// the decimals they take along.
 #[test]
 fn narrow_columns_see_new_rows() {
     let place = Place::new("narrow");
@@ -597,6 +598,8 @@ fn narrow_columns_see_new_rows() {
     .unwrap();
     let sum = "SELECT flag, k, count(*) AS n, sum(price) AS s, max(id) AS m FROM t
                WHERE id > 1000 GROUP BY flag, k ORDER BY flag, k";
+    let join = "SELECT b.flag, count(*) AS n, sum(b.price) AS s FROM t a JOIN t b ON a.id = b.id
+                WHERE a.k = 3 AND a.id % 7 = 0 GROUP BY b.flag ORDER BY b.flag";
     let plan = |db: &Connection| rows(db, &format!("EXPLAIN {sum}")).join("\n");
     // The same from other operators: the text of `price` is not fused.
     let slow =
@@ -609,6 +612,17 @@ fn narrow_columns_see_new_rows() {
         // The second time from the cache.
         for _ in 0..2 {
             assert_eq!(rows(db, sum), expected);
+        }
+        let plan = rows(db, &format!("EXPLAIN {join}")).join("\n");
+        assert!(plan.contains("narrow"), "{plan}");
+        // The price is compared, so that its column is not narrow.
+        let compared = join.replace("WHERE", "WHERE b.price > -1 AND");
+        let plan = rows(db, &format!("EXPLAIN {compared}")).join("\n");
+        assert!(!plan.contains("narrow"), "{plan}");
+        let expected = rows(db, &compared);
+        assert_eq!(expected.len(), 3);
+        for _ in 0..2 {
+            assert_eq!(rows(db, join), expected);
         }
     };
     same(&db);
@@ -636,14 +650,14 @@ fn narrow_columns_see_new_rows() {
             .replace("price", "id")
             .replace('#', "price")
     };
-    let expected = rows(&db, sum);
+    let expected = [sum, join].map(|sql| rows(&db, sql));
     db.execute(
         "ALTER TABLE t RENAME COLUMN id TO other; ALTER TABLE t RENAME COLUMN price TO id;
          ALTER TABLE t RENAME COLUMN other TO price",
     )
     .unwrap();
     for _ in 0..2 {
-        assert_eq!(rows(&db, &renamed(sum)), expected);
+        assert_eq!([sum, join].map(|sql| rows(&db, &renamed(sql))), expected);
     }
 }
 

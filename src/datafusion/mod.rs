@@ -177,6 +177,7 @@ impl AdapterOptions {
             .with_direct_windows(true)
             .with_direct_recursion(true)
             .with_fused_aggregates(THROUGHPUT_FUSED_AGGREGATE_ROWS)
+            .with_narrow_payloads(THROUGHPUT_NARROW_PAYLOAD_ROWS)
             .with_filter_order(THROUGHPUT_FILTER_ORDER_ROWS)
     }
 
@@ -255,6 +256,9 @@ impl AdapterOptions {
     ///   [`THROUGHPUT_FUSED_AGGREGATE_ROWS`] rows or more in one pass with the
     ///   filters, projections and joins with small tables below them
     ///   ([`Self::with_fused_aggregates`]);
+    /// - the decimals that joins only take along from Parquet tables of
+    ///   [`THROUGHPUT_NARROW_PAYLOAD_ROWS`] rows or more cached in the fewest
+    ///   bytes ([`Self::with_narrow_payloads`]);
     /// - the conjuncts of CPU filters over memory snapshots of
     ///   [`THROUGHPUT_FILTER_ORDER_ROWS`] rows or more evaluated in stages
     ///   ordered by their sampled cost ([`Self::with_filter_order`]);
@@ -851,6 +855,23 @@ impl AdapterOptions {
         }
         self
     }
+    /// Cache the decimals of a Parquet table of `min_rows` rows or more
+    /// (default: 0, never) in the fewest bytes that hold their values, when a
+    /// query only takes them along to the rows that its joins and filters
+    /// keep, and compares none of them. A decimal takes 16 bytes a row, and
+    /// those of TPC-H's lineitem fit in 1 to 4. A column that another query
+    /// needs in its own type is cached in both. With
+    /// [`Self::with_balanced_scans`] and [`Self::with_key_bitmaps`] the filters
+    /// over such a table read what is stored, and give only the rows they keep
+    /// their SQL types. With
+    /// [`Placement::Device`] for joins and no cost model
+    /// ([`Self::with_cost_model`]) it has no effect: joins on the device read
+    /// plain columns. Applies to sessions registered with these
+    /// options. See `docs/experiments/narrow-payloads-2026-12-30.md`.
+    pub fn with_narrow_payloads(mut self, min_rows: u64) -> Self {
+        self.rewrites.narrow_payloads = min_rows;
+        self
+    }
     /// Stream CPU aggregates grouped by one integer column of a memory
     /// snapshot whose partitions hold it non-NULL and sorted (default: off):
     /// the scan declares the order, and when the partitions' key ranges are
@@ -944,6 +965,11 @@ pub const THROUGHPUT_RADIX_SORT_ROWS: u64 = 1 << 16;
 /// ([`AdapterOptions::with_fused_aggregates`]).
 pub const THROUGHPUT_FUSED_AGGREGATE_ROWS: u64 = 1 << 16;
 
+/// Rows of a Parquet table from which [`AdapterOptions::throughput`] caches the
+/// decimals that joins only take along in fewer bytes
+/// ([`AdapterOptions::with_narrow_payloads`]).
+pub const THROUGHPUT_NARROW_PAYLOAD_ROWS: u64 = 1 << 16;
+
 /// Rows per global aggregate request in [`AdapterOptions::throughput`].
 pub const THROUGHPUT_AGGREGATE_REQUEST_ROWS: usize = 1 << 17;
 
@@ -1015,6 +1041,14 @@ pub fn register(
     #[cfg(feature = "parquet")]
     if rewrites.fused_aggregates > 0 {
         builder = parquet::mark_fused_scans(builder, rewrites.fused_aggregates);
+    }
+    // After that one, whose marks it reads.
+    #[cfg(feature = "parquet")]
+    if rewrites.narrow_payloads > 0
+        && (options.engine.as_ref())
+            .is_none_or(|e| e.joins == Placement::Cpu || e.cost_model.is_some())
+    {
+        builder = parquet::mark_carried_columns(builder, rewrites.narrow_payloads);
     }
     if rewrites.late_columns > 0 {
         builder = late_columns::install(builder, rewrites.late_columns);
@@ -1281,6 +1315,10 @@ mod preset_tests {
         assert_eq!(
             rewrites.fused_aggregates,
             super::THROUGHPUT_FUSED_AGGREGATE_ROWS
+        );
+        assert_eq!(
+            rewrites.narrow_payloads,
+            super::THROUGHPUT_NARROW_PAYLOAD_ROWS
         );
         assert_eq!(
             engine.filter_order_rows,

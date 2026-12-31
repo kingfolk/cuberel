@@ -1,6 +1,7 @@
-//! Columns of Parquet tables kept in fewer bytes for fused aggregates: the
-//! same rows as DataFusion's own scan, whatever the widths are and whichever
-//! operator reads them, and no more memory than they need.
+//! Columns of Parquet tables kept in fewer bytes for fused aggregates and for
+//! joins that take them along: the same rows as DataFusion's own scan, whatever
+//! the widths are and whichever operator reads them, and no more memory than
+//! they need.
 #![cfg(feature = "parquet")]
 use cuberel::datafusion::{AdapterOptions, ColumnCache, register, register_parquet};
 use datafusion::{
@@ -13,7 +14,7 @@ use datafusion::{
     },
     execution::session_state::SessionStateBuilder,
     parquet::{arrow::ArrowWriter, file::properties::WriterProperties},
-    physical_plan::{ExecutionPlan, collect, displayable},
+    physical_plan::{ExecutionPlan, collect, displayable, execution_plan::reset_plan_states},
     prelude::{ParquetReadOptions, SessionConfig, SessionContext},
 };
 use std::{fs::File, path::PathBuf, sync::Arc};
@@ -449,6 +450,201 @@ async fn other_scans_keep_their_types() {
         assert!(!text.contains("narrow"), "{sql}\n{text}");
         assert_eq!(result(&ctx, plan).await, query(&plain, sql).await, "{sql}");
     }
+}
+
+/// Joins read narrow columns, and test their keys in the scan.
+fn joined() -> AdapterOptions {
+    AdapterOptions::planning_only()
+        .with_collected_builds(1 << 30)
+        .with_key_bitmaps(1)
+        .with_balanced_scans(1)
+        .with_filter_order(1)
+        .with_narrow_payloads(1)
+}
+
+/// Joins of `t` with few of its own rows, whose decimals they only take along.
+const CARRIED: [&str; 14] = [
+    // The keys of a filter that is tested in the scan, before another filter
+    // and without one.
+    "SELECT b.flag, sum(b.price), sum(b.mixed), count(b.tax) FROM t a JOIN t b ON a.id = b.id \
+     WHERE a.j = 1007 AND b.k > 0 GROUP BY b.flag",
+    "SELECT b.id, b.price, b.mixed, b.tax FROM t a JOIN t b ON a.id = b.id WHERE a.j = 1007",
+    // Only the columns that are stored narrow, and none of the rows.
+    "SELECT sum(b.price * (1 - b.discount)) FROM t a JOIN t b ON a.id = b.id WHERE a.id = -1",
+    // Hardly a row is dropped.
+    "SELECT sum(b.price), min(b.mixed), max(b.mixed) FROM t a JOIN t b ON a.id = b.id \
+     WHERE a.id > 10 AND b.id < 204000",
+    // Filters on the build side, of one stage and of several.
+    "SELECT a.price, a.mixed, b.id FROM t a JOIN t b ON a.id = b.id WHERE a.k = 3 AND a.j = 1012",
+    "SELECT sum(a.price), sum(b.mixed) FROM t a JOIN t b ON a.id = b.id \
+     WHERE a.text LIKE '%77' AND a.k > 1 AND a.commit < DATE '1994-01-01' AND b.b",
+    // Rows without a partner, on either side.
+    "SELECT a.id, a.tax, b.price, b.mixed FROM (SELECT * FROM t WHERE k = 2) a \
+     LEFT JOIN (SELECT * FROM t WHERE j = 1003) b ON a.id = b.id WHERE a.id % 7 = 0",
+    "SELECT sum(b.price), sum(b.mixed), count(*) FROM (SELECT * FROM t WHERE k = 2) a \
+     FULL JOIN (SELECT * FROM t WHERE j = 1003) b ON a.id = b.id",
+    "SELECT id, price, mixed, tax FROM t WHERE k = 1 AND id IN (SELECT id FROM t WHERE j = 1021)",
+    "SELECT sum(price), sum(mixed) FROM t WHERE k = 1 \
+     AND id NOT IN (SELECT id FROM t WHERE j = 1021)",
+    "SELECT sum(mixed) FROM t u WHERE EXISTS (SELECT 1 FROM t v WHERE v.id = u.id AND v.k IS NULL)",
+    // Keys that are NULL, and two joins above one scan.
+    "SELECT sum(c.price), sum(c.mixed), count(*) FROM (SELECT DISTINCT k FROM t WHERE k > 2) a \
+     JOIN t c ON a.k = c.k JOIN (SELECT id FROM t WHERE j = 1001) d ON d.id = c.id",
+    // No condition a hash join takes.
+    "SELECT sum(a.price), max(b.mixed) FROM t a JOIN t b ON a.id < b.id \
+     WHERE a.id > 204900 AND b.id > 204950",
+    // Of every row the greatest first.
+    "SELECT b.price, b.id, b.mixed FROM t a JOIN t b ON a.id = b.id WHERE a.b \
+     ORDER BY b.price DESC, b.id LIMIT 20",
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn joins_take_narrow_columns_along() {
+    let files = files("narrow-joins");
+    let plain = oracle(&files).await;
+    let cache = ColumnCache::new(1 << 30);
+    let wide = ColumnCache::new(1 << 30);
+    // Of a few entries.
+    let small = ColumnCache::new(5_000_000);
+    let contexts = [
+        context(&files, joined(), &cache).await,
+        context(&files, joined().with_fused_aggregates(1), &cache).await,
+        // Every filter is DataFusion's, and no scan is shared.
+        context(
+            &files,
+            AdapterOptions::planning_only().with_narrow_payloads(1),
+            &cache,
+        )
+        .await,
+        context(&files, joined(), &small).await,
+        context(&files, joined().with_narrow_payloads(0), &wide).await,
+    ];
+    let (mut tested, mut untested) = (0, 0);
+    for sql in CARRIED {
+        let expected = query(&plain, sql).await;
+        for (i, ctx) in contexts.iter().enumerate() {
+            let first = plan(ctx, sql).await;
+            let text = shown(&first);
+            // The small cache may not have room for the columns.
+            if i != 3 {
+                assert_eq!(is_narrow(&text), i != 4, "{sql}\n{text}");
+            }
+            assert_eq!(result(ctx, first.clone()).await, expected, "{sql}\n{text}");
+            // A plan that runs again has its filters where they were.
+            let again = reset_plan_states(first).unwrap();
+            if i != 3 {
+                assert_eq!(shown(&again), text);
+            }
+            assert_eq!(result(ctx, again).await, expected, "{sql}\n{text}");
+            tested += usize::from(text.contains("KeyFilterExec: keys=[id"));
+            untested += usize::from(text.contains("KeyFilterExec: keys=[],"));
+            // No filter has every row of a narrow scan widened for it.
+            if i < 2 {
+                let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+                let widened = lines.windows(3).any(|l| {
+                    l[0].starts_with("FilterExec")
+                        && l[1].starts_with("BalancedScanExec")
+                        && l[2].contains("narrow")
+                });
+                assert!(!widened, "{sql}\n{text}");
+            }
+        }
+    }
+    assert!(tested >= 12 && untested >= 8, "{tested} {untested}");
+    assert!(small.stats().evictions > 0, "{:?}", small.stats());
+}
+
+/// The bytes of each column a query reads, in the cache.
+#[tokio::test]
+async fn only_decimals_that_are_taken_along_are_narrow() {
+    let files = files("narrow-carried");
+    let plain = oracle(&files).await;
+    let rows = (ROWS + FEW) as u64;
+    let aggregate = |keys: &str| {
+        format!(
+            "SELECT b.flag, sum(b.price), (SELECT max(s) FROM (SELECT sum(price) AS s FROM t \
+             GROUP BY {keys})) FROM t a JOIN t b ON a.id = b.id WHERE a.j = 1007 GROUP BY b.flag"
+        )
+    };
+    let carried = "SELECT sum(b.price) FROM t a JOIN t b ON a.id = b.id WHERE a.j = 1007";
+    let with = |min_rows| {
+        joined()
+            .with_fused_aggregates(1)
+            .with_narrow_payloads(min_rows)
+    };
+    for (sql, options, partitions, narrow) in [
+        (carried.to_owned(), with(1), 4, 1),
+        (carried.to_owned(), with(rows), 4, 1),
+        (carried.to_owned(), with(rows + 1), 4, 0),
+        (carried.to_owned(), with(1), 1, 0),
+        // No row is dropped before its price is needed.
+        (
+            "SELECT sum(b.price) FROM t a JOIN t b ON a.id = b.id".to_owned(),
+            with(1),
+            4,
+            0,
+        ),
+        (
+            "SELECT sum(b.price) FROM t b LEFT JOIN t a ON a.id = b.id AND a.j = 1007".to_owned(),
+            with(1),
+            4,
+            0,
+        ),
+        // Except those of the other side.
+        (
+            "SELECT sum(b.price) FROM t a LEFT JOIN t b ON a.id = b.id WHERE a.j = 1007".to_owned(),
+            with(1),
+            4,
+            1,
+        ),
+        // Compared by a filter, by a join, and by a subquery of another kind.
+        (format!("{carried} AND b.price > 5000"), with(1), 4, 0),
+        (
+            format!("{carried} AND a.price < b.price + 1"),
+            with(1),
+            4,
+            0,
+        ),
+        (
+            format!(
+                "{carried} AND b.k > (SELECT count(DISTINCT id) - 90000 FROM t WHERE price > 50000)"
+            ),
+            with(1),
+            4,
+            0,
+        ),
+        // An aggregate of the same query reads it narrow as well, unless it has
+        // too many groups.
+        (
+            format!("{carried} AND b.k > (SELECT min(k) FROM t WHERE price > 50)"),
+            with(1),
+            4,
+            2,
+        ),
+        (aggregate("flag"), with(1), 4, 2),
+        (aggregate("id"), with(1), 4, 0),
+        // Not a decimal.
+        (
+            "SELECT sum(b.k) FROM t a JOIN t b ON a.id = b.id WHERE a.j = 1007".to_owned(),
+            with(1),
+            4,
+            0,
+        ),
+    ] {
+        let cache = ColumnCache::new(1 << 30);
+        let ctx = partitioned(&files, options, &cache, partitions).await;
+        let plan = plan(&ctx, &sql).await;
+        let text = shown(&plan);
+        assert_eq!(text.matches(", narrow").count(), narrow, "{sql}\n{text}");
+        assert_eq!(result(&ctx, plan).await, query(&plain, &sql).await, "{sql}");
+    }
+    // Four bytes instead of sixteen, of each row.
+    let bytes = |cache: &ColumnCache| cache.stats().bytes / rows;
+    let (narrow, wide) = (ColumnCache::new(1 << 30), ColumnCache::new(1 << 30));
+    for (cache, min_rows) in [(&narrow, 1), (&wide, 0)] {
+        query(&context(&files, with(min_rows), cache).await, carried).await;
+    }
+    assert_eq!(bytes(&wide) - bytes(&narrow), 12);
 }
 
 /// Sums that do not fit fail, as they do without it.

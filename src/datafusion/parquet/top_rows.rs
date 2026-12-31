@@ -317,7 +317,8 @@ impl ParquetTable {
         // These are kept by the first query already: it takes less time than
         // to read the other columns.
         let found_by = Arc::new(schema.project(&finding)?);
-        let Some(found) = self.columns(&listed, &found_by, None, false, false).await? else {
+        let wide = vec![false; found_by.fields().len()];
+        let Some(found) = self.columns(&listed, &found_by, None, &wide, false).await? else {
             return Ok(None);
         };
         let Some(input) = find(state, &listed, &found_by, &found, top)? else {
