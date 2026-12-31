@@ -20,7 +20,8 @@
 //!   far. The pieces with the first rows are read first, if the bounds tell
 //!   which these are. A filter between the two then compares few strings:
 //!   `WHERE "SearchPhrase" <> '' ORDER BY "EventTime" LIMIT 10` needs those of
-//!   less than one row of a hundred.
+//!   less than one row of a hundred. One sort takes the rows of all partitions
+//!   then, and knows the last row that it wants sooner.
 use super::{
     bounds::{self, BLOCK, Bounds},
     checked::is_sum,
@@ -32,7 +33,7 @@ use super::{
     shared::remap,
 };
 use ::datafusion::{
-    arrow::compute::FilterBuilder,
+    arrow::compute::{FilterBuilder, and_kleene},
     common::{Result, Statistics, internal_err, tree_node::TreeNodeRecursion},
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::{SendableRecordBatchStream, TaskContext},
@@ -58,12 +59,12 @@ use ::datafusion::{
         metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
         projection::ProjectionExec,
         repartition::RepartitionExec,
-        sorts::sort::SortExec,
+        sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
         statistics::{ChildStats, StatisticsArgs},
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_array::cast::AsArray;
+use arrow_array::{BooleanArray, cast::AsArray};
 use arrow_schema::{DataType, SchemaRef, SortOptions};
 use std::{
     fmt,
@@ -77,6 +78,13 @@ use std::{
 /// Of the rows of a piece that may be among the first, the share up to which
 /// they are copied out of it.
 const FEW: usize = 4;
+
+/// The largest limit for which one sort takes the rows of all partitions. More
+/// rows are work for all threads.
+const ONE_SORT: usize = 1024;
+/// Pieces, and rows of each, by which to know what a filter keeps.
+const SAMPLES: usize = 8;
+const SAMPLE_ROWS: usize = 256;
 
 /// Rows of the batch `batch` of the partition `part`: a block of the snapshot,
 /// what a partition takes at a time.
@@ -160,17 +168,19 @@ struct First {
     schema: SchemaRef,
     /// Of the first key.
     bounds: Option<Bounds>,
+    /// The filters between the two.
+    filters: Vec<Arc<dyn PhysicalExpr>>,
 }
 
 impl First {
     /// Orders `pieces`, those with the first rows first, if that is known.
     fn new(
         scan: &Arc<dyn ExecutionPlan>,
-        filter: &Arc<dyn PhysicalExpr>,
-        options: SortOptions,
+        above: &Above,
         pieces: &mut [Piece],
         blocks: usize,
     ) -> Option<Self> {
+        let (filter, options) = above.first.as_ref()?;
         let schema = scan.schema();
         let keys = filter.children();
         let key = keys.first()?.downcast_ref::<Column>()?.index();
@@ -202,6 +212,7 @@ impl First {
             columns,
             schema: own,
             bounds,
+            filters: above.filters.clone(),
         })
     }
 
@@ -306,11 +317,8 @@ impl BalancedScanExec {
             pieces.retain(|piece| keep[piece.block]);
         }
         let left_out = all - rows(&pieces);
-        let first = (above.first.as_ref())
-            .filter(|_| share)
-            .and_then(|(filter, options)| {
-                First::new(scan, filter, *options, &mut pieces, blocks).map(Arc::new)
-            });
+        let first = share.then(|| First::new(scan, above, &mut pieces, blocks));
+        let first = first.flatten().map(Arc::new);
         if !several && keep.is_none() && first.is_none() {
             return None;
         }
@@ -330,6 +338,45 @@ impl BalancedScanExec {
             rounds: Mutex::default(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
+    }
+
+    /// Whether a sort above that wants `rows` rows had better see those of all
+    /// partitions. It narrows its filter once it has them. With one sort for
+    /// each partition, that takes eight times as many rows. But it is one thread
+    /// that takes the first rows of eight then: where a filter keeps 13%, that
+    /// made `LIMIT 1000` take 3.4 instead of 1.8 ms. So it is better if the
+    /// filters keep fewer rows of a piece than the sort wants, as a sample tells.
+    fn for_one_sort(&self, rows: usize) -> bool {
+        let filters = match &self.first {
+            Some(first) if rows <= ONE_SORT && !first.filters.is_empty() => &first.filters,
+            _ => return false,
+        };
+        let kept = |piece: &Piece| {
+            let count = piece.rows.min(SAMPLE_ROWS);
+            let chunk = narrow::chunk(&self.scan, piece.part, piece.batch)?;
+            let batch = chunk.slice(piece.start, count);
+            let batch = batch.batch(&self.schema(), 0, count).ok()?;
+            let mut kept = BooleanArray::from(vec![true; count]);
+            for filter in filters {
+                let passes = filter.evaluate(&batch).ok()?.into_array(count).ok()?;
+                kept = and_kleene(&kept, passes.as_boolean_opt()?).ok()?;
+            }
+            Some(kept.true_count())
+        };
+        // Most filters keep enough of the first few rows already.
+        let enough = rows * SAMPLES * SAMPLE_ROWS;
+        let step = self.pieces.len().div_ceil(SAMPLES).max(1);
+        let mut all = 0;
+        for piece in self.pieces.iter().step_by(step) {
+            match kept(piece) {
+                Some(kept) => all += kept,
+                None => return false,
+            }
+            if all * BLOCK >= enough {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether the snapshot stores some column narrow.
@@ -595,20 +642,75 @@ fn balance(
         return Ok(plan);
     }
     let new = with_children(plan, new)?;
+    if let Some(one) = one_sort(&new)? {
+        return Ok(one);
+    }
     Ok(match new.downcast_ref::<FilterExec>() {
         // With a size of one, a filter hands on what is left of each batch as it
         // is. It collects few rows for long otherwise, and the sort has to see
         // some before the scan can leave out others.
-        Some(filter) if has_first(filter.input()) => Arc::new(filter.with_batch_size(1)?),
+        Some(filter) if first_scan(filter.input()).is_some() => {
+            Arc::new(filter.with_batch_size(1)?)
+        }
         _ => new,
     })
 }
 
-/// Whether `plan` hands on the rows of a scan that leaves out those which do not
-/// come first.
-fn has_first(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    if let Some(scan) = plan.downcast_ref::<BalancedScanExec>() {
-        return scan.first.is_some();
+/// `plan`, which merges the first rows of each partition of a filtered scan, with
+/// one sort that sees the rows of all partitions, if that is better: the 10 rows
+/// of ClickBench Q24 took 5M comparisons of strings with eight sorts, and take 2M
+/// with one.
+fn one_sort(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    /// `plan` with one partition: its sort, below no more than projections, takes
+    /// the rows of all.
+    fn of_all(
+        plan: &Arc<dyn ExecutionPlan>,
+        fetch: Option<usize>,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        if plan.is::<ProjectionExec>() {
+            let input = of_all(plan.children()[0], fetch)?;
+            let new = input.map(|input| with_children(plan.clone(), vec![input]));
+            return new.transpose();
+        }
+        let better = |sort: &&SortExec| {
+            let scan = first_scan(sort.input());
+            sort.preserve_partitioning()
+                && sort.fetch() == fetch
+                && scan
+                    .zip(fetch)
+                    .is_some_and(|(s, rows)| s.for_one_sort(rows))
+        };
+        let Some(sort) = plan.downcast_ref::<SortExec>().filter(better) else {
+            return Ok(None);
+        };
+        let input = Arc::new(CoalescePartitionsExec::new(sort.input().clone()));
+        // The scan has the filter of this sort, which its copies share.
+        let sort = with_children(plan.clone(), vec![input])?;
+        let sort = sort.downcast_ref::<SortExec>().expect("a sort stays one");
+        Ok(Some(Arc::new(
+            sort.clone().with_preserve_partitioning(false),
+        )))
     }
-    (plan.is::<FilterExec>() || plan.is::<ProjectionExec>()) && has_first(plan.children()[0])
+    let Some(merge) = plan.downcast_ref::<SortPreservingMergeExec>() else {
+        return Ok(None);
+    };
+    let sorted = of_all(merge.input(), merge.fetch())?;
+    let ordered = |plan: &Arc<dyn ExecutionPlan>| {
+        let order = plan.equivalence_properties();
+        order.ordering_satisfy(merge.expr().clone())
+    };
+    Ok(match sorted {
+        Some(sorted) if ordered(&sorted)? => Some(sorted),
+        _ => None,
+    })
+}
+
+/// The scan whose rows `plan` hands on, if it leaves out those which do not come
+/// first.
+fn first_scan(plan: &Arc<dyn ExecutionPlan>) -> Option<&BalancedScanExec> {
+    if let Some(scan) = plan.downcast_ref::<BalancedScanExec>() {
+        return scan.first.is_some().then_some(scan);
+    }
+    let through = plan.is::<FilterExec>() || plan.is::<ProjectionExec>();
+    through.then(|| first_scan(plan.children()[0]))?
 }

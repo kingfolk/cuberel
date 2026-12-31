@@ -428,4 +428,54 @@ async fn first_rows_leave_the_others_out() {
             assert!(most.is_none_or(|most| read <= most), "{sql}: read {read}\n{text}");
         }
     }
+    // One sort takes the rows of all partitions where a filter keeps few.
+    for (sql, several) in [
+        (
+            "SELECT id, at FROM t WHERE n = 77 ORDER BY at LIMIT 200",
+            false,
+        ),
+        (
+            "SELECT id, at FROM t WHERE n = 77 AND s <> '' ORDER BY at DESC NULLS LAST LIMIT 200",
+            false,
+        ),
+        (
+            "SELECT id, at FROM t WHERE s = 'none' ORDER BY at LIMIT 10",
+            false,
+        ),
+        (
+            "SELECT id, at FROM t WHERE n = 77 ORDER BY at LIMIT 200 OFFSET 150",
+            false,
+        ),
+        // The sort has its columns in another order, or fewer.
+        (
+            "SELECT at + 1 AS b, id, at FROM t WHERE n = 77 ORDER BY at LIMIT 200",
+            false,
+        ),
+        (
+            "SELECT id + 1 AS k FROM t WHERE n = 77 ORDER BY at LIMIT 200",
+            false,
+        ),
+        // More rows, a filter that keeps most, and none.
+        (
+            "SELECT id, at FROM t WHERE n = 77 ORDER BY at, id LIMIT 2000",
+            true,
+        ),
+        (
+            "SELECT id, at FROM t WHERE s <> '' ORDER BY at, id LIMIT 200",
+            true,
+        ),
+        ("SELECT id, at FROM t ORDER BY at, id LIMIT 10", true),
+    ] {
+        let (plan, text) = plan(&ctx, sql).await;
+        let expected = plain.sql(sql).await.unwrap().collect().await.unwrap();
+        let expected = pretty_format_batches(&expected).unwrap().to_string();
+        let got = collect(plan, ctx.task_ctx()).await.unwrap();
+        assert_eq!(
+            pretty_format_batches(&got).unwrap().to_string(),
+            expected,
+            "{sql}"
+        );
+        let sorts = text.contains("SortPreservingMergeExec") || text.contains("RadixSortExec");
+        assert_eq!(sorts, several, "{sql}\n{text}");
+    }
 }
