@@ -8,7 +8,9 @@
 - **新出现的最大差距是分组取文本的 `min` / `max`**：2.0.1 从 678 降到 52 ms，Cuberel 是 220 ms。
 - **TPC-H Q9 慢一倍**：747 对 374 ms，因为它在 16 GB 的机器上内存不够。不算它，TPC-H 合计是 1.39 对 2.53 s；算上是 2.14 对 2.90 s。
 
-**同一天稍后，Q9 降到 274 ms**，TPC-H 变成 0.55 倍，合计 1.65 对 2.85 s，见[连接下面的窄列](narrow-payloads-2026-12-30.md)。分组取文本的 `min`/`max` 也改快了，见[报告](text-min-max-2026-12-30.md)；`CUBE`、`ROLLUP` 和 `GROUPING SETS` 也是，见[报告](grouping-sets-2026-12-30.md)；按正则结果分组从 100 降到 2.8 ms，见[报告](regex-groups-2026-12-31.md)。下面的数字都是改之前的。
+**同一天稍后，Q9 降到 274 ms**，TPC-H 变成 0.55 倍，合计 1.65 对 2.85 s，见[连接下面的窄列](narrow-payloads-2026-12-30.md)。分组取文本的 `min`/`max` 也改快了，见[报告](text-min-max-2026-12-30.md)；`CUBE`、`ROLLUP` 和 `GROUPING SETS` 也是，见[报告](grouping-sets-2026-12-30.md)；按正则结果分组从 100 降到 2.8 ms，见[报告](regex-groups-2026-12-31.md)。四项都做完后（12-31），基准外的查询从 0.65 降到 0.53 倍，58 条里 55 条比 2.0.1 快；仍慢 10% 以上的是 `stddev_self_join`（22.2 对 18.1 ms）和 `minmax_comment`（32.2 对 28.0 ms）。ClickBench 没有变。DuckDB 的时间沿用这次测的。
+
+下面的数字都是改之前的。
 
 ## 结果
 
