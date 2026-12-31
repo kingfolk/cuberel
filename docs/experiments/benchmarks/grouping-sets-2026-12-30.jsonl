@@ -1,0 +1,130 @@
+{"suite": "sf1", "query": "SELECT n_name, o_orderpriority, extract(year FROM o_orderdate) AS y, sum(o_totalprice) AS s FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey GROUP BY CUBE (n_name, o_orderpriority, extract(year FROM o_orderdate)) ORDER BY s DESC, 1, 2, 3 LIMIT 100", "before_ms": [48.3, 48.8], "after_ms": [15.5, 15.5], "duckdb_ms": 19.4}
+{"suite": "sf1", "query": "SELECT l_returnflag, l_shipmode, count(*) AS n, sum(l_extendedprice) AS s FROM lineitem GROUP BY ROLLUP (l_returnflag, l_shipmode) ORDER BY l_returnflag, l_shipmode", "before_ms": [48.5, 48.2], "after_ms": [4.6, 4.5], "duckdb_ms": 29.2}
+{"suite": "sf1", "query": "SELECT l_returnflag, l_shipmode, l_linestatus, count(*) AS n, sum(l_extendedprice) AS s FROM lineitem GROUP BY GROUPING SETS ((l_returnflag, l_shipmode), (l_linestatus), ()) ORDER BY 1, 2, 3", "before_ms": [56.4, 57.2], "after_ms": [6.0, 5.8], "duckdb_ms": 36.8}
+{"suite": "sf1", "query": "SELECT ch, k, sum(s) AS s, sum(q) AS q FROM (SELECT 'air' AS ch, l_suppkey AS k, sum(l_extendedprice) AS s, sum(l_quantity) AS q FROM lineitem WHERE l_shipmode = 'AIR' GROUP BY l_suppkey UNION ALL SELECT 'rail', l_suppkey, sum(l_extendedprice), sum(l_quantity) FROM lineitem WHERE l_shipmode = 'RAIL' GROUP BY l_suppkey UNION ALL SELECT 'ship', l_suppkey, sum(l_extendedprice), sum(l_quantity) FROM lineitem WHERE l_shipmode = 'SHIP' GROUP BY l_suppkey) x GROUP BY ROLLUP (ch, k) ORDER BY s DESC, ch, k LIMIT 100", "before_ms": [15.1, 15.1], "after_ms": [15.4, 14.9], "duckdb_ms": 51.9}
+{"suite": "sf1", "query": "SELECT count(*), sum(s) FROM (SELECT l_suppkey, l_shipmode, sum(l_quantity) AS s FROM lineitem GROUP BY CUBE (l_suppkey, l_shipmode)) t", "before_ms": [111.7, 111.9], "after_ms": [15.0, 15.7], "duckdb_ms": 56.4}
+{"suite": "sf1", "query": "SELECT count(*), sum(s) FROM (SELECT l_suppkey, l_partkey, sum(l_quantity) AS s FROM lineitem GROUP BY ROLLUP (l_suppkey, l_partkey)) t", "before_ms": [192.2, 188.8], "after_ms": [63.0, 64.4], "duckdb_ms": 67.5}
+{"suite": "sf1", "query": "SELECT count(*), sum(s) FROM (SELECT l_orderkey, l_linenumber, sum(l_quantity) AS s FROM lineitem GROUP BY ROLLUP (l_orderkey, l_linenumber)) t", "before_ms": [265.1, 265.0], "after_ms": [260.8, 259.9], "duckdb_ms": 160.7}
+{"suite": "sf1", "query": "SELECT l_returnflag, l_shipmode, avg(l_discount) AS a, min(l_shipdate) AS b, max(l_comment) AS c FROM lineitem GROUP BY CUBE (l_returnflag, l_shipmode) ORDER BY 1, 2, 3", "before_ms": [107.5, 102.3], "after_ms": [26.6, 27.1], "duckdb_ms": 36.4}
+{"suite": "sf1", "query": "SELECT l_shipdate, l_shipmode, l_returnflag, count(*) AS n, sum(l_extendedprice * (1 - l_discount)) AS s FROM lineitem GROUP BY CUBE (l_shipdate, l_shipmode, l_returnflag) ORDER BY s DESC LIMIT 10", "before_ms": [192.5, 193.6], "after_ms": [15.7, 16.4], "duckdb_ms": 53.3}
+{"suite": "sf1", "query": "SELECT o_orderpriority, o_orderstatus, count(*) AS n FROM orders GROUP BY ROLLUP (o_orderpriority, o_orderstatus) ORDER BY 1, 2", "before_ms": [15.5, 15.1], "after_ms": [6.6, 6.9], "duckdb_ms": 9.3}
+{"suite": "sf10", "query": "SELECT n_name, o_orderpriority, extract(year FROM o_orderdate) AS y, sum(o_totalprice) AS s FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey GROUP BY CUBE (n_name, o_orderpriority, extract(year FROM o_orderdate)) ORDER BY s DESC, 1, 2, 3 LIMIT 100", "before_ms": [454.8], "after_ms": [256.3]}
+{"suite": "sf10", "query": "SELECT l_returnflag, l_shipmode, count(*) AS n, sum(l_extendedprice) AS s FROM lineitem GROUP BY ROLLUP (l_returnflag, l_shipmode) ORDER BY l_returnflag, l_shipmode", "before_ms": [469.6], "after_ms": [19.1]}
+{"suite": "sf10", "query": "SELECT l_returnflag, l_shipmode, l_linestatus, count(*) AS n, sum(l_extendedprice) AS s FROM lineitem GROUP BY GROUPING SETS ((l_returnflag, l_shipmode), (l_linestatus), ()) ORDER BY 1, 2, 3", "before_ms": [549.6], "after_ms": [27.1]}
+{"suite": "sf10", "query": "SELECT count(*), sum(s) FROM (SELECT l_suppkey, l_partkey, sum(l_quantity) AS s FROM lineitem GROUP BY ROLLUP (l_suppkey, l_partkey)) t", "before_ms": [3111.1], "after_ms": [1376.3]}
+{"suite": "heldout", "query": "band_join", "side": "before", "round": 0, "hot": 20.636, "first": 86.017, "plan": 2.179, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "band_join", "side": "after", "round": 0, "hot": 20.579, "first": 34.985, "plan": 2.205, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "after", "round": 0, "hot": 13.204, "first": 33.678, "plan": 1.923, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "before", "round": 0, "hot": 12.929, "first": 32.0, "plan": 1.903, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "before", "round": 0, "hot": 14.086, "first": 27.855, "plan": 4.381, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "after", "round": 0, "hot": 14.124, "first": 26.028, "plan": 4.425, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "after", "round": 0, "hot": 15.633, "first": 33.144, "plan": 3.133, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "before", "round": 0, "hot": 48.682, "first": 65.384, "plan": 2.253, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "before", "round": 0, "hot": 65.569, "first": 92.673, "plan": 1.885, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "after", "round": 0, "hot": 79.67, "first": 86.628, "plan": 1.957, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "after", "round": 0, "hot": 67.656, "first": 106.254, "plan": 1.254, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "before", "round": 0, "hot": 68.541, "first": 104.027, "plan": 1.272, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "before", "round": 0, "hot": 40.595, "first": 490.848, "plan": 1.798, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "after", "round": 0, "hot": 40.85, "first": 448.829, "plan": 1.679, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "after", "round": 0, "hot": 32.139, "first": 56.746, "plan": 1.097, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "before", "round": 0, "hot": 32.435, "first": 53.92, "plan": 1.122, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "before", "round": 0, "hot": 37.06, "first": 56.765, "plan": 1.369, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "after", "round": 0, "hot": 36.86, "first": 56.973, "plan": 1.526, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "after", "round": 0, "hot": 98.544, "first": 125.243, "plan": 0.936, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "before", "round": 0, "hot": 99.774, "first": 127.373, "plan": 0.936, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "before", "round": 0, "hot": 9.444, "first": 25.473, "plan": 2.656, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "after", "round": 0, "hot": 9.508, "first": 27.237, "plan": 2.691, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "after", "round": 0, "hot": 30.62, "first": 82.918, "plan": 2.87, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "before", "round": 0, "hot": 30.063, "first": 82.008, "plan": 2.828, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "before", "round": 0, "hot": 19.45, "first": 564.583, "plan": 2.662, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "after", "round": 0, "hot": 19.257, "first": 522.363, "plan": 2.73, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "after", "round": 0, "hot": 58.287, "first": 84.874, "plan": 3.964, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "before", "round": 0, "hot": 58.206, "first": 81.04, "plan": 3.919, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "before", "round": 0, "hot": 40.553, "first": 56.23, "plan": 2.237, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "after", "round": 0, "hot": 39.867, "first": 56.707, "plan": 2.234, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "after", "round": 0, "hot": 3.193, "first": 17.172, "plan": 1.027, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "before", "round": 0, "hot": 3.149, "first": 15.93, "plan": 1.029, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "before", "round": 0, "hot": 7.949, "first": 12.423, "plan": 1.24, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "after", "round": 0, "hot": 7.82, "first": 14.763, "plan": 1.273, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "after", "round": 0, "hot": 5.818, "first": 84.949, "plan": 1.592, "cols": 404304851, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "before", "round": 0, "hot": 57.158, "first": 85.494, "plan": 1.199, "cols": 404304851, "dev": [], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "before", "round": 0, "hot": 8.675, "first": 17.003, "plan": 1.877, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "after", "round": 0, "hot": 8.903, "first": 17.224, "plan": 1.909, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "after", "round": 0, "hot": 8.772, "first": 19.526, "plan": 1.813, "cols": 15393216, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "before", "round": 0, "hot": 8.66, "first": 19.076, "plan": 1.789, "cols": 15000000, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "before", "round": 0, "hot": 26.665, "first": 36.316, "plan": 1.276, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "after", "round": 0, "hot": 25.695, "first": 37.406, "plan": 1.268, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "after", "round": 0, "hot": 9.689, "first": 23.592, "plan": 0.68, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "before", "round": 0, "hot": 10.165, "first": 22.11, "plan": 0.676, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "before", "round": 0, "hot": 21.127, "first": 130.529, "plan": 1.359, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "after", "round": 0, "hot": 20.923, "first": 136.393, "plan": 1.35, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "after", "round": 0, "hot": 49.584, "first": 76.122, "plan": 2.677, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "before", "round": 0, "hot": 49.05, "first": 75.751, "plan": 2.681, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "before", "round": 0, "hot": 18.72, "first": 40.846, "plan": 0.972, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "after", "round": 0, "hot": 18.487, "first": 40.831, "plan": 1.003, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "after", "round": 0, "hot": 23.923, "first": 47.195, "plan": 1.843, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "before", "round": 0, "hot": 24.086, "first": 48.436, "plan": 1.756, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "before", "round": 0, "hot": 9.48, "first": 17.723, "plan": 0.973, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "after", "round": 0, "hot": 8.899, "first": 17.549, "plan": 0.963, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "after", "round": 0, "hot": 32.674, "first": 79.968, "plan": 1.022, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "before", "round": 0, "hot": 32.996, "first": 76.562, "plan": 1.021, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "before", "round": 0, "hot": 32.786, "first": 60.503, "plan": 1.204, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "after", "round": 0, "hot": 32.603, "first": 61.658, "plan": 1.166, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "after", "round": 0, "hot": 14.35, "first": 30.843, "plan": 2.779, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "before", "round": 0, "hot": 14.411, "first": 30.945, "plan": 2.771, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "before", "round": 0, "hot": 17.929, "first": 510.538, "plan": 4.883, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "after", "round": 0, "hot": 17.616, "first": 512.486, "plan": 4.877, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "after", "round": 0, "hot": 40.537, "first": 53.224, "plan": 1.673, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "before", "round": 0, "hot": 39.183, "first": 56.562, "plan": 1.657, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "before", "round": 0, "hot": 32.958, "first": 48.721, "plan": 1.167, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "after", "round": 0, "hot": 33.688, "first": 52.67, "plan": 1.199, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "after", "round": 0, "hot": 12.008, "first": 54.456, "plan": 3.0, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "before", "round": 0, "hot": 12.032, "first": 50.912, "plan": 3.036, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "before", "round": 0, "hot": 34.746, "first": 46.393, "plan": 1.187, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "after", "round": 0, "hot": 33.971, "first": 46.232, "plan": 1.203, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "after", "round": 0, "hot": 6.191, "first": 11.262, "plan": 0.95, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "before", "round": 0, "hot": 6.011, "first": 9.605, "plan": 0.934, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "before", "round": 0, "hot": 3.298, "first": 6.672, "plan": 1.646, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "after", "round": 0, "hot": 3.238, "first": 6.719, "plan": 1.577, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "after", "round": 0, "hot": 2.72, "first": 7.38, "plan": 1.553, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "before", "round": 0, "hot": 2.68, "first": 7.031, "plan": 1.515, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "before", "round": 0, "hot": 4.771, "first": 8.316, "plan": 2.371, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "after", "round": 0, "hot": 4.746, "first": 8.443, "plan": 2.409, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "after", "round": 0, "hot": 106.018, "first": 124.159, "plan": 2.599, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "before", "round": 0, "hot": 98.723, "first": 110.059, "plan": 2.661, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "before", "round": 0, "hot": 49.945, "first": 92.842, "plan": 1.156, "cols": 301543913, "dev": [], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "after", "round": 0, "hot": 4.454, "first": 77.508, "plan": 1.354, "cols": 301543913, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "after", "round": 0, "hot": 33.662, "first": 47.761, "plan": 1.213, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "before", "round": 0, "hot": 34.349, "first": 47.383, "plan": 1.173, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "before", "round": 0, "hot": 6.796, "first": 23.997, "plan": 3.239, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "after", "round": 0, "hot": 6.784, "first": 22.887, "plan": 3.266, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "after", "round": 0, "hot": 70.756, "first": 96.496, "plan": 1.809, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "before", "round": 0, "hot": 70.489, "first": 94.992, "plan": 1.816, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "before", "round": 0, "hot": 10.016, "first": 51.732, "plan": 3.224, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "after", "round": 0, "hot": 10.049, "first": 51.01, "plan": 3.302, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "after", "round": 0, "hot": 86.443, "first": 111.692, "plan": 2.122, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "before", "round": 0, "hot": 85.383, "first": 108.648, "plan": 2.093, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "before", "round": 0, "hot": 22.665, "first": 43.197, "plan": 1.42, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "after", "round": 0, "hot": 23.199, "first": 44.6, "plan": 1.351, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "after", "round": 0, "hot": 22.133, "first": 38.372, "plan": 4.699, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "before", "round": 0, "hot": 22.311, "first": 40.526, "plan": 4.728, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "before", "round": 0, "hot": 23.75, "first": 30.159, "plan": 1.211, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "after", "round": 0, "hot": 23.228, "first": 30.81, "plan": 1.186, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "after", "round": 0, "hot": 12.093, "first": 16.373, "plan": 1.053, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "before", "round": 0, "hot": 12.183, "first": 16.443, "plan": 1.057, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "before", "round": 0, "hot": 5.819, "first": 9.667, "plan": 1.57, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "after", "round": 0, "hot": 5.712, "first": 9.868, "plan": 1.548, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "after", "round": 0, "hot": 42.499, "first": 71.376, "plan": 3.278, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "before", "round": 0, "hot": 42.265, "first": 68.767, "plan": 3.257, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "before", "round": 0, "hot": 46.589, "first": 58.458, "plan": 1.638, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "after", "round": 0, "hot": 46.726, "first": 56.588, "plan": 1.608, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "after", "round": 0, "hot": 15.477, "first": 567.088, "plan": 3.864, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "before", "round": 0, "hot": 15.304, "first": 564.363, "plan": 3.839, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "before", "round": 0, "hot": 15.488, "first": 43.352, "plan": 0.889, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "after", "round": 0, "hot": 15.525, "first": 44.172, "plan": 0.904, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "after", "round": 0, "hot": 24.653, "first": 45.671, "plan": 2.507, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "before", "round": 0, "hot": 25.08, "first": 42.529, "plan": 2.511, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "before", "round": 0, "hot": 17.087, "first": 30.277, "plan": 6.064, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "after", "round": 0, "hot": 17.181, "first": 31.744, "plan": 6.238, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "after", "round": 0, "hot": 30.843, "first": 43.552, "plan": 3.066, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "before", "round": 0, "hot": 30.989, "first": 43.398, "plan": 2.981, "cols": 43179648, "dev": [], "same": null}
