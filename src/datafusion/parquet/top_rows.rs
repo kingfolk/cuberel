@@ -23,8 +23,6 @@ use super::{
     Column, File, Key, Listed, Mark, Marked, ParquetTable, Reader, aligned, chunks_of,
     decoded_bytes, in_memory, reads_parquet, typed, unchanged,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::datafusion::exec::execution;
 use crate::datafusion::{checked, task::Task};
 use ::datafusion::{
     arrow::{
@@ -67,11 +65,6 @@ use ::datafusion::{
         sorts::{sort::SortExec, sort_preserving_merge::SortPreservingMergeExec},
         stream::RecordBatchStreamAdapter,
     },
-};
-#[cfg(not(target_arch = "wasm32"))]
-use ::datafusion::{
-    common::runtime::SpawnedTask, object_store::local::LocalFileSystem,
-    parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
 };
 use futures::{StreamExt, TryStreamExt, stream};
 use std::{
@@ -456,7 +449,36 @@ struct Rows {
 /// One place of a row in the arrays it is copied from.
 type At = (usize, usize);
 
+/// The rows `rows`, which ascend, of a column in a row group.
+struct Part {
+    /// The file, the row group and the column.
+    at: (usize, usize, usize),
+    rows: Arc<Vec<usize>>,
+}
+
 impl Rows {
+    /// The values of each of `parts`, by its place.
+    async fn decode(&self, parts: Vec<Part>) -> Result<HashMap<(usize, usize, usize), ArrayRef>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.store.to_string() == EVERY_FILE {
+            return local::decode(self, parts).await;
+        }
+        let tasks = parts.into_iter().map(|Part { at, rows }| {
+            let (store, schema) = (self.store.clone(), self.schema.clone());
+            let (file, group, column) = at;
+            let read = self.files[file].clone();
+            async move {
+                let task =
+                    async move { read_rows(store, read, schema.field(column), group, rows).await };
+                Ok::<_, DataFusionError>((at, Task::spawn(task).outcome().await?))
+            }
+        });
+        stream::iter(tasks)
+            .buffer_unordered(self.concurrency)
+            .try_collect()
+            .await
+    }
+
     /// The rows at `places`: each a batch and a row of it.
     async fn read(&self, places: Vec<At>) -> Result<RecordBatch> {
         // By file and row group, ascending as the decoder needs them.
@@ -486,33 +508,28 @@ impl Rows {
             .map(|(at, rows)| (at, Arc::new(rows)))
             .collect();
 
-        let mut work = Vec::new();
+        let mut parts = Vec::new();
         for (&(file, group), rows) in &wanted {
             for column in 0..self.schema.fields().len() {
                 if self.columns[file][column].is_none() {
                     let name = self.schema.field(column).name();
                     let chunk = chunks_of(&self.files[file], name).nth(group).flatten();
                     let size = chunk.map_or(0, |chunk| chunk.uncompressed_size());
-                    work.push((size, (file, group), column, rows.clone()));
+                    let at = (file, group, column);
+                    parts.push((
+                        size,
+                        Part {
+                            at,
+                            rows: rows.clone(),
+                        },
+                    ));
                 }
             }
         }
         // The largest first, so that no thread is left with one at the end.
-        work.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
-        let tasks = work.into_iter().map(|(_, (file, group), column, rows)| {
-            let (store, schema) = (self.store.clone(), self.schema.clone());
-            let read = self.files[file].clone();
-            async move {
-                let task =
-                    async move { read_rows(store, read, schema.field(column), group, rows).await };
-                let array = Task::spawn(task).outcome().await?;
-                Ok::<_, DataFusionError>(((file, group, column), array))
-            }
-        });
-        let decoded: HashMap<(usize, usize, usize), ArrayRef> = stream::iter(tasks)
-            .buffer_unordered(self.concurrency)
-            .try_collect()
-            .await?;
+        parts.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+        let parts: Vec<Part> = parts.into_iter().map(|(_, part)| part).collect();
+        let decoded: HashMap<(usize, usize, usize), ArrayRef> = self.decode(parts).await?;
         let read: BTreeSet<usize> = decoded.keys().map(|&(file, ..)| file).collect();
         for file in read {
             unchanged(&self.store, &self.files[file]).await?;
@@ -564,25 +581,6 @@ async fn read_rows(
     let Ok(root) = file.metadata.schema().index_of(field.name()) else {
         return Ok(new_null_array(field.data_type(), wanted.len()));
     };
-    // Without an index of its pages, a chunk is fetched as a whole. A file at
-    // hand can be read from the head of one page to that of the next instead.
-    #[cfg(not(target_arch = "wasm32"))]
-    if store.to_string() == EVERY_FILE {
-        let path = LocalFileSystem::new().path_to_filesystem(&file.version.path)?;
-        let read = move || {
-            let reader = std::fs::File::open(path)?;
-            let builder =
-                ParquetRecordBatchReaderBuilder::new_with_metadata(reader, file.metadata.clone());
-            let batches = only(builder, root, group, &wanted).build()?;
-            Ok::<_, DataFusionError>(batches.collect::<Result<Vec<_>, _>>()?)
-        };
-        return in_one(
-            &SpawnedTask::spawn_blocking(read)
-                .await
-                .map_err(execution)??,
-            field,
-        );
-    }
     let reader = Reader {
         store,
         path: file.version.path.clone(),
@@ -591,6 +589,153 @@ async fn read_rows(
     let builder = ParquetRecordBatchStreamBuilder::new_with_metadata(reader, file.metadata.clone());
     let batches = only(builder, root, group, &wanted).build()?;
     in_one(&batches.try_collect::<Vec<_>>().await?, field)
+}
+
+/// Reads rows of files of this computer. Without an index of its pages, a
+/// column chunk is fetched from a store as a whole. A file at hand can be read
+/// from the head of one page to that of the next instead.
+#[cfg(not(target_arch = "wasm32"))]
+mod local {
+    use super::*;
+    use crate::datafusion::exec::execution;
+    use ::datafusion::{
+        common::runtime::SpawnedTask,
+        object_store::local::LocalFileSystem,
+        parquet::{
+            arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
+            errors::{ParquetError, Result as ParquetResult},
+            file::reader::{ChunkReader, Length},
+        },
+    };
+    use bytes::Bytes;
+    use std::{
+        io::{BufReader, Read},
+        sync::{
+            OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    /// Bytes to read at once for the head of a page. Most have less than 100,
+    /// those with the least and greatest string of the page some more.
+    const HEAD: usize = 512;
+
+    /// The values of each of `parts`. Every thread takes the next one when it
+    /// is done with its last: most take less time than to wake a thread.
+    pub(super) async fn decode(
+        rows: &Rows,
+        parts: Vec<Part>,
+    ) -> Result<HashMap<(usize, usize, usize), ArrayRef>> {
+        let threads = rows.concurrency.min(parts.len());
+        let next = Arc::new(AtomicUsize::new(0));
+        let parts: Arc<[Part]> = parts.into();
+        let files: Arc<[(File, OnceLock<Shared>)]> = (rows.files.iter())
+            .map(|file| (file.clone(), OnceLock::new()))
+            .collect();
+        // A thread that decodes cannot be stopped from outside.
+        let wanted = Arc::new(());
+        let threads: Vec<_> = (0..threads)
+            .map(|_| {
+                let (next, parts, files) = (next.clone(), parts.clone(), files.clone());
+                let (schema, wanted) = (rows.schema.clone(), Arc::downgrade(&wanted));
+                SpawnedTask::spawn_blocking(move || {
+                    let mut decoded = Vec::new();
+                    while wanted.strong_count() > 0
+                        && let Some(part) = parts.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let (file, open) = &files[part.at.0];
+                        let array = values(file, open, schema.field(part.at.2), part)?;
+                        decoded.push((part.at, array));
+                    }
+                    Ok::<_, DataFusionError>(decoded)
+                })
+            })
+            .collect();
+        let mut decoded = HashMap::with_capacity(parts.len());
+        for thread in threads {
+            decoded.extend(thread.await.map_err(execution)??);
+        }
+        drop(wanted);
+        Ok(decoded)
+    }
+
+    fn values(
+        file: &File,
+        open: &OnceLock<Shared>,
+        field: &Field,
+        part: &Part,
+    ) -> Result<ArrayRef> {
+        let Ok(root) = file.metadata.schema().index_of(field.name()) else {
+            return Ok(new_null_array(field.data_type(), part.rows.len()));
+        };
+        let reader = match open.get() {
+            Some(open) => open.clone(),
+            None => {
+                let path = LocalFileSystem::new().path_to_filesystem(&file.version.path)?;
+                let new = Shared::open(&path, file.version.size)?;
+                open.get_or_init(|| new).clone()
+            }
+        };
+        let builder =
+            ParquetRecordBatchReaderBuilder::new_with_metadata(reader, file.metadata.clone());
+        let batches = only(builder, root, part.at.1, &part.rows).build()?;
+        in_one(&batches.collect::<Result<Vec<_>, _>>()?, field)
+    }
+
+    /// A file that several threads read, each at its own places, and its size.
+    #[derive(Clone)]
+    pub(super) struct Shared(Arc<std::fs::File>, u64);
+
+    impl Shared {
+        pub(super) fn open(path: &std::path::Path, size: u64) -> std::io::Result<Self> {
+            Ok(Self(Arc::new(std::fs::File::open(path)?), size))
+        }
+
+        fn read_at(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
+            #[cfg(unix)]
+            return std::os::unix::fs::FileExt::read_at(&*self.0, bytes, at);
+            #[cfg(windows)]
+            return std::os::windows::fs::FileExt::seek_read(&*self.0, bytes, at);
+        }
+    }
+
+    impl Length for Shared {
+        fn len(&self) -> u64 {
+            self.1
+        }
+    }
+
+    impl ChunkReader for Shared {
+        type T = BufReader<Rest>;
+
+        fn get_read(&self, start: u64) -> ParquetResult<Self::T> {
+            let rest = Rest(self.clone(), start);
+            Ok(BufReader::with_capacity(HEAD, rest))
+        }
+
+        fn get_bytes(&self, start: u64, length: usize) -> ParquetResult<Bytes> {
+            // What a damaged file asks for may be more than it has.
+            let mut bytes = Vec::with_capacity(length.min(self.1 as usize));
+            let mut rest = Rest(self.clone(), start).take(length as u64);
+            match rest.read_to_end(&mut bytes)? {
+                read if read == length => Ok(bytes.into()),
+                read => Err(ParquetError::EOF(format!(
+                    "expected {length} bytes at {start}, but there are {read}"
+                ))),
+            }
+        }
+    }
+
+    /// What a file has from some place on.
+    pub(super) struct Rest(Shared, u64);
+
+    impl Read for Rest {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read_at(bytes, self.1)?;
+            self.1 += read as u64;
+            Ok(read)
+        }
+    }
 }
 
 /// `builder` for the rows `wanted` of one column in one row group. It skips
@@ -994,6 +1139,49 @@ mod tests {
         std::fs::write(directory.0.join("a.parquet"), file(0..2400)).unwrap();
         let error = collect(before, ctx.task_ctx()).await.unwrap_err();
         assert!(error.to_string().contains("changed while"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_was_cut_fails_the_query() {
+        let directory = Directory::new("cut");
+        let (_, ctx) = sessions(directory.0.to_str().unwrap(), None).await;
+        let sql = "SELECT * FROM t ORDER BY id LIMIT 5";
+        let (before, _) = plan(&ctx, sql).await;
+        std::fs::write(directory.0.join("a.parquet"), &file(0..2500)[..9]).unwrap();
+        collect(before, ctx.task_ctx()).await.unwrap_err();
+    }
+
+    #[test]
+    fn threads_read_a_file_at_places_of_their_own() {
+        use ::datafusion::parquet::file::reader::ChunkReader;
+        use std::io::Read;
+        let directory = Directory::new("places");
+        let path = directory.0.join("a.parquet");
+        let bytes = std::fs::read(&path).unwrap();
+        let file = local::Shared::open(&path, bytes.len() as u64).unwrap();
+        std::thread::scope(|threads| {
+            for start in 0..4 {
+                let (file, bytes) = (&file, &bytes);
+                threads.spawn(move || {
+                    for start in (start..bytes.len() - 2000).step_by(997) {
+                        let got = file.get_bytes(start as u64, 2000).unwrap();
+                        assert_eq!(got, bytes[start..start + 2000]);
+                        // More than it takes from the file at once.
+                        let mut rest = file.get_read(start as u64).unwrap().take(1500);
+                        let mut got = Vec::new();
+                        rest.read_to_end(&mut got).unwrap();
+                        assert_eq!(got, bytes[start..start + 1500]);
+                    }
+                });
+            }
+        });
+        let end = bytes.len() as u64;
+        assert_eq!(
+            file.get_bytes(end - 5, 5).unwrap(),
+            bytes[bytes.len() - 5..]
+        );
+        assert!(file.get_bytes(end - 5, 6).is_err());
+        assert!(file.get_bytes(0, usize::MAX).is_err());
     }
 
     #[test]
