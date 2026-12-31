@@ -80,6 +80,7 @@ use std::{
     sync::Arc,
 };
 
+mod computed;
 mod sets;
 
 const MAX_DEPTH: usize = 64;
@@ -125,10 +126,14 @@ impl PhysicalOptimizerRule for EarlyGroups {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let _span = super::profile::planning_span("early_groups");
         plan.transform_down(|plan| {
-            let new = match sets::rewrite(&plan, self.min_rows)? {
-                None => rewrite(&plan, self.min_rows)?,
-                new => new,
-            };
+            let rules = [sets::rewrite, computed::rewrite, rewrite];
+            let mut new = None;
+            for rule in rules {
+                new = rule(&plan, self.min_rows)?;
+                if new.is_some() {
+                    break;
+                }
+            }
             Ok(match new {
                 Some(new) => Transformed::yes(new),
                 None => Transformed::no(plan),

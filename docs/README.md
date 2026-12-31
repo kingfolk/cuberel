@@ -74,6 +74,7 @@
 - [连接下面的窄列（2026-12-30）](experiments/narrow-payloads-2026-12-30.md)
 - [分组取文本的最小值和最大值（2026-12-30）](experiments/text-min-max-2026-12-30.md)
 - [CUBE、ROLLUP 和 GROUPING SETS（2026-12-30）](experiments/grouping-sets-2026-12-30.md)
+- [按正则表达式的结果分组（2026-12-31）](experiments/regex-groups-2026-12-31.md)
 - [CPU 基数排序（2026-12-24）](experiments/radix-sort-2026-12-24.md)
 - [大 `OFFSET` 和窗口聚合（2026-12-25）](experiments/windows-and-offset-2026-12-25.md)
 - [性能现状（2026-12-26）](experiments/performance-2026-12-26.md)

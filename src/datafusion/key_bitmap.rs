@@ -136,8 +136,9 @@ macro_rules! with_keys {
 /// The value range of the non-NULL keys.
 fn bounds<T: Copy + Into<i64>>(values: &[T], keys: &dyn Array) -> Option<(i64, i64)> {
     let mut range: Option<(i64, i64)> = None;
+    let nulls = keys.nulls();
     for (i, &v) in values.iter().enumerate() {
-        if keys.is_valid(i) {
+        if nulls.is_none_or(|nulls| nulls.is_valid(i)) {
             let v = v.into();
             range = Some(range.map_or((v, v), |(l, h)| (l.min(v), h.max(v))));
         }
@@ -207,8 +208,9 @@ impl Bitmap {
 }
 
 fn set<T: Copy + Into<i64>>(words: &mut [u64], low: i64, values: &[T], keys: &dyn Array) {
+    let nulls = keys.nulls();
     for (i, &v) in values.iter().enumerate() {
-        if keys.is_valid(i) {
+        if nulls.is_none_or(|nulls| nulls.is_valid(i)) {
             let at = v.into().wrapping_sub(low) as u64;
             words[(at >> 6) as usize] |= 1 << (at & 63);
         }
