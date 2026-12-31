@@ -80,6 +80,8 @@ use std::{
     sync::Arc,
 };
 
+mod sets;
+
 const MAX_DEPTH: usize = 64;
 /// Keys an early aggregate may group by: more are rarely few.
 const MAX_KEYS: usize = 2;
@@ -123,7 +125,11 @@ impl PhysicalOptimizerRule for EarlyGroups {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let _span = super::profile::planning_span("early_groups");
         plan.transform_down(|plan| {
-            Ok(match rewrite(&plan, self.min_rows)? {
+            let new = match sets::rewrite(&plan, self.min_rows)? {
+                None => rewrite(&plan, self.min_rows)?,
+                new => new,
+            };
+            Ok(match new {
                 Some(new) => Transformed::yes(new),
                 None => Transformed::no(plan),
             })
@@ -187,10 +193,12 @@ fn small_integer(
 
 /// What to compute of the rows of each key, so that its results are the
 /// states of `aggregate`, one for one, but for their type ([`state`]).
+/// `checked`: also a sum that fails when the rows of a key do not fit it.
 fn early(
     aggregate: &AggregateFunctionExpr,
     filter: Option<&Arc<dyn PhysicalExpr>>,
     schema: &Schema,
+    checked: bool,
 ) -> Option<Vec<Early>> {
     if aggregate.is_distinct() || aggregate.ignore_nulls() || !aggregate.order_bys().is_empty() {
         return None;
@@ -219,7 +227,7 @@ fn early(
         vec![one(count_udaf(), arguments), one(sum_udaf(), vec![sum])]
     } else if is_sum(udf) {
         if udf.is::<CheckedSum>() && integers.is_none() {
-            return None;
+            return checked.then(|| vec![one(Arc::new(aggregate.fun().clone()), arguments)]);
         }
         vec![one(sum_udaf(), arguments)]
     } else if udf.is::<Count>() || udf.is::<Min>() || udf.is::<Max>() {
@@ -549,41 +557,51 @@ impl Rule {
         if groups.is_none_or(|groups| groups * ROWS_PER_KEY > rows) {
             return Ok(None);
         }
-        let aggregates = (early.iter())
-            .map(|e| {
-                AggregateExprBuilder::new(e.function.clone(), e.arguments.clone())
-                    .schema(schema.clone())
-                    .alias(&e.name)
-                    .build()
-                    .map(Arc::new)
+        let keys = (keys.iter())
+            .map(|k| {
+                let name = schema.field(k.index).name().clone();
+                (column(&schema, k.index), name)
             })
-            .collect::<Result<Vec<_>>>()?;
-        let filters: Vec<_> = early.iter().map(|e| e.filter.clone()).collect();
-        let group = PhysicalGroupBy::new_single(
-            (keys.iter())
-                .map(|k| {
-                    let name = schema.field(k.index).name().clone();
-                    (column(&schema, k.index), name)
-                })
-                .collect(),
-        );
-        let partial = AggregateExec::try_new(
-            AggregateMode::Partial,
-            group.clone(),
-            aggregates.clone(),
-            filters.clone(),
-            plan.clone(),
-            schema.clone(),
-        )?;
-        Ok(Some(Arc::new(AggregateExec::try_new(
-            self.mode,
-            group.as_final(),
-            aggregates,
-            filters,
-            Arc::new(partial),
-            schema,
-        )?)))
+            .collect();
+        grouped(self.mode, keys, early, plan).map(Some)
     }
+}
+
+/// `early` of the rows of `input` with equal `keys`; the last phase is `mode`.
+fn grouped(
+    mode: AggregateMode,
+    keys: Vec<(Arc<dyn PhysicalExpr>, String)>,
+    early: &[Early],
+    input: &Arc<dyn ExecutionPlan>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let schema = input.schema();
+    let aggregates = (early.iter())
+        .map(|e| {
+            AggregateExprBuilder::new(e.function.clone(), e.arguments.clone())
+                .schema(schema.clone())
+                .alias(&e.name)
+                .build()
+                .map(Arc::new)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let filters: Vec<_> = early.iter().map(|e| e.filter.clone()).collect();
+    let group = PhysicalGroupBy::new_single(keys);
+    let partial = AggregateExec::try_new(
+        AggregateMode::Partial,
+        group.clone(),
+        aggregates.clone(),
+        filters.clone(),
+        input.clone(),
+        schema.clone(),
+    )?;
+    Ok(Arc::new(AggregateExec::try_new(
+        mode,
+        group.as_final(),
+        aggregates,
+        filters,
+        Arc::new(partial),
+        schema,
+    )?))
 }
 
 /// `keys` without repeating a column, in the order of the columns.
@@ -798,7 +816,7 @@ fn rewrite(plan: &Arc<dyn ExecutionPlan>, min_rows: u64) -> Result<Option<Arc<dy
     };
     let mut early_ones = vec![];
     for (aggregate, filter) in first.aggr_expr().iter().zip(first.filter_expr()) {
-        let Some(early) = early(aggregate, filter.as_ref(), &schema) else {
+        let Some(early) = early(aggregate, filter.as_ref(), &schema, false) else {
             return Ok(None);
         };
         early_ones.extend(early);

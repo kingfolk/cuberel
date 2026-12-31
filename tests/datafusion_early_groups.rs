@@ -1,5 +1,7 @@
-//! GROUP BYs that add up a join's large input before it, against DataFusion's
-//! own results (`docs/experiments/heldout-2026-12.md`).
+//! GROUP BYs that add up a join's large input before it, and those with
+//! grouping sets that make them of the groups of all columns, against
+//! DataFusion's own results (`docs/experiments/heldout-2026-12.md`,
+//! `docs/experiments/grouping-sets-2026-12-30.md`).
 #![cfg(feature = "datafusion")]
 use arrow_array::{
     ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array, RecordBatch,
@@ -253,6 +255,43 @@ const LATE: &[&str] = &[
      GROUP BY o_text ORDER BY o_text",
 ];
 
+/// GROUP BYs with several sets, over the groups of all their columns.
+const SETS: &[&str] = &[
+    // Every function, and columns that are NULL themselves.
+    "SELECT o_date, o_text, count(*) AS n, count(o_small) AS a, sum(o_small) AS b, \
+     avg(o_small) AS c, avg(o_float) AS d, avg(o_price) AS e, min(o_text) AS f, max(o_big) AS g, \
+     min(o_date) AS h, sum(o_float) AS i, sum(o_price) AS j \
+     FROM ord GROUP BY CUBE (o_date, o_text) ORDER BY o_date, o_text, n",
+    "SELECT o_date, o_cust % 5 AS k, grouping(o_date) AS x, grouping(o_cust % 5) AS y, count(*) AS n \
+     FROM ord GROUP BY ROLLUP (o_date, o_cust % 5) ORDER BY o_date, k, x, y",
+    // Without a set of all columns, with one of none, and with one twice.
+    "SELECT o_date, o_days % 3 AS k, c_nation, sum(o_price) AS s \
+     FROM cust JOIN ord ON c_key = o_cust \
+     GROUP BY GROUPING SETS ((o_date, c_nation), (o_days % 3), (), (o_days % 3)) \
+     ORDER BY o_date, k, c_nation, s",
+    // Rows of some of the aggregates only, and of none.
+    "SELECT o_date, o_text, count(*) FILTER (WHERE o_days > 50) AS a, \
+     avg(o_small) FILTER (WHERE o_days < 0) AS b \
+     FROM ord GROUP BY ROLLUP (o_date, o_text) ORDER BY o_date, o_text, a",
+    // No rows at all, which the estimate does not see.
+    "SELECT o_date, count(*) AS n, sum(o_small) AS s FROM cust JOIN ord ON c_key = o_cust + 90000 \
+     GROUP BY ROLLUP (o_date)",
+    // A checked sum, whose groups of all columns are among the sets.
+    "SELECT o_date, o_days, sum(o_key) AS s FROM ord GROUP BY ROLLUP (o_date, o_days) \
+     HAVING sum(o_key) > 100 ORDER BY o_date, o_days, s",
+];
+
+/// The same as DataFusion leaves them.
+const PLAIN_SETS: &[&str] = &[
+    // A sum of some rows may not fit where that of more does.
+    "SELECT o_date, o_days, sum(o_key) AS s FROM ord GROUP BY GROUPING SETS ((o_date), (o_days)) \
+     ORDER BY o_date, o_days",
+    "SELECT o_date, count(DISTINCT o_days) AS n FROM ord GROUP BY ROLLUP (o_date) ORDER BY o_date, n",
+    // As many groups as rows.
+    "SELECT o_key, o_date, count(*) AS n FROM ord GROUP BY ROLLUP (o_key, o_date) \
+     ORDER BY o_key, o_date, n",
+];
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn early_groups() {
     const CUSTOMERS: i64 = 400;
@@ -263,11 +302,9 @@ async fn early_groups() {
     let off = adapter(CUSTOMERS, options().with_early_groups(0));
     let few = adapter(CUSTOMERS, options());
     let mut wrong = vec![];
-    for (sql, more) in EARLY
-        .iter()
-        .map(|q| (q, 1))
-        .chain(LATE.iter().map(|q| (q, 0)))
-    {
+    let rewritten = EARLY.iter().chain(SETS).map(|q| (q, 1));
+    let kept = LATE.iter().chain(PLAIN_SETS).map(|q| (q, 0));
+    for (sql, more) in rewritten.chain(kept) {
         let (_, expected) = run(&plain, sql).await;
         let (own, got) = run(&off, sql).await;
         assert_eq!(got, expected, "{sql}\n{own}");
