@@ -12,6 +12,7 @@
 //! by validity, and checked-I32 errors are only raised for valid rows.
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
+use super::bounds::{BLOCK, Block, Blocks};
 use ::datafusion::{
     arrow::compute::{max, min},
     physical_plan::ExecutionPlan,
@@ -104,18 +105,7 @@ impl<'a> SourceRanges<'a> {
 /// bytes than the column's type ([`super::narrow`]). A column without non-null
 /// values only ever produces canonical zero payloads.
 pub(crate) fn column_range(arrays: &[ArrayRef]) -> Option<Interval> {
-    if !arrays.iter().all(|a| {
-        matches!(
-            a.data_type(),
-            ArrowType::Int8
-                | ArrowType::Int16
-                | ArrowType::Int32
-                | ArrowType::Int64
-                | ArrowType::Date32
-                | ArrowType::Timestamp(..)
-                | ArrowType::Decimal128(..)
-        )
-    }) {
+    if !arrays.iter().all(has_range) {
         return None;
     }
     let hull = |out: &mut Option<Interval>, next: Option<Interval>| {
@@ -141,7 +131,50 @@ pub(crate) fn column_range(arrays: &[ArrayRef]) -> Option<Interval> {
     Some(out.unwrap_or(Interval::point(0)))
 }
 
-/// The hull of one array's non-null values, of a type [`column_range`] reads.
+/// The bounds of every [`BLOCK`] rows of `arrays`, or of `sampled` of these
+/// blocks, evenly spread; `None` for types without any.
+pub(crate) fn blocks(arrays: &[ArrayRef], sampled: Option<usize>) -> Option<Blocks> {
+    if !arrays.iter().all(has_range) {
+        return None;
+    }
+    let all: Vec<(&ArrayRef, usize)> = (arrays.iter())
+        .flat_map(|a| (0..a.len()).step_by(BLOCK).map(move |start| (a, start)))
+        .collect();
+    let picked: Vec<_> = match sampled {
+        Some(count) => (0..count).map(|i| all[i * all.len() / count]).collect(),
+        None => all,
+    };
+    let parts = super::scan::parallel(
+        picked.len() * BLOCK,
+        picked.iter().enumerate(),
+        Vec::new,
+        |out, (i, &(array, start))| {
+            let block = array.slice(start, BLOCK.min(array.len() - start));
+            let range = array_range(block.as_ref());
+            let nulls = block.null_count() > 0;
+            out.push((i, Block { range, nulls }));
+        },
+    );
+    let mut blocks: Vec<_> = parts.into_iter().flatten().collect();
+    blocks.sort_unstable_by_key(|(i, _)| *i);
+    Some(blocks.into_iter().map(|(_, block)| block).collect())
+}
+
+/// Whether [`array_range`] reads arrays of this type.
+fn has_range(array: &ArrayRef) -> bool {
+    matches!(
+        array.data_type(),
+        ArrowType::Int8
+            | ArrowType::Int16
+            | ArrowType::Int32
+            | ArrowType::Int64
+            | ArrowType::Date32
+            | ArrowType::Timestamp(..)
+            | ArrowType::Decimal128(..)
+    )
+}
+
+/// The hull of one array's non-null values, of a type [`has_range`] knows.
 fn array_range(array: &dyn Array) -> Option<Interval> {
     fn ends<T: ArrowNumericType>(array: &dyn Array) -> Option<Interval>
     where

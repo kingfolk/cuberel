@@ -7,6 +7,7 @@ mod admission;
 pub use admission::{AdmissionExec, TimeLimit};
 mod balanced;
 mod batch_policy;
+mod bounds;
 mod capability;
 mod capture;
 mod checked;
