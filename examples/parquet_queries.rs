@@ -497,8 +497,7 @@ async fn main() -> Result<()> {
         let mut same = None;
         let mut nodes = Vec::new();
         let mut operators = Vec::new();
-        let mut last: Option<Arc<dyn ExecutionPlan>> = None;
-        for _ in 0..=runs {
+        for i in 0..=runs {
             let (timing, batches, plan) = if profile {
                 let analysis = ProfiledQuery::plan(ctx, sql).await?.analyze().await?;
                 let report = analysis.profile.json();
@@ -534,15 +533,16 @@ async fn main() -> Result<()> {
             }
             nodes.clear();
             device_nodes(&plan, &mut nodes);
-            last = Some(plan.clone());
+            // Printed here, not kept: a plan holds the tables of its joins, and
+            // the next run would have to do with less memory.
+            if i == runs {
+                print(plan.as_ref());
+            }
             if show_reasons {
                 let decisions = placement_report(plan.clone(), options)?.decisions;
                 operators.clear();
                 work(&plan, &mut decisions.into_iter().peekable(), &mut operators);
             }
-        }
-        if let Some(plan) = &last {
-            print(plan.as_ref());
         }
         println!(
             "{}",

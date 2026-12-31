@@ -31,6 +31,8 @@
 
 - **相同输入：** 每题需要的列从 TPC-H DuckDB 数据库单线程导出为 Arrow IPC（8192 行一批），所有引擎都从这份数据开始。Cuberel 和 DataFusion 读入内存表；DuckDB 和 gpudb 建内存表。载入不计时。
 - **SF10 的稳定期：** SF10 的表接近 16 GB 内存的上限，加载时会被系统压缩，加载后十几秒内的查询都要付解压的代价。Cuberel 进程在第一次换常量之前，用 DataFusion 把原题重复跑 10 s（`TPCH_SETTLE_S`），否则加载后首次越快的版本，换常量测得越慢（2026-12-18 起，见 [roadmap 阶段 4 第 3 项](roadmap-2026-12.md#阶段-4-第-3-项实施记录2026-12-18)）。
+- **每次执行之后释放计划和结果：** 执行过的计划还拿着连接的构建侧，SF10 的 Q9 约 500 MB。`parquet_queries` 在 2026-12-29 到 12-30 之间把上一次的计划留到下一次执行结束，Q9 因此从约 350 变成约 700 ms（[经过](duckdb-2.0-2026-12-30.md#tpc-h-q9)）。
+- **先排除内存压力：** 时间忽高忽低、系统态 CPU 时间接近用户态时，比较运行前后 `vm_stat` 的 `Compressions` 和 `Decompressions`。macOS 在换页之前先压缩内存，所以没有换页不等于内存够用。
 - **线程对齐：** DataFusion 的分区数等于 DuckDB 和 gpudb 的线程数，由 `--threads` 指定。
 - **各用默认配置：** 不强制任何引擎上 GPU。
   - Cuberel 用 G41 认可的缓存配置：输入 512 MiB、build 128 MiB、结果 256 MiB、紧凑结果；主机上限 1024 MiB，SF10 的设备上限也是 1024 MiB。8 个分区时，Q7、Q12、Q19 在默认的 512 MiB 主机上限下报错退出（SF1 和 SF10 都需要约 546–566 MB），不会退回 CPU，所以调高了主机上限（`TPCH_HOST_MIB`）。
@@ -63,6 +65,7 @@
 依赖放在 `CUBEREL_BENCH_HOME`（默认 `~/Library/Caches/cuberel-bench`），不要放在 `/private/tmp`：macOS 会定期删除那里久未访问的文件。
 
 - `venv/`：duckdb 1.5.5、duckdb-gpudb 0.7.5、pyarrow。
+- `venv-duckdb201/`：只有 duckdb 2.0.1。用它的 Python 运行 `scripts/bench_parquet.py`，就是与 2.0.1 对比。
 - `data/sf1.duckdb`、`data/sf10.duckdb`：TPC-H 数据库。
 - `ipc/`、`ref/`：导出的输入和参考结果，按需生成并复用。
 
