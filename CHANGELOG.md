@@ -47,7 +47,8 @@ The first version. DataFusion 56.1, Arrow 60.3, Rust 1.95 or newer.
   blocks again, which takes a third off the time to plan a query on a Mac.
 - Filters on numbers and times skip the parts of a table in memory whose least
   and greatest values rule them out. `ORDER BY` with a `LIMIT` skips those that
-  come too late, and filters the few rows that are left.
+  come too late, and filters the few rows that are left. All threads share what
+  they know of the last row wanted if a filter keeps few rows.
 - Bytes that a Parquet file does not call text are checked to be UTF-8 when they
   are read as text, where DataFusion takes them as they are.
 - Metal on a Mac where it is faster. The first run of a query is on the CPU
