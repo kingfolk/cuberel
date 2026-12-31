@@ -576,9 +576,11 @@ impl Dictionary {
         // column with few strings share with a row just before.
         let views = array.as_string_view_opt().map(|a| a.views());
         let mut seen = vec![(0, None); if views.is_some() { SEEN_VIEWS } else { 0 }];
+        // Once: `array.is_valid(row)` is two indirect calls for each row.
+        let nulls = array.nulls();
         let codes = (0..array.len())
             .map(|row| {
-                if !array.is_valid(row) {
+                if nulls.is_some_and(|nulls| nulls.is_null(row)) {
                     return Ok(0);
                 }
                 let Some(views) = views else {
@@ -598,10 +600,7 @@ impl Dictionary {
                 Ok(code)
             })
             .collect::<Result<Vec<i32>, String>>()?;
-        Ok(Arc::new(Int32Array::new(
-            codes.into(),
-            array.nulls().cloned(),
-        )))
+        Ok(Arc::new(Int32Array::new(codes.into(), nulls.cloned())))
     }
 
     /// Strings of `codes` (NULL stays NULL), in the dictionary's type.
