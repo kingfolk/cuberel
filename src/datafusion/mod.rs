@@ -72,6 +72,7 @@ mod string_agg;
 mod task;
 #[cfg(feature = "parquet")]
 mod text;
+mod wide;
 mod window;
 mod yields;
 pub use dictionary::plan_in_steps;
@@ -1038,7 +1039,7 @@ pub fn register(
     if !(pool.is_some() || unlimited_memory(&mut builder)) || own_direct_joins(&mut builder) {
         options = options.with_direct_join_density(0.0);
     }
-    builder = string_agg::install(fixes::install(builder));
+    builder = string_agg::install(fixes::install(wide::install(builder)));
     builder = builder.with_physical_optimizer_rule(Arc::new(yields::YieldRule));
     if options.native_grouped_distinct {
         builder = distinct::install(builder);
