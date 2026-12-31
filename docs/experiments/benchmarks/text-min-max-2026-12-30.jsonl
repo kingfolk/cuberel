@@ -1,0 +1,291 @@
+{"suite": "sf1", "query": "SELECT count(*), min(a), max(b) FROM (SELECT o_custkey, min(o_clerk) AS a, max(o_comment) AS b FROM orders GROUP BY o_custkey) t", "before_ms": [225.2, 232.7], "after_ms": [33.0, 32.9], "duckdb_ms": 45.0}
+{"suite": "sf1", "query": "SELECT count(*), min(a) FROM (SELECT o_custkey, min(o_clerk) AS a FROM orders GROUP BY o_custkey) t", "before_ms": [59.0, 52.7], "after_ms": [17.9, 18.0], "duckdb_ms": 21.8}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT o_custkey, max(o_comment) AS b FROM orders GROUP BY o_custkey) t", "before_ms": [123.2, 134.1], "after_ms": [20.4, 19.7], "duckdb_ms": 24.0}
+{"suite": "sf1", "query": "SELECT count(*), sum(b) FROM (SELECT o_custkey, max(o_orderkey) AS b FROM orders GROUP BY o_custkey) t", "before_ms": [8.6, 8.4], "after_ms": [8.5, 8.6], "duckdb_ms": 11.0}
+{"suite": "sf1", "query": "SELECT o_orderpriority, min(o_clerk), max(o_comment) FROM orders GROUP BY o_orderpriority", "before_ms": [8.0, 7.5], "after_ms": [7.8, 7.6], "duckdb_ms": 10.2}
+{"suite": "sf1", "query": "SELECT count(*), min(a), max(b) FROM (SELECT l_orderkey, min(l_shipmode) AS a, max(l_comment) AS b FROM lineitem GROUP BY l_orderkey) t", "before_ms": [968.4, 1140.9], "after_ms": [47.6, 47.1], "duckdb_ms": 91.2}
+{"suite": "sf1", "query": "SELECT count(*), min(a), max(b) FROM (SELECT l_suppkey, min(l_shipmode) AS a, max(l_comment) AS b FROM lineitem GROUP BY l_suppkey) t", "before_ms": [49.6, 50.1], "after_ms": [26.2, 27.1], "duckdb_ms": 39.0}
+{"suite": "sf1", "query": "SELECT min(o_clerk), max(o_comment) FROM orders", "before_ms": [4.8, 4.9], "after_ms": [4.8, 4.8], "duckdb_ms": 4.5}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey % 100 AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [21.6, 20.0], "after_ms": [7.1, 7.5], "duckdb_ms": 11.7}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey % 1000 AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [29.8, 39.0], "after_ms": [8.6, 8.2], "duckdb_ms": 11.9}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey % 3000 AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [45.9, 47.3], "after_ms": [16.5, 17.0], "duckdb_ms": 12.7}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [35.8, 34.6], "after_ms": [17.8, 18.1], "duckdb_ms": 21.0}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_partkey % 30000 AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [83.0, 82.6], "after_ms": [60.2, 61.3], "duckdb_ms": 40.9}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey % 1000 AS k, max(l_shipmode) AS b FROM lineitem GROUP BY 1) t", "before_ms": [30.6, 25.5], "after_ms": [8.7, 8.7], "duckdb_ms": 19.7}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey AS k, max(l_shipmode) AS b FROM lineitem GROUP BY 1) t", "before_ms": [29.7, 29.4], "after_ms": [18.0, 18.3], "duckdb_ms": 26.1}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_partkey % 30000 AS k, max(l_shipmode) AS b FROM lineitem GROUP BY 1) t", "before_ms": [48.3, 48.9], "after_ms": [43.4, 41.0], "duckdb_ms": 38.2}
+{"suite": "sf1", "query": "SELECT l_shipmode, min(l_comment), max(length(l_comment)) FROM lineitem GROUP BY l_shipmode ORDER BY l_shipmode", "before_ms": [34.9, 31.5], "after_ms": [34.7, 35.9], "duckdb_ms": 27.9}
+{"suite": "sf1", "query": "SELECT o_orderpriority, min(o_clerk), max(o_comment) FROM orders GROUP BY o_orderpriority", "before_ms": [8.3, 8.0], "after_ms": [9.3, 8.1], "duckdb_ms": 10.3}
+{"suite": "sf1", "query": "SELECT l_returnflag, l_linestatus, sum(l_quantity), avg(l_extendedprice), min(l_comment) FROM lineitem GROUP BY 1, 2", "before_ms": [26.8, 25.5], "after_ms": [24.1, 27.5], "duckdb_ms": 26.1}
+{"suite": "sf1", "query": "SELECT l_shipmode, min(l_shipinstruct), count(*) FROM lineitem GROUP BY 1", "before_ms": [22.9, 22.7], "after_ms": [23.9, 24.2], "duckdb_ms": 34.1}
+{"suite": "sf1", "query": "SELECT o_custkey % 10 AS k, min(o_clerk), max(o_clerk) FROM orders GROUP BY 1", "before_ms": [9.4, 8.6], "after_ms": [6.9, 6.7], "duckdb_ms": 5.5}
+{"suite": "sf1", "query": "SELECT l_linenumber, min(l_comment) FROM lineitem WHERE l_quantity < 3 GROUP BY 1", "before_ms": [8.6, 8.7], "after_ms": [7.0, 7.2], "duckdb_ms": 4.7}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey AS k, max(l_comment) AS b FROM lineitem GROUP BY 1) t", "before_ms": [32.9, 33.0], "after_ms": [19.1, 19.9], "duckdb_ms": 21.1}
+{"suite": "sf1", "query": "SELECT count(*), max(b) FROM (SELECT l_suppkey AS k, l_shipmode, max(l_comment) AS b FROM lineitem GROUP BY 1, 2) t", "before_ms": [217.1, 206.9], "after_ms": [94.8, 98.0], "duckdb_ms": 81.6}
+{"suite": "sf1", "query": "SELECT count(*), min(c) FROM (SELECT o_clerk, min(o_orderpriority) AS c FROM orders GROUP BY o_clerk) t", "before_ms": [10.3, 10.5], "after_ms": [10.5, 10.1], "duckdb_ms": 9.3}
+{"suite": "sf10", "query": "SELECT count(*), min(a), max(b) FROM (SELECT o_custkey, min(o_clerk) AS a, max(o_comment) AS b FROM orders GROUP BY o_custkey) t", "before_ms": [1315.9], "after_ms": [461.7]}
+{"suite": "sf10", "query": "SELECT count(*), min(a), max(b) FROM (SELECT l_orderkey, min(l_shipmode) AS a, max(l_comment) AS b FROM lineitem GROUP BY l_orderkey) t", "before_ms": [15759.4], "after_ms": [561.9]}
+{"suite": "heldout", "query": "band_join", "side": "before", "round": 0, "hot": 19.478, "first": 85.523, "plan": 2.201, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "band_join", "side": "after", "round": 0, "hot": 20.636, "first": 40.031, "plan": 2.145, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "after", "round": 0, "hot": 12.881, "first": 27.769, "plan": 1.933, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "before", "round": 0, "hot": 12.825, "first": 32.003, "plan": 1.918, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "before", "round": 0, "hot": 14.022, "first": 41.058, "plan": 4.404, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "after", "round": 0, "hot": 14.024, "first": 23.662, "plan": 4.396, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "after", "round": 0, "hot": 48.162, "first": 71.585, "plan": 2.232, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "before", "round": 0, "hot": 48.042, "first": 66.89, "plan": 2.219, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "before", "round": 0, "hot": 69.72, "first": 92.025, "plan": 1.902, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "after", "round": 0, "hot": 65.779, "first": 85.424, "plan": 1.877, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "after", "round": 0, "hot": 72.318, "first": 106.329, "plan": 1.266, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "before", "round": 0, "hot": 71.358, "first": 103.128, "plan": 1.295, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "before", "round": 0, "hot": 40.548, "first": 457.751, "plan": 1.584, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "after", "round": 0, "hot": 40.058, "first": 472.996, "plan": 1.729, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "after", "round": 0, "hot": 32.453, "first": 56.697, "plan": 1.167, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "before", "round": 0, "hot": 30.88, "first": 52.082, "plan": 1.099, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "before", "round": 0, "hot": 34.831, "first": 57.653, "plan": 1.365, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "after", "round": 0, "hot": 36.336, "first": 58.121, "plan": 1.401, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "after", "round": 0, "hot": 97.535, "first": 123.259, "plan": 0.957, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "before", "round": 0, "hot": 98.053, "first": 127.329, "plan": 0.948, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "before", "round": 0, "hot": 9.462, "first": 25.441, "plan": 2.67, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "after", "round": 0, "hot": 9.527, "first": 24.128, "plan": 2.65, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "after", "round": 0, "hot": 30.564, "first": 83.176, "plan": 2.838, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "before", "round": 0, "hot": 30.406, "first": 82.653, "plan": 2.899, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "before", "round": 0, "hot": 18.671, "first": 665.66, "plan": 2.718, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "after", "round": 0, "hot": 19.18, "first": 538.815, "plan": 2.629, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "after", "round": 0, "hot": 58.785, "first": 85.073, "plan": 3.892, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "before", "round": 0, "hot": 58.406, "first": 83.034, "plan": 3.957, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "before", "round": 0, "hot": 41.593, "first": 56.796, "plan": 2.222, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "after", "round": 0, "hot": 40.205, "first": 54.158, "plan": 2.236, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "after", "round": 0, "hot": 3.129, "first": 17.95, "plan": 1.021, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "before", "round": 0, "hot": 3.15, "first": 16.628, "plan": 1.044, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "before", "round": 0, "hot": 7.833, "first": 12.6, "plan": 1.262, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "after", "round": 0, "hot": 7.806, "first": 15.136, "plan": 1.249, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "after", "round": 0, "hot": 56.47, "first": 85.142, "plan": 1.238, "cols": 404304851, "dev": [], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "before", "round": 0, "hot": 56.608, "first": 90.192, "plan": 1.219, "cols": 404304851, "dev": [], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "before", "round": 0, "hot": 8.691, "first": 16.914, "plan": 1.883, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "after", "round": 0, "hot": 8.701, "first": 16.357, "plan": 1.875, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "after", "round": 0, "hot": 8.54, "first": 17.555, "plan": 1.766, "cols": 15000000, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "before", "round": 0, "hot": 8.848, "first": 18.593, "plan": 1.819, "cols": 15393216, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "before", "round": 0, "hot": 26.292, "first": 36.26, "plan": 1.272, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "after", "round": 0, "hot": 27.739, "first": 36.172, "plan": 1.26, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "after", "round": 0, "hot": 9.729, "first": 20.527, "plan": 0.675, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "before", "round": 0, "hot": 9.931, "first": 22.986, "plan": 0.696, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "before", "round": 0, "hot": 21.834, "first": 144.293, "plan": 1.38, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "after", "round": 0, "hot": 20.593, "first": 141.55, "plan": 1.382, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "after", "round": 0, "hot": 49.53, "first": 77.18, "plan": 2.686, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "before", "round": 0, "hot": 49.58, "first": 76.701, "plan": 2.682, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "before", "round": 0, "hot": 18.667, "first": 41.321, "plan": 1.015, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "after", "round": 0, "hot": 19.005, "first": 40.526, "plan": 1.053, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "after", "round": 0, "hot": 23.939, "first": 49.84, "plan": 1.817, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "before", "round": 0, "hot": 26.716, "first": 48.82, "plan": 1.84, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "before", "round": 0, "hot": 9.15, "first": 17.689, "plan": 0.971, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "after", "round": 0, "hot": 9.234, "first": 16.602, "plan": 0.95, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "after", "round": 0, "hot": 31.399, "first": 82.373, "plan": 1.008, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "before", "round": 0, "hot": 32.631, "first": 87.927, "plan": 0.979, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "before", "round": 0, "hot": 214.543, "first": 214.096, "plan": 1.242, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "after", "round": 0, "hot": 32.966, "first": 65.303, "plan": 1.199, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "after", "round": 0, "hot": 14.53, "first": 28.442, "plan": 2.779, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "before", "round": 0, "hot": 14.496, "first": 30.442, "plan": 2.773, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "before", "round": 0, "hot": 18.046, "first": 535.072, "plan": 4.861, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "after", "round": 0, "hot": 17.584, "first": 523.932, "plan": 4.91, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "after", "round": 0, "hot": 40.438, "first": 54.166, "plan": 1.657, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "before", "round": 0, "hot": 38.599, "first": 54.735, "plan": 1.672, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "before", "round": 0, "hot": 35.634, "first": 52.256, "plan": 1.201, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "after", "round": 0, "hot": 36.004, "first": 51.116, "plan": 1.225, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "after", "round": 0, "hot": 11.946, "first": 51.481, "plan": 3.089, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "before", "round": 0, "hot": 11.996, "first": 50.197, "plan": 3.119, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "before", "round": 0, "hot": 35.166, "first": 45.229, "plan": 1.22, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "after", "round": 0, "hot": 33.935, "first": 44.773, "plan": 1.225, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "after", "round": 0, "hot": 6.151, "first": 8.825, "plan": 0.956, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "before", "round": 0, "hot": 6.169, "first": 9.626, "plan": 0.923, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "before", "round": 0, "hot": 3.13, "first": 6.782, "plan": 1.553, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "after", "round": 0, "hot": 3.245, "first": 6.635, "plan": 1.614, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "after", "round": 0, "hot": 2.692, "first": 6.095, "plan": 1.522, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "before", "round": 0, "hot": 2.809, "first": 6.217, "plan": 1.607, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "before", "round": 0, "hot": 4.821, "first": 8.343, "plan": 2.428, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "after", "round": 0, "hot": 4.678, "first": 8.285, "plan": 2.392, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "after", "round": 0, "hot": 100.689, "first": 117.511, "plan": 2.549, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "before", "round": 0, "hot": 101.452, "first": 124.752, "plan": 2.642, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "before", "round": 0, "hot": 48.219, "first": 79.702, "plan": 1.176, "cols": 301543913, "dev": [], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "after", "round": 0, "hot": 48.289, "first": 70.382, "plan": 1.186, "cols": 301543913, "dev": [], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "after", "round": 0, "hot": 35.434, "first": 54.028, "plan": 1.22, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "before", "round": 0, "hot": 34.631, "first": 50.963, "plan": 1.186, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "before", "round": 0, "hot": 6.864, "first": 25.139, "plan": 3.301, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "after", "round": 0, "hot": 6.821, "first": 20.71, "plan": 3.261, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "after", "round": 0, "hot": 72.084, "first": 100.067, "plan": 1.842, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "before", "round": 0, "hot": 71.879, "first": 99.772, "plan": 1.854, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "before", "round": 0, "hot": 9.935, "first": 52.651, "plan": 3.253, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "after", "round": 0, "hot": 10.086, "first": 50.56, "plan": 3.284, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "after", "round": 0, "hot": 85.581, "first": 108.019, "plan": 2.117, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "before", "round": 0, "hot": 86.146, "first": 108.037, "plan": 2.154, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "before", "round": 0, "hot": 22.522, "first": 41.92, "plan": 1.385, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "after", "round": 0, "hot": 22.889, "first": 44.574, "plan": 1.366, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "after", "round": 0, "hot": 22.294, "first": 37.68, "plan": 4.638, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "before", "round": 0, "hot": 22.343, "first": 38.273, "plan": 4.686, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "before", "round": 0, "hot": 23.302, "first": 31.045, "plan": 1.219, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "after", "round": 0, "hot": 22.776, "first": 31.359, "plan": 1.198, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "after", "round": 0, "hot": 11.899, "first": 16.266, "plan": 1.043, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "before", "round": 0, "hot": 12.226, "first": 16.086, "plan": 1.038, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "before", "round": 0, "hot": 5.794, "first": 9.79, "plan": 1.583, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "after", "round": 0, "hot": 5.807, "first": 10.135, "plan": 1.561, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "after", "round": 0, "hot": 42.509, "first": 70.805, "plan": 3.247, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "before", "round": 0, "hot": 42.784, "first": 68.442, "plan": 3.306, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "before", "round": 0, "hot": 47.44, "first": 56.137, "plan": 1.637, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "after", "round": 0, "hot": 46.018, "first": 57.407, "plan": 1.626, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "after", "round": 0, "hot": 15.2, "first": 588.51, "plan": 3.866, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "before", "round": 0, "hot": 15.425, "first": 577.806, "plan": 3.836, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "before", "round": 0, "hot": 15.55, "first": 42.711, "plan": 0.93, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "after", "round": 0, "hot": 15.466, "first": 39.228, "plan": 0.929, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "after", "round": 0, "hot": 24.858, "first": 43.075, "plan": 2.556, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "before", "round": 0, "hot": 23.912, "first": 41.82, "plan": 2.568, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "before", "round": 0, "hot": 16.755, "first": 30.369, "plan": 6.135, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "after", "round": 0, "hot": 16.92, "first": 32.439, "plan": 6.118, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "after", "round": 0, "hot": 31.218, "first": 44.343, "plan": 2.954, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "before", "round": 0, "hot": 31.348, "first": 46.105, "plan": 2.94, "cols": 43179648, "dev": [], "same": null}
+{"suite": "clickbench", "query": "1", "side": "before", "round": 0, "hot": 0.873, "first": 1.7, "plan": 0.841, "cols": 0, "dev": [], "same": null}
+{"suite": "clickbench", "query": "1", "side": "after", "round": 0, "hot": 0.928, "first": 1.695, "plan": 0.896, "cols": 0, "dev": [], "same": null}
+{"suite": "clickbench", "query": "2", "side": "after", "round": 0, "hot": 2.108, "first": 9.166, "plan": 1.406, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "2", "side": "before", "round": 0, "hot": 2.095, "first": 8.184, "plan": 1.394, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "3", "side": "before", "round": 0, "hot": 3.001, "first": 13.68, "plan": 1.417, "cols": 40000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "3", "side": "after", "round": 0, "hot": 2.991, "first": 13.631, "plan": 1.382, "cols": 40000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "4", "side": "after", "round": 0, "hot": 2.832, "first": 14.747, "plan": 1.177, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "4", "side": "before", "round": 0, "hot": 2.785, "first": 11.513, "plan": 1.172, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "5", "side": "before", "round": 0, "hot": 11.869, "first": 21.924, "plan": 1.476, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "5", "side": "after", "round": 0, "hot": 11.759, "first": 22.595, "plan": 1.455, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "6", "side": "after", "round": 0, "hot": 32.896, "first": 92.803, "plan": 1.69, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "6", "side": "before", "round": 0, "hot": 32.335, "first": 91.371, "plan": 1.637, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "7", "side": "before", "round": 0, "hot": 2.029, "first": 4.806, "plan": 1.236, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "7", "side": "after", "round": 0, "hot": 2.077, "first": 3.776, "plan": 1.276, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "8", "side": "after", "round": 0, "hot": 3.605, "first": 8.629, "plan": 1.745, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "8", "side": "before", "round": 0, "hot": 3.512, "first": 9.186, "plan": 1.725, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "9", "side": "before", "round": 0, "hot": 21.232, "first": 40.254, "plan": 1.92, "cols": 129537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "9", "side": "after", "round": 0, "hot": 21.238, "first": 37.439, "plan": 1.907, "cols": 129537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "10", "side": "after", "round": 0, "hot": 51.861, "first": 80.757, "plan": 2.111, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "10", "side": "before", "round": 0, "hot": 52.786, "first": 77.782, "plan": 2.035, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "11", "side": "before", "round": 0, "hot": 8.377, "first": 22.935, "plan": 1.821, "cols": 259084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "11", "side": "after", "round": 0, "hot": 8.416, "first": 22.719, "plan": 1.83, "cols": 259084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "12", "side": "after", "round": 0, "hot": 8.983, "first": 24.223, "plan": 1.933, "cols": 279084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "12", "side": "before", "round": 0, "hot": 8.917, "first": 23.43, "plan": 1.884, "cols": 279084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "13", "side": "before", "round": 0, "hot": 30.306, "first": 75.653, "plan": 5.509, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "13", "side": "after", "round": 0, "hot": 30.049, "first": 79.422, "plan": 5.474, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "14", "side": "after", "round": 0, "hot": 71.638, "first": 132.171, "plan": 2.042, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "14", "side": "before", "round": 0, "hot": 71.927, "first": 129.388, "plan": 2.128, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "15", "side": "before", "round": 0, "hot": 29.533, "first": 94.594, "plan": 2.332, "cols": 281540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "15", "side": "after", "round": 0, "hot": 30.037, "first": 83.646, "plan": 2.276, "cols": 281540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "16", "side": "after", "round": 0, "hot": 16.879, "first": 28.033, "plan": 1.746, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "16", "side": "before", "round": 0, "hot": 17.303, "first": 28.693, "plan": 1.774, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "17", "side": "before", "round": 0, "hot": 47.84, "first": 106.599, "plan": 1.953, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "17", "side": "after", "round": 0, "hot": 50.379, "first": 109.479, "plan": 1.917, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "18", "side": "after", "round": 0, "hot": 37.032, "first": 88.218, "plan": 1.826, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "18", "side": "before", "round": 0, "hot": 36.54, "first": 83.743, "plan": 1.861, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "19", "side": "before", "round": 0, "hot": 84.098, "first": 153.365, "plan": 2.11, "cols": 434258032, "dev": [], "same": null}
+{"suite": "clickbench", "query": "19", "side": "after", "round": 0, "hot": 85.433, "first": 159.157, "plan": 2.084, "cols": 434258032, "dev": [], "same": null}
+{"suite": "clickbench", "query": "20", "side": "after", "round": 0, "hot": 2.585, "first": 9.801, "plan": 1.105, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "20", "side": "before", "round": 0, "hot": 2.59, "first": 10.205, "plan": 1.113, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "21", "side": "before", "round": 0, "hot": 27.152, "first": 180.092, "plan": 1.484, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "21", "side": "after", "round": 0, "hot": 27.402, "first": 158.491, "plan": 1.488, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "after", "round": 0, "hot": 15.417, "first": 175.034, "plan": 2.055, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "before", "round": 0, "hot": 19.477, "first": 172.583, "plan": 1.98, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "23", "side": "before", "round": 0, "hot": 24.898, "first": 457.081, "plan": 2.188, "cols": 2634515201, "dev": [], "same": null}
+{"suite": "clickbench", "query": "23", "side": "after", "round": 0, "hot": 24.912, "first": 420.338, "plan": 2.178, "cols": 2634515201, "dev": [], "same": null}
+{"suite": "clickbench", "query": "24", "side": "after", "round": 0, "hot": 65.977, "first": 229.76, "plan": 5.132, "cols": 1117338926, "dev": [], "same": null}
+{"suite": "clickbench", "query": "24", "side": "before", "round": 0, "hot": 65.293, "first": 207.805, "plan": 5.171, "cols": 1117338926, "dev": [], "same": null}
+{"suite": "clickbench", "query": "25", "side": "before", "round": 0, "hot": 9.322, "first": 29.998, "plan": 1.682, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "25", "side": "after", "round": 0, "hot": 9.386, "first": 28.67, "plan": 1.696, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "26", "side": "after", "round": 0, "hot": 7.97, "first": 55.665, "plan": 1.53, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "26", "side": "before", "round": 0, "hot": 8.022, "first": 50.75, "plan": 1.555, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "27", "side": "before", "round": 0, "hot": 9.746, "first": 31.067, "plan": 1.683, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "27", "side": "after", "round": 0, "hot": 9.702, "first": 27.939, "plan": 1.647, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "after", "round": 0, "hot": 36.996, "first": 163.987, "plan": 13.237, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "before", "round": 0, "hot": 33.69, "first": 186.716, "plan": 12.464, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "before", "round": 0, "hot": 794.872, "first": 893.281, "plan": 2.333, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "after", "round": 0, "hot": 792.618, "first": 815.137, "plan": 5.185, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "30", "side": "after", "round": 0, "hot": 13.462, "first": 23.206, "plan": 12.197, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "30", "side": "before", "round": 0, "hot": 13.403, "first": 24.42, "plan": 12.167, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "31", "side": "before", "round": 0, "hot": 19.399, "first": 77.566, "plan": 2.6, "cols": 364720072, "dev": [], "same": null}
+{"suite": "clickbench", "query": "31", "side": "after", "round": 0, "hot": 18.99, "first": 76.366, "plan": 2.567, "cols": 364720072, "dev": [], "same": null}
+{"suite": "clickbench", "query": "32", "side": "after", "round": 0, "hot": 24.113, "first": 91.812, "plan": 2.606, "cols": 431078712, "dev": [], "same": null}
+{"suite": "clickbench", "query": "32", "side": "before", "round": 0, "hot": 24.502, "first": 91.232, "plan": 2.611, "cols": 431078712, "dev": [], "same": null}
+{"suite": "clickbench", "query": "33", "side": "before", "round": 0, "hot": 123.84, "first": 143.635, "plan": 2.534, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "33", "side": "after", "round": 0, "hot": 122.243, "first": 148.568, "plan": 2.766, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "34", "side": "after", "round": 0, "hot": 129.617, "first": 277.471, "plan": 2.903, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "34", "side": "before", "round": 0, "hot": 125.546, "first": 273.721, "plan": 2.893, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "35", "side": "before", "round": 0, "hot": 128.488, "first": 290.94, "plan": 2.964, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "35", "side": "after", "round": 0, "hot": 127.535, "first": 295.487, "plan": 2.618, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "36", "side": "after", "round": 0, "hot": 19.511, "first": 33.271, "plan": 2.133, "cols": 43179320, "dev": [], "same": null}
+{"suite": "clickbench", "query": "36", "side": "before", "round": 0, "hot": 19.597, "first": 30.489, "plan": 2.135, "cols": 43179320, "dev": [], "same": null}
+{"suite": "clickbench", "query": "37", "side": "before", "round": 0, "hot": 11.697, "first": 119.698, "plan": 3.394, "cols": 1134159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "37", "side": "after", "round": 0, "hot": 11.745, "first": 116.395, "plan": 3.417, "cols": 1134159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "38", "side": "after", "round": 0, "hot": 8.317, "first": 55.557, "plan": 3.084, "cols": 1358814843, "dev": [], "same": null}
+{"suite": "clickbench", "query": "38", "side": "before", "round": 0, "hot": 8.215, "first": 55.51, "plan": 3.086, "cols": 1358814843, "dev": [], "same": null}
+{"suite": "clickbench", "query": "39", "side": "before", "round": 0, "hot": 6.49, "first": 96.458, "plan": 3.066, "cols": 1154159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "39", "side": "after", "round": 0, "hot": 6.439, "first": 95.067, "plan": 3.021, "cols": 1154159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "40", "side": "after", "round": 0, "hot": 31.121, "first": 220.444, "plan": 3.737, "cols": 2184267546, "dev": [], "same": null}
+{"suite": "clickbench", "query": "40", "side": "before", "round": 0, "hot": 30.584, "first": 218.682, "plan": 3.821, "cols": 2184267546, "dev": [], "same": null}
+{"suite": "clickbench", "query": "41", "side": "before", "round": 0, "hot": 6.507, "first": 26.676, "plan": 3.015, "cols": 275896600, "dev": [], "same": null}
+{"suite": "clickbench", "query": "41", "side": "after", "round": 0, "hot": 6.525, "first": 22.508, "plan": 2.974, "cols": 275896600, "dev": [], "same": null}
+{"suite": "clickbench", "query": "42", "side": "after", "round": 0, "hot": 6.313, "first": 21.096, "plan": 3.047, "cols": 229537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "42", "side": "before", "round": 0, "hot": 6.339, "first": 19.74, "plan": 3.104, "cols": 229537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "43", "side": "before", "round": 0, "hot": 5.767, "first": 19.836, "plan": 3.2, "cols": 189537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "43", "side": "after", "round": 0, "hot": 5.736, "first": 18.98, "plan": 3.153, "cols": 189537960, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q01", "side": "before", "round": 0, "hot": 12.064, "first": 708.178, "plan": 3.474, "cols": 72014580, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch-sf1", "query": "q01", "side": "after", "round": 0, "hot": 12.233, "first": 698.578, "plan": 3.383, "cols": 72014580, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch-sf1", "query": "q02", "side": "after", "round": 0, "hot": 9.868, "first": 21.33, "plan": 6.016, "cols": 40214825, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q02", "side": "before", "round": 0, "hot": 9.929, "first": 23.589, "plan": 6.0, "cols": 40214825, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q03", "side": "before", "round": 0, "hot": 10.314, "first": 53.383, "plan": 3.623, "cols": 149232445, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q03", "side": "after", "round": 0, "hot": 10.244, "first": 50.912, "plan": 3.576, "cols": 149232445, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q04", "side": "after", "round": 0, "hot": 7.464, "first": 34.253, "plan": 2.109, "cols": 147513766, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q04", "side": "before", "round": 0, "hot": 7.428, "first": 25.595, "plan": 2.143, "cols": 147513766, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q05", "side": "before", "round": 0, "hot": 8.567, "first": 53.364, "plan": 4.132, "cols": 166751938, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q05", "side": "after", "round": 0, "hot": 8.631, "first": 52.748, "plan": 4.117, "cols": 166751938, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q06", "side": "after", "round": 0, "hot": 2.549, "first": 34.19, "plan": 1.201, "cols": 54010935, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q06", "side": "before", "round": 0, "hot": 2.663, "first": 35.158, "plan": 1.223, "cols": 54010935, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q07", "side": "before", "round": 0, "hot": 14.309, "first": 59.941, "plan": 5.652, "cols": 186048580, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q07", "side": "after", "round": 0, "hot": 14.452, "first": 61.624, "plan": 5.691, "cols": 186048580, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q08", "side": "after", "round": 0, "hot": 12.023, "first": 69.718, "plan": 7.213, "cols": 224430998, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q08", "side": "before", "round": 0, "hot": 12.03, "first": 75.102, "plan": 7.248, "cols": 224430998, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q09", "side": "before", "round": 0, "hot": 28.548, "first": 98.326, "plan": 5.249, "cols": 245877711, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q09", "side": "after", "round": 0, "hot": 27.582, "first": 96.618, "plan": 5.224, "cols": 245877711, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q10", "side": "after", "round": 0, "hot": 22.413, "first": 75.086, "plan": 4.441, "cols": 250721086, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q10", "side": "before", "round": 0, "hot": 22.802, "first": 74.388, "plan": 4.318, "cols": 250721086, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q11", "side": "before", "round": 0, "hot": 7.575, "first": 16.86, "plan": 3.881, "cols": 23700425, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q11", "side": "after", "round": 0, "hot": 7.509, "first": 15.492, "plan": 3.882, "cols": 23700425, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q12", "side": "after", "round": 0, "hot": 8.882, "first": 34.638, "plan": 2.726, "cols": 269573952, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q12", "side": "before", "round": 0, "hot": 8.829, "first": 36.657, "plan": 2.712, "cols": 269573952, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q13", "side": "before", "round": 0, "hot": 16.299, "first": 46.782, "plan": 1.95, "cols": 131182072, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q13", "side": "after", "round": 0, "hot": 16.204, "first": 45.085, "plan": 1.94, "cols": 131182072, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q14", "side": "after", "round": 0, "hot": 5.28, "first": 48.456, "plan": 2.455, "cols": 113375247, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q14", "side": "before", "round": 0, "hot": 5.333, "first": 50.175, "plan": 2.488, "cols": 113375247, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q15", "side": "before", "round": 0, "hot": 6.864, "first": 557.082, "plan": 3.275, "cols": 270368987, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch-sf1", "query": "q15", "side": "after", "round": 0, "hot": 6.685, "first": 547.289, "plan": 3.22, "cols": 270368987, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch-sf1", "query": "q16", "side": "after", "round": 0, "hot": 7.454, "first": 14.111, "plan": 2.618, "cols": 26034443, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q16", "side": "before", "round": 0, "hot": 7.265, "first": 14.952, "plan": 2.566, "cols": 26034443, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q17", "side": "before", "round": 0, "hot": 7.207, "first": 45.672, "plan": 3.458, "cols": 181891810, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q17", "side": "after", "round": 0, "hot": 7.2, "first": 44.206, "plan": 3.459, "cols": 181891810, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q18", "side": "after", "round": 0, "hot": 27.62, "first": 59.395, "plan": 4.056, "cols": 192462352, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q18", "side": "before", "round": 0, "hot": 27.447, "first": 56.77, "plan": 4.019, "cols": 192462352, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q19", "side": "before", "round": 0, "hot": 6.903, "first": 60.376, "plan": 3.167, "cols": 394468475, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q19", "side": "after", "round": 0, "hot": 6.953, "first": 58.566, "plan": 3.159, "cols": 394468475, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q20", "side": "after", "round": 0, "hot": 9.003, "first": 43.343, "plan": 4.53, "cols": 259441873, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q20", "side": "before", "round": 0, "hot": 9.038, "first": 44.121, "plan": 4.521, "cols": 259441873, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q21", "side": "before", "round": 0, "hot": 27.056, "first": 51.958, "plan": 5.137, "cols": 193000940, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q21", "side": "after", "round": 0, "hot": 27.218, "first": 50.552, "plan": 5.123, "cols": 193000940, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q22", "side": "after", "round": 0, "hot": 5.909, "first": 17.806, "plan": 2.933, "cols": 21833040, "dev": [], "same": null}
+{"suite": "tpch-sf1", "query": "q22", "side": "before", "round": 0, "hot": 5.945, "first": 18.96, "plan": 2.954, "cols": 21833040, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "after", "round": 0, "hot": 15.313, "first": 222.06, "plan": 2.052, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "before", "round": 0, "hot": 17.965, "first": 174.134, "plan": 1.961, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "after", "round": 0, "hot": 32.757, "first": 164.669, "plan": 12.103, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "before", "round": 0, "hot": 33.873, "first": 167.733, "plan": 12.265, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "before", "round": 0, "hot": 787.698, "first": 901.979, "plan": 2.328, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "after", "round": 0, "hot": 795.569, "first": 814.06, "plan": 4.921, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "before", "round": 1, "hot": 18.998, "first": 184.907, "plan": 1.994, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "after", "round": 1, "hot": 15.376, "first": 176.813, "plan": 2.014, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "before", "round": 1, "hot": 34.306, "first": 159.806, "plan": 12.08, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "after", "round": 1, "hot": 34.766, "first": 166.38, "plan": 12.251, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "after", "round": 1, "hot": 798.124, "first": 809.081, "plan": 4.95, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "before", "round": 1, "hot": 798.363, "first": 888.497, "plan": 2.331, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "after", "round": 2, "hot": 15.33, "first": 175.824, "plan": 2.058, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "before", "round": 2, "hot": 19.743, "first": 172.201, "plan": 1.995, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "after", "round": 2, "hot": 34.664, "first": 166.687, "plan": 12.287, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "before", "round": 2, "hot": 33.808, "first": 167.641, "plan": 12.421, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "before", "round": 2, "hot": 783.303, "first": 861.591, "plan": 2.304, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "after", "round": 2, "hot": 818.729, "first": 789.474, "plan": 4.992, "cols": 1010107940, "dev": [], "same": null}

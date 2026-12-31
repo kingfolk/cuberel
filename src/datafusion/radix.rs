@@ -33,6 +33,7 @@ use super::{
     exec::with_children,
 };
 use ::datafusion::{
+    arrow::compute::cast,
     common::{
         DataFusionError, Result, exec_datafusion_err, exec_err,
         runtime::JoinSet,
@@ -78,12 +79,17 @@ use std::{
     ops::{Deref, Range},
     sync::{Arc, Mutex, Weak},
 };
+use text::{Pinned, Text};
 
 mod keys;
+mod text;
 
 /// Partial groups collected before they are scattered.
 const BLOCK: usize = 1 << 16;
-/// Blocks after which a task looks for keys that repeat across them.
+/// The same when their strings, which are wider than other states, would not fit
+/// the cache and hardly any key repeats.
+const TEXT_BLOCK: usize = 1 << 14;
+/// Blocks of [`BLOCK`] after which a task looks for keys that repeat across them.
 const COMPACT: usize = 16;
 /// Recent keys one task finds again, as a power of two: 16 bytes each.
 const RECENT_BITS: u32 = 12;
@@ -110,6 +116,16 @@ enum Kind {
     Moments,
     Min,
     Max,
+    /// The least string, in [`States::texts`].
+    Least,
+    /// The same of the greatest.
+    Greatest,
+}
+
+impl Kind {
+    fn is_text(self) -> bool {
+        matches!(self, Self::Least | Self::Greatest)
+    }
 }
 
 /// A state and how its value is computed.
@@ -289,6 +305,8 @@ struct States {
     seen: Seen,
     /// Instead of the others, for [`Kind::Moments`].
     moments: Vec<Moments>,
+    /// The same for strings.
+    texts: Vec<Text>,
 }
 
 /// Partial groups ordered by part.
@@ -341,12 +359,16 @@ struct Builder<'a, const N: usize> {
     /// The part of every key, when its hash is at hand.
     parts: Vec<u32>,
     arena: Arena,
+    /// The strings of the open block's states.
+    pinned: Pinned,
     null: Option<u32>,
     states: Vec<States>,
     /// Bound on the magnitude of any exact sum in the open block.
     used: u128,
     groups: Vec<u32>,
     blocks: Vec<Block<N>>,
+    /// Partial groups from which to close a block.
+    block: usize,
     /// The blocks at which to look for repeated keys next.
     compact_at: usize,
     merger: Merger,
@@ -355,6 +377,8 @@ struct Builder<'a, const N: usize> {
 /// One batch's argument of one aggregate.
 struct Argument {
     words: Vec<i64>,
+    /// Instead of the words, for strings.
+    text: Option<StringViewArray>,
     nulls: Option<NullBuffer>,
     /// The largest magnitude, for an exact sum.
     largest: u64,
@@ -376,12 +400,14 @@ impl<'a, const N: usize> Builder<'a, N> {
             keys: vec![],
             parts: vec![],
             arena: Arena::default(),
+            pinned: Pinned::default(),
             null: None,
             states: aggregates.iter().map(|_| States::default()).collect(),
             used: 0,
             groups: vec![],
             blocks: vec![],
             compact_at: COMPACT,
+            block: BLOCK,
             merger: Merger::default(),
         }
     }
@@ -392,28 +418,41 @@ impl<'a, const N: usize> Builder<'a, N> {
         }
         let largest = arguments.iter().map(|a| a.largest).max().unwrap_or(0);
         let need = u128::from(largest) * rows.len() as u128;
-        if rows.len() > 1 && (need > HEADROOM || rows.len() > BLOCK) {
+        if rows.len() > 1 && (need > HEADROOM || rows.len() > self.block) {
             let middle = rows.start + rows.len() / 2;
             self.push(keys, arguments, rows.start..middle)?;
             return self.push(keys, arguments, middle..rows.end);
         }
-        if self.keys.len() + rows.len() > BLOCK || self.used + need > HEADROOM {
+        if self.keys.len() + rows.len() > self.block || self.used + need > HEADROOM {
             self.flush()?;
         }
         self.used += need;
         self.assign(keys, rows.clone());
-        for ((aggregate, states), argument) in
-            self.aggregates.iter().zip(&mut self.states).zip(arguments)
+        for (i, ((aggregate, states), argument)) in
+            (self.aggregates.iter().zip(&mut self.states).zip(arguments)).enumerate()
         {
+            let nulls = argument
+                .nulls
+                .as_ref()
+                .map(|n| n.slice(rows.start, rows.len()));
+            if let Some(text) = &argument.text {
+                let greatest = aggregate.kind == Kind::Greatest;
+                states.texts.resize(self.keys.len(), Text::none(greatest));
+                self.pinned.update(
+                    i,
+                    greatest,
+                    &mut states.texts,
+                    &self.groups,
+                    &text.slice(rows.start, rows.len()),
+                    nulls.as_ref(),
+                );
+                continue;
+            }
             let words = if aggregate.arg.is_some() && aggregate.kind != Kind::Count {
                 &argument.words[rows.clone()]
             } else {
                 &[]
             };
-            let nulls = argument
-                .nulls
-                .as_ref()
-                .map(|n| n.slice(rows.start, rows.len()));
             states.update(
                 aggregate.kind,
                 &self.groups,
@@ -494,7 +533,15 @@ impl<'a, const N: usize> Builder<'a, N> {
             .states
             .iter_mut()
             .map(|s| {
+                // Before they are scattered: the strings of an open block do not
+                // fit the caches, and are read in their order this way.
+                self.pinned.keep(&mut s.texts, &mut self.arena);
+                let texts = match s.texts.first() {
+                    Some(&any) => scatter(&s.texts, &targets, any),
+                    None => vec![],
+                };
                 let states = States {
+                    texts,
                     words: scatter(&s.words, &targets, 0),
                     high: s.high.take().map(|high| scatter(&high, &targets, 0)),
                     seen: s.seen.take().map(|seen| scatter(&seen, &targets, false)),
@@ -502,9 +549,11 @@ impl<'a, const N: usize> Builder<'a, N> {
                 };
                 s.words.clear();
                 s.moments.clear();
+                s.texts.clear();
                 states
             })
             .collect();
+        self.pinned.clear();
         self.blocks.push(Block {
             keys: scatter(&self.keys, &targets, [0; N]),
             states,
@@ -526,7 +575,8 @@ impl<'a, const N: usize> Builder<'a, N> {
 
     /// Make the recent keys fit the distinct keys of the first block, when
     /// fewer than a quarter of its partial groups. More of them only miss
-    /// the recent ones; a larger table is slower to fill.
+    /// the recent ones; a larger table is slower to fill. Blocks with strings
+    /// are then smaller.
     fn resize_recent(&mut self) {
         let parts = self.partitions * splits(self.partitions);
         let block = &self.blocks[0];
@@ -542,6 +592,10 @@ impl<'a, const N: usize> Builder<'a, N> {
         }
         let distinct = distinct * step;
         if partial == 0 || distinct * 4 > partial * step {
+            if self.aggregates.iter().any(|a| a.kind.is_text()) {
+                self.block = TEXT_BLOCK;
+                self.compact_at = COMPACT * BLOCK / TEXT_BLOCK;
+            }
             return;
         }
         let bits = (distinct * 2).next_power_of_two().trailing_zeros();
@@ -589,6 +643,13 @@ impl<'a, const N: usize> Builder<'a, N> {
             for (i, aggregate) in self.aggregates.iter().enumerate() {
                 let parts = self.merger.states(&slices, i);
                 let states = &mut merged.states[i];
+                if aggregate.kind.is_text() {
+                    let from = self.arena.chunks();
+                    let mut texts = merge_texts(aggregate.kind, &slices, parts, keys.len(), from);
+                    text::relocate(&mut texts, &self.arena, &mut arena);
+                    states.texts.extend(texts);
+                    continue;
+                }
                 if aggregate.kind == Kind::Moments {
                     states.moments.extend(merge_moments(parts, keys.len()));
                     continue;
@@ -618,7 +679,7 @@ impl<'a, const N: usize> Builder<'a, N> {
         }
         self.blocks = vec![merged];
         self.arena = arena;
-        self.compact_at = COMPACT;
+        self.compact_at = COMPACT * BLOCK / self.block;
     }
 }
 
@@ -842,6 +903,16 @@ impl<const N: usize> Parts for Partials<N> {
         };
         for output in &aggregates.outputs {
             columns.push(match *output {
+                Output::Aggregate(i) if aggregates.states[i].kind.is_text() => {
+                    let Aggregate { kind, output, .. } = &aggregates.states[i];
+                    let states = merger.states(&slices, i);
+                    let texts = merge_texts(*kind, &slices, states, total, &self.buffers);
+                    let texts = text::array(&texts, &self.buffers);
+                    match output {
+                        DataType::Utf8View => texts,
+                        _ => cast(&texts, output)?,
+                    }
+                }
                 Output::Aggregate(i) => {
                     merge_states(&aggregates.states[i], || merger.states(&slices, i), total)?
                 }
@@ -969,6 +1040,19 @@ fn merge_words<'a>(
         seen.add(states, range, groups);
     }
     (values, seen.finish())
+}
+
+/// The least or greatest strings of `total` groups, over `buffers`.
+fn merge_texts<'a, const N: usize, B: Deref<Target = [u8]>>(
+    kind: Kind,
+    slices: &'a [Slice<'a, N>],
+    parts: impl Iterator<Item = (&'a States, Range<usize>, &'a [u32])>,
+    total: usize,
+    buffers: &[B],
+) -> Vec<Text> {
+    let parts = (slices.iter().zip(parts))
+        .map(|(slice, (states, range, groups))| (&states.texts[range], groups, slice.base));
+    text::merge(kind == Kind::Greatest, parts, total, buffers)
 }
 
 fn merge_moments<'a>(
@@ -1220,6 +1304,10 @@ impl RadixAggregateExec {
                     Kind::Min
                 } else if udf.is::<Max>() && word_type(&input) && input == output {
                     Kind::Max
+                } else if udf.is::<Min>() && input.is_string() && input == output {
+                    Kind::Least
+                } else if udf.is::<Max>() && input.is_string() && input == output {
+                    Kind::Greatest
                 } else if is_sum(udf) {
                     match (&input, &output) {
                         (DataType::Int64, DataType::Int64) if udf.is::<CheckedSum>() => {
@@ -1243,8 +1331,13 @@ impl RadixAggregateExec {
             })
             .collect::<Option<Vec<_>>>()?;
         // A guess for the bytes of a long string.
-        let bytes = |s: &Aggregate| if s.kind == Kind::Moments { 24 } else { 9 };
+        let bytes = |s: &Aggregate| match s.kind {
+            Kind::Moments => 24,
+            Kind::Least | Kind::Greatest => 48,
+            _ => 9,
+        };
         let bytes: usize = states.iter().map(bytes).sum();
+        let texts = layout.texts() > 0 || states.iter().any(|s| s.kind.is_text());
         let width = (layout.words() * 8 + layout.texts() * 32 + bytes) as u64;
         let rows = super::global::row_bound(first.input(), 0).ok();
         if rows.is_some_and(|rows| rows < min_rows) {
@@ -1258,7 +1351,11 @@ impl RadixAggregateExec {
         let few = few.clamp(FEW_GROUPS, 2.0 * FEW_GROUPS);
         // With a lower least number of rows, a part of that.
         let part = min_rows as f64 / super::THROUGHPUT_RADIX_AGGREGATE_ROWS as f64;
-        if few_groups(first.input(), &keys, (few * part.min(1.0)).floor()) {
+        // DataFusion allocates each string: 17 to 31 ms for 6M rows with 100 to
+        // 10,000 groups, here 7 to 18. But not for keys that are long strings too:
+        // 1.5M rows with 1000 of them took 10 ms there and 16 ms here.
+        let strings = states.iter().any(|s| s.kind.is_text()) && layout.texts() == 0;
+        if !strings && few_groups(first.input(), &keys, (few * part.min(1.0)).floor()) {
             return None;
         }
         Some(Self {
@@ -1266,7 +1363,7 @@ impl RadixAggregateExec {
             input: first.input().clone(),
             // Nothing bounds the strings.
             bytes: rows
-                .filter(|_| layout.texts() == 0)
+                .filter(|_| !texts)
                 .and_then(|rows| rows.checked_mul(width)),
             likely: likely.map(|rows| rows * width as f64),
             keys,
@@ -1396,6 +1493,7 @@ async fn aggregate<const N: usize>(
         .iter()
         .map(|_| Argument {
             words: vec![],
+            text: None,
             nulls: None,
             largest: 0,
         })
@@ -1415,7 +1513,12 @@ async fn aggregate<const N: usize>(
             };
             let values = arg.evaluate(&batch)?.into_array(rows)?;
             argument.nulls = values.logical_nulls().filter(|n| n.null_count() > 0);
-            if aggregate.kind != Kind::Count {
+            if aggregate.kind.is_text() {
+                argument.text = Some(match values.data_type() {
+                    DataType::Utf8View => values.as_string_view().clone(),
+                    _ => cast(&values, &DataType::Utf8View)?.as_string_view().clone(),
+                });
+            } else if aggregate.kind != Kind::Count {
                 words(&values, &mut argument.words)?;
             }
             if aggregate.kind == Kind::Sum {
@@ -1460,6 +1563,7 @@ impl<const N: usize> Block<N> {
             (s.words.len() + s.high.as_ref().map_or(0, Vec::len)) * 8
                 + s.seen.as_ref().map_or(0, Vec::len)
                 + size_of_val(&s.moments[..])
+                + size_of_val(&s.texts[..])
         };
         self.keys.len() * N * 8
             + self.offsets.len() * 4

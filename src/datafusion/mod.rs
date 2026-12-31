@@ -778,10 +778,10 @@ impl AdapterOptions {
     /// its input has no proven bound below `min_rows` rows (default: 0,
     /// never). Its keys are integers, decimals, booleans, dates, timestamps
     /// and strings, up to 64 bytes a row, where a string takes 16 and its hash
-    /// another 8. It computes SUM, COUNT, MIN and MAX of integers and of
-    /// decimals up to 18 digits, AVG of integers up to 32 bits, or nothing
-    /// (DISTINCT). Its output keeps the hash
-    /// partitioning. It holds its partial groups in memory; a query whose
+    /// another 8. It computes COUNT, SUM and AVG of integers, doubles and
+    /// decimals up to 18 digits, MIN and MAX of dates, strings, integers and
+    /// such decimals, variances and standard deviations, or nothing (DISTINCT).
+    /// Its output keeps the hash partitioning. It holds its partial groups in memory; a query whose
     /// memory limit may be too low for them runs DataFusion's own aggregate,
     /// which can spill.
     pub fn with_radix_aggregates(mut self, min_rows: u64) -> Self {

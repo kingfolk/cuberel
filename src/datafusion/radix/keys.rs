@@ -92,7 +92,8 @@ pub(super) struct Arena {
 }
 
 impl Arena {
-    fn add(&mut self, bytes: &[u8]) -> u64 {
+    /// The second word of a view of the copied `bytes`.
+    pub(super) fn add(&mut self, bytes: &[u8]) -> u64 {
         let room = |c: &Vec<u8>| c.capacity() - c.len() >= bytes.len();
         if !self.chunks.last().is_some_and(room) {
             self.chunks.push(Vec::with_capacity(CHUNK.max(bytes.len())));
@@ -115,12 +116,14 @@ impl Arena {
 }
 
 /// The bytes of a long string whose view is `head` and `tail`.
-fn bytes<B: Deref<Target = [u8]>>(buffers: &[B], head: u64, tail: u64) -> &[u8] {
+#[inline]
+pub(super) fn bytes<B: Deref<Target = [u8]>>(buffers: &[B], head: u64, tail: u64) -> &[u8] {
     let at = (tail >> 32) as usize;
     &buffers[tail as u32 as usize][at..at + head as u32 as usize]
 }
 
-fn long(head: u64) -> bool {
+#[inline]
+pub(super) fn long(head: u64) -> bool {
     head as u32 > INLINE
 }
 
