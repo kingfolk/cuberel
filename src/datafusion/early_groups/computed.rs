@@ -57,11 +57,14 @@ pub(super) fn rewrite(
     }
     let read: BTreeSet<usize> = keys.iter().flat_map(dictionary::columns).collect();
     let read: Vec<usize> = read.into_iter().collect();
+    let schema = input.schema();
+    if !read.iter().all(|&c| exact(schema.field(c).data_type())) {
+        return Ok(None);
+    }
     let Some(rows) = estimate::rows(input).filter(|&rows| rows >= min_rows as f64) else {
         return Ok(None);
     };
     // Last, as it reads the tables.
-    let schema = input.schema();
     let columns: Vec<_> = read.iter().map(|&c| column(&schema, c)).collect();
     let most = most.min((rows / ROWS_PER_VALUE).floor());
     if read.is_empty() || up_to(input, &columns, most) != Some(true) {
@@ -101,6 +104,15 @@ pub(super) fn rewrite(
     let partial = ProjectionExec::try_new(exprs, grouped)?;
     let new = with_children(plan.clone(), vec![Arc::new(partial)])?;
     Ok((new.schema() == plan.schema()).then_some(new))
+}
+
+/// Whether values of this type that a GROUP BY takes as equal are the same to
+/// every expression. The two zeros of a float are not: their strings differ.
+fn exact(data_type: &DataType) -> bool {
+    match data_type {
+        DataType::Dictionary(_, values) => exact(values),
+        other => !other.is_floating() && !other.is_nested(),
+    }
 }
 
 /// The most values for which computing `expr` once for each is worth grouping

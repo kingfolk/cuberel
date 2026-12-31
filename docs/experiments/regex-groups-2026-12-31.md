@@ -29,6 +29,7 @@ Final(Projection(f(x), Aggregate(输入) GROUP BY x)) GROUP BY f(x)
 
 - 分组键里有 `regexp_replace` 等正则函数，或者 `~` 一类的匹配。其他键可以是任意确定的表达式。
 - 聚合函数是 `count`、`sum`、`avg`、`min`、`max`，可以带 `FILTER`，不含溢出时报错的 64 位整数 `sum`。
+- 表达式读的列不是浮点数，也不是嵌套类型。`GROUP BY` 把 `-0.0` 和 `0.0` 当作一组，而它们转成的字符串不同，先分组就会把两组结果并成一组。
 - 抽样估计每个值至少有 4 行，并且不同的值不太多：替换不超过 32,768 个，只判断是否匹配不超过 4,096 个。
 
 它与[分组集](grouping-sets-2026-12-30.md)共用选项 `AdapterOptions::with_early_groups`。
@@ -82,6 +83,6 @@ SF10 的 1500 万个订单：第一条从 942 降到 44 ms，第二条从 988 �
 
 ## 核对
 
-[datafusion_early_groups.rs](../../tests/datafusion_early_groups.rs) 逐行对照 DataFusion：五条改写的查询和五条不该改写的。其中有 `NULL`、读两列的表达式、嵌在别的函数里的正则、连接之后的分组、`FILTER` 和溢出时报错的 `sum`。
+[datafusion_early_groups.rs](../../tests/datafusion_early_groups.rs) 逐行对照 DataFusion：五条改写的查询和六条不该改写的。其中有 `NULL`、两种零、读两列的表达式、嵌在别的函数里的正则、连接之后的分组、`FILTER` 和溢出时报错的 `sum`。
 
 原始数据：[benchmarks/regex-groups-2026-12-31.jsonl](benchmarks/regex-groups-2026-12-31.jsonl)。

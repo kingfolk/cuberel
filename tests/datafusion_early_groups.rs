@@ -140,6 +140,15 @@ fn tables(ctx: &SessionContext, customers: i64) {
                 Arc::new(all().map(|i| Some((i % 9) as i32)).collect::<Date32Array>()),
             ),
             (
+                // Equal zeros with different strings.
+                "o_zero",
+                Arc::new(
+                    all()
+                        .map(|i| Some([0.0, -0.0, 1.5, f64::NAN][i as usize % 4]))
+                        .collect::<Float64Array>(),
+                ),
+            ),
+            (
                 "o_text",
                 strings(all().map(|i| Some(format!("order {}", i % 300)))),
             ),
@@ -326,6 +335,8 @@ const COMPUTED_LATE: &[&str] = &[
     "SELECT regexp_replace(c_note, '[0-9]+$', '') AS k, count(*) AS n FROM cust GROUP BY 1 ORDER BY 1",
     "SELECT regexp_replace(o_text, 'order', o_float::varchar) AS k, count(*) AS n \
      FROM ord GROUP BY 1 ORDER BY 1",
+    // Zeros that make one group and have two strings.
+    "SELECT regexp_replace(o_zero::varchar, '0$', '') AS k, count(*) AS n FROM ord GROUP BY 1 ORDER BY 1",
     // Cheap, and a sum that is checked.
     "SELECT upper(o_text) AS k, count(*) AS n FROM ord GROUP BY 1 ORDER BY 1",
     "SELECT regexp_replace(o_text, '^order (.).*$', '\\1') AS k, sum(o_key) AS s \
