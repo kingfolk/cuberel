@@ -1,7 +1,9 @@
-//! GROUP BYs that add up a join's large input before it, and those with
-//! grouping sets that make them of the groups of all columns, against
-//! DataFusion's own results (`docs/experiments/heldout-2026-12.md`,
-//! `docs/experiments/grouping-sets-2026-12-30.md`).
+//! GROUP BYs that add up a join's large input before it, that make grouping
+//! sets of the groups of all columns, or that compute a regular expression once
+//! for each value, against DataFusion's own results
+//! (`docs/experiments/heldout-2026-12.md`,
+//! `docs/experiments/grouping-sets-2026-12-30.md`,
+//! `docs/experiments/regex-groups-2026-12-31.md`).
 #![cfg(feature = "datafusion")]
 use arrow_array::{
     ArrayRef, Date32Array, Decimal128Array, Float64Array, Int32Array, Int64Array, RecordBatch,
@@ -292,6 +294,44 @@ const PLAIN_SETS: &[&str] = &[
      ORDER BY o_key, o_date, n",
 ];
 
+/// GROUP BYs of what a regular expression makes of a column, over the groups of
+/// that column.
+const COMPUTED: &[&str] = &[
+    // Every function.
+    "SELECT regexp_replace(o_text, '^order (.).*$', '\\1') AS k, count(*) AS n, count(o_small) AS a, \
+     sum(o_small) AS b, avg(o_small) AS c, avg(o_float) AS d, avg(o_price) AS e, min(o_text) AS f, \
+     max(o_big) AS g, min(o_date) AS h, sum(o_price * (1 - o_part)) AS i, \
+     count(*) FILTER (WHERE o_days > 50) AS j \
+     FROM ord GROUP BY 1 ORDER BY 1",
+    // Below other functions, beside other columns, and twice.
+    "SELECT upper(regexp_replace(o_text, 'r.*(.)$', '\\1')) AS k, o_date, \
+     length(regexp_replace(o_text, '1+', '')) AS l, sum(o_float) AS s \
+     FROM ord GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    // Computed in a query below, of two columns and with NULLs, and nothing to
+    // add up.
+    "SELECT k, count(*) AS n, min(l) AS m FROM (SELECT \
+     regexp_replace(CASE WHEN o_date = 3 THEN NULL ELSE o_text END, '[0-9]$', '') AS k, \
+     length(o_text) + 1 AS l FROM ord) GROUP BY k HAVING count(*) > 1 ORDER BY k",
+    "SELECT DISTINCT regexp_like(o_text, '[67]$') AS k FROM ord ORDER BY k",
+];
+
+/// One over a join, whose large input is added up before it as well.
+const COMPUTED_JOIN: &str = "SELECT regexp_replace(c_name, '[0-9]$', '') AS k, sum(o_price) AS s \
+     FROM cust JOIN ord ON c_key = o_cust GROUP BY 1 ORDER BY 1";
+
+/// The same computed for every row.
+const COMPUTED_LATE: &[&str] = &[
+    // Few rows for each value, of one column and of two.
+    "SELECT regexp_replace(c_name, '[0-9]$', '') AS k, count(*) AS n FROM cust GROUP BY 1 ORDER BY 1",
+    "SELECT regexp_replace(c_note, '[0-9]+$', '') AS k, count(*) AS n FROM cust GROUP BY 1 ORDER BY 1",
+    "SELECT regexp_replace(o_text, 'order', o_float::varchar) AS k, count(*) AS n \
+     FROM ord GROUP BY 1 ORDER BY 1",
+    // Cheap, and a sum that is checked.
+    "SELECT upper(o_text) AS k, count(*) AS n FROM ord GROUP BY 1 ORDER BY 1",
+    "SELECT regexp_replace(o_text, '^order (.).*$', '\\1') AS k, sum(o_key) AS s \
+     FROM ord GROUP BY 1 ORDER BY 1",
+];
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn early_groups() {
     const CUSTOMERS: i64 = 400;
@@ -302,9 +342,13 @@ async fn early_groups() {
     let off = adapter(CUSTOMERS, options().with_early_groups(0));
     let few = adapter(CUSTOMERS, options());
     let mut wrong = vec![];
-    let rewritten = EARLY.iter().chain(SETS).map(|q| (q, 1));
-    let kept = LATE.iter().chain(PLAIN_SETS).map(|q| (q, 0));
-    for (sql, more) in rewritten.chain(kept) {
+    let rewritten = EARLY.iter().chain(SETS).chain(COMPUTED).map(|q| (*q, 1));
+    let kept = LATE
+        .iter()
+        .chain(PLAIN_SETS)
+        .chain(COMPUTED_LATE)
+        .map(|q| (*q, 0));
+    for (sql, more) in rewritten.chain([(COMPUTED_JOIN, 2)]).chain(kept) {
         let (_, expected) = run(&plain, sql).await;
         let (own, got) = run(&off, sql).await;
         assert_eq!(got, expected, "{sql}\n{own}");

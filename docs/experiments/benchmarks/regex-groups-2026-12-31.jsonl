@@ -1,0 +1,281 @@
+{"suite": "sf1", "query": "SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, count(*) AS n FROM orders GROUP BY 1 ORDER BY 1", "before_ms": [101.3, 100.4], "after_ms": [2.9, 2.8], "duckdb_memory_ms": 58.9}
+{"suite": "sf1", "query": "SELECT k, count(*) AS n, avg(length(o_clerk)) AS a, min(o_clerk) AS b, sum(o_totalprice) AS s FROM (SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, o_clerk, o_totalprice FROM orders) t GROUP BY k ORDER BY k", "before_ms": [103.5, 103.9], "after_ms": [15.0, 12.3], "duckdb_memory_ms": 61.5}
+{"suite": "sf1", "query": "SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, o_orderpriority, count(*) AS n FROM orders GROUP BY 1, 2 ORDER BY 1, 2", "before_ms": [99.9, 100.9], "after_ms": [4.4, 4.3], "duckdb_memory_ms": 64.6}
+{"suite": "sf1", "query": "SELECT regexp_replace(o_comment, '^([a-z]*) .*$', '\\1') AS k, count(*) AS n FROM orders GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", "before_ms": [33.7, 34.3], "after_ms": [33.9, 33.1], "duckdb_memory_ms": 65.2}
+{"suite": "sf1", "query": "SELECT regexp_replace(l_shipmode, '[AEIOU]', '', 'g') AS k, count(*) AS n FROM lineitem GROUP BY 1 ORDER BY 1", "before_ms": [113.3, 114.3], "after_ms": [4.1, 3.3], "duckdb_memory_ms": 221.9}
+{"suite": "sf1", "query": "SELECT count(DISTINCT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1')) FROM orders", "before_ms": [98.5, 99.6], "after_ms": [98.3, 95.2], "duckdb_memory_ms": 59.1}
+{"suite": "sf1", "query": "SELECT max(regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1')) FROM orders", "before_ms": [101.7, 100.8], "after_ms": [96.9, 97.4], "duckdb_memory_ms": 57.6}
+{"suite": "sf1", "query": "SELECT split_part(o_clerk, '#', 2) AS k, count(*) AS n FROM orders GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", "before_ms": [7.5, 7.5], "after_ms": [6.9, 7.0], "duckdb_memory_ms": 17.5}
+{"suite": "sf10", "query": "SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, count(*) AS n FROM orders GROUP BY 1 ORDER BY 1", "before_ms": [942.2], "after_ms": [43.9]}
+{"suite": "sf10", "query": "SELECT k, count(*) AS n, avg(length(o_clerk)) AS a, min(o_clerk) AS b, sum(o_totalprice) AS s FROM (SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, o_clerk, o_totalprice FROM orders) t GROUP BY k ORDER BY k", "before_ms": [987.9], "after_ms": [128.4]}
+{"suite": "sf10", "query": "SELECT regexp_replace(o_clerk, '^Clerk#0*([0-9])[0-9]*$', '\\1') AS k, o_orderpriority, count(*) AS n FROM orders GROUP BY 1, 2 ORDER BY 1, 2", "before_ms": [939.4], "after_ms": [933.6]}
+{"suite": "synthetic", "kind": "match", "column": "a1k", "before_ms": [2.9, 2.9], "after_ms": [4.8, 4.9]}
+{"suite": "synthetic", "kind": "replace", "column": "a1k", "before_ms": [236.6, 237.2], "after_ms": [5.4, 5.3]}
+{"suite": "synthetic", "kind": "match", "column": "a1k_l", "before_ms": [2.9, 3.0], "after_ms": [5.0, 5.1]}
+{"suite": "synthetic", "kind": "replace", "column": "a1k_l", "before_ms": [175.3, 174.9], "after_ms": [5.4, 5.4]}
+{"suite": "synthetic", "kind": "match", "column": "b8k", "before_ms": [22.8, 23.1], "after_ms": [22.8, 23.3]}
+{"suite": "synthetic", "kind": "replace", "column": "b8k", "before_ms": [240.7, 238.6], "after_ms": [18.5, 18.5]}
+{"suite": "synthetic", "kind": "match", "column": "b8k_l", "before_ms": [24.1, 24.4], "after_ms": [24.0, 24.2]}
+{"suite": "synthetic", "kind": "replace", "column": "b8k_l", "before_ms": [179.6, 178.8], "after_ms": [29.9, 30.1]}
+{"suite": "synthetic", "kind": "match", "column": "c32k", "before_ms": [22.3, 22.1], "after_ms": [22.5, 22.2]}
+{"suite": "synthetic", "kind": "replace", "column": "c32k", "before_ms": [235.5, 238.8], "after_ms": [38.2, 38.1]}
+{"suite": "synthetic", "kind": "match", "column": "c32k_l", "before_ms": [22.5, 22.4], "after_ms": [22.5, 22.6]}
+{"suite": "synthetic", "kind": "replace", "column": "c32k_l", "before_ms": [176.3, 173.4], "after_ms": [88.9, 88.2]}
+{"suite": "synthetic", "kind": "match", "column": "d64k", "before_ms": [22.1, 22.3], "after_ms": [22.3, 22.2]}
+{"suite": "synthetic", "kind": "replace", "column": "d64k", "before_ms": [238.0, 236.5], "after_ms": [237.0, 237.0]}
+{"suite": "synthetic", "kind": "match", "column": "d64k_l", "before_ms": [22.6, 22.5], "after_ms": [22.5, 22.5]}
+{"suite": "synthetic", "kind": "replace", "column": "d64k_l", "before_ms": [177.1, 174.2], "after_ms": [176.0, 176.8]}
+{"suite": "synthetic", "kind": "match", "column": "e128k", "before_ms": [22.4, 22.4], "after_ms": [22.2, 22.4]}
+{"suite": "synthetic", "kind": "replace", "column": "e128k", "before_ms": [236.7, 237.0], "after_ms": [235.7, 238.0]}
+{"suite": "synthetic", "kind": "match", "column": "e128k_l", "before_ms": [22.3, 22.5], "after_ms": [22.5, 22.5]}
+{"suite": "synthetic", "kind": "replace", "column": "e128k_l", "before_ms": [175.4, 176.2], "after_ms": [176.6, 176.1]}
+{"suite": "synthetic", "kind": "match", "column": "f256k", "before_ms": [22.1, 22.5], "after_ms": [22.3, 22.3]}
+{"suite": "synthetic", "kind": "replace", "column": "f256k", "before_ms": [243.1, 237.8], "after_ms": [236.7, 236.3]}
+{"suite": "synthetic", "kind": "match", "column": "f256k_l", "before_ms": [22.6, 23.0], "after_ms": [22.5, 22.5]}
+{"suite": "synthetic", "kind": "replace", "column": "f256k_l", "before_ms": [173.9, 174.4], "after_ms": [175.0, 175.1]}
+{"suite": "heldout", "query": "band_join", "side": "before", "round": 0, "hot": 22.251, "first": 30.603, "plan": 2.313, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "band_join", "side": "after", "round": 0, "hot": 22.901, "first": 30.908, "plan": 2.304, "cols": 24040000, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "after", "round": 0, "hot": 13.15, "first": 26.077, "plan": 1.943, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "corr_avg", "side": "before", "round": 0, "hot": 12.829, "first": 27.444, "plan": 1.947, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "before", "round": 0, "hot": 14.171, "first": 24.715, "plan": 4.391, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cross_counts", "side": "after", "round": 0, "hot": 14.086, "first": 24.77, "plan": 4.434, "cols": 22976386, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "after", "round": 0, "hot": 15.534, "first": 32.339, "plan": 3.124, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "cube_join", "side": "before", "round": 0, "hot": 15.416, "first": 34.374, "plan": 3.126, "cols": 70652399, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "before", "round": 0, "hot": 72.231, "first": 99.366, "plan": 1.899, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "deviation_per_part", "side": "after", "round": 0, "hot": 71.116, "first": 82.697, "plan": 1.906, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "after", "round": 0, "hot": 65.929, "first": 105.036, "plan": 1.267, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_few", "side": "before", "round": 0, "hot": 68.154, "first": 95.92, "plan": 1.263, "cols": 404304361, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "before", "round": 0, "hot": 40.815, "first": 487.275, "plan": 1.69, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_on_wide", "side": "after", "round": 0, "hot": 41.443, "first": 479.445, "plan": 1.822, "cols": 162129616, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "after", "round": 0, "hot": 32.507, "first": 59.944, "plan": 1.088, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_pairs", "side": "before", "round": 0, "hot": 32.28, "first": 54.201, "plan": 1.097, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "before", "round": 0, "hot": 36.402, "first": 57.12, "plan": 1.519, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_per_key", "side": "after", "round": 0, "hot": 36.138, "first": 53.83, "plan": 1.462, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "after", "round": 0, "hot": 100.125, "first": 124.906, "plan": 0.934, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "distinct_two", "side": "before", "round": 0, "hot": 98.72, "first": 132.155, "plan": 0.938, "cols": 205523738, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "before", "round": 0, "hot": 9.588, "first": 24.92, "plan": 2.673, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "exists_or_exists", "side": "after", "round": 0, "hot": 9.447, "first": 24.072, "plan": 2.632, "cols": 72550056, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "after", "round": 0, "hot": 30.148, "first": 82.369, "plan": 2.865, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "frequent_in", "side": "before", "round": 0, "hot": 30.127, "first": 83.962, "plan": 2.914, "cols": 176338172, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "before", "round": 0, "hot": 18.688, "first": 518.724, "plan": 2.67, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_counts", "side": "after", "round": 0, "hot": 19.401, "first": 522.091, "plan": 2.68, "cols": 154143514, "dev": ["CubeHashJoinExec"], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "after", "round": 0, "hot": 57.716, "first": 83.642, "plan": 3.979, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "full_join_cumulative", "side": "before", "round": 0, "hot": 58.078, "first": 80.07, "plan": 3.98, "cols": 275853066, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "before", "round": 0, "hot": 39.826, "first": 51.948, "plan": 2.212, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "gaps_islands", "side": "after", "round": 0, "hot": 40.316, "first": 49.742, "plan": 2.217, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "after", "round": 0, "hot": 3.143, "first": 18.381, "plan": 1.073, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_clerk", "side": "before", "round": 0, "hot": 3.193, "first": 16.226, "plan": 1.056, "cols": 49819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "before", "round": 0, "hot": 7.851, "first": 13.219, "plan": 1.243, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "group_substr", "side": "after", "round": 0, "hot": 7.755, "first": 12.295, "plan": 1.239, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "after", "round": 0, "hot": 5.899, "first": 90.344, "plan": 1.628, "cols": 404304851, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "grouping_sets", "side": "before", "round": 0, "hot": 6.012, "first": 87.406, "plan": 1.66, "cols": 404304851, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "before", "round": 0, "hot": 8.842, "first": 17.155, "plan": 1.942, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "intersect_except", "side": "after", "round": 0, "hot": 8.826, "first": 16.931, "plan": 1.909, "cols": 44753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "after", "round": 0, "hot": 8.634, "first": 16.884, "plan": 1.795, "cols": 15000000, "dev": [], "same": null}
+{"suite": "heldout", "query": "interval_join", "side": "before", "round": 0, "hot": 8.754, "first": 18.0, "plan": 1.804, "cols": 15393216, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "before", "round": 0, "hot": 27.639, "first": 35.849, "plan": 1.293, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "lag_gap", "side": "after", "round": 0, "hot": 26.12, "first": 36.331, "plan": 1.267, "cols": 31966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "after", "round": 0, "hot": 9.769, "first": 21.198, "plan": 0.669, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "large_offset", "side": "before", "round": 0, "hot": 9.656, "first": 21.492, "plan": 0.684, "cols": 36786432, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "before", "round": 0, "hot": 20.29, "first": 145.144, "plan": 1.352, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "latest_per_key", "side": "after", "round": 0, "hot": 20.842, "first": 135.782, "plan": 1.369, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "after", "round": 0, "hot": 49.704, "first": 76.109, "plan": 2.685, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "left_join_null", "side": "before", "round": 0, "hot": 49.537, "first": 75.912, "plan": 2.708, "cols": 275733711, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "before", "round": 0, "hot": 19.156, "first": 39.638, "plan": 1.053, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "like_many", "side": "after", "round": 0, "hot": 18.69, "first": 41.228, "plan": 1.017, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "after", "round": 0, "hot": 24.729, "first": 51.21, "plan": 1.783, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "mean_per_order", "side": "before", "round": 0, "hot": 24.142, "first": 50.144, "plan": 1.799, "cols": 147399664, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "before", "round": 0, "hot": 9.094, "first": 15.494, "plan": 0.958, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "median", "side": "after", "round": 0, "hot": 9.315, "first": 16.006, "plan": 0.956, "cols": 49573670, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "after", "round": 0, "hot": 32.17, "first": 81.298, "plan": 1.022, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_comment", "side": "before", "round": 0, "hot": 32.129, "first": 79.117, "plan": 1.03, "cols": 388525807, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "before", "round": 0, "hot": 32.188, "first": 63.048, "plan": 1.201, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "minmax_strings", "side": "after", "round": 0, "hot": 32.531, "first": 62.293, "plan": 1.206, "cols": 142949968, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "after", "round": 0, "hot": 14.649, "first": 28.003, "plan": 2.776, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "month_nation", "side": "before", "round": 0, "hot": 14.581, "first": 28.722, "plan": 2.784, "cols": 45078729, "dev": [], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "before", "round": 0, "hot": 17.177, "first": 507.211, "plan": 4.851, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "monthly_deviation", "side": "after", "round": 0, "hot": 16.415, "first": 514.982, "plan": 4.904, "cols": 70651622, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "after", "round": 0, "hot": 39.507, "first": 53.397, "plan": 1.659, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "other_windows", "side": "before", "round": 0, "hot": 38.867, "first": 55.088, "plan": 1.683, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "before", "round": 0, "hot": 34.779, "first": 51.952, "plan": 1.202, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "percentiles", "side": "after", "round": 0, "hot": 33.986, "first": 48.83, "plan": 1.183, "cols": 198782730, "dev": [], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "after", "round": 0, "hot": 11.928, "first": 56.981, "plan": 3.058, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "pivot_filter", "side": "before", "round": 0, "hot": 12.062, "first": 50.003, "plan": 3.051, "cols": 173089776, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "before", "round": 0, "hot": 32.634, "first": 45.179, "plan": 1.192, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "range_window", "side": "after", "round": 0, "hot": 34.523, "first": 44.046, "plan": 1.204, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "after", "round": 0, "hot": 6.165, "first": 9.017, "plan": 0.929, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive", "side": "before", "round": 0, "hot": 6.156, "first": 9.485, "plan": 0.943, "cols": 0, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "before", "round": 0, "hot": 3.281, "first": 6.737, "plan": 1.651, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_chain", "side": "after", "round": 0, "hot": 3.186, "first": 6.771, "plan": 1.643, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "after", "round": 0, "hot": 2.768, "first": 6.259, "plan": 1.588, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_reach", "side": "before", "round": 0, "hot": 2.792, "first": 6.281, "plan": 1.555, "cols": 1898304, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "before", "round": 0, "hot": 4.79, "first": 8.483, "plan": 2.37, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "recursive_tree", "side": "after", "round": 0, "hot": 4.835, "first": 8.223, "plan": 2.365, "cols": 1265536, "dev": [], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "after", "round": 0, "hot": 2.816, "first": 113.823, "plan": 1.128, "cols": 25819864, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "regex_group", "side": "before", "round": 0, "hot": 100.882, "first": 109.625, "plan": 2.501, "cols": 25819864, "dev": [], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "before", "round": 0, "hot": 4.459, "first": 79.304, "plan": 1.352, "cols": 301543913, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "rollup", "side": "after", "round": 0, "hot": 4.615, "first": 81.483, "plan": 1.401, "cols": 301543913, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "after", "round": 0, "hot": 32.855, "first": 49.367, "plan": 1.174, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "running_total", "side": "before", "round": 0, "hot": 34.537, "first": 47.825, "plan": 1.187, "cols": 55966080, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "before", "round": 0, "hot": 6.858, "first": 23.797, "plan": 3.303, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "scalar_buckets", "side": "after", "round": 0, "hot": 6.711, "first": 20.808, "plan": 3.224, "cols": 18003645, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "after", "round": 0, "hot": 71.85, "first": 96.752, "plan": 1.8, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "self_join_pairs", "side": "before", "round": 0, "hot": 71.885, "first": 97.72, "plan": 1.818, "cols": 102760448, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "before", "round": 0, "hot": 10.199, "first": 52.418, "plan": 3.257, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "share_of_brand", "side": "after", "round": 0, "hot": 10.137, "first": 50.078, "plan": 3.296, "cols": 111568936, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "after", "round": 0, "hot": 85.482, "first": 106.773, "plan": 2.124, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "split_concat", "side": "before", "round": 0, "hot": 85.448, "first": 108.084, "plan": 2.12, "cols": 157893730, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "before", "round": 0, "hot": 23.508, "first": 43.226, "plan": 1.371, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_corr", "side": "after", "round": 0, "hot": 23.413, "first": 42.765, "plan": 1.344, "cols": 294802170, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "after", "round": 0, "hot": 22.208, "first": 38.407, "plan": 4.687, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "stddev_self_join", "side": "before", "round": 0, "hot": 22.545, "first": 38.024, "plan": 4.653, "cols": 173089776, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "before", "round": 0, "hot": 23.134, "first": 31.855, "plan": 1.215, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg", "side": "after", "round": 0, "hot": 23.504, "first": 31.596, "plan": 1.204, "cols": 38360102, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "after", "round": 0, "hot": 12.289, "first": 15.269, "plan": 1.04, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_agg_few", "side": "before", "round": 0, "hot": 12.202, "first": 15.323, "plan": 1.044, "cols": 51393534, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "before", "round": 0, "hot": 5.729, "first": 9.605, "plan": 1.564, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "string_key_join", "side": "after", "round": 0, "hot": 5.681, "first": 10.004, "plan": 1.538, "cols": 32213080, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "after", "round": 0, "hot": 41.845, "first": 69.472, "plan": 3.262, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_per_group", "side": "before", "round": 0, "hot": 43.229, "first": 69.007, "plan": 3.314, "cols": 165236245, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "before", "round": 0, "hot": 46.163, "first": 54.64, "plan": 1.656, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "topn_row_number", "side": "after", "round": 0, "hot": 45.592, "first": 57.593, "plan": 1.627, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "after", "round": 0, "hot": 15.18, "first": 558.769, "plan": 3.907, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "union_rollup", "side": "before", "round": 0, "hot": 15.289, "first": 568.6, "plan": 3.882, "cols": 346182394, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "before", "round": 0, "hot": 15.439, "first": 41.915, "plan": 0.918, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "upper_like", "side": "after", "round": 0, "hot": 15.419, "first": 41.242, "plan": 0.922, "cols": 104343672, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "after", "round": 0, "hot": 24.856, "first": 42.053, "plan": 2.519, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "wide_string_keys", "side": "before", "round": 0, "hot": 24.603, "first": 43.872, "plan": 2.526, "cols": 58684442, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "before", "round": 0, "hot": 17.059, "first": 30.471, "plan": 6.119, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_over_year", "side": "after", "round": 0, "hot": 16.875, "first": 29.812, "plan": 6.166, "cols": 68753318, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "after", "round": 0, "hot": 30.965, "first": 43.421, "plan": 3.024, "cols": 43179648, "dev": [], "same": null}
+{"suite": "heldout", "query": "year_self_join", "side": "before", "round": 0, "hot": 32.072, "first": 45.081, "plan": 2.974, "cols": 43179648, "dev": [], "same": null}
+{"suite": "clickbench", "query": "1", "side": "before", "round": 0, "hot": 0.907, "first": 1.663, "plan": 0.874, "cols": 0, "dev": [], "same": null}
+{"suite": "clickbench", "query": "1", "side": "after", "round": 0, "hot": 0.96, "first": 1.746, "plan": 0.926, "cols": 0, "dev": [], "same": null}
+{"suite": "clickbench", "query": "2", "side": "after", "round": 0, "hot": 2.083, "first": 8.988, "plan": 1.391, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "2", "side": "before", "round": 0, "hot": 2.129, "first": 8.263, "plan": 1.426, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "3", "side": "before", "round": 0, "hot": 3.059, "first": 13.441, "plan": 1.389, "cols": 40000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "3", "side": "after", "round": 0, "hot": 3.313, "first": 12.82, "plan": 1.439, "cols": 40000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "4", "side": "after", "round": 0, "hot": 2.798, "first": 15.06, "plan": 1.168, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "4", "side": "before", "round": 0, "hot": 2.854, "first": 12.723, "plan": 1.184, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "5", "side": "before", "round": 0, "hot": 11.938, "first": 23.193, "plan": 1.452, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "5", "side": "after", "round": 0, "hot": 11.955, "first": 23.805, "plan": 1.454, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "6", "side": "after", "round": 0, "hot": 31.5, "first": 93.012, "plan": 1.606, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "6", "side": "before", "round": 0, "hot": 31.949, "first": 85.259, "plan": 1.58, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "7", "side": "before", "round": 0, "hot": 2.089, "first": 3.745, "plan": 1.31, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "7", "side": "after", "round": 0, "hot": 2.107, "first": 3.904, "plan": 1.32, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "8", "side": "after", "round": 0, "hot": 3.528, "first": 8.595, "plan": 1.774, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "8", "side": "before", "round": 0, "hot": 3.545, "first": 9.495, "plan": 1.755, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "9", "side": "before", "round": 0, "hot": 21.512, "first": 42.299, "plan": 1.932, "cols": 129537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "9", "side": "after", "round": 0, "hot": 21.458, "first": 39.56, "plan": 1.967, "cols": 129537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "10", "side": "after", "round": 0, "hot": 53.143, "first": 73.561, "plan": 2.104, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "10", "side": "before", "round": 0, "hot": 52.704, "first": 74.994, "plan": 2.142, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "11", "side": "before", "round": 0, "hot": 8.436, "first": 23.711, "plan": 1.802, "cols": 259084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "11", "side": "after", "round": 0, "hot": 8.4, "first": 21.39, "plan": 1.836, "cols": 259084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "12", "side": "after", "round": 0, "hot": 8.969, "first": 24.653, "plan": 1.91, "cols": 279084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "12", "side": "before", "round": 0, "hot": 8.966, "first": 24.593, "plan": 1.9, "cols": 279084619, "dev": [], "same": null}
+{"suite": "clickbench", "query": "13", "side": "before", "round": 0, "hot": 30.539, "first": 84.382, "plan": 5.437, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "13", "side": "after", "round": 0, "hot": 30.251, "first": 81.607, "plan": 5.444, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "14", "side": "after", "round": 0, "hot": 71.9, "first": 130.904, "plan": 2.131, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "14", "side": "before", "round": 0, "hot": 73.474, "first": 132.987, "plan": 2.126, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "15", "side": "before", "round": 0, "hot": 30.42, "first": 85.091, "plan": 2.324, "cols": 281540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "15", "side": "after", "round": 0, "hot": 30.435, "first": 84.441, "plan": 2.227, "cols": 281540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "16", "side": "after", "round": 0, "hot": 17.35, "first": 31.697, "plan": 1.807, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "16", "side": "before", "round": 0, "hot": 17.338, "first": 30.868, "plan": 1.807, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "17", "side": "before", "round": 0, "hot": 49.468, "first": 103.974, "plan": 1.952, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "17", "side": "after", "round": 0, "hot": 49.357, "first": 105.54, "plan": 2.057, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "18", "side": "after", "round": 0, "hot": 37.1, "first": 90.657, "plan": 1.92, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "18", "side": "before", "round": 0, "hot": 36.987, "first": 89.92, "plan": 1.903, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "19", "side": "before", "round": 0, "hot": 84.623, "first": 150.599, "plan": 2.222, "cols": 434258032, "dev": [], "same": null}
+{"suite": "clickbench", "query": "19", "side": "after", "round": 0, "hot": 86.129, "first": 149.103, "plan": 2.135, "cols": 434258032, "dev": [], "same": null}
+{"suite": "clickbench", "query": "20", "side": "after", "round": 0, "hot": 2.614, "first": 10.098, "plan": 1.139, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "20", "side": "before", "round": 0, "hot": 2.616, "first": 10.123, "plan": 1.135, "cols": 86358640, "dev": [], "same": null}
+{"suite": "clickbench", "query": "21", "side": "before", "round": 0, "hot": 27.144, "first": 184.512, "plan": 1.49, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "21", "side": "after", "round": 0, "hot": 26.975, "first": 160.206, "plan": 1.467, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "after", "round": 0, "hot": 15.346, "first": 176.156, "plan": 2.062, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "22", "side": "before", "round": 0, "hot": 15.302, "first": 175.255, "plan": 2.045, "cols": 1292521038, "dev": [], "same": null}
+{"suite": "clickbench", "query": "23", "side": "before", "round": 0, "hot": 25.973, "first": 446.066, "plan": 2.21, "cols": 2634515201, "dev": [], "same": null}
+{"suite": "clickbench", "query": "23", "side": "after", "round": 0, "hot": 25.123, "first": 400.687, "plan": 2.187, "cols": 2634515201, "dev": [], "same": null}
+{"suite": "clickbench", "query": "24", "side": "after", "round": 0, "hot": 66.405, "first": 230.473, "plan": 5.139, "cols": 1117338926, "dev": [], "same": null}
+{"suite": "clickbench", "query": "24", "side": "before", "round": 0, "hot": 65.599, "first": 220.398, "plan": 5.166, "cols": 1117338926, "dev": [], "same": null}
+{"suite": "clickbench", "query": "25", "side": "before", "round": 0, "hot": 9.517, "first": 29.517, "plan": 1.707, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "25", "side": "after", "round": 0, "hot": 9.403, "first": 30.159, "plan": 1.66, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "26", "side": "after", "round": 0, "hot": 8.115, "first": 55.461, "plan": 1.487, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "26", "side": "before", "round": 0, "hot": 7.969, "first": 53.028, "plan": 1.495, "cols": 261540752, "dev": [], "same": null}
+{"suite": "clickbench", "query": "27", "side": "before", "round": 0, "hot": 9.759, "first": 30.895, "plan": 1.683, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "27", "side": "after", "round": 0, "hot": 9.643, "first": 29.481, "plan": 1.695, "cols": 347899392, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "after", "round": 0, "hot": 33.226, "first": 160.848, "plan": 12.577, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "28", "side": "before", "round": 0, "hot": 34.47, "first": 156.831, "plan": 12.202, "cols": 1074159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "before", "round": 0, "hot": 781.673, "first": 792.506, "plan": 5.038, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "29", "side": "after", "round": 0, "hot": 797.06, "first": 810.07, "plan": 5.023, "cols": 1010107940, "dev": [], "same": null}
+{"suite": "clickbench", "query": "30", "side": "after", "round": 0, "hot": 13.556, "first": 22.821, "plan": 12.317, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "30", "side": "before", "round": 0, "hot": 13.604, "first": 24.541, "plan": 12.358, "cols": 20000000, "dev": [], "same": null}
+{"suite": "clickbench", "query": "31", "side": "before", "round": 0, "hot": 19.201, "first": 77.668, "plan": 2.555, "cols": 364720072, "dev": [], "same": null}
+{"suite": "clickbench", "query": "31", "side": "after", "round": 0, "hot": 18.968, "first": 78.704, "plan": 2.58, "cols": 364720072, "dev": [], "same": null}
+{"suite": "clickbench", "query": "32", "side": "after", "round": 0, "hot": 24.376, "first": 94.644, "plan": 2.653, "cols": 431078712, "dev": [], "same": null}
+{"suite": "clickbench", "query": "32", "side": "before", "round": 0, "hot": 24.217, "first": 87.32, "plan": 2.573, "cols": 431078712, "dev": [], "same": null}
+{"suite": "clickbench", "query": "33", "side": "before", "round": 0, "hot": 127.819, "first": 149.764, "plan": 2.628, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "33", "side": "after", "round": 0, "hot": 123.395, "first": 155.722, "plan": 2.428, "cols": 169537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "34", "side": "after", "round": 0, "hot": 127.111, "first": 269.69, "plan": 2.3, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "34", "side": "before", "round": 0, "hot": 123.677, "first": 270.284, "plan": 2.302, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "35", "side": "before", "round": 0, "hot": 127.371, "first": 283.755, "plan": 2.349, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "35", "side": "after", "round": 0, "hot": 125.656, "first": 281.876, "plan": 2.298, "cols": 1030980286, "dev": [], "same": null}
+{"suite": "clickbench", "query": "36", "side": "after", "round": 0, "hot": 19.91, "first": 30.84, "plan": 2.118, "cols": 43179320, "dev": [], "same": null}
+{"suite": "clickbench", "query": "36", "side": "before", "round": 0, "hot": 19.689, "first": 30.15, "plan": 2.06, "cols": 43179320, "dev": [], "same": null}
+{"suite": "clickbench", "query": "37", "side": "before", "round": 0, "hot": 11.734, "first": 118.617, "plan": 3.427, "cols": 1134159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "37", "side": "after", "round": 0, "hot": 11.669, "first": 116.41, "plan": 3.432, "cols": 1134159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "38", "side": "after", "round": 0, "hot": 8.292, "first": 55.913, "plan": 3.092, "cols": 1358814843, "dev": [], "same": null}
+{"suite": "clickbench", "query": "38", "side": "before", "round": 0, "hot": 8.249, "first": 56.018, "plan": 3.074, "cols": 1358814843, "dev": [], "same": null}
+{"suite": "clickbench", "query": "39", "side": "before", "round": 0, "hot": 6.474, "first": 95.858, "plan": 3.058, "cols": 1154159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "39", "side": "after", "round": 0, "hot": 6.525, "first": 95.687, "plan": 3.061, "cols": 1154159606, "dev": [], "same": null}
+{"suite": "clickbench", "query": "40", "side": "after", "round": 0, "hot": 30.882, "first": 220.2, "plan": 3.768, "cols": 2184267546, "dev": [], "same": null}
+{"suite": "clickbench", "query": "40", "side": "before", "round": 0, "hot": 30.329, "first": 221.221, "plan": 3.769, "cols": 2184267546, "dev": [], "same": null}
+{"suite": "clickbench", "query": "41", "side": "before", "round": 0, "hot": 6.457, "first": 26.44, "plan": 3.039, "cols": 275896600, "dev": [], "same": null}
+{"suite": "clickbench", "query": "41", "side": "after", "round": 0, "hot": 6.457, "first": 22.142, "plan": 3.013, "cols": 275896600, "dev": [], "same": null}
+{"suite": "clickbench", "query": "42", "side": "after", "round": 0, "hot": 6.288, "first": 21.549, "plan": 3.074, "cols": 229537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "42", "side": "before", "round": 0, "hot": 6.32, "first": 19.955, "plan": 3.096, "cols": 229537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "43", "side": "before", "round": 0, "hot": 5.806, "first": 19.004, "plan": 3.223, "cols": 189537960, "dev": [], "same": null}
+{"suite": "clickbench", "query": "43", "side": "after", "round": 0, "hot": 5.745, "first": 18.892, "plan": 3.193, "cols": 189537960, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q01", "side": "before", "round": 0, "hot": 12.082, "first": 688.394, "plan": 3.423, "cols": 72014580, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch1", "query": "q01", "side": "after", "round": 0, "hot": 12.028, "first": 679.557, "plan": 3.368, "cols": 72014580, "dev": ["CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch1", "query": "q02", "side": "after", "round": 0, "hot": 9.949, "first": 20.96, "plan": 6.067, "cols": 40214825, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q02", "side": "before", "round": 0, "hot": 10.004, "first": 22.053, "plan": 6.084, "cols": 40214825, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q03", "side": "before", "round": 0, "hot": 10.401, "first": 51.741, "plan": 3.615, "cols": 149232445, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q03", "side": "after", "round": 0, "hot": 9.872, "first": 51.495, "plan": 3.597, "cols": 149232445, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q04", "side": "after", "round": 0, "hot": 7.207, "first": 34.964, "plan": 2.132, "cols": 147513766, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q04", "side": "before", "round": 0, "hot": 7.503, "first": 26.018, "plan": 2.142, "cols": 147513766, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q05", "side": "before", "round": 0, "hot": 8.717, "first": 53.539, "plan": 4.145, "cols": 166751938, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q05", "side": "after", "round": 0, "hot": 8.577, "first": 54.374, "plan": 4.16, "cols": 166751938, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q06", "side": "after", "round": 0, "hot": 2.648, "first": 34.399, "plan": 1.235, "cols": 54010935, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q06", "side": "before", "round": 0, "hot": 2.546, "first": 33.747, "plan": 1.195, "cols": 54010935, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q07", "side": "before", "round": 0, "hot": 14.486, "first": 61.29, "plan": 5.712, "cols": 186048580, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q07", "side": "after", "round": 0, "hot": 13.832, "first": 61.051, "plan": 5.719, "cols": 186048580, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q08", "side": "after", "round": 0, "hot": 11.879, "first": 69.661, "plan": 7.281, "cols": 224430998, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q08", "side": "before", "round": 0, "hot": 12.142, "first": 70.65, "plan": 7.247, "cols": 224430998, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q09", "side": "before", "round": 0, "hot": 27.801, "first": 97.604, "plan": 5.229, "cols": 245877711, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q09", "side": "after", "round": 0, "hot": 27.061, "first": 95.653, "plan": 5.261, "cols": 245877711, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q10", "side": "after", "round": 0, "hot": 22.197, "first": 76.476, "plan": 4.396, "cols": 250721086, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q10", "side": "before", "round": 0, "hot": 22.674, "first": 73.979, "plan": 4.27, "cols": 250721086, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q11", "side": "before", "round": 0, "hot": 7.54, "first": 16.477, "plan": 3.892, "cols": 23700425, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q11", "side": "after", "round": 0, "hot": 7.633, "first": 15.213, "plan": 3.909, "cols": 23700425, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q12", "side": "after", "round": 0, "hot": 8.765, "first": 35.007, "plan": 2.729, "cols": 269573952, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q12", "side": "before", "round": 0, "hot": 8.923, "first": 37.59, "plan": 2.733, "cols": 269573952, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q13", "side": "before", "round": 0, "hot": 16.188, "first": 44.2, "plan": 1.893, "cols": 131182072, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q13", "side": "after", "round": 0, "hot": 16.203, "first": 44.153, "plan": 1.967, "cols": 131182072, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q14", "side": "after", "round": 0, "hot": 5.255, "first": 48.171, "plan": 2.482, "cols": 113375247, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q14", "side": "before", "round": 0, "hot": 5.351, "first": 47.744, "plan": 2.499, "cols": 113375247, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q15", "side": "before", "round": 0, "hot": 6.896, "first": 530.618, "plan": 3.339, "cols": 270368987, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch1", "query": "q15", "side": "after", "round": 0, "hot": 6.917, "first": 535.475, "plan": 3.316, "cols": 270368987, "dev": ["CubeGroupAggregateExec", "CubeGroupAggregateExec"], "same": null}
+{"suite": "tpch1", "query": "q16", "side": "after", "round": 0, "hot": 7.45, "first": 14.058, "plan": 2.606, "cols": 26034443, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q16", "side": "before", "round": 0, "hot": 7.487, "first": 15.671, "plan": 2.603, "cols": 26034443, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q17", "side": "before", "round": 0, "hot": 7.327, "first": 46.353, "plan": 3.484, "cols": 181891810, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q17", "side": "after", "round": 0, "hot": 7.22, "first": 45.766, "plan": 3.458, "cols": 181891810, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q18", "side": "after", "round": 0, "hot": 27.784, "first": 57.649, "plan": 3.987, "cols": 192462352, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q18", "side": "before", "round": 0, "hot": 27.506, "first": 56.785, "plan": 4.06, "cols": 192462352, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q19", "side": "before", "round": 0, "hot": 6.919, "first": 59.995, "plan": 3.158, "cols": 394468475, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q19", "side": "after", "round": 0, "hot": 6.914, "first": 58.178, "plan": 3.166, "cols": 394468475, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q20", "side": "after", "round": 0, "hot": 9.127, "first": 44.233, "plan": 4.603, "cols": 259441873, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q20", "side": "before", "round": 0, "hot": 9.014, "first": 45.392, "plan": 4.59, "cols": 259441873, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q21", "side": "before", "round": 0, "hot": 27.292, "first": 52.515, "plan": 5.166, "cols": 193000940, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q21", "side": "after", "round": 0, "hot": 25.492, "first": 49.234, "plan": 5.156, "cols": 193000940, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q22", "side": "after", "round": 0, "hot": 5.922, "first": 17.418, "plan": 2.925, "cols": 21833040, "dev": [], "same": null}
+{"suite": "tpch1", "query": "q22", "side": "before", "round": 0, "hot": 6.091, "first": 18.751, "plan": 2.943, "cols": 21833040, "dev": [], "same": null}

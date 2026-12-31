@@ -8,7 +8,7 @@
 - **新出现的最大差距是分组取文本的 `min` / `max`**：2.0.1 从 678 降到 52 ms，Cuberel 是 220 ms。
 - **TPC-H Q9 慢一倍**：747 对 374 ms，因为它在 16 GB 的机器上内存不够。不算它，TPC-H 合计是 1.39 对 2.53 s；算上是 2.14 对 2.90 s。
 
-**同一天稍后，Q9 降到 274 ms**，TPC-H 变成 0.55 倍，合计 1.65 对 2.85 s，见[连接下面的窄列](narrow-payloads-2026-12-30.md)。分组取文本的 `min`/`max` 也改快了，见[报告](text-min-max-2026-12-30.md)；`CUBE`、`ROLLUP` 和 `GROUPING SETS` 也是，见[报告](grouping-sets-2026-12-30.md)。下面的数字都是改之前的。
+**同一天稍后，Q9 降到 274 ms**，TPC-H 变成 0.55 倍，合计 1.65 对 2.85 s，见[连接下面的窄列](narrow-payloads-2026-12-30.md)。分组取文本的 `min`/`max` 也改快了，见[报告](text-min-max-2026-12-30.md)；`CUBE`、`ROLLUP` 和 `GROUPING SETS` 也是，见[报告](grouping-sets-2026-12-30.md)；按正则结果分组从 100 降到 2.8 ms，见[报告](regex-groups-2026-12-31.md)。下面的数字都是改之前的。
 
 ## 结果
 
@@ -64,7 +64,7 @@ Cuberel 是 `1ba0f41`（当天的 main）。Apple M1，16 GB，8 线程。比值
 |ClickBench Q24|66|40|`SELECT *` 加 `LIMIT`|
 |TPC-H Q21|231|212|对 1.5.5 时是领先的|
 
-**`regex_group` 按 `regexp_replace(o_clerk, …)` 分组。** 从 Parquet 文件读，1.5.5 和 2.0.1 只要 4.7 和 6.3 ms，读内存表反而要 70 和 62 ms；Cuberel 是 99 ms，是最快那种用法的约 16 倍。很可能是文件里的 `o_clerk` 用字典编码，DuckDB 只对每个不同的值算一次正则，而 Cuberel 逐行计算。两边都没有查证。
+**`regex_group` 按 `regexp_replace(o_clerk, …)` 分组。** 从 Parquet 文件读，1.5.5 和 2.0.1 只要 4.7 和 6.3 ms，读内存表反而要 70 和 62 ms；Cuberel 是 99 ms，是最快那种用法的约 16 倍。原因是文件里的 `o_clerk` 用字典编码，DuckDB 只对每个不同的值算一次正则，而 Cuberel 逐行计算；后来已经[查证并改快](regex-groups-2026-12-31.md)。
 
 **ClickBench 的小查询**有 11 条用时是 2.0.1 的 1.4 到 4.9 倍，例如 Q25（9.6 对 2.0 ms）和 Q27（9.9 对 2.2 ms）。它们的绝对时间很短，但把几何平均拉到了 1.02；合计 Cuberel 少 37%。
 

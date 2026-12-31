@@ -242,8 +242,9 @@ impl AdapterOptions {
     ///   looked up after the limit ([`Self::with_late_columns`]);
     /// - GROUP BY the strings of one side of a join over
     ///   [`THROUGHPUT_EARLY_GROUP_ROWS`] rows or more of the other one after
-    ///   those are added up by the join's key, and by several grouping sets
-    ///   after grouping by all their columns ([`Self::with_early_groups`]);
+    ///   those are added up by the join's key, by several grouping sets after
+    ///   grouping by all their columns, and by regular expressions computed
+    ///   once for each value ([`Self::with_early_groups`]);
     /// - the partitions of memory scans of [`THROUGHPUT_BALANCED_SCAN_ROWS`]
     ///   rows or more take their rows from one list
     ///   ([`Self::with_balanced_scans`]);
@@ -743,6 +744,11 @@ impl AdapterOptions {
     /// of each set from those, where samples show four rows or more for each.
     /// See `docs/experiments/grouping-sets-2026-12-30.md`.
     ///
+    /// A GROUP BY of as many rows by what a regular expression makes of a
+    /// column groups them by the column first, and computes the expression once
+    /// for each of its values, where samples show that they are few. See
+    /// `docs/experiments/regex-groups-2026-12-31.md`.
+    ///
     /// Applies to sessions registered with these options.
     pub fn with_early_groups(mut self, min_rows: u64) -> Self {
         self.rewrites.early_groups = min_rows;
@@ -941,8 +947,9 @@ pub const THROUGHPUT_LATE_COLUMN_ROWS: u64 = 1 << 17;
 pub const THROUGHPUT_BALANCED_SCAN_ROWS: u64 = 1 << 17;
 
 /// Estimated GROUP BY input rows from which [`AdapterOptions::throughput`]
-/// adds up a join's large input before it, and groups by all the columns of
-/// grouping sets first ([`AdapterOptions::with_early_groups`]).
+/// adds up a join's large input before it, groups by all the columns of
+/// grouping sets first, and by the columns that regular expressions read
+/// ([`AdapterOptions::with_early_groups`]).
 pub const THROUGHPUT_EARLY_GROUP_ROWS: u64 = 1 << 17;
 
 /// Build rows per key value from which [`AdapterOptions::throughput`]
