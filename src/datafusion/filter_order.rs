@@ -12,7 +12,9 @@
 //! kept rows once per stage, and later stages never spread back. Copying is
 //! not free either: each stage writes the strings it keeps into batches of
 //! its own, over 10 ns for a kept ClickBench `URL`, ten times a date
-//! (`docs/experiments/roadmap-2026-12.md`, Q12).
+//! (`docs/experiments/roadmap-2026-12.md`, Q12). Where only some rows are
+//! kept, their strings are also far apart in memory, which a sample that fits
+//! the caches does not show: [`FETCH`] is added for them.
 //!
 //! So every conjunct is timed on a sample of the snapshot, the one the row
 //! estimates read, as is copying every input column. The rows every prefix
@@ -48,7 +50,7 @@ use ::datafusion::{
         repartition::RepartitionExec,
     },
 };
-use arrow_array::{Array, BooleanArray, RecordBatch};
+use arrow_array::{Array, BooleanArray, RecordBatch, cast::AsArray};
 use arrow_schema::{DataType, Schema, SchemaRef};
 use cubecl::benchmark::Instant;
 use std::{
@@ -81,6 +83,17 @@ const COMBINE: f64 = 0.1;
 const SCATTER: f64 = 1.6;
 /// Scanning a filter's mask, per input row.
 const SCAN: f64 = 0.15;
+/// Reading a cache line of strings of the snapshot that is in no cache. In
+/// ClickBench Q23, `"Title" LIKE` on the rows of a pre-selection took 75 ns a
+/// row more than on the sample, and copying `"Title"` and `"URL"` 160 ns a row
+/// more; they have 110 and 86 bytes.
+const FETCH: f64 = 90.0;
+/// Bytes of a cache line of an M1.
+const LINE: f64 = 128.0;
+/// Bytes from one string that is read to the next from which the hardware does
+/// not read ahead. Those of TPC-H's `l_shipinstruct` are 50 bytes apart when 2
+/// rows of 7 are kept, and cost no more than on the sample.
+const APART: f64 = 4.0 * LINE;
 
 /// Stage the conjuncts of CPU filters over memory snapshots of `min_rows`
 /// rows or more. Shared subplans are left alone: they are shared by the key
@@ -109,6 +122,9 @@ struct Conjuncts<'a> {
     timings: Arc<Timings>,
     /// The input columns each one reads.
     columns: Vec<u64>,
+    /// Those of them whose strings it reads to the end. Comparisons mostly tell
+    /// by the first bytes, which a view holds.
+    strings: Vec<u64>,
     /// The input columns the filter outputs.
     output: u64,
     inputs: usize,
@@ -124,6 +140,9 @@ struct Timings {
     /// Nanoseconds a filter takes to output a kept row's value of each input
     /// column: selecting it and copying it into a batch of its own.
     copies: Vec<f64>,
+    /// The bytes that a row's value of each input column has outside its view,
+    /// and the cache lines.
+    far: Vec<(f64, f64)>,
     /// The sampled rows each conjunct keeps, as bits.
     masks: Vec<Vec<u64>>,
     rows: usize,
@@ -232,6 +251,9 @@ fn measure(filter: &FilterExec, min_rows: u64) -> Option<Conjuncts<'_>> {
     let columns: Vec<u64> = (exprs.iter())
         .map(|c| bits(&mut collect_columns(c).iter().map(Column::index)))
         .collect();
+    let strings = (exprs.iter().zip(&columns))
+        .map(|(e, &columns)| if matches(e) { columns } else { 0 })
+        .collect();
     let output = match filter.projection() {
         Some(p) => bits(&mut p.iter().copied()),
         None => bits(&mut (0..inputs)),
@@ -263,9 +285,36 @@ fn measure(filter: &FilterExec, min_rows: u64) -> Option<Conjuncts<'_>> {
         exprs,
         timings,
         columns,
+        strings,
         output,
         inputs,
     })
+}
+
+/// Whether `expr` has a `LIKE`.
+fn matches(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    expr.is::<LikeExpr>() || expr.children().into_iter().any(matches)
+}
+
+/// Bytes of a string that its view holds itself.
+const INLINE: u32 = 12;
+
+/// The bytes, and the cache lines, that a value of column `c` of `batches` has
+/// outside its view.
+fn far(batches: &[RecordBatch], c: usize) -> (f64, f64) {
+    let (mut bytes, mut lines, mut rows) = (0.0, 0.0, 0);
+    for column in batches.iter().map(|b| b.column(c)) {
+        let Some(views) = column.as_string_view_opt() else {
+            return (0.0, 0.0);
+        };
+        for length in views.lengths().filter(|&length| length > INLINE) {
+            bytes += f64::from(length);
+            lines += (f64::from(length) / LINE).min(1.0);
+        }
+        rows += views.len();
+    }
+    let rows = rows.max(1) as f64;
+    (bytes / rows, lines / rows)
 }
 
 /// Time `exprs`, the conjuncts of `filter`, and copying each of its `inputs`
@@ -296,6 +345,7 @@ fn time(filter: &FilterExec, exprs: &[&Arc<dyn PhysicalExpr>], inputs: usize) ->
         costs,
         selects,
         copies,
+        far: (0..inputs).map(|c| far(copied, c)).collect(),
         masks,
         rows,
         stages: OnceLock::new(),
@@ -312,6 +362,8 @@ struct Prefixes {
     select: Vec<f64>,
     /// Outputting it, from a stage ending after them.
     copy: Vec<f64>,
+    /// The columns that are.
+    needed: Vec<u64>,
 }
 
 impl Conjuncts<'_> {
@@ -337,20 +389,33 @@ impl Conjuncts<'_> {
         })
     }
 
+    /// What fetching the strings of `columns` from the snapshot adds for one of
+    /// the rows of which `share` are read.
+    fn fetch(&self, columns: u64, share: f64) -> f64 {
+        let far = |(bytes, _): &(f64, f64)| bytes / share > APART;
+        (self.timings.far.iter().enumerate())
+            .filter(|(c, column)| columns >> c & 1 == 1 && far(column))
+            .map(|(_, (_, lines))| FETCH * lines)
+            .sum()
+    }
+
+    /// The sum of `per_column` over `columns`.
+    fn sum(&self, per_column: &[f64], columns: u64) -> f64 {
+        (0..self.inputs)
+            .filter(|c| columns >> c & 1 == 1)
+            .map(|c| per_column[c])
+            .sum()
+    }
+
     fn prefixes(&self) -> Prefixes {
         let n = self.exprs.len();
         let t = &self.timings;
         let all = u64::MAX >> (64 - self.inputs);
-        let sum = |per_column: &[f64], columns: u64| -> f64 {
-            (0..self.inputs)
-                .filter(|c| columns >> c & 1 == 1)
-                .map(|c| per_column[c])
-                .sum()
-        };
         let mut prefixes = Prefixes {
             share: vec![],
             select: vec![],
             copy: vec![],
+            needed: vec![],
         };
         for done in 0..1usize << n {
             let mut words = vec![u64::MAX; t.masks[0].len()];
@@ -373,8 +438,9 @@ impl Conjuncts<'_> {
                     .fold(self.output, |b, i| b | self.columns[i]),
             };
             prefixes.share.push(share);
-            prefixes.select.push(sum(&t.selects, needed));
-            prefixes.copy.push(sum(&t.copies, needed));
+            prefixes.select.push(self.sum(&t.selects, needed));
+            prefixes.copy.push(self.sum(&t.copies, needed));
+            prefixes.needed.push(needed);
         }
         prefixes
     }
@@ -382,21 +448,32 @@ impl Conjuncts<'_> {
     /// The cost per sampled row of one filter evaluating `order[from..to]`
     /// on the rows the stages before it kept, as DataFusion evaluates a
     /// left-deep conjunction, and of copying the rows it keeps. `done[k]` is
-    /// the set of `order[..k]`.
+    /// the set of `order[..k]`. Only the first stage finds strings where the
+    /// snapshot has them, and those that a conjunct read are near then.
     fn stage(&self, p: &Prefixes, order: &[usize], done: &[usize], from: usize, to: usize) -> f64 {
         let costs = &self.timings.costs;
         let input = p.share[done[from]];
+        let mut near = match from {
+            0 => self.strings[order[0]],
+            _ => u64::MAX,
+        };
         let mut cost = costs[order[from]];
         for k in from + 1..to {
             let kept = p.share[done[k]] / input;
+            let strings = self.strings[order[k]];
+            let fetch = self.fetch(strings & !near, p.share[done[k]]);
             cost += COMBINE
                 + if kept <= PRE_SELECTION {
-                    SCATTER + kept * (costs[order[k]] + p.select[done[from]])
+                    let row = costs[order[k]] + p.select[done[from]] + fetch;
+                    SCATTER + kept * row
                 } else {
                     costs[order[k]]
                 };
+            near |= strings;
         }
-        input * (cost + SCAN) + p.share[done[to]] * p.copy[done[to]]
+        let share = p.share[done[to]];
+        let copy = p.copy[done[to]] + self.fetch(p.needed[done[to]] & !near, share);
+        input * (cost + SCAN) + share * copy
     }
 
     /// The cost of `order` as one filter.
@@ -698,11 +775,13 @@ mod tests {
                 costs: vec![strings, 0.4, 0.4, 0.25, 0.25],
                 selects: vec![1.0, 0.8, 0.8, 0.8, 2.0],
                 copies: vec![2.0, 1.5, 1.5, 1.5, 5.0],
+                far: vec![(0.0, 0.0); 5],
                 masks,
                 rows: ROWS as usize,
                 stages: OnceLock::new(),
             }),
             columns: vec![0b10000, 0b01100, 0b00110, 0b01000, 0b01000],
+            strings: vec![0; 5],
             output: 0b10001,
             inputs: 5,
         };
@@ -716,5 +795,50 @@ mod tests {
         assert_eq!((slow.order[4], slow.cuts), (0, vec![4, 5]));
         // They keep 2 rows of 7, so cheap strings come earlier.
         assert_ne!(q12(0.1).order[4], 0);
+    }
+
+    /// ClickBench Q23: `phrase <> '' AND title LIKE .. AND url NOT LIKE ..` over
+    /// (title, user, url, phrase), when these have the bytes and lines `far`.
+    fn q23(far: [(f64, f64); 4]) -> Option<StagePlan> {
+        const ROWS: u64 = 4096;
+        let kept: [&dyn Fn(u64) -> bool; 3] = [&|r| r % 12 == 0, &|r| r % 480 == 0, &|r| r > 0];
+        let masks = (kept.iter())
+            .map(|keeps| {
+                (0..ROWS / 64)
+                    .map(|w| (0..64).fold(0, |m, b| m | u64::from(keeps(w * 64 + b)) << b))
+                    .collect()
+            })
+            .collect();
+        let exprs: Vec<Arc<dyn PhysicalExpr>> = (0..3).map(|_| lit(true)).collect();
+        let conjuncts = Conjuncts {
+            exprs: exprs.iter().collect(),
+            timings: Arc::new(Timings {
+                costs: vec![0.3, 13.2, 16.9],
+                selects: vec![0.6, 0.7, 0.7, 0.6],
+                copies: vec![7.9, 1.1, 10.7, 2.2],
+                far: far.to_vec(),
+                masks,
+                rows: ROWS as usize,
+                stages: OnceLock::new(),
+            }),
+            columns: vec![0b1000, 0b0001, 0b0100],
+            strings: vec![0, 0b0001, 0b0100],
+            output: 0b1111,
+            inputs: 4,
+        };
+        conjuncts.search()
+    }
+
+    #[test]
+    fn strings_that_are_dropped_next_are_not_copied() {
+        let none = (0.0, 0.0);
+        // As the sample has it, copying one row of twelve is cheap, and so it is
+        // while the strings of these rows are close to each other.
+        assert_eq!(q23([none; 4]).unwrap().cuts[0], 1);
+        let short = [(20.0, 0.2), none, (20.0, 0.2), none];
+        assert_eq!(q23(short).unwrap().cuts[0], 1);
+        // Else the first filter looks at the title too.
+        let long = [(110.0, 0.6), none, (86.0, 0.6), (8.0, 0.1)];
+        assert!(q23(long).is_none_or(|stages| stages.cuts[0] > 1));
     }
 }
