@@ -17,7 +17,7 @@
 //!
 //! Rows with a NULL key column are ignored by [`unique`]: they never match an
 //! equi-join key, so they cannot multiply join output.
-use super::{CubeExec, fragment::reject, join::CubeHashJoinExec, range::Interval};
+use super::{CubeExec, bounds::Blocks, fragment::reject, join::CubeHashJoinExec, range::Interval};
 use ::datafusion::{
     arrow::row::{RowConverter, SortField},
     common::{JoinType, NullEquality},
@@ -318,21 +318,23 @@ const PROOFS: usize = 256;
 
 static RANGES: Proofs<Option<Interval>> = Proofs(Mutex::new(BTreeMap::new()));
 static UNIQUE: Proofs<bool> = Proofs(Mutex::new(BTreeMap::new()));
+static BLOCKS: Proofs<Option<Blocks>> = Proofs(Mutex::new(BTreeMap::new()));
+static SAMPLES: Proofs<Option<Blocks>> = Proofs(Mutex::new(BTreeMap::new()));
 
-impl<T: Copy> Proofs<T> {
+impl<T: Clone> Proofs<T> {
     /// What `prove` finds of the columns `cols` of `batches`, or found before.
     fn get(&self, batches: &[Stored], cols: &[usize], prove: impl FnOnce() -> T) -> T {
         let arrays = || batches.iter().flat_map(|b| cols.iter().map(|&c| &b[c]));
         let key = arrays().map(|array| Arc::as_ptr(array) as *const () as usize);
         let key: Vec<usize> = key.chain([cols.len()]).collect();
         if let Some(proof) = self.0.lock().unwrap().get(&key) {
-            return proof.holds;
+            return proof.holds.clone();
         }
         let proof = Proof {
             holds: prove(),
             arrays: arrays().map(Arc::downgrade).collect(),
         };
-        let holds = proof.holds;
+        let holds = proof.holds.clone();
         let mut proofs = self.0.lock().unwrap();
         if proofs.len() >= PROOFS {
             proofs.retain(|_, proof| proof.arrays.iter().all(|a| a.strong_count() > 0));
@@ -351,6 +353,23 @@ fn snapshot_range(batches: &[Stored], c: usize) -> Option<Interval> {
         let _span = super::profile::planning_span("snapshot_range");
         let arrays: Vec<ArrayRef> = batches.iter().map(|b| b[c].clone()).collect();
         super::range::column_range(&arrays)
+    })
+}
+
+/// [`super::range::blocks`] of the column `column` of `scan`, cached; `None`
+/// too if it reads no snapshot in memory.
+pub(crate) fn blocks(
+    scan: &Arc<dyn ExecutionPlan>,
+    column: usize,
+    sampled: Option<usize>,
+) -> Option<Blocks> {
+    let (batches, columns) = memory(scan)?;
+    let c = *columns.get(column)?;
+    let known = if sampled.is_some() { &SAMPLES } else { &BLOCKS };
+    known.get(&batches, &[c], || {
+        let _span = super::profile::planning_span("snapshot_blocks");
+        let arrays: Vec<ArrayRef> = batches.iter().map(|b| b[c].clone()).collect();
+        super::range::blocks(&arrays, sampled)
     })
 }
 

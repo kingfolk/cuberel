@@ -20,10 +20,10 @@
 use super::{
     Unsupported,
     pool::{Charge, Evict, QueryPool, Rank},
+    semi_pushdown::changes_between_reads,
 };
 use ::datafusion::datasource::source::DataSourceExec;
 use ::datafusion::{
-    arrow::compute::concat,
     common::tree_node::{Transformed, TreeNode},
     logical_expr::{ColumnarValue, Volatility},
     physical_expr::{PhysicalExpr, ScalarFunctionExpr, expressions::Column},
@@ -37,7 +37,7 @@ use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     pin::Pin,
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -49,6 +49,8 @@ use std::{
 pub(crate) const MAX_DICTIONARY_VALUES: usize = 1 << 24;
 /// Most code ranges one string predicate may become.
 pub(crate) const MAX_CODE_RANGES: usize = 16;
+/// Predicates whose code ranges a dictionary remembers.
+const ANSWERS: usize = 16;
 /// Dictionaries kept by one engine (least recently used are dropped).
 const CACHE_ENTRIES: usize = 64;
 /// Values [`DictionaryCache::get_repetitive`] samples.
@@ -193,7 +195,11 @@ pub(crate) struct Dictionary {
     /// the first by-value encode: values that pass through joins and other
     /// gathers are not slices of the snapshot (G2).
     index: OnceLock<Vec<u32>>,
+    /// What [`Self::evaluate`] found last, of the predicates by the only column
+    /// of a batch.
+    answers: Mutex<VecDeque<(Arc<dyn PhysicalExpr>, Answer)>>,
 }
+type Answer = Result<CodeRanges, Unsupported>;
 
 impl std::fmt::Debug for Dictionary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -444,6 +450,7 @@ impl Dictionary {
             encoded,
             misses: AtomicU64::new(0),
             index: OnceLock::new(),
+            answers: Mutex::default(),
         })
     }
 
@@ -642,49 +649,57 @@ impl Dictionary {
             })
             .map_err(|e| reject("binding", e.to_string()))?
             .data;
-        let rows = concat(&[
-            self.values.as_ref(),
-            new_null_array(&self.data_type, 1).as_ref(),
-        ])
-        .map_err(|e| reject("binding", e.to_string()))?;
-        let schema = Arc::new(Schema::new(vec![Field::new(
-            name,
-            self.data_type.clone(),
-            true,
-        )]));
-        let batch = RecordBatch::try_new(schema, vec![rows])
-            .map_err(|e| reject("binding", e.to_string()))?;
-        let result = rebound
-            .evaluate(&batch)
-            .and_then(|v: ColumnarValue| v.into_array(batch.num_rows()))
-            .map_err(|e| reject("semantic_mismatch", format!("dictionary evaluation: {e}")))?;
-        let result: &BooleanArray = result
-            .as_boolean_opt()
-            .ok_or_else(|| reject("semantic_mismatch", "string predicate is not Boolean"))?;
-        let n = self.values.len();
-        let mut ranges: Vec<(i32, i32)> = Vec::new();
-        for code in 0..n {
-            if !result.is_valid(code) {
-                return Err(reject(
-                    "semantic_mismatch",
-                    "string predicate is NULL for a non-NULL value",
-                ));
-            }
-            if result.value(code) {
-                match ranges.last_mut() {
-                    Some((_, end)) if *end + 1 == code as i32 => *end = code as i32,
-                    _ => ranges.push((code as i32, code as i32)),
-                }
-            }
+        // A query planned again asks again, and there may be millions of values.
+        let known = |answers: &VecDeque<(_, Answer)>| {
+            let mut answers = answers.iter();
+            answers.find_map(|(e, answer)| (*e == rebound).then(|| answer.clone()))
+        };
+        if changes_between_reads(&rebound) {
+            return self.ranges(&rebound, name);
         }
-        if ranges.len() > MAX_CODE_RANGES {
+        if let Some(answer) = known(&self.answers.lock().unwrap()) {
+            return answer;
+        }
+        let answer = self.ranges(&rebound, name);
+        let mut answers = self.answers.lock().unwrap();
+        answers.truncate(ANSWERS - 1);
+        answers.push_front((rebound, answer.clone()));
+        answer
+    }
+
+    /// [`Self::evaluate`] of `expr`, whose only column is the first one.
+    fn ranges(&self, expr: &Arc<dyn PhysicalExpr>, name: &str) -> Answer {
+        let field = Field::new(name, self.data_type.clone(), true);
+        let schema = Arc::new(Schema::new(vec![field]));
+        let of = |values: ArrayRef| -> Result<BooleanArray, Unsupported> {
+            let rows = values.len();
+            let batch = RecordBatch::try_new(schema.clone(), vec![values])
+                .map_err(|e| reject("binding", e.to_string()))?;
+            let result = (expr.evaluate(&batch))
+                .and_then(|v: ColumnarValue| v.into_array(rows))
+                .map_err(|e| reject("semantic_mismatch", format!("dictionary evaluation: {e}")))?;
+            let result = result.as_boolean_opt().cloned();
+            result.ok_or_else(|| reject("semantic_mismatch", "string predicate is not Boolean"))
+        };
+        let result = of(self.values.clone())?;
+        if result.null_count() > 0 {
             return Err(reject(
-                "dictionary_ranges",
-                format!("string predicate matches {} code ranges", ranges.len()),
+                "semantic_mismatch",
+                "string predicate is NULL for a non-NULL value",
             ));
         }
-        let null = result.is_valid(n).then(|| result.value(n));
-        Ok((ranges, null))
+        let mut ranges = Vec::new();
+        for (start, end) in result.values().set_slices() {
+            if ranges.len() == MAX_CODE_RANGES {
+                return Err(reject(
+                    "dictionary_ranges",
+                    format!("string predicate matches more than {MAX_CODE_RANGES} code ranges"),
+                ));
+            }
+            ranges.push((start as i32, end as i32 - 1));
+        }
+        let null = of(new_null_array(&self.data_type, 1))?;
+        Ok((ranges, null.is_valid(0).then(|| null.value(0))))
     }
 }
 

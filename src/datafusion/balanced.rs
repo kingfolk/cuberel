@@ -10,15 +10,29 @@
 //! A scan's partitions promise nothing about which rows they have, unless the
 //! table is declared sorted. The adapter's own operators that look at a
 //! snapshot to find out more keep its scan as it is.
+//!
+//! The scan also leaves out what the plan above it drops:
+//!
+//! - the pieces in which no row passes the filters, as their bounds tell
+//!   ([`super::bounds`]). A scan whose partitions have to keep their rows does
+//!   so too, and divides the rest among them in the same order;
+//! - below a sort with a limit, the rows that come after the last one it has so
+//!   far. The pieces with the first rows are read first, if the bounds tell
+//!   which these are. A filter between the two then compares few strings:
+//!   `WHERE "SearchPhrase" <> '' ORDER BY "EventTime" LIMIT 10` needs those of
+//!   less than one row of a hundred.
 use super::{
+    bounds::{self, BLOCK, Bounds},
     checked::is_sum,
     clustered::ClusteredAggregateExec,
     exec::with_children,
     fused::FusedAggregateExec,
     narrow::{self, Chunk, NarrowSource},
     radix::RadixAggregateExec,
+    shared::remap,
 };
 use ::datafusion::{
+    arrow::compute::FilterBuilder,
     common::{Result, Statistics, internal_err, tree_node::TreeNodeRecursion},
     datasource::{memory::MemorySourceConfig, source::DataSourceExec},
     execution::{SendableRecordBatchStream, TaskContext},
@@ -27,7 +41,12 @@ use ::datafusion::{
         count::Count,
         min_max::{Max, Min},
     },
-    physical_expr::{PhysicalExpr, aggregate::AggregateFunctionExpr},
+    physical_expr::{
+        PhysicalExpr,
+        aggregate::AggregateFunctionExpr,
+        expressions::{Column, DynamicFilterPhysicalExpr, Literal},
+        projection::ProjectionExpr,
+    },
     physical_plan::{
         DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
         aggregates::AggregateExec,
@@ -36,7 +55,7 @@ use ::datafusion::{
         execution_plan::CardinalityEffect,
         filter::FilterExec,
         joins::{HashJoinExec, NestedLoopJoinExec},
-        metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet},
+        metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet},
         projection::ProjectionExec,
         repartition::RepartitionExec,
         sorts::sort::SortExec,
@@ -44,25 +63,180 @@ use ::datafusion::{
         stream::RecordBatchStreamAdapter,
     },
 };
-use arrow_schema::DataType;
+use arrow_array::cast::AsArray;
+use arrow_schema::{DataType, SchemaRef, SortOptions};
 use std::{
     fmt,
+    ops::Range,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-/// Rows a partition takes at a time.
-const PIECE: usize = 1 << 14;
+/// Of the rows of a piece that may be among the first, the share up to which
+/// they are copied out of it.
+const FEW: usize = 4;
 
-/// Rows of the batch `batch` of the partition `part`.
+/// Rows of the batch `batch` of the partition `part`: a block of the snapshot,
+/// what a partition takes at a time.
 #[derive(Clone, Copy, Debug)]
 struct Piece {
     part: usize,
     batch: usize,
     start: usize,
     rows: usize,
+    /// Its number among all of the snapshot.
+    block: usize,
+}
+
+/// What the operators above a scan drop of its rows.
+#[derive(Clone, Debug, Default)]
+struct Above {
+    /// Filters by its columns.
+    filters: Vec<Arc<dyn PhysicalExpr>>,
+    /// The filter of a sort with a limit, which it narrows as it runs, and how
+    /// the first of its keys is sorted.
+    first: Option<(Arc<dyn PhysicalExpr>, SortOptions)>,
+}
+
+impl Above {
+    /// Of the input of `plan`, below which `self` is.
+    fn below(&self, plan: &Arc<dyn ExecutionPlan>) -> Self {
+        if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+            let input = filter.input().schema();
+            // A limit counts the rows that the operators above drop.
+            let mut below = match (filter.fetch(), filter.projection()) {
+                (Some(_), _) => Self::default(),
+                (None, Some(columns)) => self.mapped(columns, &input),
+                (None, None) => self.clone(),
+            };
+            below.filters.push(filter.predicate().clone());
+            return below;
+        }
+        if let Some(sort) = plan.downcast_ref::<SortExec>() {
+            if sort.fetch().is_none() {
+                return self.clone();
+            }
+            let filter = sort.dynamic_expressions_produced().pop();
+            let first = filter.map(|filter| (filter, sort.expr().first().options));
+            return Self {
+                filters: vec![],
+                first,
+            };
+        }
+        if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+            let column = |e: &ProjectionExpr| Some(e.expr.downcast_ref::<Column>()?.index());
+            // One past the last for what is no column: nothing is there.
+            let columns = projection.expr().iter().map(column);
+            let columns: Vec<_> = columns.map(|c| c.unwrap_or(usize::MAX)).collect();
+            return self.mapped(&columns, &projection.input().schema());
+        }
+        let same = plan.is::<RepartitionExec>()
+            || plan.is::<CoalescePartitionsExec>() && plan.fetch().is_none();
+        match same {
+            true => self.clone(),
+            false => Self::default(),
+        }
+    }
+
+    /// Those that read only columns which `columns` has a place for in `input`.
+    fn mapped(&self, columns: &[usize], input: &SchemaRef) -> Self {
+        let map = |e: &Arc<dyn PhysicalExpr>| remap(e, columns, input);
+        Self {
+            filters: self.filters.iter().filter_map(map).collect(),
+            first: (self.first.as_ref()).and_then(|(e, options)| Some((map(e)?, *options))),
+        }
+    }
+}
+
+/// The rows of a scan that may be among the first of a sort above it.
+#[derive(Debug)]
+struct First {
+    /// The sort's filter, by the columns of the scan and by `columns` of them.
+    filter: Arc<dyn PhysicalExpr>,
+    own: Arc<dyn PhysicalExpr>,
+    columns: Vec<usize>,
+    schema: SchemaRef,
+    /// Of the first key.
+    bounds: Option<Bounds>,
+}
+
+impl First {
+    /// Orders `pieces`, those with the first rows first, if that is known.
+    fn new(
+        scan: &Arc<dyn ExecutionPlan>,
+        filter: &Arc<dyn PhysicalExpr>,
+        options: SortOptions,
+        pieces: &mut [Piece],
+        blocks: usize,
+    ) -> Option<Self> {
+        let schema = scan.schema();
+        let keys = filter.children();
+        let key = keys.first()?.downcast_ref::<Column>()?.index();
+        // Comparing strings is what this is to save.
+        if !schema.field(key).data_type().is_primitive() {
+            return None;
+        }
+        let columns: Vec<usize> = (keys.iter())
+            .map(|key| Some(key.downcast_ref::<Column>()?.index()))
+            .collect::<Option<_>>()?;
+        let place = |c| columns.iter().position(|&column| column == c);
+        let places = (0..schema.fields().len()).map(|c| place(c).unwrap_or(usize::MAX));
+        let own = Arc::new(schema.project(&columns).ok()?);
+        let bounds = bounds::clustered(scan, key, blocks).map(|(bounds, blocks)| {
+            pieces.sort_by_key(|piece| {
+                let block = blocks[piece.block];
+                let first = block.range.map(|r| match options.descending {
+                    true => r.hi.saturating_neg(),
+                    false => r.lo,
+                });
+                let null = options.nulls_first && block.nulls;
+                (!null, first.is_none(), first)
+            });
+            bounds
+        });
+        Some(Self {
+            filter: filter.clone(),
+            own: remap(filter, &places.collect::<Vec<_>>(), &own)?,
+            columns,
+            schema: own,
+            bounds,
+        })
+    }
+
+    /// Whether the block may have such a row.
+    fn in_block(&self, block: usize) -> bool {
+        let keep = || {
+            let filter = self.filter.downcast_ref::<DynamicFilterPhysicalExpr>()?;
+            let bounds = self.bounds.as_ref()?;
+            bounds.keep(&filter.current().ok()?, block..block + 1)
+        };
+        keep().is_none_or(|keep| keep[0])
+    }
+
+    /// Those of `chunk`, or all of its rows if they are not few.
+    fn of(&self, chunk: Chunk) -> Chunk {
+        let few = || {
+            let filter = self.own.downcast_ref::<DynamicFilterPhysicalExpr>()?;
+            let filter = filter.current().ok().filter(|f| !f.is::<Literal>())?;
+            let keys = chunk.projected(&self.columns);
+            let keys = keys.batch(&self.schema, 0, chunk.rows).ok()?;
+            let rows = filter.evaluate(&keys).ok()?.into_array(chunk.rows).ok()?;
+            let rows = FilterBuilder::new(rows.as_boolean_opt()?)
+                .optimize()
+                .build();
+            if rows.count() > chunk.rows / FEW {
+                return None;
+            }
+            let columns = chunk.columns.iter().map(|c| rows.filter(c));
+            Some(Chunk {
+                rows: rows.count(),
+                columns: columns.collect::<std::result::Result<_, _>>().ok()?,
+            })
+        };
+        few().unwrap_or(chunk)
+    }
 }
 
 /// What the partitions of one execution share.
@@ -78,6 +252,11 @@ struct Round {
 pub struct BalancedScanExec {
     scan: Arc<dyn ExecutionPlan>,
     pieces: Arc<[Piece]>,
+    /// The pieces of each partition, if they do not share them.
+    parts: Option<Arc<[Range<usize>]>>,
+    /// Rows of the snapshot that are in no piece.
+    left_out: usize,
+    first: Option<Arc<First>>,
     rounds: Mutex<Vec<Round>>,
     metrics: ExecutionPlanMetricsSet,
 }
@@ -88,32 +267,66 @@ fn memory(scan: &Arc<dyn ExecutionPlan>) -> Option<&MemorySourceConfig> {
 }
 
 impl BalancedScanExec {
-    /// `scan`, when it reads `min_rows` rows or more in several partitions
-    /// that promise nothing.
-    fn try_new(scan: &Arc<dyn ExecutionPlan>, min_rows: usize) -> Option<Self> {
+    /// `scan`, when it reads `min_rows` rows or more, and there is something to
+    /// `share` between its partitions or to leave out.
+    fn try_new(
+        scan: &Arc<dyn ExecutionPlan>,
+        min_rows: usize,
+        share: bool,
+        above: &Above,
+    ) -> Option<Self> {
         let partitions = narrow::batch_rows(scan)?;
-        if scan.fetch().is_some()
-            || memory(scan).is_some_and(|source| !source.sort_information().is_empty())
-            || partitions.len() < 2
-        {
+        if scan.fetch().is_some() {
             return None;
         }
+        let sorted = memory(scan).is_some_and(|source| !source.sort_information().is_empty());
         let mut pieces = vec![];
-        let mut all = 0;
         for (part, batches) in partitions.iter().enumerate() {
             for (batch, &rows) in batches.iter().enumerate() {
-                all += rows;
-                pieces.extend((0..rows).step_by(PIECE).map(|start| Piece {
-                    part,
-                    batch,
-                    start,
-                    rows: PIECE.min(rows - start),
-                }));
+                for start in (0..rows).step_by(BLOCK) {
+                    pieces.push(Piece {
+                        part,
+                        batch,
+                        start,
+                        rows: BLOCK.min(rows - start),
+                        block: pieces.len(),
+                    });
+                }
             }
         }
-        (all >= min_rows && pieces.len() > partitions.len()).then(|| Self {
+        let rows = |pieces: &[Piece]| pieces.iter().map(|p| p.rows).sum::<usize>();
+        let (all, blocks) = (rows(&pieces), pieces.len());
+        if all < min_rows {
+            return None;
+        }
+        let share = share && !sorted;
+        let several = share && partitions.len() > 1 && blocks > partitions.len();
+        let keep = bounds::kept(scan, &above.filters, blocks);
+        if let Some(keep) = &keep {
+            pieces.retain(|piece| keep[piece.block]);
+        }
+        let left_out = all - rows(&pieces);
+        let first = (above.first.as_ref())
+            .filter(|_| share)
+            .and_then(|(filter, options)| {
+                First::new(scan, filter, *options, &mut pieces, blocks).map(Arc::new)
+            });
+        if !several && keep.is_none() && first.is_none() {
+            return None;
+        }
+        let parts = (!share).then(|| match sorted {
+            true => {
+                let end = |part| pieces.partition_point(|p| p.part < part);
+                (0..partitions.len()).map(|p| end(p)..end(p + 1)).collect()
+            }
+            false => divide(&pieces, partitions.len()),
+        });
+        Some(Self {
             scan: scan.clone(),
             pieces: pieces.into(),
+            parts,
+            left_out,
+            first,
             rounds: Mutex::default(),
             metrics: ExecutionPlanMetricsSet::new(),
         })
@@ -130,14 +343,37 @@ impl BalancedScanExec {
         partition: usize,
         task: &Arc<TaskContext>,
     ) -> impl Iterator<Item = Chunk> + Send + use<> {
-        let next = self.open(partition, task);
+        let (next, end) = match &self.parts {
+            Some(parts) => {
+                let own = &parts[partition];
+                (Arc::new(AtomicUsize::new(own.start)), own.end)
+            }
+            None => (self.open(partition, task), self.pieces.len()),
+        };
         let metrics = BaselineMetrics::new(&self.metrics, partition);
+        let skipped = MetricBuilder::new(&self.metrics).counter("skipped_rows", partition);
         let (scan, pieces) = (self.scan.clone(), self.pieces.clone());
+        let first = self.first.clone();
         std::iter::from_fn(move || {
-            let piece = pieces.get(next.fetch_add(1, Ordering::Relaxed))?;
-            let chunk = narrow::chunk(&scan, piece.part, piece.batch)?;
-            metrics.record_output(piece.rows);
-            Some(chunk.slice(piece.start, piece.rows))
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let piece = pieces[..end].get(at)?;
+                if first.as_ref().is_some_and(|f| !f.in_block(piece.block)) {
+                    skipped.add(piece.rows);
+                    continue;
+                }
+                let chunk = narrow::chunk(&scan, piece.part, piece.batch)?;
+                let mut chunk = chunk.slice(piece.start, piece.rows);
+                if let Some(first) = &first {
+                    chunk = first.of(chunk);
+                    skipped.add(piece.rows - chunk.rows);
+                    if chunk.rows == 0 {
+                        continue;
+                    }
+                }
+                metrics.record_output(chunk.rows);
+                return Some(chunk);
+            }
         })
     }
 
@@ -168,9 +404,32 @@ impl BalancedScanExec {
     }
 }
 
+/// `pieces` in `count` ranges with about as many rows each.
+fn divide(pieces: &[Piece], count: usize) -> Arc<[Range<usize>]> {
+    let all: usize = pieces.iter().map(|p| p.rows).sum();
+    let (mut start, mut rows) = (0, 0);
+    let mut range = |part: usize| {
+        let mut end = start;
+        while end < pieces.len() && rows * count < all * (part + 1) {
+            rows += pieces[end].rows;
+            end += 1;
+        }
+        std::mem::replace(&mut start, end)..end
+    };
+    (0..count).map(&mut range).collect()
+}
+
 impl DisplayAs for BalancedScanExec {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BalancedScanExec")
+        write!(f, "BalancedScanExec")?;
+        if self.left_out > 0 {
+            write!(f, ": left_out_rows={}", self.left_out)?;
+        }
+        if let Some(first) = &self.first {
+            let colon = if self.left_out > 0 { "," } else { ":" };
+            write!(f, "{colon} filter={}", first.filter)?;
+        }
+        Ok(())
     }
 }
 
@@ -186,9 +445,12 @@ impl ExecutionPlan for BalancedScanExec {
     }
     fn apply_expressions(
         &self,
-        _: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
     ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
+        match &self.first {
+            Some(first) => f(&first.filter),
+            None => Ok(TreeNodeRecursion::Continue),
+        }
     }
     fn with_new_children(
         self: Arc<Self>,
@@ -197,7 +459,24 @@ impl ExecutionPlan for BalancedScanExec {
         let [scan] = &children[..] else {
             return internal_err!("a balanced scan has one input");
         };
-        Ok(match Self::try_new(scan, 0) {
+        let source = |scan: &Arc<dyn ExecutionPlan>| {
+            let source = scan.downcast_ref::<DataSourceExec>()?.data_source();
+            Some(Arc::as_ptr(source) as *const ())
+        };
+        // The same rows, to read again.
+        if source(scan).is_some() && source(scan) == source(&self.scan) {
+            return Ok(Arc::new(Self {
+                scan: scan.clone(),
+                pieces: self.pieces.clone(),
+                parts: self.parts.clone(),
+                left_out: self.left_out,
+                first: self.first.clone(),
+                rounds: Mutex::default(),
+                metrics: ExecutionPlanMetricsSet::new(),
+            }));
+        }
+        let share = self.parts.is_none();
+        Ok(match Self::try_new(scan, 0, share, &Above::default()) {
             Some(balanced) => Arc::new(balanced),
             None => scan.clone(),
         })
@@ -229,12 +508,18 @@ impl ExecutionPlan for BalancedScanExec {
     ) -> Result<Arc<Statistics>> {
         // Any partition may have all rows, or none.
         Ok(match args.partition() {
+            None if self.left_out > 0 || self.first.is_some() => {
+                Arc::new(inputs[0].as_ref().clone().to_inexact())
+            }
             None => inputs[0].clone(),
             Some(_) => Arc::new(Statistics::new_unknown(&self.schema())),
         })
     }
     fn cardinality_effect(&self) -> CardinalityEffect {
-        CardinalityEffect::Equal
+        match self.left_out > 0 || self.first.is_some() {
+            true => CardinalityEffect::LowerEqual,
+            false => CardinalityEffect::Equal,
+        }
     }
 }
 
@@ -258,13 +543,14 @@ fn allocates(aggregate: &AggregateExec) -> bool {
 }
 
 /// Balance the scans of `plan` with `min_rows` rows or more, but for those the
-/// adapter's operators read themselves, and those whose rows the plan returns
-/// or writes in the order of their partition: a table made of them keeps it.
+/// adapter's operators read themselves. Those whose rows the plan returns or
+/// writes in the order of their partition only leave rows out: a table made of
+/// them keeps the order.
 pub(super) fn rewrite(
     plan: Arc<dyn ExecutionPlan>,
     min_rows: u64,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    balance(plan, min_rows as usize, true, false)
+    balance(plan, min_rows as usize, true, false, &Above::default())
 }
 
 /// `ordered`: the whole plan returns the rows of `plan` in their order.
@@ -274,13 +560,14 @@ fn balance(
     min_rows: usize,
     ordered: bool,
     kept: bool,
+    above: &Above,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     // A fused aggregate shares the rows of its scan itself.
     let fused = plan.is::<FusedAggregateExec>() && narrow::batch_rows(plan.children()[0]).is_some();
     if fused || plan.name().starts_with("Cube") || plan.is::<ClusteredAggregateExec>() {
         return Ok(plan);
     }
-    if let Some(scan) = BalancedScanExec::try_new(&plan, min_rows).filter(|_| !ordered && !kept) {
+    if let Some(scan) = BalancedScanExec::try_new(&plan, min_rows, !ordered && !kept, above) {
         return Ok(Arc::new(scan));
     }
     let kept = match plan.downcast_ref::<AggregateExec>() {
@@ -297,14 +584,31 @@ fn balance(
         || plan.is::<CoalescePartitionsExec>()
         || plan.is::<SortExec>();
     let build = plan.is::<HashJoinExec>() || plan.is::<NestedLoopJoinExec>();
+    let below = above.below(&plan);
     let new = (old.iter().enumerate())
         .map(|(i, child)| {
             let ordered = ordered && !mixes && !(build && i == 0);
-            balance(child.clone(), min_rows, ordered, kept)
+            balance(child.clone(), min_rows, ordered, kept, &below)
         })
         .collect::<Result<Vec<_>>>()?;
     if old.iter().zip(&new).all(|(old, new)| Arc::ptr_eq(old, new)) {
         return Ok(plan);
     }
-    with_children(plan, new)
+    let new = with_children(plan, new)?;
+    Ok(match new.downcast_ref::<FilterExec>() {
+        // With a size of one, a filter hands on what is left of each batch as it
+        // is. It collects few rows for long otherwise, and the sort has to see
+        // some before the scan can leave out others.
+        Some(filter) if has_first(filter.input()) => Arc::new(filter.with_batch_size(1)?),
+        _ => new,
+    })
+}
+
+/// Whether `plan` hands on the rows of a scan that leaves out those which do not
+/// come first.
+fn has_first(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if let Some(scan) = plan.downcast_ref::<BalancedScanExec>() {
+        return scan.first.is_some();
+    }
+    (plan.is::<FilterExec>() || plan.is::<ProjectionExec>()) && has_first(plan.children()[0])
 }

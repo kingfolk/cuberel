@@ -57,7 +57,7 @@ println!("{}", db.sql("SELECT count(*) FROM 'hits.parquet'")?.table()?);
 
 ## 在 Mac 上
 
-在程序里加两行，可以避开 macOS 分配器的停顿。没有它们，组很多或文本很长的聚合偶尔会慢十倍以上，见[测量](experiments/realloc-pauses-2026-12-29.md)：
+在程序里加两行，可以避开 macOS 分配器的停顿。没有它们，组很多或文本很长的聚合偶尔会慢十倍以上，见[测量](experiments/realloc-pauses-2026-12-29.md)。每条查询的规划也会快三分之一，见[小查询](experiments/small-queries-2026-12-31.md)：
 
 ```rust
 #[global_allocator]

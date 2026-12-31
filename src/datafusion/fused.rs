@@ -47,6 +47,7 @@
 //! groups. Should there be many after all, the states collected so far are
 //! output early, as often as needed.
 use super::{
+    bounds::{self, BLOCK},
     dictionary::columns,
     estimate,
     exec::with_children,
@@ -106,6 +107,7 @@ const MANY_BUILT: f64 = (1 << 16) as f64;
 const ROWS_PER_BUILT: f64 = 2.0;
 /// Rows a partition takes from the common list at a time.
 const MORSEL: usize = 1 << 16;
+const _: () = assert!(MORSEL.is_multiple_of(BLOCK));
 
 /// Consecutive rows of a snapshot's batch.
 struct Piece {
@@ -122,8 +124,9 @@ struct Morsels {
 }
 
 impl Morsels {
-    /// Of a scan of a memory snapshot without a limit.
-    fn new(input: &Arc<dyn ExecutionPlan>) -> Option<Self> {
+    /// Of a scan of a memory snapshot without a limit, but for the blocks in
+    /// which no row passes `filters`.
+    fn new(input: &Arc<dyn ExecutionPlan>, filters: &[Arc<dyn PhysicalExpr>]) -> Option<Self> {
         let source = input.downcast_ref::<DataSourceExec>()?;
         if source.fetch().is_some() {
             return None;
@@ -140,11 +143,22 @@ impl Morsels {
                 batches.map(project).collect::<Option<_>>()?
             }
         };
+        let blocks = batches.iter().map(|b| b.rows.div_ceil(BLOCK)).sum();
+        let keep = bounds::kept(input, filters, blocks);
+        let mut blocks = keep.iter().flatten();
         let (mut pieces, mut open, mut held) = (vec![], vec![], 0);
         for batch in batches {
             let batch = Arc::new(batch);
             for start in (0..batch.rows).step_by(MORSEL) {
-                let rows = MORSEL.min(batch.rows - start);
+                let end = (start + MORSEL).min(batch.rows);
+                let kept: Vec<_> = (start..end)
+                    .step_by(BLOCK)
+                    .filter(|_| *blocks.next().unwrap_or(&true))
+                    .collect();
+                let (Some(&start), Some(&last)) = (kept.first(), kept.last()) else {
+                    continue;
+                };
+                let rows = (last + BLOCK).min(end) - start;
                 open.push(Piece {
                     batch: batch.clone(),
                     start,
@@ -375,7 +389,7 @@ impl FusedAggregateExec {
             return shared;
         }
         let shared = Shared {
-            morsels: Morsels::new(&self.input).map(Arc::new),
+            morsels: Morsels::new(&self.input, self.program.predicate.as_slice()).map(Arc::new),
             tables: Arc::default(),
         };
         rounds.retain(|r| !mine(r));
