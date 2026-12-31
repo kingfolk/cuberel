@@ -381,13 +381,35 @@ async fn same_rows_as_datafusion() {
             ),
             ("SELECT a, avg(q), avg(u), avg(u * 2) FROM g GROUP BY a", 0),
             ("SELECT a, avg(q), avg(u), avg(-m) FROM g GROUP BY a", 1),
+            // The least and greatest strings.
+            ("SELECT b, min(s), max(s) FROM g GROUP BY b", 1),
+            (
+                "SELECT b, min(l), max(l), count(l), min(o), max(o), min(k), max(k) \
+                 FROM g GROUP BY b",
+                1,
+            ),
+            ("SELECT a, max(l), min(o), sum(v) FROM g GROUP BY a", 1),
+            (
+                "SELECT l, o, max(o), min(l), max(k) FROM g GROUP BY l, o",
+                1,
+            ),
+            (
+                "SELECT n, max(l || 'é'), min(k) FROM g WHERE m IS NULL GROUP BY n",
+                1,
+            ),
+            (
+                "SELECT x.b, x.s, y.r FROM (SELECT b, max(l) AS s FROM g GROUP BY b) x \
+                 JOIN (SELECT n, min(o) AS r FROM g GROUP BY n) y ON x.b = y.n",
+                2,
+            ),
             // Not supported: kept.
             ("SELECT f, sum(p) FROM g GROUP BY f", 0),
             ("SELECT l, o, k, s, count(*) FROM g GROUP BY l, o, k, s", 0),
             ("SELECT b, avg(DISTINCT p) FROM g GROUP BY b", 2),
             ("SELECT b, avg(DISTINCT f) FROM g GROUP BY b", 1),
             ("SELECT b, sum(p) FILTER (WHERE a > 0) FROM g GROUP BY b", 0),
-            ("SELECT b, min(s) FROM g GROUP BY b", 0),
+            ("SELECT b, min(e) FROM g GROUP BY b", 0),
+            ("SELECT b, max(l) FILTER (WHERE a > 0) FROM g GROUP BY b", 0),
         ] {
             let expected = sorted(
                 &collect(plan(&cpu, sql).await, cpu.task_ctx())
@@ -586,6 +608,13 @@ async fn repeated_keys_are_merged_early() {
             .with_precision_and_scale(precision, 2)
             .unwrap()
     };
+    let some = StringViewArray::from_iter((0..10_000).map(|i| match i % 7 {
+        0 => None,
+        1 => Some(format!("{i}")),
+        _ => Some(format!("the same beginning {i:06}")),
+    }));
+    let at = Int64Array::from_iter_values((0..MANY).map(|i| random(i + 7) % 10_000));
+    let strings = datafusion::arrow::compute::take(&some, &at, None).unwrap();
     let batch = RecordBatch::try_from_iter_with_nullable([
         (
             "k",
@@ -608,6 +637,7 @@ async fn repeated_keys_are_merged_early() {
             Arc::new(decimal(&|_| Some(999_999_999_999_999_999), 18)),
             false,
         ),
+        ("text", strings, true),
     ])
     .unwrap();
     let parts: Vec<Vec<_>> = (0..2)
@@ -626,6 +656,10 @@ async fn repeated_keys_are_merged_early() {
             true,
         ),
         ("SELECT k, sum(big) FROM h GROUP BY k", false),
+        (
+            "SELECT k, min(text), max(text), count(text) FROM h GROUP BY k",
+            true,
+        ),
     ] {
         let mut results = vec![];
         for radix_on in [false, true] {
