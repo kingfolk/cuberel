@@ -58,7 +58,7 @@
 
 ## 实验与历史计划
 
-当时的测量、对比和计划，写完后不再更新，数字只对应文中的版本。最近一次完整对比是[全量基准（2026-12-21）](experiments/full-bench-2026-12-21.md)，上一次是[三层对比（2026-12-19）](experiments/tpch-compare-2026-12-19.md)，方法见 [GPU 引擎对比方法](experiments/benchmark-method.md)，原始数据在 [experiments/benchmarks](experiments/benchmarks/)。
+当时的测量、对比和计划，写完后不再更新，数字只对应文中的版本。最近一次与 DuckDB 的完整对比是[对照 DuckDB 2.0.1（2026-12-30）](experiments/duckdb-2.0-2026-12-30.md)，与 DataFusion 和 gpudb 的是[全量基准（2026-12-21）](experiments/full-bench-2026-12-21.md)和[三层对比（2026-12-19）](experiments/tpch-compare-2026-12-19.md)，方法见 [GPU 引擎对比方法](experiments/benchmark-method.md)，原始数据在 [experiments/benchmarks](experiments/benchmarks/)。
 
 - [P1-F6b: fixed two-request global aggregate completion](experiments/aggregate-window-contract.md)
 - [ClickBench：算子为什么留在 CPU，按耗时排序（2026-12-20）](experiments/clickbench-placement-2026-12-20.md)
@@ -71,9 +71,11 @@
 - [产品放置、首次规划与 SSB 融合实验（2026-12-21）](experiments/product-device-placement-2026-12-21.md)
 - [CPU 融合聚合：Q1、Q6（2026-12-22）](experiments/cpu-fused-aggregate-2026-12-22.md)
 - [CPU 窄列存储（2026-12-23）](experiments/cpu-narrow-columns-2026-12-23.md)
+- [连接下面的窄列（2026-12-30）](experiments/narrow-payloads-2026-12-30.md)
 - [CPU 基数排序（2026-12-24）](experiments/radix-sort-2026-12-24.md)
 - [大 `OFFSET` 和窗口聚合（2026-12-25）](experiments/windows-and-offset-2026-12-25.md)
 - [性能现状（2026-12-26）](experiments/performance-2026-12-26.md)
+- [对照 DuckDB 2.0.1 重测（2026-12-30）](experiments/duckdb-2.0-2026-12-30.md)
 - [只取几行的宽查询：先找行，再取列（2026-12-27）](experiments/top-rows-2026-12-27.md)
 - [没调过的查询：不慢于原版 DataFusion（2026-12-28）](experiments/heldout-2026-12.md)
 - [升级到 DataFusion 56.1（2026-12-29）](experiments/datafusion-56-2026-12-29.md)

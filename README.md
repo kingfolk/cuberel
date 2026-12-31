@@ -73,7 +73,7 @@ const bytes = await db.query("SELECT * FROM people");   // Arrow IPC
 - **Files and Arrow data** without loading them first: Parquet, CSV, JSON, Arrow batches, pandas and Polars. See [Parquet](docs/parquet.md).
 - **Databases on disk** as plain Parquet files. A statement takes effect as a whole or not at all, and a query sees one version. One process writes. See [storage](docs/storage.md).
 - **One memory limit** for queries and caches, 60% of the machine by default; larger queries use the disk. See [memory](docs/memory.md).
-- **Speed:** all processors, rewrites of joins and aggregates that DataFusion does not have, and Metal for some aggregates. See [how it compares](docs/experiments/tpch-compare-2026-12-19.md) with DataFusion, DuckDB and a GPU database, and where it loses.
+- **Speed:** all processors, rewrites of joins and aggregates that DataFusion does not have, and Metal for some aggregates. See [how it compares](docs/experiments/duckdb-2.0-2026-12-30.md) with DuckDB 2.0 and where it loses, and [an earlier comparison](docs/experiments/tpch-compare-2026-12-19.md) with DataFusion and a GPU database.
 
 It is not a server and has no transactions over several statements. `UPDATE` and
 `DELETE` write each file of a table anew that has a row to change, so many small

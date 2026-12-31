@@ -12,7 +12,7 @@ use super::{CubeExec, dictionary, global::row_bound, lineage, magic_set};
 use ::datafusion::{
     arrow::compute::{cast, filter_record_batch, max, min},
     common::JoinType,
-    datasource::{memory::MemorySourceConfig, source::DataSourceExec},
+    datasource::source::DataSourceExec,
     physical_expr::{PhysicalExpr, expressions::Column},
     physical_plan::{
         ExecutionPlan,
@@ -263,11 +263,9 @@ impl Passing {
         while lineage::passthrough(input) {
             input = input.children()[0];
         }
-        let memory = (input.downcast_ref::<DataSourceExec>()?)
-            .data_source()
-            .downcast_ref::<MemorySourceConfig>()?;
-        let all = || memory.partitions().iter().flatten();
-        let (first, last) = (all().next()?, all().next_back()?);
+        let scan = input.downcast_ref::<DataSourceExec>()?;
+        let (batches, projection) = super::narrow::stored(scan)?;
+        let (first, last) = (batches.first()?, batches.last()?);
         // The columns a filter above another reads are not the snapshot's.
         let columns = match &filters[..] {
             [] => return None,
@@ -277,15 +275,15 @@ impl Passing {
         let mut arrays = vec![];
         for batch in [first, last] {
             for &c in &columns {
-                let c = memory.projection().as_ref().map_or(c, |p| p[c]);
-                arrays.push(Arc::downgrade(batch.columns().get(c)?));
+                arrays.push(Arc::downgrade(batch.get(projection[c])?));
             }
         }
+        let source_rows = super::narrow::snapshot_rows(scan)?;
         (!arrays.is_empty()).then(|| Self {
             filters,
             arrays,
-            batches: all().count(),
-            source_rows: all().map(RecordBatch::num_rows).sum(),
+            batches: batches.len(),
+            source_rows,
             rows: 0.0,
         })
     }

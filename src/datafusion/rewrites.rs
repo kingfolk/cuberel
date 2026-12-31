@@ -51,6 +51,9 @@ pub(crate) struct Rewrites {
     /// Input rows bound from which a CPU aggregate with few groups runs in one
     /// pass with the filters and projections below it; 0: never.
     pub(crate) fused_aggregates: u64,
+    /// Rows of a table from which the decimals that joins only take along are
+    /// cached narrow; 0: never.
+    pub(crate) narrow_payloads: u64,
     /// Input rows bound from which a sort that keeps many rows runs as a radix
     /// sort; 0: never.
     pub(crate) radix_sorts: u64,

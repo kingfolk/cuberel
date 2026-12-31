@@ -28,9 +28,10 @@
 //!
 //! The columns of a scan that only feeds an aggregate with few groups are
 //! kept in fewer bytes ([`super::narrow`]), as [`FusedScans`] finds before the
-//! table is scanned. Other scans of the same column need its SQL type and get
-//! an entry of their own, which is made from the narrow one without reading
-//! the file again, and the other way around.
+//! table is scanned, and so are the decimals that joins only take along
+//! ([`CarriedColumns`]). Other scans of the same column need its SQL type and
+//! get an entry of their own, which is made from the narrow one without
+//! reading the file again, and the other way around.
 //!
 //! # Few rows of many columns
 //!
@@ -53,7 +54,7 @@ use ::datafusion::{
     },
     catalog::{DynamicFileCatalog, Session, TableProvider, TableProviderFactory, UrlTableFactory},
     common::{
-        Constraints, DataFusionError, Result, exec_err,
+        Constraints, DataFusionError, JoinType, Result, exec_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{
@@ -70,7 +71,7 @@ use ::datafusion::{
     execution::{memory_pool::MemoryPool, session_state::SessionStateBuilder},
     logical_expr::{
         Aggregate, CreateExternalTable, Expr, ExprSchemable, LogicalPlan, Operator,
-        TableProviderFilterPushDown, TableSource, TableType, dml::InsertOp,
+        TableProviderFilterPushDown, TableScan, TableSource, TableType, dml::InsertOp,
     },
     object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, path::Path},
     optimizer::{OptimizerConfig, OptimizerRule},
@@ -178,9 +179,36 @@ struct Summary {
     min_rows: u64,
 }
 
+/// Columns whose values a query only takes along to the rows that its joins
+/// and filters keep.
+#[derive(Clone, Debug)]
+struct Carried {
+    /// With the aggregates of the same query that read the column from a scan
+    /// of their own.
+    columns: Arc<HashMap<String, Vec<Summary>>>,
+    /// Rows from which they are kept narrow.
+    min_rows: u64,
+}
+
+impl Carried {
+    /// Those of the table of `files` to keep narrow. A column that an aggregate
+    /// needs in its own type is not: it would be there twice.
+    fn narrow(&self, files: &[File], schema: &Schema) -> HashSet<&str> {
+        let rows = |f: &File| f.metadata.metadata().file_metadata().num_rows().max(0) as u64;
+        if files.iter().map(rows).sum::<u64>() < self.min_rows {
+            return HashSet::new();
+        }
+        let narrow = |summaries: &[Summary]| summaries.iter().all(|s| s.fits(files, schema));
+        let columns = self.columns.iter().filter(|(_, s)| narrow(s));
+        columns.map(|(name, _)| name.as_str()).collect()
+    }
+}
+
 tokio::task_local! {
     /// Of the scan being planned, however many providers wrap the table.
     static SUMMARY: Summary;
+    /// Of the scan being planned: the columns joins only carry.
+    static CARRIED: Carried;
     /// Set if the scan being planned is the only one of its query.
     static ALONE: ();
     /// The rows of the scan being planned that its query keeps.
@@ -678,13 +706,14 @@ impl ParquetTable {
 
     /// Every column of `schema` of each file, decoded now if it is not kept
     /// yet, or `None` when the query has to read the files. `alone`: it scans
-    /// nothing else.
+    /// nothing else. `narrows` tells for every column whether its arrays may
+    /// have narrower types.
     async fn columns(
         &self,
         listed: &Listed,
         projected: &SchemaRef,
         limit: Option<usize>,
-        summarized: bool,
+        narrows: &[bool],
         alone: bool,
     ) -> Result<Option<Vec<Vec<Arc<Column>>>>> {
         let Listed {
@@ -693,10 +722,8 @@ impl ParquetTable {
             partitions,
             ..
         } = listed;
-        let narrows =
-            |column: usize| summarized && narrow::supported(projected.field(column).data_type());
         let key =
-            |file: &File, column: usize| Key::of(file, projected.field(column), narrows(column));
+            |file: &File, column: usize| Key::of(file, projected.field(column), narrows[column]);
         let width = projected.fields().len();
         let lookup = |cache: &ColumnCache| -> Vec<Vec<Option<Arc<Column>>>> {
             files
@@ -712,7 +739,7 @@ impl ParquetTable {
             let estimate = |wanted: &dyn Fn(usize, usize) -> bool| -> u64 {
                 let all = (0..files.len()).flat_map(|f| (0..width).map(move |c| (f, c)));
                 all.filter(|&(f, c)| wanted(f, c))
-                    .map(|(f, c)| match narrows(c) {
+                    .map(|(f, c)| match narrows[c] {
                         true => narrow_bytes(&files[f], projected.field(c)),
                         false => decoded_bytes(&files[f], projected.field(c)),
                     })
@@ -726,7 +753,7 @@ impl ParquetTable {
             // needs it makes up for that, but the first may be the last. Narrow
             // columns are cheap to keep, and joins gain from what is known
             // about kept ones.
-            let alone = alone && !summarized;
+            let alone = alone && !narrows.contains(&true);
             let missing = |f: usize, c: usize| {
                 let key = key(&files[f], c);
                 columns[f][c].is_none()
@@ -767,9 +794,8 @@ impl ParquetTable {
                 else {
                     return Ok(None);
                 };
-                let narrows: Vec<bool> = (0..width).map(narrows).collect();
                 let decoded = self
-                    .decode(store, files, projected, &missing, &narrows, *partitions)
+                    .decode(store, files, projected, &missing, narrows, *partitions)
                     .await?;
                 for ((f, c, _), column) in missing.into_iter().zip(decoded) {
                     let column = self.cache.charged(column, &mut charge)?;
@@ -798,8 +824,18 @@ impl ParquetTable {
         let projected = listed.schema.clone();
         let summary = summary.filter(|s| partitions > 1 && s.fits(files, &projected));
         let alone = ALONE.try_with(|()| ()).is_ok();
+        let carried = CARRIED.try_with(Clone::clone).ok();
+        let carried = carried.as_ref().filter(|_| partitions > 1);
+        let carried = carried.map(|c| c.narrow(files, &self.schema()));
+        let carried = carried.unwrap_or_default();
+        let narrows: Vec<bool> = (projected.fields().iter())
+            .map(|field| {
+                (summary.is_some() || carried.contains(field.name().as_str()))
+                    && narrow::supported(field.data_type())
+            })
+            .collect();
         let columns = self
-            .columns(&listed, &projected, limit, summary.is_some(), alone)
+            .columns(&listed, &projected, limit, &narrows, alone)
             .await?;
         let Some(columns) = columns else {
             return Ok(None);
@@ -808,7 +844,7 @@ impl ParquetTable {
         for (file, columns) in files.iter().zip(&columns) {
             chunks.extend(aligned(file, columns)?);
         }
-        if let Some(summary) = &summary {
+        if narrows.contains(&true) {
             let wide = |c: usize, chunk: &Chunk| {
                 !narrow::is_narrow(&chunk.columns[c], projected.field(c).data_type())
             };
@@ -816,7 +852,9 @@ impl ParquetTable {
             let many = |c: usize| {
                 let field = projected.field(c);
                 *field.data_type() == DataType::Utf8View
-                    && summary.keys.contains(field.name())
+                    && summary
+                        .as_ref()
+                        .is_some_and(|s| s.keys.contains(field.name()))
                     && chunks.iter().any(|chunk| wide(c, chunk))
             };
             let mut columns = 0..projected.fields().len();
@@ -1627,6 +1665,18 @@ pub(super) fn mark_fused_scans(
     builder.with_optimizer_rules(rules)
 }
 
+/// The same for [`CarriedColumns`], which goes after that one.
+pub(super) fn mark_carried_columns(
+    mut builder: SessionStateBuilder,
+    min_rows: u64,
+) -> SessionStateBuilder {
+    let mut rules = builder.optimizer().take().unwrap_or_default().rules;
+    if !rules.is_empty() {
+        rules.push(Arc::new(CarriedColumns { min_rows }));
+    }
+    builder.with_optimizer_rules(rules)
+}
+
 impl OptimizerRule for FusedScans {
     fn name(&self) -> &str {
         "cuberel_fused_scans"
@@ -1660,6 +1710,201 @@ impl OptimizerRule for FusedScans {
             };
             node.map_children(|input| mark(input, &summary))
         })
+    }
+}
+
+/// Marks the scans below joins that lose rows to a filter or to a join with
+/// filtered rows, for the decimals that neither looks at to be kept narrow:
+/// the rows are dropped before anyone needs these values. Where all rows are
+/// kept, all would be widened, and a join on a device reads plain columns
+/// best. Only decimals: they shrink the most, and what looks for keys, ranges
+/// and orders in a snapshot finds the other columns as they are.
+///
+/// Columns are told apart by their names alone. Two tables with the same names
+/// have fewer columns kept narrow than there could be.
+#[derive(Debug)]
+struct CarriedColumns {
+    min_rows: u64,
+}
+
+/// How a query reads its columns, by their names.
+#[derive(Default)]
+struct Reads {
+    /// Something looks at every row of these.
+    whole: HashSet<String>,
+    /// The aggregates that read these from a scan marked by [`FusedScans`].
+    summaries: HashMap<String, Vec<Summary>>,
+}
+
+/// What happens to the rows of a plan above it.
+#[derive(Clone, Copy, Default)]
+struct Rows {
+    /// They go to a join.
+    joined: bool,
+    /// Some are dropped before anything but filters and joins sees them.
+    dropped: bool,
+}
+
+impl Rows {
+    /// Of input `i` of `plan`, whose own these are.
+    fn of_input(self, plan: &LogicalPlan, i: usize) -> Self {
+        match plan {
+            LogicalPlan::Join(join) => {
+                let other = [&join.right, &join.left][i];
+                // Whether keys are tested below the join, and whether rows
+                // without a partner are left out.
+                let (tested, unmatched) = match join.join_type {
+                    JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi => (true, true),
+                    JoinType::Left | JoinType::LeftAnti => (false, i == 1),
+                    JoinType::Right | JoinType::RightAnti => (false, i == 0),
+                    _ => (false, false),
+                };
+                Self {
+                    joined: true,
+                    dropped: unmatched && filters(other) || tested && self.dropped,
+                }
+            }
+            LogicalPlan::Filter(_) => Self {
+                dropped: true,
+                ..self
+            },
+            LogicalPlan::Projection(_) | LogicalPlan::SubqueryAlias(_) => self,
+            _ => Self::default(),
+        }
+    }
+
+    /// Whether these of `scan` go to a join, and not all to what is above it.
+    fn loses(self, scan: &TableScan) -> bool {
+        self.joined && (self.dropped || !scan.filters.is_empty())
+    }
+}
+
+/// Whether `plan` leaves rows out by a condition or a limit.
+fn filters(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Filter(_) | LogicalPlan::Limit(_) => true,
+        LogicalPlan::TableScan(scan) => !scan.filters.is_empty() || scan.fetch.is_some(),
+        _ => plan.inputs().into_iter().any(filters),
+    }
+}
+
+/// What [`FusedScans`] found out about the scan below the filters and
+/// projections of `plan`.
+fn summary(plan: &LogicalPlan) -> Option<Summary> {
+    match plan {
+        LogicalPlan::Filter(filter) => summary(&filter.input),
+        LogicalPlan::Projection(projection) => summary(&projection.input),
+        LogicalPlan::SubqueryAlias(alias) => summary(&alias.input),
+        LogicalPlan::TableScan(scan) => {
+            let table = source_as_provider(&scan.source).ok()?;
+            match &table.downcast_ref::<Marked>()?.mark {
+                Mark::Summary(summary) => Some(summary.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+impl Reads {
+    fn add(&mut self, plan: &LogicalPlan, rows: Rows) -> Result<()> {
+        let mut looks_at = |expr: &Expr| {
+            let columns = expr.column_refs().into_iter();
+            self.whole.extend(columns.map(|c| c.name.clone()));
+        };
+        match plan {
+            LogicalPlan::Join(join) => {
+                for (left, right) in &join.on {
+                    looks_at(left);
+                    looks_at(right);
+                }
+                join.filter.iter().for_each(looks_at);
+            }
+            // It is part of the aggregate, as is all below it.
+            LogicalPlan::Filter(filter) if summary(&filter.input).is_some() => {}
+            LogicalPlan::Filter(filter) => looks_at(&filter.predicate),
+            LogicalPlan::TableScan(scan) => {
+                let names = scan.projected_schema.fields().iter().map(|f| f.name());
+                if let Some(summary) = summary(plan) {
+                    for name in names {
+                        let of = self.summaries.entry(name.clone()).or_default();
+                        of.push(summary.clone());
+                    }
+                } else {
+                    scan.filters.iter().for_each(looks_at);
+                    if !rows.loses(scan) {
+                        self.whole.extend(names.cloned());
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (i, input) in plan.inputs().into_iter().enumerate() {
+            self.add(input, rows.of_input(plan, i))?;
+        }
+        plan.apply_subqueries(|plan| {
+            self.add(plan, Rows::default())?;
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        Ok(())
+    }
+}
+
+impl CarriedColumns {
+    fn mark(
+        &self,
+        plan: LogicalPlan,
+        rows: Rows,
+        reads: &Reads,
+    ) -> Result<Transformed<LogicalPlan>> {
+        let LogicalPlan::TableScan(mut scan) = plan else {
+            let below: Vec<Rows> = (0..plan.inputs().len())
+                .map(|i| rows.of_input(&plan, i))
+                .collect();
+            let mut below = below.into_iter();
+            return plan
+                .map_children(|input| self.mark(input, below.next().unwrap_or_default(), reads))?
+                .transform_sibling(|plan| {
+                    plan.map_subqueries(|plan| self.mark(plan, Rows::default(), reads))
+                });
+        };
+        let table = source_as_provider(&scan.source)?;
+        if !rows.loses(&scan) || table.is::<Marked>() || !reads_parquet(table.as_ref()) {
+            return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+        }
+        let columns: HashMap<String, Vec<Summary>> = (scan.projected_schema.fields().iter())
+            .filter(|f| matches!(f.data_type(), DataType::Decimal128(..)))
+            .filter(|f| !reads.whole.contains(f.name()))
+            .map(|f| {
+                let summaries = reads.summaries.get(f.name()).cloned();
+                (f.name().clone(), summaries.unwrap_or_default())
+            })
+            .collect();
+        if columns.is_empty() {
+            return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+        }
+        let carried = Carried {
+            columns: Arc::new(columns),
+            min_rows: self.min_rows,
+        };
+        scan.source = Marked::source(table, Mark::Carried(carried));
+        Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+    }
+}
+
+impl OptimizerRule for CarriedColumns {
+    fn name(&self) -> &str {
+        "cuberel_carried_columns"
+    }
+
+    fn rewrite(
+        &self,
+        plan: LogicalPlan,
+        _: &dyn OptimizerConfig,
+    ) -> Result<Transformed<LogicalPlan>> {
+        let mut reads = Reads::default();
+        reads.add(&plan, Rows::default())?;
+        self.mark(plan, Rows::default(), &reads)
     }
 }
 
@@ -1817,6 +2062,8 @@ enum Mark {
     Summary(Summary),
     /// It is the only scan of its query.
     Alone,
+    /// Its rows go to a join.
+    Carried(Carried),
     /// A sort keeps few of its rows.
     Top(Top),
 }
@@ -1867,6 +2114,7 @@ impl TableProvider for Marked {
         match &self.mark {
             Mark::Summary(summary) => SUMMARY.scope(summary.clone(), scan).await,
             Mark::Alone => ALONE.scope((), scan).await,
+            Mark::Carried(carried) => CARRIED.scope(carried.clone(), scan).await,
             Mark::Top(top) => TOP.scope(top.clone(), scan).await,
         }
     }
